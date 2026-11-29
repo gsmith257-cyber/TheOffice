@@ -15,10 +15,10 @@ A skill is not an identity. An identity is a role in [authority](../docs/spec/04
 ## How the runner loads a skill
 
 - Every task type names one skill. Each hire names one skill, and the hire's task types must name that skill.
-- The `runner` starts each agent session in a fresh working directory and copies in only the task type's skill: to `.claude/skills/<skill>/SKILL.md` for Claude Code, and into the session's instructions file for Codex.
+- The `runner` starts each agent session in a fresh working directory and copies in [`COMMON.md`](COMMON.md) and the task type's skill, and nothing else: to `.claude/skills/<skill>/SKILL.md` for Claude Code, and into the session's instructions file for Codex. `COMMON.md` holds the tools, the rules every role follows, and what a skill means by "tell", "escalate", "file" and "decide".
 - The runner refuses a run whose identity is not in the skill's `runs_as` list.
 - The skill's content hash is part of the evaluation key, so a changed skill runs only after its evaluation passes. That is gate G-36 in the [gate register](../docs/spec/15-gates.md).
-- `node spec/roles/lint.ts` checks every skill against the shape below. CI runs it. The loading rules above are gate G-67.
+- `node spec/roles/lint.ts` checks every skill against the shape below, and checks that the tool list in `COMMON.md` matches the runtime contract. CI runs it. The loading rules above are gate G-67.
 
 ## Required shape
 
@@ -48,7 +48,8 @@ Body headings, in this order:
 Rules for every skill:
 
 - Link to the spec with relative links. From `roles/<skill>/SKILL.md` the spec is at `../../docs/spec/` and the policy files are at `../../spec/policy/`.
-- Use the spec's names for records, states, action kinds, events, policy keys and gates.
+- Use the spec's names for records, states, action kinds, events, policy keys and gates. The lint rejects a dotted name in backticks that is neither a policy key nor in the spec.
+- Do not repeat `COMMON.md`. A skill adds only what its job needs.
 - Name model tiers, never models.
 - The agent's tools are the MCP tools in [agents and models](../docs/spec/06-agents-and-models.md#runtime-contract): `query`, `request_action` for external effects, `submit` for internal records, `decide` for decisions routed to the role, `consult` for questions, `propose_claim`, `propose_improvement` and `report`. Developer and QA workers also have file and shell tools inside their venture's sandbox. A skill never tells an agent to act any other way.
 - Restate a number from the policy files only with its policy key, so a reader can check it.

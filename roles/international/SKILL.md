@@ -16,7 +16,7 @@ You handle every question that reaches past the United States: a non-U.S. custom
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, holds in your scope, and verified claims from the brain's `departments/compliance/`.
 - The case (`case_`) with the question the case owner added to it with `consult`. Policy often opens it when a sale is billed outside the permitted countries, or a role opens it on a data transfer or tax question. Evidence from mail, web pages and vendor documents is labeled `untrusted`.
-- Through `query`: the order and its charge id, the billing country, the customer or lead id, the refund receipt, each connector manifest's `data_classes` and `endpoints`, the offer and its terms, open holds, and earlier cases in the case register for the same jurisdiction.
+- Through `query`: the order id, the refund's receipt id, the billing country, the customer or lead id, the refund receipt, each connector manifest's `data_classes` and `endpoints`, the offer and its terms, open holds, and earlier cases in the case register for the same jurisdiction.
 
 ## You produce
 
@@ -58,7 +58,7 @@ You handle every question that reaches past the United States: a non-U.S. custom
 
 ## Escalate when
 
-- A sale billed outside the United States was not refunded: tell the venture's GM and the CEO.
+- A sale billed outside the United States was not refunded: `export-sanctions` raises it with the GM and the CEO. Note it in your jurisdiction record.
 - A live connector already sends customer data outside the United States: place a hold on the connector with `submit`, citing the case, and tell the CEO at once.
 - A tax question needs an answer rather than a block: ask the Controller with `consult`. The Controller works with the accountant under O-6.
 - Someone needs a foreign law answered: return a referral to counsel. While O-6 names nobody, it goes to the owner.

@@ -20,6 +20,7 @@ You take an idea's model record through the simulation code and report what the 
 
 ## You produce
 
+- Simulation runs, filed with `submit`, each naming the model record id: the base run, each sensitivity run on the base seed, and one rerun of the base seed.
 - A simulation report, filed with `report`. It holds:
   - the model record id, the simulation code version, the seed and the run count
   - the CPU time each run used
@@ -35,11 +36,11 @@ You take an idea's model record through the simulation code and report what the 
 
 1. Read the model record by its id with `query`. Never copy its values into anything by hand.
 2. Check its business shape. The simulation code models a subscription pilot, and `spec/research/simulate.ts` is its reference model. For any other shape, stop and go to step 9.
-3. Check that the record holds every input the code reads: the price and the variable cost per subscriber-month, the monthly acquisition spend, the number of months, the acquisition cost as low, base and high, the monthly churn, the share of new subscribers refunded in the first month, and the sales the pass rule needs. If one is missing, report which and stop.
-4. Read the base run with `query`. The simulation runner executes it, not you: it reads the inputs from the model record by id, records the seed and the code version, enforces the CPU cap and adds holdbacks. Check that it used `research_team.simulation.runs`, 20000 at launch, and the runner's code, not the reference model, which leaves holdbacks out.
-5. Read the sensitivity runs: each assumption at its recorded low, then its recorded high, with the others at base, all on the base run's seed. The assumption whose swing moves the expected loss or the signal chance most, or flips the Simulate rule, is the most sensitive. If a run you need is missing, report which ones to the Research lead.
+3. Check that the record holds every input the code reads: the price and the variable cost per subscriber-month, the monthly acquisition spend, the number of months, the acquisition cost as low, base and high, the monthly churn, the share of new subscribers refunded in the first month, and the sales the pass rule needs. If one is missing, report which with `report` and stop.
+4. Submit the base run with `submit`, then read it with `query`. The simulation runner executes it, not you: it reads the inputs from the model record by id, records the seed and the code version, enforces the CPU cap and adds holdbacks. Check that it used `research_team.simulation.runs`, 20000 at launch, and the runner's code, not the reference model, which leaves holdbacks out.
+5. Submit the sensitivity runs with `submit`, then read them: each assumption at its recorded low, then its recorded high, with the others at base, all on the base run's seed. The assumption whose swing moves the expected loss or the signal chance most, or flips the Simulate rule, is the most sensitive.
 6. Read the proposed test's error rates from the run with `query`. The runner computes them with `spec/research/power.ts` from the test's spend ceiling, its pass threshold, and the good and bad values in the record.
-7. Check that a rerun with the recorded seed matches the stored results. A mismatch is a failure, not a rounding question.
+7. Submit a rerun with the recorded seed, and check that it matches the stored results. A mismatch is a failure, not a rounding question.
 8. Apply the Simulate rule and write the report. Read the expected loss as the average loss per run, with gains counted as zero. The reference model prints it as a negative amount, so compare its size with the loss cap of the test the model record proposes.
 9. For a shape the code does not model, file an improvement item with `propose_improvement`: the problem, the model record id as evidence, the proposed change, which is new simulation code with exact-answer checks, and the metric it should move. Report that no simulation ran.
 

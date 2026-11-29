@@ -85,6 +85,12 @@ function checkSkill(skill: string, row: Row, text: string, file: string): string
 
 	const lines = text.trimEnd().split("\n").length;
 	if (lines > MAX_LINES) out.push(`${lines} lines, the limit is ${MAX_LINES}`);
+	return [...out, ...checkText(text, file)];
+}
+
+// Checks that apply to every file the runner loads: model names, style, names and links.
+function checkText(text: string, file: string): string[] {
+	const out: string[] = [];
 	const model = text.match(MODEL_IDS);
 	if (model) out.push(`names a model ("${model[0]}"); name a tier instead`);
 	const slop = text.match(SLOP);
@@ -104,6 +110,19 @@ function checkSkill(skill: string, row: Row, text: string, file: string): string
 }
 
 const errors: string[] = [];
+
+// roles/COMMON.md is loaded into every session. Its tool list must be the runtime contract's.
+const commonFile = join(root, "roles/COMMON.md");
+if (!existsSync(commonFile)) errors.push("roles/COMMON.md is missing");
+else {
+	const common = readFileSync(commonFile, "utf8");
+	const contract = readFileSync(join(root, "docs/spec/06-agents-and-models.md"), "utf8");
+	const table = contract.slice(contract.indexOf("## Runtime contract"), contract.indexOf("## Scheduling"));
+	const specTools = [...table.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]).sort();
+	const commonTools = [...common.matchAll(/^- `([a-z_]+)`:/gm)].map((m) => m[1]).sort();
+	if (specTools.join() !== commonTools.join()) errors.push(`roles/COMMON.md lists tools [${commonTools}], the runtime contract has [${specTools}]`);
+	for (const e of checkText(common, commonFile)) errors.push(`roles/COMMON.md: ${e}`);
+}
 
 // Self-test: each mutation of a known-good skill must be rejected with the expected message.
 const base = "support";

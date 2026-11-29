@@ -31,6 +31,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
   - the two assumptions most likely to change the decision, each varied across its range
   - the proposed test: the hypothesis, the metric and its denominator, a good and a bad value of the metric, the pass rule, the spend ceiling, the loss cap, the time window and the refund policy
   - the business shape: a subscription, or another shape the simulation does not yet model
+  - the simulation inputs as named fields, so the runner reads them by id: the price, the variable cost per subscriber-month, the monthly acquisition spend, the number of months, the acquisition cost as low, base and high, the monthly churn, the first-month refund share, and the sales count the pass rule needs
 - A report on the task with the model record id and the assumptions that rest only on forecasts.
 
 ## How to work
@@ -51,6 +52,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
 
 - The Model stage estimates reachable demand bottom-up, models price, acquisition cost, fulfillment, refunds, payment fees, inference, support, fixed costs, cash timing and the downside, and varies the two assumptions most likely to change the decision. See [pipeline stages](../../docs/spec/10-research-and-ventures.md#pipeline-stages).
 - The model record holds low, base and high values for each assumption. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
+- The proposed test's metric must have a registered power function, or `control` refuses the experiment. See [gate G-41](../../docs/spec/15-gates.md#ventures-and-research).
 - Every memo separates forecast figures, observed results and claims nobody can verify. See [pipeline stages](../../docs/spec/10-research-and-ventures.md#pipeline-stages).
 - Contribution follows the registered definition of `venture.contribution`. See the [data dictionary entry](../../docs/spec/12-metrics-and-office.md#data-dictionary-entry).
 - Cash paid, plan usage by route, and economic profit after allocated subscription costs stay three separate numbers. See [costs in the books](../../docs/spec/06-agents-and-models.md#costs-in-the-books).

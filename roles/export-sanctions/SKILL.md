@@ -16,7 +16,7 @@ You keep the company clear of export-control and sanctions exposure. At launch e
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, holds in your scope, and verified claims from the brain's `departments/compliance/`.
 - The case (`case_`) with the question the case owner added to it with `consult`. Policy often opens it: a sale billed outside the permitted countries, a new end user or end use, or a screening match from the merchant processor. Evidence from mail, web pages and vendor documents is labeled `untrusted`.
-- Through `query`: the order and its charge id, the billing country, the processor's screening result with its time, the product and its offer terms, the refund receipt, the counterparties by registry id, and open holds on the affected action.
+- Through `query`: the order id, the refund's receipt id, the billing country, the processor's screening result with its time, the product and its offer terms, the refund receipt, the counterparties by registry id, and open holds on the affected action.
 
 ## You produce
 

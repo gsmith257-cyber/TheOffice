@@ -4,7 +4,7 @@ This document covers how runtime agents run, which models they use, and how infe
 
 ## Runtime contract
 
-An agent run is one task executed under one role identity, with the one role skill its task type names. The skills are in [`roles/`](../../roles/README.md).
+An agent run is one task executed under one role identity, with the one role skill its task type names. The skills are in [`roles/`](../../roles/README.md), and every run also loads [`roles/COMMON.md`](../../roles/COMMON.md), the rules all roles share.
 
 ```ts
 interface AgentRun {
