@@ -9,7 +9,7 @@ An objective (`obj_`) is a statement of what a scope will achieve by a deadline.
 | Level | Set by | Approved by | Cadence |
 |---|---|---|---|
 | Company | CEO | owner, in the weekly batch | quarterly |
-| Venture | GM | CEO | monthly |
+| Venture | GM | the director, or the CEO while no director exists | monthly |
 | Department: research, finance, compliance, platform | department lead | CEO | monthly |
 
 A key result names a metric from the [metric registry](12-metrics-and-office.md#data-dictionary-entry), its baseline, its target and its deadline. The rules below are gate G-53 in the [gate register](15-gates.md):
@@ -94,7 +94,7 @@ The company runs and pays for its own hosting, from the company's account. Agent
 1. A role writes a change plan: the resources, the provider and region, the size, the monthly cost, how long the resources live, the data classes they hold, their network access, the rollback, and how the change is tested.
 2. The review board approves the plan. The board has three members: the Platform lead, the Controller and the independent reviewer. A plan needs two approvals, and the requester can never be one of them.
 3. Treasury reserves the plan's cost under the [recurring cost rule](05-treasury.md#recurring-costs).
-4. A GM or director delegates the plan to a named worker. The delegation is a capability scoped to exactly the resources in the plan, with an expiry.
+4. A GM or director delegates the plan to a named worker. For company hosting, which belongs to no venture, the CEO delegates it. The delegation is a capability scoped to exactly the resources in the plan, with an expiry.
 5. The executor applies the change, and the board's record links to the result.
 
 A worker gets no infrastructure permission except through such a delegation. Removing resources follows the same path. In an S1 incident the CEO may approve a change alone, and the board reviews it within one business day. These rules are gate G-55.

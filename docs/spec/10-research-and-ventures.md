@@ -27,7 +27,7 @@ The Research lead runs a team of specialists. Each specialty is a set of task ty
 | Pattern analyst | finds business models that already make money, with independent evidence that they do, and maps each one to a version the agents can run | a pattern card: the pattern, the evidence it works, what to copy, what must differ, and its fit to the constraints | strong |
 | Quant analyst | builds the unit-economics model: bottom-up demand, price, the acquisition-cost range, contribution, cash timing, fixed costs and the downside | a model record with low, base and high values for each assumption | strong |
 | Simulation analyst | runs the model through `spec/research/simulate.ts` and `spec/research/power.ts`: the cash path, the chance of breaking even, the chance of reaching the test's signal, the expected loss, and which assumption moves the decision most | a simulation report with its inputs, seed and results | small. The simulation itself is code. |
-| Independent reviewer | challenges the pitch | a challenge record | frontier |
+| Independent reviewer, not on the team | challenges the pitch under its own identity, which answers to the owner | a challenge record | frontier |
 
 The launch team is two creatives with different lenses and one of each other specialty. The team's size and its share of Research's usage are the `research_team` section of `spec/policy/operating.launch.json`.
 
@@ -36,14 +36,14 @@ Ideas move through the team in pipeline order:
 1. **Source.** Creatives and pattern analysts file idea cards. Code merges duplicates by buyer and problem, and the work-in-progress limits apply.
 2. **Screen.** A market researcher builds the evidence pack, and the agent-operability test runs.
 3. **Model.** A quant analyst builds the model record.
-4. **Simulate.** A simulation analyst runs it. An idea whose expected loss exceeds its experiment's loss cap, or whose chance of reaching its signal is below 50%, goes back to the quant analyst with the report, or is archived.
+4. **Simulate.** A simulation analyst runs it. An idea whose expected loss exceeds the loss cap of the test its model record proposes, or whose chance of reaching its signal is below `research_team.simulation.min_signal_chance_bps`, 50% at launch, goes back to the quant analyst with the report, or is archived. The Research lead decides which. Simulate has no work-in-progress limit, because the simulation is code and costs no plan usage.
 5. **Test and pitch** run as the stage table above describes.
 
-`node spec/research/simulate.ts --example` runs the $49 digest example: $140 a month of acquisition for three months, an acquisition cost between $30 and $120 with $60 most likely, 25% monthly churn and 10% first-month refunds. It prints a mean result of -$24, a 40% chance of breaking even within the three months, a 72% chance of reaching five sales, and an expected loss of $97. Twenty thousand runs take a fraction of a second, so the team can simulate every idea at no usage cost.
+`node spec/research/simulate.ts --example` runs the $49 digest example: $140 a month of acquisition for three months, an acquisition cost between $30 and $120 with $60 most likely, 25% monthly churn and 10% first-month refunds. It prints a mean result of -$24, a 40% chance of breaking even within the three months, a 72% chance of reaching five sales, and an expected loss of $97. Twenty thousand runs take a fraction of a second, so the team can simulate every idea at no usage cost. `simulate.ts` is the reference model: it reads a JSON file of inputs and leaves holdbacks out of the cash path. The simulation runner in build plan PR-15c reads the model record by id, records the code version, enforces the CPU cap and adds holdbacks, each with exact checks.
 
 Four rules hold. They are gates G-64 to G-66 in the [gate register](15-gates.md):
 
-- **Copy the model, never the expression.** A pattern analyst copies how a business makes money: its offer shape, pricing structure, channel and fulfillment. It never copies names, trademarks, logos, copyrighted text or images, site designs or proprietary data. Each pattern card lists what is not copied, and Compliance reviews the card before its idea leaves Screen.
+- **Copy the model, never the expression.** A pattern analyst copies how a business makes money: its offer shape, pricing structure, channel and fulfillment. It never copies names, trademarks, logos, copyrighted text or images, site designs or proprietary data. Each pattern card lists what is not copied, and Compliance reviews the card in a compliance case before its idea leaves Screen.
 - **Simulations are reproducible code.** A simulation reads its inputs from the quant model record by id, never retyped. It uses a recorded seed, stays under the CPU cap per run, and reproduces exactly when rerun.
 - **New simulation shapes ship with exact checks.** A simulation for a business shape other than a subscription is new code. It comes through the improvement loop with exact-answer cases, as `simulate.ts --check` has.
 - **Nobody grades their own idea.** The author of an idea card can never move it to the next stage. The evidence, the model and the simulation decide.
@@ -88,7 +88,7 @@ Compliance reviews the plan with counsel, and the Controller reviews it with the
 - the spend ceiling, the time window and the refund policy
 - the false-fail rate (a good offer fails the test) and the false-pass rate (a bad offer passes it), computed with `node spec/research/power.ts`
 
-The launch rule: registration fails when either rate is above 20%. A test that cannot tell good from bad at its spend ceiling is not worth its spend. Change the ceiling, the threshold, the channel or the offer first.
+The launch rule: registration fails when either rate is above `experiments.max_false_fail_bps` or `experiments.max_false_pass_bps`, 20% each at launch. A test that cannot tell good from bad at its spend ceiling is not worth its spend. Change the ceiling, the threshold, the channel or the offer first.
 
 The research envelope and the pilot envelope pay for tests. The experiment's loss cap is a ceiling in [treasury](05-treasury.md), so a new cash event never resets it.
 

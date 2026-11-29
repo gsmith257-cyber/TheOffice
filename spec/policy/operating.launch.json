@@ -16,6 +16,7 @@
 	},
 	"staffing": {
 		"max_active_workers_per_venture": 5,
+		"max_active_workers_per_department": 8,
 		"max_gm_hire_tier": "strong",
 		"idle_days_before_retirement": 14,
 		"flag_after_tasks": 10,
@@ -83,7 +84,12 @@
 			"P3": 96
 		},
 		"repeat_window_days": 7,
-		"repeat_limit": 2
+		"repeat_limit": 2,
+		"manager_review_lapses_per_month": 3
+	},
+	"experiments": {
+		"max_false_fail_bps": 2000,
+		"max_false_pass_bps": 2000
 	},
 	"research_team": {
 		"launch_size": {

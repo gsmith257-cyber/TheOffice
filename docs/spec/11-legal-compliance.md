@@ -11,7 +11,7 @@ At launch one Compliance role covers four specialties. Each specialty is a set o
 | U.S. law | a launch, a terms or refund-policy change, an advertising claim, an IP or privacy question | sourced analysis, a playbook match, or a referral to counsel |
 | Export and sanctions | any sale outside the United States, a new end user or end use, a screening match | at launch, a block. Exports are a non-goal. |
 | International | any non-U.S. customer, data transfer or tax question | at launch, a block |
-| Compliance operations | a new campaign or connector, changed vendor terms, missing consent, an overdue filing, a failed control | an obligation register entry, an allow, allow-with-conditions or block decision, and a follow-up test |
+| Compliance operations | a new campaign or connector, changed vendor terms, missing consent, an overdue filing, a failed control | a dated compliance obligation on the case, listed in the compliance case register, an allow, allow-with-conditions or block decision, and a follow-up test |
 
 Any role can open a case. Policy opens one automatically on a trigger. A case records the activity, entity, product, jurisdictions, data categories, counterparties, evidence, primary authorities, effective dates, uncertainty, the affected action and the next review date. The case lifecycle is in the [domain model](03-domain-model.md).
 
@@ -37,7 +37,7 @@ Any role can open a case. Policy opens one automatically on a trigger. A case re
 | Sales tax, for physical goods | the Controller and the accountant have set up registration and collection for each state where the venture must collect | per the accountant |
 | Service terms, for services | published terms state what the agents deliver, by when, and the remedy when they miss it | the offer's own terms |
 
-On 29 November 2026 the federal rules in 16 C.F.R. Parts 316, 435 and 465 and Utah Code § 13-77-103 were read from their official sources. ROSCA and the California statutes could not be reached. Counsel confirms each citation and its current text before the first live pilot. That confirmation is a box in build plan PR-14.
+On 29 November 2026 the federal rules in 16 C.F.R. Parts 316, 435 and 465 and Utah Code § 13-77-103 were read from their official sources. ROSCA and the California statutes could not be reached, and 15 U.S.C. § 7704 was not checked. Counsel confirms each citation and its current text before the first live pilot. That confirmation is a box in build plan PR-14.
 
 ## Monitoring
 

@@ -8,7 +8,7 @@ The source plan built the whole back office before any money could move, and its
 
 - Money paths come first. The treasury vectors prove the sequential rules now. The TLA+ model must pass in PR-01 before any provider is connected.
 - Every exit test asserts a positive result as well as a negative one. "Exactly one of two racing purchases commits" replaces "both cannot commit".
-- Each component lands no later than the first test that needs it. Build-phase costs are owner-paid (owner decision O-8), so no milestone waits on treasury funds that do not exist yet.
+- Each component lands no later than the first test that needs it. Build-phase costs are the owner's: builders use the owner's plans, and development, CI and the rehearsal run in Docker. No milestone waits on treasury funds that do not exist yet. Hosting becomes a company cost at PR-18, under owner decision O-8.
 - The company runs as a loop. Plain code checks its liveness, and a nightly rehearsal gates every deploy. See the [operating loop](14-operating-loop.md).
 - Rules are gates, not reminders. The [gate register](15-gates.md) assigns each gate to a PR, and a PR is not done until the tests of the gates it owns pass.
 
@@ -387,7 +387,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Change: a scheduled nightly run of a synthetic venture on a compressed clock, as the [operating loop](14-operating-loop.md#nightly-rehearsal) describes, with a deploy gate on its result. The script covers a research memo with a competing recommendation, a pilot, signup, a charge, a refund, a dispute, a turnaround, a wind-down, the close, a memory review and an office replay.
 - [ ] Result: each night's report shows every step with its evidence.
 - [ ] Unit: none beyond the PRs it uses.
-- [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume. A wind-down keeps refunds and records. A failed night blocks deploys. Credit use stays under 5% of each route's month.
+- [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume. A wind-down keeps refunds and records. A failed night blocks deploys. Plan usage stays under 5% of each route's week.
 - [ ] Perf: rehearsal wall time, with the first passing night as the baseline.
 
 ## PR-18: First live pilot
@@ -401,7 +401,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## What stays unproven
 
 - The TLA+ model has not been run. PR-01 runs it.
-- Every infrastructure price is unverified, and so is every OpenAI subscription claim. Price them at bootstrap.
+- Infrastructure prices were read on 29 November 2026 and change. Re-read them from the Azure Retail Prices API at PR-18. The OpenAI plan's usage limits are unverified. Measure them in PR-12.
 - The legal citations in the launch gate came from search summaries. PR-14 has counsel confirm them.
 - e-means' gains for IVF training come from secondary coverage of its paper. PR-13's benchmark measures them on this workload before any scope moves to IVF.
 - The loop's numbers are launch defaults, untested: the cycle deadlines, the work-in-progress limits, the ladder thresholds, the alert timings and the 8,000-token briefing cap. The nightly rehearsal and the monthly scoring cycle test them.

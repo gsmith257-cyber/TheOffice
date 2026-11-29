@@ -32,7 +32,7 @@ if (!Array.isArray(board.members) || board.members.length < 2) errors.push("revi
 else if (!Number.isInteger(board.approvals_required) || board.approvals_required < 2 || board.approvals_required > board.members.length)
 	errors.push("review_board.approvals_required must be at least 2 and at most the number of members");
 if (!["small", "fast", "strong", "frontier"].includes(p.staffing?.max_gm_hire_tier)) errors.push("staffing.max_gm_hire_tier must be a model tier");
-for (const k of ["max_active_workers_per_venture", "idle_days_before_retirement", "flag_after_tasks", "flag_below_average_points"])
+for (const k of ["max_active_workers_per_venture", "max_active_workers_per_department", "idle_days_before_retirement", "flag_after_tasks", "flag_below_average_points"])
 	positive(`staffing.${k}`, p.staffing?.[k]);
 for (const [k, v] of Object.entries(p.loop?.wip ?? {})) positive(`loop.wip.${k}`, v);
 for (const [k, v] of Object.entries(p.loop?.fan_out ?? {})) positive(`loop.fan_out.${k}`, v);
@@ -48,7 +48,8 @@ for (const pr of ["P0", "P1", "P2", "P3"]) {
 	positive(`accountability.unclaimed_minutes.${pr}`, acc.unclaimed_minutes?.[pr]);
 	positive(`accountability.followup_due_hours.${pr}`, acc.followup_due_hours?.[pr]);
 }
-for (const k of ["stalled_lease_multiple", "kr_data_max_age_days", "capacity_unclaimed_tasks", "repeat_window_days", "repeat_limit"]) positive(`accountability.${k}`, acc[k]);
+for (const k of ["stalled_lease_multiple", "kr_data_max_age_days", "capacity_unclaimed_tasks", "repeat_window_days", "repeat_limit", "manager_review_lapses_per_month"]) positive(`accountability.${k}`, acc[k]);
+for (const k of ["max_false_fail_bps", "max_false_pass_bps"]) bps(`experiments.${k}`, p.experiments?.[k]);
 bps("accountability.kr_grace_bps", acc.kr_grace_bps);
 bps("accountability.kr_pace_tolerance_bps", acc.kr_pace_tolerance_bps);
 const team = p.research_team ?? {};

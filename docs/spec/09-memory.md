@@ -13,6 +13,7 @@ brain/
 		research/         research evidence
 		finance/          accounting procedures
 		compliance/       playbooks and specialist opinions
+		platform/         hosting runbooks and change-plan lessons
 	roles/
 		gm/               methods and evaluations for the GM role
 		worker/

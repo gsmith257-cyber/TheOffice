@@ -47,7 +47,7 @@ Every process inserts its own facts into `event`. No process updates or deletes 
 
 The job queue is graphile-worker in the same Postgres database. A job claim uses `SKIP LOCKED`, and a job that dies loses its lease and runs again. Every job is idempotent: it reads the current state, compares it to the goal and applies the difference. Timers, such as approval deadlines, lease expiry, the cycles of the [operating loop](14-operating-loop.md#cycles) and the watchdog, are scheduled jobs.
 
-The dead-man's switch is the one part that runs outside this database. It is a scheduled check in a separate Azure resource group, with its own identity, that reads the heartbeats the watchdog and the daily review write to object storage. See the [operating loop](14-operating-loop.md#dead-mans-switch).
+The dead-man's switch is the one part that runs outside this database. It is an Azure Monitor log search alert in a separate Azure resource group, with no identity of its own, that reads the logs of the heartbeats the watchdog and the daily review write to object storage. See the [operating loop](14-operating-loop.md#dead-mans-switch).
 
 ## Deployment
 
@@ -64,9 +64,9 @@ Container Apps gives each process its own identity. One VM would not, because ev
 
 ## Hosting cost
 
-Nothing runs in the cloud before build plan PR-18, except the dead-man's switch. Development, CI and the nightly rehearsal use Docker. [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) gives the database options and their list prices: managed Postgres is about $16 a month. Container Apps includes a free monthly grant per subscription of 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests. Past the grant, five always-on replicas cost roughly $28 to $93 a month, so every process that can scale to zero does, and `control` runs at one small replica. Key Vault costs $0.03 per 10,000 operations. These prices were read from the Azure Retail Prices API and the Container Apps billing page on 29 November 2026. Record each item in the cost register with its date.
+Nothing runs in the cloud before build plan PR-18, except the dead-man's switch. Development, CI and the nightly rehearsal use Docker. [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) gives the database options and their list prices: managed Postgres is about $16 a month. Container Apps includes a free monthly grant per subscription of 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests. Past the grant, five always-on replicas cost roughly $28 to $93 a month, so every process that can scale to zero does, and `control` runs at one small replica. Key Vault costs $0.03 per 10,000 operations. These prices were read from the Azure Retail Prices API and the Container Apps billing page on 29 November 2026. Record each item's dated price in the `price` field of the Azure resources connector manifest.
 
-The [recurring cost rule](05-treasury.md#recurring-costs) decides who pays. A monthly service reserves three months of its charge from the `tools` envelope. The opening `tools` envelope is $60, so the entity can carry at most $20 a month of hosting. Anything above that is owner-paid until revenue covers it. That is owner decision O-8 in the [charter](01-charter.md). The economic view charges owner-paid hosting to the portfolio either way.
+The company pays for hosting from its own account, owner decision O-8 in the [charter](01-charter.md), under the [recurring cost rule](05-treasury.md#recurring-costs): a monthly service reserves three months of its charge from the `tools` envelope. The opening `tools` envelope is $60, so hosting above $20 a month needs authority moved in from `unallocated` with `envelope.moved`, and every resource needs a change plan the review board approved.
 
 ## Environments
 

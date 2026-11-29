@@ -49,6 +49,7 @@ Node 22.18 or later runs the `.ts` files directly.
 
 | Part | State |
 |---|---|
+| Role skills | 23 skills, one per job, in [`roles/`](../../roles/README.md). `node spec/roles/lint.ts` checks each against the contract, and its self-test breaks a good skill 12 ways. No skill has run yet. Each gets its evaluation set with its task types in build plan PR-12a. |
 | Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 33 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
 | Reservation protocol | modeled in TLA+. Not yet model-checked. |
 | Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |

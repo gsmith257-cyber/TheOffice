@@ -22,9 +22,11 @@ Runtime agents have these tools and no others:
 
 | Tool | Does |
 |---|---|
-| `query` | Read-only views: the ledger, the venture's metrics, the brain directories the role may read, by browsing or by search, the task's evidence |
-| `request_action` | Submit a typed `ActionRequest` to `control` |
-| `consult` | Open a question to a specialist role or a compliance case |
+| `query` | Read-only views: the ledger, the venture's metrics, launch-gate passes, live hosting resources with their change plans, the brain directories the role may read, by browsing or by search, and the task's evidence. A research task can also search and fetch public pages through the web fetch connector in [connectors](08-connectors.md#launch-connectors). Fetched pages come back labeled `untrusted`. |
+| `submit` | Create a typed internal record in `control`: a task, ticket, compliance case, hold, objective, stage move, experiment registration, change plan, staffing request, envelope move, standing-authorization proposal or owner exception. `control` checks its schema and the role's delegation. |
+| `decide` | Sign a decision on an item `control` routed to this role: an approval of an action request's digest, a case decision, a hold release, a claim verification, a ticket's triage, verification or reopening, a release check's pass or fail, a follow-up action, a stage transition or a change-plan vote. `control` refuses a decision by the requester or outside the role's delegation. |
+| `request_action` | Submit a typed `ActionRequest` to `control`, for an external effect |
+| `consult` | Ask a specialist role a question, or add a question to an open compliance case. A new case is opened with `submit`. |
 | `propose_claim` | Propose a memory claim with its source |
 | `propose_improvement` | File an item in the improvement backlog, with its evidence |
 | `report` | Attach an artifact or a result to the task |
@@ -60,7 +62,7 @@ The owner decided on 29 November 2026 that runtime agents use the usage included
 - `plan_usage.builder_reserve_bps`, 30% of each account's weekly limit at launch, is held back for builder sessions the owner starts.
 - No API keys and no API credits are used, and paid overage stays at $0. The API-key route stays in the gateway, switched off.
 - Agents never create, share or sign in to accounts. The owner signs each tool in once on the `runner`, and the session tokens live in the `runner`'s vault scope.
-- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer workers are the exception: they run with file and shell tools inside a sandbox that holds only their venture's repository. See [objectives and delivery](16-objectives-and-delivery.md#development).
+- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer and QA workers are the exception: they run with file and shell tools inside a sandbox that holds only their venture's repository. A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
 
 ## Inference budget
 
@@ -85,7 +87,7 @@ A worker is a role identity that a GM hires to run named task types. A departmen
 
 ### Staffing allowances
 
-Each route's monthly `Workers` share from the table above flows down in layers:
+Each route's weekly `Workers` share from the table above flows down in layers:
 
 | Holder | Allowance | Set by |
 |---|---|---|
@@ -105,9 +107,9 @@ Each route's monthly `Workers` share from the table above flows down in layers:
 | The request | Decider | Condition |
 |---|---|---|
 | hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold |
-| the same, within a department's unassigned staffing allowance | the department lead | the same caps, applied to the department |
+| the same, within a department's unassigned staffing allowance | the department lead | `staffing.max_active_workers_per_department` and the tier cap hold |
 | more staffing allowance for a venture, within the director's unassigned pool | the director | none |
-| more allowance than the director's pool holds, or a request from a venture with no director | the CEO | the decision must cite the Controller's input |
+| more allowance than the director's pool holds, a request from a venture with no director, or more allowance for a department | the CEO | the decision must cite the Controller's input |
 | more usage than every route holds this week | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
 
 A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
@@ -117,7 +119,7 @@ A hire within the GM's own allowance is an allocation of authority the level abo
 Every staffing request the CEO decides carries the Controller's input. The Controller answers the request as a consult within one business day, with:
 
 - each route's usage this week and its forecast to the weekly reset
-- each venture's assigned and used staffing allowance
+- each venture's and department's assigned and used staffing allowance
 - the accepted results per unit of usage of the requesting venture's current workers
 - the cash cost, which is zero while paid overage is off
 - a recommendation
@@ -131,13 +133,14 @@ The limits are the `staffing` section of `spec/policy/operating.launch.json`.
 | Limit | Launch default |
 |---|---|
 | active workers per venture | 5 |
+| active workers per department | 8, so the research launch team of 6 fits |
 | highest tier a GM may hire | strong. A frontier-tier worker needs the CEO. |
 | automatic retirement | after 14 days with no task |
 
 - Each hire names its task types. A worker runs only those task types, and a task type that touches money or customer data still starts at L1 on the [automation ladder](14-operating-loop.md#the-automation-ladder).
 - When a worker's allowance is spent, its tasks wait. The GM can raise the allowance within the venture's staffing allowance.
-- After 10 tasks, a worker whose acceptance rate is 10 points below its task types' average is flagged in the GM's daily review. The GM retires it or narrows its task types.
-- A retired worker's unspent allowance returns to the venture's staffing allowance.
+- After 10 tasks, a worker whose acceptance rate is 10 points below its task types' average is flagged in its hiring manager's daily review: the GM's, or the department lead's. That manager retires it or narrows its task types.
+- A retired worker's unspent allowance returns to the staffing allowance it came from: the venture's or the department's.
 
 A staffing request (`stf_`) names the business or department, the requester, the skill, the task types, the tier, the allowance, the route, and the justification: the accepted results expected per month and the queued tasks the worker would take.
 

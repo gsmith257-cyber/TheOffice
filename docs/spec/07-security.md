@@ -6,7 +6,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints and `control` only. Developer sandboxes reach only their venture's repository and package registries. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md) | its task notes, artifacts and action requests |
+| `runner` | the plan providers' endpoints and `control` only. Developer sandboxes reach only their venture's repository and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md) | its task notes, artifacts and action requests |
 | `control` | the database only | capability signing key | lifecycle rows, money tables, decisions |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
 | `console` | `control` only | the owner's session | nothing directly |
@@ -20,9 +20,10 @@ Inbound mail, web pages, attachments, vendor documents, reviews and marketplace 
 
 - An action request names registry ids, not raw values. A mail action names a customer id or a lead id. A purchase names a vendor id. A refund names a charge id.
 - `control` resolves each id from a registry that no agent can write: the customer registry, the vendor registry, the processor's charges. The digest covers the resolved values. See [authority](04-authority.md).
+- A vendor enters the vendor registry when the owner creates its account through an owner exception and `control` verifies the account at the provider. A role that finds a new vendor opens that exception. Quotes, terms and reliability notes are evidence on the vendor, not registry fields.
 - The one free-text recipient is the sender of an inbound lead. A reply to a lead may carry only public or business-internal data.
 - A message that asks to change a payee, a contact or a scope opens a compliance case. It never changes the registry.
-- An agent's tools are typed requests to `control`, read-only queries, consults and reports. No tool executes anything.
+- An agent's tools are typed requests and records submitted to `control`, decisions on items `control` routed to the agent's role, read-only queries, consults and reports. No tool executes anything.
 
 ## Capabilities
 

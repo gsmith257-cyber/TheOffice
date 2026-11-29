@@ -59,9 +59,9 @@ action request 1 ── 0..1 reservation, 0..1 capability, 0..n receipt
 | none | a staffing request is approved | `active` | the decider in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
 | `active` | its allowance is spent, or a hold covers it | `paused` | `control` |
 | `paused` | the allowance is raised, the cycle resets, or the hold is released | `active` | `control` |
-| `active`, `paused` | the GM retires it, or 14 days pass with no task | `retired` | the GM or `control` |
+| `active`, `paused` | its hiring manager retires it, or 14 days pass with no task | `retired` | the GM or department lead who hired it, or `control` |
 
-`retired` is terminal. Its unspent allowance returns to the venture's staffing allowance.
+`retired` is terminal. Its unspent allowance returns to the venture's or department's staffing allowance it came from.
 
 ## Task lifecycle
 
@@ -109,13 +109,13 @@ A `returned` request is resubmitted as a new request with a new digest. A change
 |---|---|---|---|
 | none | the CEO signs a funded pitch | `incubating` | CEO |
 | `incubating` | first verified paid order delivered, and checkout, fulfillment, support and refund each tested | `operating` | GM reports, director verifies |
-| `incubating` | the pilot tranche is spent or its deadline passes without that | `winding_down` | CEO |
+| `incubating` | the pilot tranche is spent or its deadline passes without that | `winding_down` | CEO, after an independent challenge |
 | `operating` | two consecutive sufficiently sampled windows below the contribution target, a refund rate above its threshold, or a material operational miss. A stale data feed does not count. [Research](10-research-and-ventures.md) defines a sufficiently sampled window. | `watch` | automatic |
 | `watch` | the next sufficiently sampled period is back inside the band | `operating` | director |
 | `watch` | the director authorizes a dated recovery experiment with a spend ceiling and exit thresholds | `turnaround` | director |
 | `watch` | the next review finds no testable cause, or the runway is shorter than any recovery experiment | `winding_down` | CEO, after an independent challenge |
 | `turnaround` | exit thresholds met by the deadline | `operating` | director |
-| `turnaround` | deadline missed or loss ceiling exhausted | `winding_down` | CEO |
+| `turnaround` | deadline missed or loss ceiling exhausted | `winding_down` | CEO, after an independent challenge |
 | `operating`, `watch` | thesis falsified, a confirmed red flag, or a better use of the capital | `winding_down` | CEO, after an independent challenge |
 | `winding_down` | sales and acquisition stopped, renewals cancelled, customers notified | `commercially_closed` | GM, verified by director |
 | `commercially_closed` | final payouts received, dispute windows passed, refunds settled, taxes filed, credentials revoked, books reconciled | `financially_closed` | accounting and compliance, both |
@@ -139,7 +139,7 @@ A hold is a separate layer, not a venture state. Any number of holds can apply a
 | portfolio | everything. This is the owner stop. |
 
 - Compliance, treasury, the owner and an automatic red-flag rule can place a hold. A hold takes effect at once and preserves evidence.
-- Only a role with `hold.release` for that hold class can release it, and never the role whose action triggered it. A budget approval never releases a hold.
+- Only a role with `hold.release` for that hold class can release it, and never the role whose request the hold blocks. Compliance can release a hold it placed on another role's action. A budget approval never releases a hold.
 - `control` checks holds when it issues a capability, and the executor checks them again before the provider call.
 - A venture under a business hold can still move to `winding_down`. Any other lifecycle transition waits until the hold is released.
 
@@ -148,7 +148,7 @@ A hold is a separate layer, not a venture state. Any number of holds can apply a
 | From | Trigger | To |
 |---|---|---|
 | none | opened by any role or by a policy trigger | `open` |
-| `open` | an approved playbook matches | `decided` with allow, allow with conditions, or block, plus a review date |
+| `open` | an approved playbook matches | `decided` with allow, allow with conditions, or block, plus a review date. Allow and allow with conditions release the case's hold, and the conditions are recorded on the release. |
 | `open` | no playbook matches, or the playbook calls for professional judgment | `referred` to counsel or the owner. The affected action is blocked meanwhile. |
 | `referred` | the human decision is recorded | `decided` |
 | `decided` | the review date passes, or the law, provider terms or product scope change | `open` |
@@ -158,12 +158,12 @@ A hold is a separate layer, not a venture state. Any number of holds can apply a
 | From | Trigger | To |
 |---|---|---|
 | none | a GM records the hours or dollars it saves, its projected use and its minimum scopes | `proposed` |
-| `proposed` | the platform role compares providers and the approver funds it | `approved` |
+| `proposed` | the Platform lead compares providers and the approver funds it | `approved` |
 | `approved` | sandbox tests pass with synthetic data | `tested` |
 | `approved` | sandbox tests fail | `approved`, with the failure recorded. Three failures revoke it. |
 | `tested` | scopes granted for one business, and the owner records the manual bootstrap steps | `live` |
 | `live` | a hold on the connector | `live`, frozen by the hold |
-| any | revoked by the owner, platform or compliance | `revoked` |
+| any | revoked by the owner, the Platform lead or Compliance | `revoked` |
 
 A connector author can never grant its own production scopes.
 
@@ -211,6 +211,6 @@ Every row in `event` has these fields:
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `treasury.reviewed`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`.
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `treasury.reviewed`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.referred`, `case.decided`, `case.reopened`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.

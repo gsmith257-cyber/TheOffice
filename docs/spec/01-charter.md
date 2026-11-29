@@ -72,6 +72,6 @@ The owner records each decision at bootstrap as a setting with a review date. Ot
 | O-13 | The weekly owner batch slot, and the channel for watchdog and dead-man's switch alerts | open | Friday morning, and email to the owner's private address |
 | O-14 | Staffing limits and the split of each route's usage among roles | open | the `staffing` and `inference_split_bps` sections of `spec/policy/operating.launch.json` |
 | O-15 | Whether brain text may go to a hosted embedding service | open | no. An open-weight model runs inside the `brain` worker. See [the brain](09-memory.md#search). |
-| O-16 | The operating loop's defaults | open | the `loop`, `plan_usage`, `tickets`, `review_board`, `challenge` and `auto_approve_action_kinds` sections of `spec/policy/operating.launch.json` |
+| O-16 | The operating loop's defaults | open | the `loop`, `plan_usage`, `tickets`, `review_board`, `challenge`, `accountability`, `experiments`, `research_team` and `auto_approve_action_kinds` sections of `spec/policy/operating.launch.json` |
 | O-17 | Email services | decided | SendGrid for outbound email, and Outlook shared mailboxes for inbound and support mail. The owner creates both accounts. |
 | O-18 | The GitHub organization for venture repositories | open | The owner creates an organization for Agentic First LLC. Agents get tokens scoped to one repository. |

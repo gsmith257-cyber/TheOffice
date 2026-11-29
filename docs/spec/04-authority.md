@@ -10,7 +10,7 @@ Roles are data, not code. A role is a stable identity with delegations. Each job
 |---|---|---|---|
 | Owner | 1 human | yes | Charter, capital, accounts, policy, emergency stop, every human-only act |
 | CEO | 1 | yes | Funds, pauses and winds down ventures. Covers the director role until that role is activated. |
-| Director | 0 | no | Activate when three ventures run, or when GM reviews miss their deadlines two weeks in a row. |
+| Director | 0 | no | The owner activates the role, on the CEO's recommendation, when three ventures run or when GM reviews miss their deadlines two weeks in a row. |
 | Research lead | 1 | yes | Runs the pipeline and the research team: creatives, market researchers, pattern analysts, quant analysts and simulation analysts. See [the research team](10-research-and-ventures.md#the-research-team). |
 | GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |
 | Worker | hired by a GM or a department lead | yes | Bounded tasks of named task types, under one skill, each with a cost ceiling, deadline and acceptance test. See [hiring workers](06-agents-and-models.md#hiring-workers). |
@@ -34,9 +34,9 @@ A delegation grants one kind of permission. A grant of one kind never implies an
 | `data` | sending a data class to a recipient class | the data-flow table below |
 | `scope` | granting a connector a scope or a new class of access | the connector's reviewed pattern. A wider scope goes to the owner. |
 | `hold.release` | releasing one hold class | Compliance or treasury, never the role whose action triggered the hold |
-| `policy` | changing policy, delegations, verifier identity or access boundaries | the owner only |
+| `policy` | changing policy, standing delegations, verifier identity or access boundaries | the owner only. Delegating one approved change plan to a named worker is an `infra` grant, not a policy change. |
 | `consult` | asking a specialist | any role |
-| `infra` | creating, resizing and removing hosting resources | an approved change plan and a delegation scoped to it. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
+| `infra` | creating, resizing and removing hosting resources | an approved change plan and a delegation scoped to it, which a GM, a director or, for company hosting, the CEO issues. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
 | `staff` | hiring, resizing and retiring workers, and moving staffing allowance | the staffing allowances and the routing in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
 
 A zero-dollar action is still judged. Sending mail, granting a scope and changing a customer's contact details are `data` or `scope` actions, and they never pass because their amount is zero.
@@ -48,7 +48,7 @@ A zero-dollar action is still judged. Sending mail, granting a scope and changin
 | public | anyone | |
 | business internal | roles of the same business, and its supervisors | another business, the public |
 | customer personal: name, email, order history | that customer's contact on file, and a vendor whose connector manifest declares the class | any other address, another business |
-| payment reference: charge and payout ids | the merchant processor, the Controller | customers other than the payer, the public |
+| payment reference: charge and payout ids | the merchant processor, the Controller and the finance workers it hires, support workers for the charge they refund | customers other than the payer, the public |
 | secrets | the executor's vault scope | any model context, log, trace or message |
 | owner private: recovery codes, owner mail | the owner | any agent |
 
@@ -89,7 +89,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | A CEO staffing decision cites the Controller's input. | `control` refuses the decision without the consult attached |
 | A change plan's requester never approves it. | the review board's decision check |
 | A developer never verifies its own fix. | the ticket lifecycle's `verifying` guard |
-| A card action needs both the CEO and the Controller. | the action kind's two fixed approvers |
+| A card action needs both the CEO and the Controller. Another role requests it, usually the GM or the Platform lead whose vendor needs the card. | the action kind's two fixed approvers, neither of whom may request it |
 | Only an owner signature changes policy. | `policy_version` requires the owner's signature |
 
 ## Routing a decision

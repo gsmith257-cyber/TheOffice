@@ -31,7 +31,7 @@ Each metric in `packages/core/metrics` declares:
 | Finance and compliance | unmatched money by amount and age, missing receipts, overdue close tasks, open holds, upcoming renewals, open owner exceptions, review deadlines |
 | Platform | inference, hosting and tool cost by task and business, reserved against billed, policy denials, retries, spend velocity against the cap |
 
-Three cost numbers stay separate everywhere: cash paid by the entity, plan usage by route, and economic profit after the allocated cost of the supplied subscriptions and any owner-paid hosting.
+Three cost numbers stay separate everywhere: cash paid by the entity, plan usage by route, and economic profit after the allocated cost of the supplied subscriptions.
 
 Operating cash flow is compared with actual bank movements after excluding financing and transfers. Shared overhead and runway show at portfolio level even before any venture has revenue.
 
@@ -44,6 +44,14 @@ Each role has a service metric it can influence, paired with a quality measure, 
 | GM support work | verified resolution and repeat contacts |
 | Platform builders | accepted releases and regressions |
 | Procurement | realized total cost and vendor reliability |
+| Controller and finance workers | close on time, and unmatched money by amount and age |
+| Compliance | cases decided by their review date, and decisions later reopened because they were wrong |
+| Independent reviewer | challenges that changed an outcome, and grades issued by their deadline |
+| Research lead and team | ideas that passed their next stage, and the forecast error of funded pitches |
+| Platform lead | hosting cost against approved plans, and uptime from the synthetic checks |
+| Developers | tickets closed by their due time, and fixes reopened |
+| QA | tickets verified by their due time, and S1 and S2 tickets first found in production |
+| Marketing | qualified leads and orders per dollar of acquisition, and opt-outs and complaints per send |
 | CEO and directors | incremental return and speed of intervention |
 
 Escalating a real problem never counts against the role that escalated it.

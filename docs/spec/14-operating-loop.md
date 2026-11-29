@@ -24,9 +24,9 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Weekly research review | Monday 09:00 | the pipeline, finished experiments | a ranked pipeline, new registrations, archived ideas | Monday 17:00 | Research lead |
 | Weekly capital review | both Monday reviews | the week's daily reports, the treasury review, the research ranking, open staffing requests with the Controller's input | `capital.memo`, the allocation decisions and the venture staffing allowances | Tuesday 12:00 | CEO, with the independent challenge where material |
 | Weekly owner batch | the owner's chosen slot (O-13) | the owner queue | cleared exceptions, signed standing authorizations | the end of the slot | owner. The CEO prepares the queue. |
-| Weekly improvement review | Wednesday 09:00 | the improvement backlog | up to 5 items assigned to builders | Wednesday 17:00 | Platform |
+| Weekly improvement review | Wednesday 09:00 | the improvement backlog | up to 5 items assigned to builders | Wednesday 17:00 | Platform lead |
 | Monthly close | the first business day | ledger, reconciliations | the close package in [treasury](05-treasury.md#reconciliation-and-close) | the fifth business day | Controller, reviewed by the independent reviewer |
-| Monthly scoring | after the close | archived forecasts, outcomes, evaluation results | forecast scores, refreshed evaluation sets, repriced model registry | the tenth business day | independent reviewer and Platform |
+| Monthly scoring | after the close | archived forecasts, outcomes, evaluation results | forecast scores, refreshed evaluation sets, repriced model registry | the tenth business day | independent reviewer and Platform lead |
 | Monthly policy review | after the scoring | policy, scores, incidents | a signed policy version or "no change" | owner's choice | owner |
 
 A cycle that passes its deadline records `cycle.missed`. Its output is then absent, and each downstream cycle runs on what it has and says so in its own output. A GM that misses the daily review dispatches no new discretionary tasks that day. Customer obligations still run.
@@ -72,7 +72,7 @@ Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual
 | L3 | code | the agent handles only the exceptions that the code raises |
 
 - A task type moves from L1 to L2 after 20 runs with at least 95% accepted, and no money or data incident.
-- At L2, Platform files an improvement item to turn it into code. It reaches L3 when the code passes the task type's evaluation set and replays the last 50 runs with the same accepted outputs.
+- At L2, the Platform lead files an improvement item to turn it into code. It reaches L3 when the code passes the task type's evaluation set and replays the last 50 runs with the same accepted outputs.
 - Any money or data incident moves a task type back one level, and the incident review decides when it moves up again.
 - A task type that touches money or customer data starts at L1, whatever its history elsewhere.
 
@@ -120,7 +120,7 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 | plan routes | every account has passed its switch threshold, an account used 80% of its week in the first 4 days, or an account reports a warning or a suspension | the CEO. A warning or suspension also goes to the owner at once, and the account leaves routing. |
 | bank feed | the feed is stale | the Controller and the owner. Spending stops on its own, per [treasury](05-treasury.md#feed-freshness). |
 | owner queue | an owner exception is older than 7 days | the owner's weekly batch, at the top |
-| caps | a fan-out or work-in-progress cap is hit | Platform |
+| caps | a fan-out or work-in-progress cap is hit | Platform lead |
 | staffing | a staffing request waits more than one business day for the Controller's input, or a worker has had no task for 14 days | the CEO. An idle worker is retired automatically. |
 | money invariants | the live treasury state fails `checkInvariants` from `spec/treasury/model.ts`, run daily | a treasury hold on the entity, and the owner at once |
 
@@ -180,7 +180,7 @@ After an action, the next watchdog pass checks the item again. The follow-up clo
 
 ### Managing the managers
 
-Each manager has a record: follow-ups received, acted on in time, escalated and repeated, and the hit rate of its objectives. The role above sees it on the board. When more than 3 of a manager's follow-ups pass their due time in a month, the role above must review that manager. It can change the manager's playbook through the improvement loop, narrow its scope, or replace the role instance.
+Each manager has a record: follow-ups received, acted on in time, escalated and repeated, and the hit rate of its objectives. The role above sees it on the board. When more than `accountability.manager_review_lapses_per_month` of a manager's follow-ups pass their due time in a month, 3 at launch, the role above must review that manager. It can change the manager's playbook through the improvement loop, narrow its scope, or replace the role instance.
 
 Escalating within the due time counts as acting. Only letting a follow-up pass its due time counts against a manager, so a role is never penalized for raising a real problem.
 
@@ -200,7 +200,7 @@ A standing authorization never covers the human-only acts in [authority](04-auth
 
 ### The weekly batch
 
-The CEO prepares one owner queue each week, sorted by the value each item blocks. Each item shows the exact act, the deep link, and what resumes when it is done. The target is 30 minutes. Items that are due before the batch still reach the owner at once. Those are holds, the owner stop, and anything the watchdog sends to the owner.
+The CEO prepares one owner queue each week, sorted by the value each item blocks. It includes the CEO's proposed standing authorizations, each with the fields above and the past instances it would have covered. Each item shows the exact act, the deep link, and what resumes when it is done. The target is 30 minutes. Items that are due before the batch still reach the owner at once. Those are holds, the owner stop, and anything the watchdog sends to the owner.
 
 ### Owner-minutes are a cost
 
