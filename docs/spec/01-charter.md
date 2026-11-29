@@ -10,10 +10,11 @@ The CEO may leave capital idle. Starting a venture, growing revenue and keeping 
 
 | Input | Launch value |
 |---|---|
-| Opening cash | $500, cleared, in the entity's operating account |
-| Builder seats | one top-tier ChatGPT plan and two Claude Max plans, owner-paid |
+| Company | Agentic First LLC, to be registered |
+| Opening cash | $500, cleared, in the entity's operating account. The owner adds no more, so the company manages within it. |
+| Plan accounts | one top-tier ChatGPT plan and two Claude Max plans, owner-paid. Builder sessions and runtime agents both use them, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
 | Identity and mail | the owner's Entra and Microsoft 365 tenant |
-| Hosting | the owner's existing Azure subscription, where available |
+| Hosting | Azure resources the company runs and pays for from its own account |
 | Owner time | one weekly batch of about 30 minutes, plus holds and stops as they happen. See the [operating loop](14-operating-loop.md#the-owners-week). |
 | Legal operator | a U.S.-based owner |
 
@@ -30,7 +31,7 @@ These are defaults. The owner can change each one in a signed policy version.
 
 Agents never do these at launch:
 
-- create a provider account, pass KYC or enroll MFA
+- create a provider account, pass KYC or enroll MFA. The one exception is the virtual mailbox under O-11.
 - sign a contract
 - send a bank transfer
 - see or store card numbers
@@ -54,21 +55,23 @@ One independently verified paid order from an unrelated customer. The order is d
 
 The owner records each decision at bootstrap as a setting with a review date. Other documents cite these ids.
 
-| Id | Decision | Default if the owner accepts it |
-|---|---|---|
-| O-1 | The legal entity, and the legal form of the $500 deposit: equity contribution or loan | a single-member LLC, equity contribution |
-| O-2 | The bank, the card issuer, and the card's issuer-side monthly limit | a business checking account with capped virtual cards, limit $100 a month |
-| O-3 | The merchant processor | a processor with hosted checkout, refunds to the original charge, and billing pause |
-| O-4 | The domain and tenant, and where the owner and recovery mailboxes live | owner and recovery mailboxes outside the tenant that agents' apps can reach |
-| O-5 | Permitted categories and customer jurisdictions | the launch constraints above |
-| O-6 | Who resolves professional exceptions: counsel, an accountant | named before the first live pilot |
-| O-7 | Whether the owner's plan credits may fund the entity's runtime inference | no plan credits until the owner decides. See [agents and models](06-agents-and-models.md). |
-| O-8 | Who pays for build-phase hosting | owner-paid, outside treasury, recorded as allocated cost |
-| O-9 | The treasury policy: reserve, weights, approval limits, velocity cap, holdbacks, review cadence, and the paid inference overage cap | `spec/treasury/policy.launch.json`, with paid overage at $0 |
-| O-10 | The first offer's refund policy | a 14-day full refund |
-| O-11 | The postal address that commercial email must carry | a virtual mailbox, owner-paid until revenue covers it |
-| O-12 | Whether a second human may approve outbound transfers | none at launch, so no agent-initiated transfers |
-| O-13 | The weekly owner batch slot, and the channel for watchdog and dead-man's switch alerts | Friday morning, and email to an owner address outside the agents' tenant |
-| O-14 | Staffing limits: workers per venture, the highest tier a GM may hire, and the split of each route's credit among roles | the `staffing` and `inference_split_bps` sections of `spec/policy/operating.launch.json`: 5 workers, the strong tier, and the split in [agents and models](06-agents-and-models.md#inference-budget) |
-| O-15 | Whether brain text may go to a hosted embedding service | no. An open-weight model runs inside the `brain` worker. See [the brain](09-memory.md#search). |
-| O-16 | The operating loop's defaults: cycle times, work-in-progress limits, the one-hour owner-time cap per idea, the automation ladder thresholds and alert timings | the `loop`, `challenge` and `auto_approve_action_kinds` sections of `spec/policy/operating.launch.json`, described in the [operating loop](14-operating-loop.md) |
+| Id | Decision | Status | Answer, or the default if still open |
+|---|---|---|---|
+| O-1 | The legal entity, and the legal form of the $500 deposit | entity decided, form open | Agentic First LLC, a single-member LLC, not yet registered. Registration and the EIN are owner acts. The deposit's form defaults to an equity contribution. |
+| O-2 | The bank, the card issuer, and the card's monthly limit | open | a business checking account with capped virtual cards, limit $100 a month |
+| O-3 | The merchant processor | open | a processor with hosted checkout, refunds only to the original charge, and paused collection, the features the spec verified on Stripe |
+| O-4 | The domain and tenant, and where the owner and recovery mailboxes live | decided | The owner sets up Outlook in Microsoft 365, and a private recovery email linked to the admin account, outside the tenant that agents' apps can reach. The domain is chosen at business setup. |
+| O-5 | Permitted categories and customer jurisdictions | categories decided, jurisdictions open | any business model that passes the agent-operability test, minus the excluded categories. Customers default to the United States only. |
+| O-6 | Who resolves professional exceptions: counsel, an accountant | open | named before the first live pilot, and before any physical-goods venture incubates |
+| O-7 | How runtime inference is paid | decided | plan usage through Claude Code and Codex, switching accounts as each nears its weekly limit, and no API credits. [ADR 0004](adr/0004-runtime-on-plan-usage.md) records the terms risk. |
+| O-8 | Who pays for hosting | decided | the company, from its own account. It runs its own hosting through change plans the review board approves. See [objectives and delivery](16-objectives-and-delivery.md#infrastructure-changes). |
+| O-9 | The treasury policy: reserve, weights, approval limits, velocity cap, holdbacks, review cadence, and the paid inference overage cap | open | `spec/treasury/policy.launch.json`, with paid overage at $0 |
+| O-10 | The first offer's refund policy | open | a 14-day full refund |
+| O-11 | The postal address that commercial email must carry | decided | Agents may choose and buy a virtual mailbox from a commercial mail receiving agency. The owner completes the provider's identity steps, such as USPS Form 1583. |
+| O-12 | Who holds the bank token, and outbound transfers | decided | The CEO and the Controller hold the bank token under dual control. Outbound transfers stay blocked at launch. See [treasury](05-treasury.md#payment-rails). |
+| O-13 | The weekly owner batch slot, and the channel for watchdog and dead-man's switch alerts | open | Friday morning, and email to the owner's private address |
+| O-14 | Staffing limits and the split of each route's usage among roles | open | the `staffing` and `inference_split_bps` sections of `spec/policy/operating.launch.json` |
+| O-15 | Whether brain text may go to a hosted embedding service | open | no. An open-weight model runs inside the `brain` worker. See [the brain](09-memory.md#search). |
+| O-16 | The operating loop's defaults | open | the `loop`, `plan_usage`, `tickets`, `review_board`, `challenge` and `auto_approve_action_kinds` sections of `spec/policy/operating.launch.json` |
+| O-17 | Email services | decided | SendGrid for outbound email, and Outlook shared mailboxes for inbound and support mail. The owner creates both accounts. |
+| O-18 | The GitHub organization for venture repositories | open | The owner creates an organization for Agentic First LLC. Agents get tokens scoped to one repository. |

@@ -28,13 +28,16 @@ The source plan built the whole back office before any money could move, and its
 | PR-07a | Standing authorizations | PR-07 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/` | yes |
 | PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/` | yes |
 | PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/` | yes |
+| PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
 | PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
 | PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/` | yes |
 | PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/` | yes |
-| PR-12 | Runner: model gateway, route credit ledger, agent tools, evaluation runner | PR-07 | `packages/runner/` | no |
+| PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner | PR-07 | `packages/runner/` | no |
 | PR-12a | Task-type registry and the automation ladder | PR-12 | `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/` | no |
-| PR-12b | Scheduler: priority classes, briefings, prompt caching, Batch API, backpressure, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
+| PR-12b | Scheduler: priority classes, briefings, off-peak work, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
 | PR-12c | Staffing: worker hires, staffing allowances, routing with the Controller's input | PR-12a | `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/` | yes |
+| PR-12d | Objectives, tickets and the venture board | PR-12a, PR-09 | `packages/core/objectives/`, `packages/core/tickets/`, `packages/control/delivery/`, `packages/console/board/` | no |
+| PR-12e | Venture delivery: repositories, developer sandboxes, CI, releases, synthetic checks | PR-12d, PR-08 | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
 | PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
@@ -55,8 +58,8 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 5 | PR-07 |
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
-| 8 | PR-09a, PR-12b, PR-12c, PR-14, PR-15, PR-16 |
-| 9 | PR-15a, PR-15b |
+| 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
+| 9 | PR-12e, PR-15a, PR-15b |
 | 10 | PR-17 |
 | 11 | PR-18 |
 
@@ -89,8 +92,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: nothing.
 - [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
-- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 27 scenarios, 191 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 31 mutations of `model.ts` fails them.
+- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 28 scenarios, 200 steps, invariants held`.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
@@ -121,7 +124,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/treasury/`.
 - [ ] Change: port `spec/treasury/model.ts` into typed production code. The policy is parsed from signed JSON at the boundary.
 - [ ] Result: the core test suite replays every trace in `spec/treasury/vectors.json`.
-- [ ] Unit: all 191 steps match outcome and derived values. The 31 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
+- [ ] Unit: all 200 steps match outcome and derived values. The 33 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
 - [ ] Live: none. This is pure code.
 - [ ] Perf: none.
 
@@ -195,6 +198,16 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: drive the console with Playwright through approve, stop and policy change, with screenshots in the PR.
 - [ ] Perf: the approvals inbox loads in under 1 second with 500 open requests.
 
+## PR-09b: Infrastructure change plans
+
+- [ ] Depends on: PR-07, PR-09.
+- [ ] Files: `packages/core/infra/`, `packages/control/infra/`.
+- [ ] Change: typed change plans, the review board's two-of-three approval, the treasury reservation for each plan's cost, the delegation scoped to the plan's resources, and the S1 path where the CEO approves alone. This is gate G-55.
+- [ ] Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result.
+- [ ] Unit: a plan its requester approved is refused. A worker without a delegation cannot change a resource. A delegated worker cannot touch a resource the plan does not list. A CEO-only S1 change opens a board review due in one business day.
+- [ ] Live: apply and remove one small resource in a test resource group.
+- [ ] Perf: none.
+
 ## PR-09a: Loop cycles, watchdog and dead-man's switch
 
 - [ ] Depends on: PR-06, PR-09.
@@ -229,10 +242,10 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-07.
 - [ ] Files: `packages/runner/`, `roles/`, `evals/`.
-- [ ] Change: the model registry, a credit ledger per provider route, worst-case reservation per call, the six agent tools, role definitions as versioned files, and an evaluation runner.
+- [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, role definitions as versioned files, and an evaluation runner. Each session runs with only the MCP tools on.
 - [ ] Result: a GM daily review runs on a fixture venture and files a report.
-- [ ] Unit: a call that would exceed its route's balance queues instead of running. Two routes never pool. With paid fallback off, an exhausted route spends zero cash.
-- [ ] Live: one real call per route, with its reported usage reconciled to the reservation.
+- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. A session started with a built-in shell tool on fails to start. The API-key route stays off.
+- [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger.
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
 
 ## PR-12a: Task-type registry and the automation ladder
@@ -249,11 +262,11 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-12a.
 - [ ] Files: `packages/runner/scheduler/`, `packages/control/briefings/`.
-- [ ] Change: the priority classes, computed briefings with the stable part first and a cap of 8,000 tokens, prompt caching, the Batch API for P2 and P3 work, backpressure, and the fan-out and work-in-progress caps.
-- [ ] Result: a fixture day of work runs with P0 first and its P3 work in a batch.
-- [ ] Unit: P0 work runs while its route is at 95%. P3 pauses at 80%. A task's sixth child task is refused and goes to its supervisor. A briefing over the cap drops its lowest-priority sections first, never part of a section.
-- [ ] Live: one cached call and one batch request per route. Reconcile the provider's reported cache-read tokens and batch discount with the reservation.
-- [ ] Perf: credit per accepted result for the GM daily review on the same fixture day, with and without caching and batching. Take the baseline from PR-12. Keep a lever only if it lowers the number by more than the run-to-run spread.
+- [ ] Change: the priority classes, computed briefings capped at 8,000 tokens, off-peak placement of P3 work, and the fan-out and work-in-progress caps.
+- [ ] Result: a fixture week of work runs with P0 first and its P3 work late in the week.
+- [ ] Unit: P0 work runs while every account is past its switch threshold. A task's sixth child task is refused and goes to its supervisor. A briefing over the cap drops its lowest-priority sections first, never part of a section.
+- [ ] Live: none until PR-17.
+- [ ] Perf: usage per accepted result for the GM daily review on the same fixture week, with and without the briefing cap. Keep the cap only if it lowers the number by more than the run-to-run spread.
 
 ## PR-12c: Staffing
 
@@ -263,6 +276,26 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Result: a GM hires a worker for a task type within its allowance. A request beyond it reaches the CEO with the Controller's input attached.
 - [ ] Unit: a GM hire that would push the venture's worker allowances past its staffing allowance is refused. With no director, a GM's request beyond its allowance routes to the CEO. A CEO staffing decision without the Controller's input is refused. A sixth worker in one venture is refused, and so is a GM's frontier-tier hire. A worker with no task for 14 days is retired, and its allowance returns to the venture. A request for more credit than the route holds routes to the owner as a policy change.
 - [ ] Live: none until PR-17.
+- [ ] Perf: none.
+
+## PR-12d: Objectives and tickets
+
+- [ ] Depends on: PR-12a, PR-09.
+- [ ] Files: `packages/core/objectives/`, `packages/core/tickets/`, `packages/control/delivery/`, `packages/console/board/`.
+- [ ] Change: objectives and key results with their lifecycle, tickets with severity, due times and their lifecycle, and the venture board in the console. These are gates G-53 and G-54.
+- [ ] Result: the owner opens a fixture venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight.
+- [ ] Unit: a key result without a registered metric, a numeric target or a deadline is refused. An objective cannot be marked `achieved` by hand. A developer's verification of its own fix is refused. An S1 opens a P0 task and holds checkout.
+- [ ] Live: screenshots of the board and the portfolio view on a fixture, and a keyboard-only walkthrough.
+- [ ] Perf: the board loads in under 1 second with 500 open tickets.
+
+## PR-12e: Venture delivery
+
+- [ ] Depends on: PR-12d, PR-08.
+- [ ] Files: `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/`.
+- [ ] Change: developer sandboxes that hold one venture's repository, CI on every pull request, the `deploy.release` action kind with its checks, automatic rollback, and the hourly synthetic checks that file tickets. This is gate G-60.
+- [ ] Result: a fixture bug found by a synthetic check becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships.
+- [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A failed synthetic check after a release rolls it back and opens an S1.
+- [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback.
 - [ ] Perf: none.
 
 ## PR-13: The brain

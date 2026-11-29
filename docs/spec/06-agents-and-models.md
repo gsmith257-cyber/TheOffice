@@ -11,8 +11,8 @@ interface AgentRun {
 	role: RoleId;
 	task: TaskId;
 	tier: ModelTier; // "frontier" | "strong" | "fast" | "small"
-	route: ProviderRoute; // which provider organization pays
-	budget: { maxCalls: number; maxInputTokens: number; maxOutputTokens: number; maxCreditCents: number };
+	route: ProviderRoute; // which plan account runs it
+	budget: { maxCalls: number; maxInputTokens: number; maxOutputTokens: number; maxUsageBps: number }; // usage as a share of the route's weekly limit
 	tools: ToolName[]; // drawn from the fixed set below
 }
 ```
@@ -44,40 +44,26 @@ Role definitions name a tier, not a model. The model registry binds each tier to
 - One retry on the next tier up is allowed when it fits the budget. The evaluation tracks whether retries raised acceptance enough to pay for themselves.
 - A change of model, prompt, tool or playbook ships through an evaluation: replay against past successes, failures and a held-out set, then shadow, then a canary on a small permitted slice. Promotion needs quality, risk and cost per accepted result inside thresholds. Rules and models version and roll back independently.
 
-## The supplied subscriptions are builder seats
+## Runtime runs on plan usage
 
-The owner supplies one top-tier ChatGPT plan and two Claude Max plans. The provider pages checked on 29 November 2026 say:
+The owner decided on 29 November 2026 that runtime agents use the usage included in the owner's plans, through the Claude Code and Codex command-line tools, and not API credits. [ADR 0004](adr/0004-runtime-on-plan-usage.md) records the decision and the terms risk the owner accepted.
 
-- "Advertised usage limits for Pro, Max, and Ultra plans assume ordinary, individual usage of Claude Code and the Agent SDK."
-- "Developers building products or services that interact with Claude's capabilities, including those using the Agent SDK, should use API key authentication through Claude Console or a supported cloud provider."
-- The consumer terms prohibit access "through automated or non-human means, whether through a bot, script, or otherwise" except through an API key or where explicitly permitted.
-
-The rule that follows:
-
-- Subscription seats run builder sessions that the owner starts, in Claude Code, Cursor or Codex. They build this repository through pull requests.
-- Runtime agents never use subscription sign-in. They use API keys held by the `runner`.
-- An automated coordinator that dispatches work to builders uses API-key authentication, not a subscription session.
-
-## Runtime inference is paid from posted credits
-
-The Claude Max plan includes monthly credits for the Claude Platform: $100 a month on Max, per the provider's page. Each plan links to one Console organization, and each organization takes credits from one plan. Credits expire at the end of each billing cycle, and with no other credits "API requests stop until your next monthly credits arrive."
-
-| Provider route | Funded by | Verified |
+| Route | Account | Runs through |
 |---|---|---|
-| Claude Console organization A | Max plan 1 monthly credits | amount and mechanics verified from the provider page. Posted balance not yet verified. |
-| Claude Console organization B | Max plan 2 monthly credits | same as A |
-| OpenAI organization | the plan's API credits benefit: $500 per monthly billing period on the $500 Pro tier | verified on 29 November 2026. The first grant is prorated, credits expire at the end of each cycle, the plan links to one API organization that the plan owner must own, and Codex usage through API keys is excluded. Service credits are non-transferable. |
+| Claude account 1 | Claude Max plan 1 | headless Claude Code |
+| Claude account 2 | Claude Max plan 2 | headless Claude Code |
+| ChatGPT account | top-tier ChatGPT plan | Codex |
 
-- The gateway counts only balances that have actually posted and been verified. It never counts a nominal grant.
-- The two Claude organizations are two separate routes. Their balances never combine.
-- The provider's credit terms say credits "may only be used by the holder of the Anthropic account to which the Credits are associated." If a venture is a separate legal entity, whether the owner's plan credits may fund its API use is owner decision O-7 in the [charter](01-charter.md). Until the owner decides, runtime inference uses no plan credits.
-- Paid API fallback, extra usage and auto-recharge stay off at launch. The cash overage cap is $0, set by `paid_inference_overage_cents_per_month` in the treasury policy. When a route runs out, its work queues.
+- A route's budget is its account's usage limits: the weekly limit and any shorter window. The `runner` records each run's usage from what the tool reports.
+- New work moves to the next account with room when the current account passes `plan_usage.switch_at_bps`, 80% of its weekly limit at launch. When every account has passed it, P2 and P3 work queues, and P0 and P1 work continues until `plan_usage.p0_p1_only_at_bps`, 95%. A limit-reached signal pauses the account until its reset. Work never pushes an account past its limit.
+- `plan_usage.builder_reserve_bps`, 30% of each account's weekly limit at launch, is held back for builder sessions the owner starts.
+- No API keys and no API credits are used, and paid overage stays at $0. The API-key route stays in the gateway, switched off.
+- Agents never create, share or sign in to accounts. The owner signs each tool in once on the `runner`, and the session tokens live in the `runner`'s vault scope.
+- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer workers are the exception: they run with file and shell tools inside a sandbox that holds only their venture's repository. See [objectives and delivery](16-objectives-and-delivery.md#development).
 
 ## Inference budget
 
-At the illustrative rate of $0.04 per call of 10,000 input and 2,000 output tokens on a strong-tier model, $100 of credit is about 2,500 calls a month, or about 80 a day. That rate is from the pricing page checked on 29 November 2026. Treat it as an order of magnitude, and recompute it from the registry.
-
-The launch split of each route's monthly credit is `inference_split_bps` in `spec/policy/operating.launch.json`, which the owner signs under O-14. `node spec/policy/check.ts` fails when this table and the file disagree:
+Each route's weekly usage, after the builder share, splits by use. The split is `inference_split_bps` in `spec/policy/operating.launch.json`, which the owner signs under O-14. `node spec/policy/check.ts` fails when this table and the file disagree:
 
 | Use | Share of the route |
 |---|---|
@@ -88,13 +74,13 @@ The launch split of each route's monthly credit is `inference_split_bps` in `spe
 | Controller and Compliance | 5% |
 | Nightly rehearsal | 5% |
 
-- The gateway reserves each call's worst-case cost against the route before dispatch, then reconciles with the provider's reported usage.
+- The `runner` estimates each run's usage before dispatch from its task type's history, reserves it against the route, and reconciles it with the usage the tool reports.
 - Caps apply per task, per role per day, per business and per route.
-- The priority classes, backpressure thresholds, prompt caching, Batch API use and fan-out caps are in the [operating loop](14-operating-loop.md#scheduling-and-inference-cost).
+- The priority classes and fan-out caps are in the [operating loop](14-operating-loop.md#scheduling-and-usage).
 
 ## Hiring workers
 
-A worker is a role identity that a GM hires to run named task types. A hire costs credit, not cash. Each worker has a monthly credit allowance on one provider route. A worker runs only when it has a task, so hiring one starts no process.
+A worker is a role identity that a GM hires to run named task types. A hire costs plan usage, not cash. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
 
 ### Staffing allowances
 
@@ -105,11 +91,11 @@ Each route's monthly `Workers` share from the table above flows down in layers:
 | CEO staffing pool | the route's `Workers` share, minus what is assigned below it | the policy split |
 | Director pool | a slice of the CEO pool, for the ventures that director supervises | the CEO, at the weekly capital review |
 | Venture staffing allowance | a slice for one venture's workers | the CEO, or a director within its pool |
-| Worker allowance | one worker's monthly credit | the venture's GM |
+| Worker allowance | one worker's weekly usage | the venture's GM |
 
 - An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
 - At launch no director exists, so the CEO assigns venture allowances directly.
-- Allowances reset with the route's credit cycle. Paid overage stays off, so no staffing decision can spend cash.
+- Allowances reset with the route's weekly limit. Paid overage stays off, so no staffing decision can spend cash.
 - A worker that needs a paid tool goes through a normal spend request in [treasury](05-treasury.md).
 
 ### Who decides a hire
@@ -119,7 +105,7 @@ Each route's monthly `Workers` share from the table above flows down in layers:
 | hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold |
 | more staffing allowance for a venture, within the director's unassigned pool | the director | none |
 | more allowance than the director's pool holds, or a request from a venture with no director | the CEO | the decision must cite the Controller's input |
-| more credit than the route holds this month | the owner | only as a policy change that enables paid overage. The Controller's input states its cash cost. |
+| more usage than every route holds this week | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
 
 A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
 
@@ -127,9 +113,9 @@ A hire within the GM's own allowance is an allocation of authority the level abo
 
 Every staffing request the CEO decides carries the Controller's input. The Controller answers the request as a consult within one business day, with:
 
-- the route's balance and its forecast burn to the end of the credit cycle
+- each route's usage this week and its forecast to the weekly reset
 - each venture's assigned and used staffing allowance
-- the accepted results per credit of the requesting venture's current workers
+- the accepted results per unit of usage of the requesting venture's current workers
 - the cash cost, which is zero while paid overage is off
 - a recommendation
 
@@ -157,7 +143,7 @@ A staffing request (`stf_`) names the business, the requester, the task types, t
 Report three numbers separately:
 
 - cash paid by the entity
-- credit and subscription usage by provider route
+- plan usage by route
 - economic profit after the allocated cost of the supplied subscriptions
 
 An included call is never charged both as an API expense and as an allocated subscription cost.

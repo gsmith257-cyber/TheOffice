@@ -25,7 +25,7 @@ The control plane is one repository, one Postgres database, one brain repository
 
 | Process | Package | Postgres role | Writes |
 |---|---|---|---|
-| `runner` | `packages/runner` | `office_runner` | its task notes, artifacts, action requests, claims it proposes |
+| `runner` | `packages/runner` | `office_runner` | its task notes, artifacts, action requests, claims it proposes. It runs each agent as a headless Claude Code or Codex session, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and developer workers in sandboxes. |
 | `control` | `packages/control` | `office_control` | lifecycle rows, decisions, capabilities, envelopes, ceilings, reservations, ledger |
 | `executor` | `packages/executor` | `office_executor` | receipts, sync cursors, inbound provider events |
 | `console` | `packages/console` | `office_console` | nothing. Owner commands call `control`. |

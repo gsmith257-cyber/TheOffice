@@ -6,7 +6,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | model provider APIs and `control` only | model API keys | its task notes, artifacts and action requests |
+| `runner` | the plan providers' endpoints and `control` only. Developer sandboxes reach only their venture's repository and package registries. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md) | its task notes, artifacts and action requests |
 | `control` | the database only | capability signing key | lifecycle rows, money tables, decisions |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
 | `console` | `control` only | the owner's session | nothing directly |
@@ -42,7 +42,7 @@ A capability is a signed permission to execute one approved digest.
 
 ## Provider accounts belong to the owner
 
-Every provider account is created by the owner. This rule closes the path where an agent's mailbox receives a provider's password reset.
+Every provider account is created by the owner. This rule closes the path where an agent's mailbox receives a provider's password reset. Two exceptions apply. Agents may choose and buy a virtual mailbox under O-11, and the owner completes its identity steps. The bank token is held by the CEO and the Controller under O-12, as [treasury](05-treasury.md#payment-rails) describes.
 
 - The account's login and recovery email is an owner-held address outside every agent's mailbox scope.
 - The owner enrolls MFA with a passkey or hardware key, and keeps recovery codes in an owner-controlled password manager with offline recovery.

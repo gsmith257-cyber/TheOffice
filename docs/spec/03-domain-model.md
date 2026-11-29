@@ -35,6 +35,10 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `cyc_` | cycle run | One run of a loop cycle, with its planned time and output. |
 | `imp_` | improvement item | A problem the loop found, with a proposed change and its metric. |
 | `stf_` | staffing request | A request to hire, resize or retire a worker, or to move staffing allowance. |
+| `obj_` | objective | What a scope will achieve by a deadline. See [objectives and delivery](16-objectives-and-delivery.md#objectives). |
+| `kr_` | key result | A registered metric's target and deadline under an objective. |
+| `tkt_` | ticket | A bug, feature or chore for a venture's software, with severity and owner. |
+| `chg_` | change plan | A reviewed plan to create, resize or remove hosting resources. |
 | `evt_` | event | One row in the append-only log. |
 
 ## Ownership
@@ -206,6 +210,6 @@ Every row in `event` has these fields:
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `treasury.reviewed`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`.
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `treasury.reviewed`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.

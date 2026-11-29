@@ -52,13 +52,13 @@ Every task names a task type from the registry in `task-types/`. A task type (`t
 |---|---|
 | `role` | the role that runs it |
 | `tier` | the model tier, per [agents and models](06-agents-and-models.md#model-tiers) |
-| `budget` | calls, tokens and credit per run |
+| `budget` | calls, tokens and usage per run |
 | `input`, `output` | JSON schemas |
 | `acceptance` | how a result is accepted: a deterministic check, a reviewer model, or a person. Prefer the deterministic check. |
 | `eval_set` | held-out inputs with expected results |
 | `playbook` | the versioned prompt file |
 | `level` | its place on the automation ladder |
-| `stats` | runs, acceptance rate and credit per accepted result, updated by `control` |
+| `stats` | runs, acceptance rate and usage per accepted result, updated by `control` |
 
 Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual budget, and a reviewer model must accept its result. When the same `adhoc` work happens three times, `control` proposes a new task type to the improvement backlog.
 
@@ -77,22 +77,22 @@ Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual
 
 The share of runs at L3 is the loop's main efficiency measure. See [metrics](12-metrics-and-office.md).
 
-## Scheduling and inference cost
+## Scheduling and usage
 
 The `runner` takes work from one queue in priority classes.
 
 | Class | Holds | Starved? |
 |---|---|---|
-| P0 | customer obligations, money exceptions, holds | never. P0 has a reserved 10% of every route, `p0_reserved_bps` in the operating policy. |
+| P0 | customer obligations, money exceptions, holds, S1 tickets | never. P0 has a reserved 10% of every route, `p0_reserved_bps` in the operating policy. |
 | P1 | daily venture operations | waits only for P0 |
-| P2 | experiments | waits for P0 and P1 |
-| P3 | research sourcing, improvement work, evaluations | runs on spare credit |
+| P2 | experiments and S2 to S4 tickets | waits for P0 and P1 |
+| P3 | research sourcing, improvement work, evaluations | runs on spare usage |
 
-Within a class, the earliest deadline runs first. Four cost levers apply to every run:
+Within a class, the earliest deadline runs first. Four rules keep usage inside the accounts' weekly limits:
 
-- **Prompt caching.** The stable first part of each briefing is a cached prefix. Cache reads cost 0.1 times the base input price. A 5-minute cache write costs 1.25 times, and a 1-hour write costs 2 times. The provider's pricing page, checked on 29 November 2026, gives these rates. The daily review burst uses the 1-hour cache.
-- **Batch.** P2 and P3 work without a same-day deadline goes through the provider's Batch API, at a 50% discount on input and output. Results arrive within the provider's batch window. The two discounts stack.
-- **Backpressure.** When a route passes 80% of its month, P3 pauses. At 95%, only P0 and P1 run.
+- **Briefings.** Each run starts from a capped briefing, never from raw history, as above.
+- **Account switching.** New work moves to the next account with room as each passes its switch threshold, per [agents and models](06-agents-and-models.md#runtime-runs-on-plan-usage). When every account has passed it, P2 and P3 work queues.
+- **Off-peak work.** P3 work runs late in each account's week, after the week's P0 to P2 work has its share.
 - **Fan-out caps.** A task creates at most 5 child tasks, the task tree is at most 3 levels deep, and each role creates at most 40 tasks a day. A task at a cap goes to its supervisor instead.
 
 Work-in-progress limits keep the portfolio narrow:
@@ -105,7 +105,7 @@ Work-in-progress limits keep the portfolio narrow:
 | live pilots | 1 |
 | open tasks per role | 10 |
 
-A guess, not a measurement: caching and batching together stretch a route's credits two to three times for the work that qualifies. The monthly scoring cycle measures credit per accepted result by task type, so this becomes a number.
+The monthly scoring cycle measures usage per accepted result by task type.
 
 ## Watchdog
 
@@ -116,7 +116,7 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 | cycles | a cycle passes its deadline | the cycle owner's supervisor. A second miss in a week goes to the owner. |
 | P0 queue | the oldest P0 task is older than 2 hours | the CEO. After 8 hours, the owner. |
 | tasks | a task passes its deadline | the task owner's supervisor |
-| credit routes | a route has used 80% before day 20 of its cycle | the CEO |
+| plan routes | every account has passed its switch threshold, an account used 80% of its week in the first 4 days, or an account reports a warning or a suspension | the CEO. A warning or suspension also goes to the owner at once, and the account leaves routing. |
 | bank feed | the feed is stale | the Controller and the owner. Spending stops on its own, per [treasury](05-treasury.md#feed-freshness). |
 | owner queue | an owner exception is older than 7 days | the owner's weekly batch, at the top |
 | caps | a fan-out or work-in-progress cap is hit | Platform |
@@ -160,7 +160,7 @@ The improvement backlog (`imp_`) collects the problems the loop finds:
 - published lessons that call for a change
 - `adhoc` work that repeats
 
-Each item names the problem, the evidence, a proposed change and the metric it should move. The weekly improvement review ranks items by credits or owner-minutes saved and assigns up to 5 to builders.
+Each item names the problem, the evidence, a proposed change and the metric it should move. The weekly improvement review ranks items by usage or owner-minutes saved and assigns up to 5 to builders.
 
 Builders do the work as pull requests, each started with `/pstack:poteto-mode` and citing the item id. The task type's evaluation set gates the change, and then it runs in shadow and as a canary, per [agents and models](06-agents-and-models.md#model-tiers). Changes to money, authority or security stay review-gated by the owner.
 
@@ -176,11 +176,11 @@ Every night, a synthetic venture runs the whole loop in test mode on a compresse
 - Reconciliation must end with no unexplained difference.
 - Once a week the rehearsal includes the owner stop drill. It passes only with zero provider calls after the stop, other than stop-runbook actions.
 
-A failed rehearsal blocks deploys until it passes again. The rehearsal runs in CI with Postgres in Docker, the processor's test mode and the small tier, through the Batch API where it can. It may use at most 5% of a route's month.
+A failed rehearsal blocks deploys until it passes again. The rehearsal runs in CI with Postgres in Docker, the processor's test mode and the small tier, through the Batch API where it can. It may use at most 5% of a route's week.
 
 ## Research starts before the platform
 
-Screening ideas spends no cash. Until the `runner` exists, the owner runs the research loop in sessions the owner starts and directs. That fits the provider's description of ordinary, individual use of the subscription seats, quoted in [agents and models](06-agents-and-models.md#the-supplied-subscriptions-are-builder-seats). Each memo goes in `research/` as a file with the fields the pipeline will hold:
+Screening ideas spends no cash. Until the `runner` exists, the owner runs the research loop in sessions the owner starts and directs. These are builder-style sessions on the owner's plan accounts. [ADR 0004](adr/0004-runtime-on-plan-usage.md) covers the terms risk of plan use. Each memo goes in `research/` as a file with the fields the pipeline will hold:
 
 - the buyer, the substitute, the purchase trigger, the channel and the delivery method
 - the launch-constraint check from the [charter](01-charter.md) and the agent-operability test from [research](10-research-and-ventures.md#the-agent-operability-test)

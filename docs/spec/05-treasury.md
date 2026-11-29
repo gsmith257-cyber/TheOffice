@@ -49,6 +49,10 @@ Two consequences follow from the stored reserve:
 
 A review is an event like any other, and the CEO's weekly capital memo cites it.
 
+## Moving authority between envelopes
+
+The CEO or the owner may move unspent authority from one envelope to another with `envelope.moved`. Free cash does not change, only its split. A move needs a reason in the decision record. The vector "the CEO moves unspent authority between envelopes" covers it. A typical use is hosting: a recurring cost that the `tools` envelope cannot cover gets authority moved in from `unallocated`.
+
 ## Ceilings
 
 A ceiling is a cap that applies on top of the envelope. Venture tranches, experiment loss caps and vendor caps are ceilings. A reservation names the ceilings it draws on, and each one must have room.
@@ -131,6 +135,8 @@ A cleared receipt is not spendable until its refund exposure is covered.
 
 A recurring charge is a commitment for its whole forecast horizon. When a role subscribes to a monthly service, treasury reserves `forecast_horizon_months` times the monthly charge. At launch the horizon is 3 months. A $25 per month service therefore needs $75 of `tools` authority, which is more than the $60 opening envelope. Each month, the posted charge settles one month of the reservation and treasury reserves the next month.
 
+Hosting is a company cost under this rule, owner decision O-8. At launch, managed Postgres at about $16 a month reserves $48 of the $60 `tools` envelope, and the CEO moves authority in from `unallocated` when `tools` runs short.
+
 Seats that the owner pays for, such as the supplied subscriptions, are not commitments of the entity. The economic view in [metrics](12-metrics-and-office.md) still charges their allocated cost to the portfolio. Switching a seat to company-paid reserves its charge at once, under the rule above.
 
 ## The purchase path
@@ -156,7 +162,8 @@ The model has not been run yet. Build plan PR-01 runs it in CI.
 The launch has one business checking account and one human-created virtual card.
 
 - The owner creates the card and sets its issuer-side monthly limit. That limit is an independent backstop, and the owner sets it no higher than the sum of the `tools`, `research` and `pilot` envelopes. Use a merchant-locked card where the issuer supports it.
-- The limit is a backstop only while no agent can change it. Mercury's Cards API lets a write-scoped token create cards, raise limits and unfreeze them. Every bank token an agent-reachable process holds is read-only, and only the owner holds a token with card or write scopes.
+- The CEO and the Controller hold the bank token, owner decision O-12. The token lives in the treasury vault scope, and only the executor's treasury identity can read it. Mercury's Cards API lets such a token create cards, raise limits and unfreeze them, so each of those is an action kind that both the CEO and the Controller approve. Code caps a card's monthly limit at the sum of the `tools`, `research` and `pilot` envelopes.
+- The executor's bank adapter exposes card operations and the read-only feed. Its endpoint allowlist blocks every send-money endpoint, so outbound transfers stay owner acts.
 - The owner attaches the card to each vendor account when creating that account. The executor buys through the vendor's API or billing on that account, so card numbers never pass through the system. Card data stays out of storage, logs, screenshots and model context.
 - Agents cannot send ACH transfers or wires at launch. An outbound transfer is an owner action.
 - Refunds go through the merchant processor to the original payment method. No refund goes to a new destination.

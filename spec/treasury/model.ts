@@ -68,6 +68,7 @@ export const EVENT_TYPES = [
 	"obligation.cancelled",
 	"suspense.opened",
 	"suspense.cleared",
+	"envelope.moved",
 	"reservation.requested",
 	"reservation.settled",
 	"reservation.released",
@@ -84,6 +85,8 @@ export type Event =
 	| { type: "obligation.cancelled"; id: string; obligation: string; at: string }
 	| { type: "suspense.opened"; id: string; item: string; amount: number; at: string }
 	| { type: "suspense.cleared"; id: string; item: string; at: string }
+	// The CEO or the owner moves unspent authority between envelopes. Free cash does not change.
+	| { type: "envelope.moved"; id: string; from: Category; to: Category; amount: number; approver: Approver; at: string }
 	| {
 			type: "reservation.requested";
 			id: string;
@@ -106,6 +109,7 @@ export const REJECTIONS = [
 	"unknown_reservation",
 	"unknown_obligation",
 	"unknown_suspense",
+	"invalid_allocator",
 	"duplicate_reservation",
 	"category_exhausted",
 	"unknown_ceiling",
@@ -326,6 +330,13 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 			if (!(e.item in s.suspense)) return reject("unknown_suspense");
 			const { [e.item]: _cleared, ...rest } = s.suspense;
 			s = { ...s, suspense: rest };
+			break;
+		}
+		case "envelope.moved": {
+			if (!Number.isInteger(e.amount) || e.amount <= 0 || e.from === e.to) return reject("invalid_amount");
+			if (e.approver !== "ceo" && e.approver !== "owner") return reject("invalid_allocator");
+			if (s.envelopes[e.from] < e.amount) return reject("category_exhausted");
+			s = { ...s, envelopes: { ...s.envelopes, [e.from]: s.envelopes[e.from] - e.amount, [e.to]: s.envelopes[e.to] + e.amount } };
 			break;
 		}
 		case "reservation.requested": {

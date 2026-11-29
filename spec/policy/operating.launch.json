@@ -9,7 +9,11 @@
 		"nightly_rehearsal": 500
 	},
 	"p0_reserved_bps": 1000,
-	"backpressure": { "pause_p3_at_bps": 8000, "p0_p1_only_at_bps": 9500 },
+	"plan_usage": {
+		"switch_at_bps": 8000,
+		"p0_p1_only_at_bps": 9500,
+		"builder_reserve_bps": 3000
+	},
 	"staffing": {
 		"max_active_workers_per_venture": 5,
 		"max_gm_hire_tier": "strong",
@@ -18,14 +22,46 @@
 		"flag_below_average_points": 10
 	},
 	"loop": {
-		"wip": { "screen": 10, "model": 5, "test": 3, "live_pilots": 1, "open_tasks_per_role": 10 },
-		"fan_out": { "children_per_task": 5, "tree_depth": 3, "tasks_per_role_per_day": 40 },
+		"wip": {
+			"screen": 10,
+			"model": 5,
+			"test": 3,
+			"live_pilots": 1,
+			"open_tasks_per_role": 10
+		},
+		"fan_out": {
+			"children_per_task": 5,
+			"tree_depth": 3,
+			"tasks_per_role_per_day": 40
+		},
 		"briefing_max_tokens": 8000,
-		"ladder": { "l2_min_runs": 20, "l2_min_accepted_bps": 9500, "l2_sample_bps": 1000, "l3_replay_runs": 50 },
+		"ladder": {
+			"l2_min_runs": 20,
+			"l2_min_accepted_bps": 9500,
+			"l2_sample_bps": 1000,
+			"l3_replay_runs": 50
+		},
 		"owner_minutes_per_idea_per_month": 60,
 		"watchdog_interval_minutes": 15,
 		"deadman_heartbeat_hours": 2
 	},
-	"challenge": { "funding_share_of_limit_basis_bps": 2500, "wind_down": true, "connector_data_class_change": true },
-	"auto_approve_action_kinds": []
+	"challenge": {
+		"funding_share_of_limit_basis_bps": 2500,
+		"wind_down": true,
+		"connector_data_class_change": true
+	},
+	"auto_approve_action_kinds": [],
+	"tickets": {
+		"s1_due_hours": 4,
+		"s2_due_days": 2,
+		"s3_due_days": 14
+	},
+	"review_board": {
+		"members": [
+			"platform_lead",
+			"controller",
+			"independent_reviewer"
+		],
+		"approvals_required": 2
+	}
 }

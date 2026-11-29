@@ -367,6 +367,19 @@ const scenarios: Scenario[] = [
 			{ route: { amount: 50_000, business: "biz-1", vendor: "sms", at: t(1) }, expect: null },
 		],
 	},
+	{
+		name: "the CEO moves unspent authority between envelopes",
+		source: "docs/spec/05-treasury.md, moving authority between envelopes",
+		steps: [
+			...opening(),
+			{ event: { type: "envelope.moved", id: id(), from: "unallocated", to: "tools", amount: 1_500, approver: "ceo", at: t(1) }, expect: { freeCash: 40_000, envelopes: { tools: 7_500, unallocated: 4_500 } } },
+			{ event: { type: "envelope.moved", id: id(), from: "unallocated", to: "tools", amount: 99_999, approver: "ceo", at: t(1) }, outcome: "category_exhausted" },
+			{ event: { type: "envelope.moved", id: id(), from: "research", to: "tools", amount: 1_000, approver: "gm", at: t(1) }, outcome: "invalid_allocator" },
+			{ event: { type: "envelope.moved", id: id(), from: "tools", to: "tools", amount: 1_000, approver: "ceo", at: t(1) }, outcome: "invalid_amount" },
+			{ event: { type: "envelope.moved", id: id(), from: "research", to: "tools", amount: 1_000, approver: "ceo", at: t(1) }, expect: { envelopes: { research: 7_000, tools: 8_500, unallocated: 4_500 } } },
+			{ ...reserve("r-host", "tools", 7_500, "owner", "hosting"), outcome: "applied", expect: { envelopes: { tools: 1_000 } } },
+		],
+	},
 ];
 
 type Trace = { scenario: string; source: string; steps: unknown[] };

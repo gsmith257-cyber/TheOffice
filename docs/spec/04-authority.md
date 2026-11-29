@@ -17,6 +17,8 @@ Roles are data, not code. A role is a stable identity with delegations. Model ca
 | Controller | 1 | yes | Reconciliation, close, forecasts archive. Deterministic code does the arithmetic. |
 | Compliance | 1 | yes | Cases, holds and playbooks. Covers U.S. law, export and international intake at launch. |
 | Independent reviewer | 1 | yes | A separate identity for challenges and result grading |
+| Review board | 3 roles | yes | The Platform lead, the Controller and the independent reviewer. Approves infrastructure change plans, two of three, never the requester. |
+| QA | at least 1 per venture that ships software | yes | Files tickets and verifies fixes. See [objectives and delivery](16-objectives-and-delivery.md#qa-and-tickets). |
 | Platform | builders | yes | Builder agents in the repository, not runtime agents. They change code through pull requests. |
 
 An inactive role collapses upward. A request routed to the director goes to the CEO until a director exists.
@@ -33,6 +35,7 @@ A delegation grants one kind of permission. A grant of one kind never implies an
 | `hold.release` | releasing one hold class | Compliance or treasury, never the role whose action triggered the hold |
 | `policy` | changing policy, delegations, verifier identity or access boundaries | the owner only |
 | `consult` | asking a specialist | any role |
+| `infra` | creating, resizing and removing hosting resources | an approved change plan and a delegation scoped to it. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
 | `staff` | hiring, resizing and retiring workers, and moving staffing allowance | the staffing allowances and the routing in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
 
 A zero-dollar action is still judged. Sending mail, granting a scope and changing a customer's contact details are `data` or `scope` actions, and they never pass because their amount is zero.
@@ -83,6 +86,9 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | An investment proposer cannot grade its own result. | the Controller archives forecasts, and the independent reviewer grades them |
 | A connector author cannot grant its own production scopes. | `scope` grants come from a different role |
 | A CEO staffing decision cites the Controller's input. | `control` refuses the decision without the consult attached |
+| A change plan's requester never approves it. | the review board's decision check |
+| A developer never verifies its own fix. | the ticket lifecycle's `verifying` guard |
+| A card action needs both the CEO and the Controller. | the action kind's two fixed approvers |
 | Only an owner signature changes policy. | `policy_version` requires the owner's signature |
 
 ## Routing a decision
@@ -122,7 +128,6 @@ Some acts only a person can do. An agent opens an owner exception (`ox_`) and it
 | Act | Why it is human-only |
 |---|---|
 | Creating a provider account, passing KYC, enrolling MFA | Providers require a person, and the account's recovery must stay with the owner |
-| Creating a card, raising its limit, unfreezing it | The card limit is an independent backstop only while no agent can reach a token that changes cards. Mercury's Cards API lets a write-scoped token create cards, raise limits and unfreeze them, so every agent-reachable bank token is read-only. |
 | Any outbound bank transfer | No second human exists to approve one |
 | Signing a contract outside delegated authority | Legal capacity |
 | A professional judgment: a legal opinion, a license determination, a tax filing | Professional responsibility |

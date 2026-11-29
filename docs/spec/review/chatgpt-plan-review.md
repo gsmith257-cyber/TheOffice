@@ -73,9 +73,9 @@ These came from the architecture pass, not from a reviewer's finding.
 - Action requests name registry ids. `control` resolves them, so untrusted text never becomes a destination.
 - Roles name model tiers, and a deploy-time registry binds tiers to models, so the spec does not age with each model release.
 - An operating loop, added after the review: cycles with outputs and deadlines, a watchdog in plain code, task types with an automation ladder, inference cost levers, standing authorizations, an improvement loop that agents can feed but not apply, and a nightly rehearsal. See [operating loop](../14-operating-loop.md).
-- An enforcement review on 29 November 2026 found 60 rules that depended on judgment, prose or memory. The [gate register](../15-gates.md) gives each a mechanism, a test and an owning PR. Two of them were defects in the reference model: the vectors missed 10 of 11 single-rule breaks, and standing authorizations skipped the velocity cap. Both are fixed, and the vectors now have a coverage gate and 31 mutations.
+- An enforcement review on 29 November 2026 found 60 rules that depended on judgment, prose or memory. The [gate register](../15-gates.md) gives each a mechanism, a test and an owning PR. Two of them were defects in the reference model: the vectors missed 10 of 11 single-rule breaks, and standing authorizations skipped the velocity cap. Both are fixed, and the vectors now have a coverage gate and 33 mutations.
 - A TLA+ model of the reservation protocol. It has not been run yet. Build plan PR-01 runs it.
-- The core treasury rules are executable: `spec/treasury/model.ts` and 27 golden scenarios, and each of the 31 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are not yet modeled.
+- The core treasury rules are executable: `spec/treasury/model.ts` and 28 golden scenarios, and each of the 33 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are not yet modeled.
 
 ## Evidence
 

@@ -22,9 +22,15 @@ const split: Record<string, number> = p.inference_split_bps ?? {};
 for (const [k, v] of Object.entries(split)) bps(`inference_split_bps.${k}`, v);
 if (Object.values(split).reduce((a, b) => a + b, 0) !== 10_000) errors.push("inference_split_bps must sum to 10000");
 bps("p0_reserved_bps", p.p0_reserved_bps);
-bps("backpressure.pause_p3_at_bps", p.backpressure?.pause_p3_at_bps);
-bps("backpressure.p0_p1_only_at_bps", p.backpressure?.p0_p1_only_at_bps);
-if (!(p.backpressure?.pause_p3_at_bps < p.backpressure?.p0_p1_only_at_bps)) errors.push("backpressure must pause P3 before it limits work to P0 and P1");
+bps("plan_usage.switch_at_bps", p.plan_usage?.switch_at_bps);
+bps("plan_usage.p0_p1_only_at_bps", p.plan_usage?.p0_p1_only_at_bps);
+bps("plan_usage.builder_reserve_bps", p.plan_usage?.builder_reserve_bps);
+if (!(p.plan_usage?.switch_at_bps < p.plan_usage?.p0_p1_only_at_bps)) errors.push("plan_usage must switch accounts before it limits work to P0 and P1");
+for (const k of ["s1_due_hours", "s2_due_days", "s3_due_days"]) positive(`tickets.${k}`, p.tickets?.[k]);
+const board = p.review_board ?? {};
+if (!Array.isArray(board.members) || board.members.length < 2) errors.push("review_board.members must list at least two roles");
+else if (!Number.isInteger(board.approvals_required) || board.approvals_required < 2 || board.approvals_required > board.members.length)
+	errors.push("review_board.approvals_required must be at least 2 and at most the number of members");
 if (!["small", "fast", "strong", "frontier"].includes(p.staffing?.max_gm_hire_tier)) errors.push("staffing.max_gm_hire_tier must be a model tier");
 for (const k of ["max_active_workers_per_venture", "idle_days_before_retirement", "flag_after_tasks", "flag_below_average_points"])
 	positive(`staffing.${k}`, p.staffing?.[k]);

@@ -1,0 +1,114 @@
+# Objectives, delivery and QA
+
+The company sets its own objectives and deadlines, builds and fixes its own websites and software, and shows the owner all of it on one board per venture. This document covers how.
+
+## Objectives
+
+An objective (`obj_`) is a statement of what a scope will achieve by a deadline. Each one has one to three key results (`kr_`), and each key result is a measurable target.
+
+| Level | Set by | Approved by | Cadence |
+|---|---|---|---|
+| Company | CEO | owner, in the weekly batch | quarterly |
+| Venture | GM | CEO | monthly |
+| Department: research, finance, compliance, platform | department lead | CEO | monthly |
+
+A key result names a metric from the [metric registry](12-metrics-and-office.md#data-dictionary-entry), its baseline, its target and its deadline. The rules below are gate G-53 in the [gate register](15-gates.md):
+
+- A key result that names no registered metric, or has no numeric target or no deadline, is refused.
+- An objective's deadline is no later than its parent's.
+- Each planned task cites the key result it serves. P0 work and maintenance are the only exceptions.
+
+| From | Trigger | To |
+|---|---|---|
+| none | proposed | `draft` |
+| `draft` | approved by the level above | `active` |
+| `active` | at the deadline, the metric meets the target | `achieved` |
+| `active` | at the deadline, the metric misses the target | `missed` |
+| `active` | dropped by a decision with a reason | `dropped` |
+
+`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
+
+## Development
+
+A venture that ships software, such as a website, an app or an API, has its own repository in the company's GitHub organization. The owner creates the organization under O-18 in the [charter](01-charter.md#owner-decisions).
+
+- The GM hires developer workers and at least one QA worker for the venture, under [hiring workers](06-agents-and-models.md#hiring-workers).
+- A developer worker runs in a sandbox that holds only its venture's repository. It has file and shell tools there, and no credentials beyond a token scoped to that repository. It opens pull requests and never merges its own.
+- CI runs the tests on every pull request. A merge needs green CI and a review by a role other than the author.
+- Each fix links its ticket and adds a regression test that fails before the fix and passes after it.
+
+## Releases
+
+A release is the action kind `deploy.release`. The GM approves it within the venture. `control` refuses the release unless all of these hold:
+
+- CI is green on the release commit.
+- QA has passed the release on a preview environment.
+- No S1 or S2 ticket is open against the release's scope.
+- The release names its rollback.
+
+The executor deploys. When a synthetic check fails within an hour after a release, the executor rolls back automatically and opens an S1 ticket.
+
+## QA and tickets
+
+QA finds problems, files them as tickets and verifies the fixes. Tickets come from five sources:
+
+- **Synthetic checks.** Scheduled browser journeys run against each live site every hour: page loads, signup, checkout in the processor's test mode, and the venture's key flows.
+- **Error monitoring.** The site's error logs.
+- **Support cases.** The GM's support work classifies a customer report as a bug.
+- **Release checks.** QA explores each release candidate before it ships.
+- **The nightly rehearsal.** A failure in the rehearsal files a ticket.
+
+A ticket (`tkt_`) records the venture, its kind (bug, feature or chore), its severity, its source with evidence such as a screenshot, a log line or the failing check, its owner, the key result it serves if it is a feature, and its due date.
+
+| Severity | Means | Due | Also |
+|---|---|---|---|
+| S1 | checkout, customer data or security is broken | 4 hours | opens a P0 task and alerts the GM. If checkout or customer data is affected, `control` holds checkout for the venture until the fix ships. |
+| S2 | a major function is broken | 2 days | |
+| S3 | a minor function is broken | 2 weeks | |
+| S4 | cosmetic | the next planned release | |
+
+The due times are the `tickets` section of `spec/policy/operating.launch.json`.
+
+| From | Trigger | To |
+|---|---|---|
+| none | filed by QA, a check, a support case or the rehearsal | `new` |
+| `new` | QA or the GM sets severity and owner | `triaged` |
+| `new`, `triaged` | the same problem is already filed | `duplicate`, linked to it |
+| `triaged` | a developer claims it | `in_progress` |
+| `in_progress` | the fix's pull request is open | `in_review` |
+| `in_review` | the fix is merged and released | `verifying` |
+| `verifying` | QA confirms the fix and the check that found it passes | `closed` |
+| `verifying`, `closed` | the check fails again | `triaged`, reopened |
+| `new`, `triaged` | the GM decides not to fix it, with a reason | `wont_fix` |
+
+The ticket rules are gate G-54:
+
+- The QA worker verifies a fix. The developer who wrote the fix never does.
+- A bug closes only when the check or report that found it passes on the released code.
+- The watchdog alerts the GM at a ticket's due time, and the CEO when an S1 passes its due time.
+
+## Infrastructure changes
+
+The company runs and pays for its own hosting, from the company's account. Agents create, resize and remove hosting resources only through approved change plans:
+
+1. A role writes a change plan: the resources, the provider and region, the size, the monthly cost, how long the resources live, the data classes they hold, their network access, the rollback, and how the change is tested.
+2. The review board approves the plan. The board has three members: the Platform lead, the Controller and the independent reviewer. A plan needs two approvals, and the requester can never be one of them.
+3. Treasury reserves the plan's cost under the [recurring cost rule](05-treasury.md#recurring-costs).
+4. A GM or director delegates the plan to a named worker. The delegation is a capability scoped to exactly the resources in the plan, with an expiry.
+5. The executor applies the change, and the board's record links to the result.
+
+A worker gets no infrastructure permission except through such a delegation. Removing resources follows the same path. In an S1 incident the CEO may approve a change alone, and the board reviews it within one business day. These rules are gate G-55.
+
+## The venture board
+
+The console shows one board per venture, so the owner can see what each venture is doing:
+
+- objectives and key results, with progress toward each target and the deadline
+- tickets as columns by status, colored by severity, with their age and due time
+- tasks in flight, and which role or worker holds each one
+- releases, with their QA results and any rollbacks
+- staffing and plan usage against the venture's allowance
+- spend against the envelopes and the venture's tranche
+- open holds and owner exceptions
+
+A portfolio view lists every venture with its objectives' status and its open S1 and S2 count. The boards are read-only projections of the event log, like the office map. A table view and keyboard navigation give the same information.

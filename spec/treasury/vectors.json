@@ -5982,6 +5982,301 @@
 					"approver": null
 				}
 			]
+		},
+		{
+			"scenario": "the CEO moves unspent authority between envelopes",
+			"source": "docs/spec/05-treasury.md, moving authority between envelopes",
+			"steps": [
+				{
+					"event": {
+						"type": "feed.synced",
+						"id": "evt-117",
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 0,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 0,
+						"shortfall": 10000,
+						"envelopes": {
+							"tools": 0,
+							"research": 0,
+							"pilot": 0,
+							"unallocated": 0
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 0,
+							"director": 0,
+							"ceo": 0,
+							"standing": 0,
+							"owner": 0
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "deposit.cleared",
+						"id": "evt-118",
+						"amount": 50000,
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 6000
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 0,
+							"director": 0,
+							"ceo": 0,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "treasury.reviewed",
+						"id": "evt-119",
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 6000
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "envelope.moved",
+						"id": "evt-120",
+						"from": "unallocated",
+						"to": "tools",
+						"amount": 1500,
+						"approver": "ceo",
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 7500,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 4500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "envelope.moved",
+						"id": "evt-121",
+						"from": "unallocated",
+						"to": "tools",
+						"amount": 99999,
+						"approver": "ceo",
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "category_exhausted",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 7500,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 4500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "envelope.moved",
+						"id": "evt-122",
+						"from": "research",
+						"to": "tools",
+						"amount": 1000,
+						"approver": "gm",
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "invalid_allocator",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 7500,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 4500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "envelope.moved",
+						"id": "evt-123",
+						"from": "tools",
+						"to": "tools",
+						"amount": 1000,
+						"approver": "ceo",
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "invalid_amount",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 7500,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 4500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "envelope.moved",
+						"id": "evt-124",
+						"from": "research",
+						"to": "tools",
+						"amount": 1000,
+						"approver": "ceo",
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 8500,
+							"research": 7000,
+							"pilot": 20000,
+							"unallocated": 4500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "reservation.requested",
+						"id": "req-r-host",
+						"reservation": "r-host",
+						"category": "tools",
+						"ceilings": [],
+						"amount": 7500,
+						"approver": "owner",
+						"business": "biz-1",
+						"vendor": "hosting",
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 7500,
+						"freeCash": 32500,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 1000,
+							"research": 7000,
+							"pilot": 20000,
+							"unallocated": 4500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 32500,
+							"owner": 32500
+						}
+					}
+				}
+			]
 		}
 	]
 }

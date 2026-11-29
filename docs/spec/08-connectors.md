@@ -36,7 +36,11 @@ Agents look for missing capabilities. A GM proposes a connector with the hours o
 | Bank read feed | `executor` | import cleared transactions. A CSV the owner uploads is acceptable. | open the account, designate the operating account |
 | Card on vendor accounts | `executor` | buy or change plans through the vendor's API or billing page | create each vendor account with the owner's login, attach the capped card |
 | Merchant processor | `executor` | hosted checkout, webhooks, refunds to the original charge, payouts, billing pause | create the account and pass KYC, connect the payout account |
-| Microsoft Graph mail | `executor` | read approved folders, draft, reply and send for one business mailbox | create the shared mailbox, register the app, assign the RBAC scope |
+| Microsoft Graph mail | `executor` | read approved folders, draft and reply for one business mailbox, for inbound and support mail | create the shared mailbox in Outlook, register the app, assign the RBAC scope |
+| SendGrid | `executor` | send transactional and marketing email, and manage suppressions and unsubscribe groups | create the account with the owner's login, authenticate the sending domain, and issue a key with only the sending and suppression permissions, never Full Access or Billing Access |
+| Virtual mailbox | `executor` | receive and scan mail at the postal address commercial email carries | agents choose and buy it under O-11. The owner completes the identity steps. |
+| GitHub | `executor` and developer sandboxes | one repository per venture that ships software, pull requests, CI results | create the organization under O-18. Agents get tokens scoped to one repository. |
+| Azure resources | `executor` | apply change plans the review board approved | create the subscription, billed to the company, and grant the executor's identity a role scoped to the company's resource group |
 | Object storage | all | store artifacts and evidence under the business prefix | create the storage account |
 | Ledger export | `control` | CSV export for the accountant | none |
 
@@ -51,7 +55,8 @@ Deferred until a venture needs them: a storefront platform, fulfillment partners
 - Change notifications are verified with the subscription secret and renewed before expiry. The connector consumes lifecycle events.
 - Missed notifications are recovered with delta queries, from cursors stored per mailbox and folder.
 - Inbound mail enters as untrusted evidence. It can open a task or a case. It cannot change a registry.
-- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out. See [legal and compliance](11-legal-compliance.md).
+- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out.
+- Outbound mail goes through SendGrid. SendGrid's Mail Send API can bypass every suppression list, per its documentation, so the connector never sets a bypass flag, and gate G-50 tests it. See [legal and compliance](11-legal-compliance.md).
 
 ## SMS is deferred
 

@@ -11,7 +11,7 @@ Research is the investment pipeline. Its job is accurate recommendations and che
 | Model | Estimate reachable demand bottom-up. Model price, acquisition cost, fulfillment, refunds, payment fees, inference, support, fixed costs, cash timing and the downside. Vary the two assumptions most likely to change the decision. | Choose the cheapest test that could disprove the thesis |
 | Test | Register the experiment, below. Run interviews, a truthful landing page, a paid pilot or limited live delivery. | The independent reviewer checks raw results and their uncertainty |
 | Pitch | Compare with expanding the best current venture and with holding cash. Include conflicting findings, confidence, the maximum loss, the first tranche, the next milestone, the wind-down cost and the operator playbook. | The CEO signs fund, defer, retest or decline |
-| Incubate | Provision the business id, the GM, the isolated workspace, the ledger dimension, the mailbox, the tranche ceiling and the recovery inventory. Ship one sellable offer. Test checkout, fulfillment, support and refund. | Release only the pilot tranche |
+| Incubate | Provision the business id, the GM, the isolated workspace, the ledger dimension, the mailbox, the tranche ceiling and the recovery inventory. Ship one sellable offer. Test checkout, fulfillment, support and refund. A physical-goods venture first needs its readiness plan approved, below. | Release only the pilot tranche |
 | Scale | Show repeatable acquisition, delivery, positive contribution and enough cash through the collection cycle | Release another tranche, raise limits, or keep the venture at its size |
 
 Every memo separates forecast figures, observed results and claims nobody can verify. Independent customer behavior and reconciled paid receipts outweigh several articles that trace to one source.
@@ -29,6 +29,19 @@ Any business model can enter the pipeline. A venture qualifies only when the age
 | Compliance has a path | A reviewed playbook covers the offer, or a case can be opened and decided before the test starts. |
 
 An idea with any "no" is archived with the reason. The memo template in `research/` carries these lines.
+
+## Physical goods
+
+A venture that sells physical goods must run itself as fully as any other, so it plans everything the goods need before it incubates. Its readiness plan covers:
+
+- suppliers and the fulfillment partner, each with an API and an owner-recoverable account
+- inventory, storage and the reorder rule, priced as treasury obligations
+- shipping times the partner can meet, returns and packaging
+- product safety, and the insurance the product needs
+- sales tax registration and collection in each state where the venture must collect
+- cash timing from the supplier's payment to the customer's
+
+Compliance reviews the plan with counsel, and the Controller reviews it with the accountant, both named under O-6. Incubation is refused until both reviews are recorded. That is gate G-59. Inventory purchases go through treasury like any other spend.
 
 ## Registering an experiment
 
@@ -76,7 +89,7 @@ Automatic venture triggers compare a window of results with its target. At launc
 
 ## Limits on work in progress
 
-The work-in-progress limits in the [operating loop](14-operating-loop.md#scheduling-and-inference-cost) apply to the pipeline: 10 ideas in Screen, 5 in Model, 3 experiments in Test and 1 live pilot at launch. A new idea enters a full stage only when another leaves it.
+The work-in-progress limits in the [operating loop](14-operating-loop.md#scheduling-and-usage) apply to the pipeline: 10 ideas in Screen, 5 in Model, 3 experiments in Test and 1 live pilot at launch. A new idea enters a full stage only when another leaves it.
 
 Until the `runner` exists, the owner runs this pipeline in sessions the owner starts, and each memo goes in `research/`. See the [operating loop](14-operating-loop.md#research-starts-before-the-platform).
 

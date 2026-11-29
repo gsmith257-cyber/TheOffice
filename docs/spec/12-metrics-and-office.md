@@ -24,12 +24,13 @@ Each metric in `packages/core/metrics` declares:
 | Portfolio | cleared cash, reserve, free cash, shortfall, commitments, net operating cash flow, operating profit, runway under base and downside forecasts, capital by venture stage |
 | Venture | net revenue, contribution, operating profit after overhead, refund rate, cohort retention, payback, remaining tranche, and staffing: active workers, staffing allowance used, accepted results per credit for each worker |
 | Research | cash and time per validated or rejected hypothesis, forecast against outcome, independent paying customers, tests stopped at their loss cap, calibration once enough forecasts resolve |
-| Agents and models | accepted results per dollar of credit, by task type, audited quality and rework, time to an accepted result, error rate, handoffs per resolved case, sampled necessity of escalations |
-| Loop | cycles on time, oldest task in each priority class, the share of runs at each automation level, owner-minutes per venture, open improvement items and the credit or minutes each closed item saved |
+| Agents and models | accepted results per unit of plan usage, by task type, audited quality and rework, time to an accepted result, error rate, handoffs per resolved case, sampled necessity of escalations |
+| Loop | cycles on time, oldest task in each priority class, the share of runs at each automation level, owner-minutes per venture, open improvement items and the usage or minutes each closed item saved |
+| Delivery | objectives on track, open tickets by severity and age, time to fix an S1, releases and rollbacks, synthetic check pass rate |
 | Finance and compliance | unmatched money by amount and age, missing receipts, overdue close tasks, open holds, upcoming renewals, open owner exceptions, review deadlines |
 | Platform | inference, hosting and tool cost by task and business, reserved against billed, policy denials, retries, spend velocity against the cap |
 
-Three cost numbers stay separate everywhere: cash paid by the entity, credit and subscription usage by provider route, and economic profit after the allocated cost of the supplied subscriptions and any owner-paid hosting.
+Three cost numbers stay separate everywhere: cash paid by the entity, plan usage by route, and economic profit after the allocated cost of the supplied subscriptions and any owner-paid hosting.
 
 Operating cash flow is compared with actual bank movements after excluding financing and transfers. Shared overhead and runway show at portfolio level even before any venture has revenue.
 
@@ -45,6 +46,10 @@ Each role has a service metric it can influence, paired with a quality measure, 
 | CEO and directors | incremental return and speed of intervention |
 
 Escalating a real problem never counts against the role that escalated it.
+
+## The venture board
+
+Each venture has a board showing its objectives, tickets, tasks, releases, staffing, spend and holds. See [objectives and delivery](16-objectives-and-delivery.md#the-venture-board).
 
 ## The live office
 

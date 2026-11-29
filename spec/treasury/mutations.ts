@@ -62,6 +62,8 @@ const mutations: [name: string, from: string, to: string][] = [
 		"if (lo && hi && (lo.share_of_free_cash_bps > hi.share_of_free_cash_bps || lo.max_cents > hi.max_cents))",
 		"if (false)",
 	],
+	["a move leaves the source envelope full", "[e.from]: s.envelopes[e.from] - e.amount,", "[e.from]: s.envelopes[e.from],"],
+	["anyone may move authority between envelopes", 'if (e.approver !== "ceo" && e.approver !== "owner") return reject("invalid_allocator");', ""],
 ];
 
 let failed = 0;

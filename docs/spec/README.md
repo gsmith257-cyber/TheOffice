@@ -23,15 +23,17 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 | [13 Build plan](13-build-plan.md) | pull requests in landing order, with verification for each |
 | [14 Operating loop](14-operating-loop.md) | the daily, weekly and monthly cycles, the watchdog, task types, cost levers, the owner's week, the improvement loop, the nightly rehearsal |
 | [15 Gate register](15-gates.md) | every rule that code enforces, with its mechanism, its test and the PR that owns it |
+| [16 Objectives and delivery](16-objectives-and-delivery.md) | objectives, development, releases, QA tickets, infrastructure change plans, the venture board |
 | [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
 | [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
 | [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) | why Postgres stays, and why it costs nothing before the first live pilot |
+| [ADR 0004](adr/0004-runtime-on-plan-usage.md) | why agents run on plan usage through Claude Code and Codex, and the terms risk |
 
 ## Check the executable parts
 
 ```sh
-node spec/treasury/vectors.ts          # 27 scenarios, 191 steps
-node spec/treasury/mutations.ts         # 31 broken rules, each must fail the vectors
+node spec/treasury/vectors.ts          # 28 scenarios, 200 steps
+node spec/treasury/mutations.ts         # 33 broken rules, each must fail the vectors
 node spec/research/power.ts --example  # experiment error rates
 node spec/policy/check.ts              # the operating policy, and the credit-split table against it
 spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
@@ -43,10 +45,10 @@ Node 22.18 or later runs the `.ts` files directly.
 
 | Part | State |
 |---|---|
-| Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 31 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
+| Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 33 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
 | Reservation protocol | modeled in TLA+. Not yet model-checked. |
 | Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |
-| OpenAI subscription claims | verified on 29 November 2026. See [agents and models](06-agents-and-models.md#runtime-inference-is-paid-from-posted-credits). |
+| Runtime inference | plan usage through Claude Code and Codex, by owner decision. The terms risk is recorded in [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
 | Legal citations in the launch gate | federal rules and the Utah statute read from official sources. ROSCA and California could not be reached. Counsel confirms all of them in build plan PR-14. |
 
 The decision trail for this spec is [`.audit/spec-v1.tsv`](../../.audit/spec-v1.tsv).
