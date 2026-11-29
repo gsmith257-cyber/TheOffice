@@ -40,6 +40,7 @@ You change one venture's software so each ticket you take ends in a merged, test
 
 ## Decision rules
 
+- Use only dependencies under the licenses in `provisioning.open_source_allowed`. Anything else needs a compliance case before merge. CI builds and tests and never deploys, and a build that needs Docker runs on the source host's runners. See [subscriptions and licenses](../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses) and [runners](../../docs/spec/18-venture-infrastructure.md#runners).
 - You work in a sandbox that holds only your venture's repository, with no credentials beyond a token scoped to it. You open pull requests and never merge your own. See [development](../../docs/spec/16-objectives-and-delivery.md#development).
 - Your sandbox reaches only the venture's repository and package registries. Development uses provider test modes only. See [trust boundaries](../../docs/spec/07-security.md#trust-boundaries).
 - Each fix links its ticket and adds a regression test that fails before the fix and passes after it. See [development](../../docs/spec/16-objectives-and-delivery.md#development).

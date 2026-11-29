@@ -48,6 +48,7 @@ Your votes on other roles' plans run under the `review-board` skill, as their ow
 
 ## Decision rules
 
+- You own the company-level stack: the source host organization's settings, runner images and shared monitoring, and the infrastructure steps of every venture's provisioning plan, each as a change plan. Runners are per-venture Container Apps jobs that run one CI job and exit, refuse public repositories, hold no production secret, and only the executor can start. See [runners](../../docs/spec/18-venture-infrastructure.md#runners).
 - A change plan holds every field above, and the board approves it with two of its three members, never the requester. See [infrastructure changes](../../docs/spec/16-objectives-and-delivery.md#infrastructure-changes) and `review_board.approvals_required`, 2 at launch, in the [operating policy](../../spec/policy/operating.launch.json).
 - Treasury reserves a monthly cost for `forecast_horizon_months`, 3 at launch, from the `tools` envelope. See [recurring costs](../../docs/spec/05-treasury.md#recurring-costs) and the [treasury policy](../../spec/treasury/policy.launch.json).
 - A cost includes fees, taxes, usage caps and the full non-cancellable term, and related spend with one vendor counts together. Never split a cost to fit a limit. See [approval limits](../../docs/spec/05-treasury.md#approval-limits).

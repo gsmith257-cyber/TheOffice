@@ -50,6 +50,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
 
 ## Decision rules
 
+- The model record includes the bill of materials: every account, resource, tool, license and subscription the offer needs, with its setup cost, monthly cost, minimum term, path and owner minutes. The model's fixed costs come from it, and an annual plan commits all its months at once. See [from bill of materials to a running stack](../../docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 - The Model stage estimates reachable demand bottom-up, models price, acquisition cost, fulfillment, refunds, payment fees, inference, support, fixed costs, cash timing and the downside, and varies the two assumptions most likely to change the decision. See [pipeline stages](../../docs/spec/10-research-and-ventures.md#pipeline-stages).
 - The model record holds low, base and high values for each assumption. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
 - The proposed test's metric must have a registered power function, or `control` refuses the experiment. See [gate G-41](../../docs/spec/15-gates.md#ventures-and-research).

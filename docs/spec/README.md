@@ -25,6 +25,7 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 | [15 Gate register](15-gates.md) | every rule that code enforces, with its mechanism, its test and the PR that owns it |
 | [16 Objectives and delivery](16-objectives-and-delivery.md) | objectives, development, releases, QA tickets, infrastructure change plans, the venture board |
 | [17 Audit and transcripts](17-audit-and-transcripts.md) | the hash-chained audit trail, its write-once anchors and provider reconciliation, and 30-day agent transcripts |
+| [18 Venture infrastructure](18-venture-infrastructure.md) | how a venture gets its source host, runners, hosting, domain, tools, licenses and subscriptions, the owner's one sitting, and the teardown |
 | [Role skills](../../roles/README.md) | one skill per job: what each runtime role receives, produces and must never do |
 | [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
 | [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
@@ -43,6 +44,7 @@ node spec/research/simulate.ts --check # the pilot simulation against exact answ
 node spec/roles/lint.ts                # every role skill against its contract
 node spec/audit/check.ts               # the audit chain: tampering cases, golden hashes, retention
 node spec/audit/mutations.ts           # 14 broken audit rules, each must fail the check
+node spec/provisioning/check.ts        # venture launch plans: the example passes, 17 broken plans are refused
 spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
 ```
 

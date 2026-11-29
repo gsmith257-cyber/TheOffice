@@ -75,6 +75,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/roles/lint.ts` | checks every runtime role skill in `roles/` against `roles/README.md` |
 | `node spec/audit/check.ts` | checks the audit chain model against tampering cases, golden hashes and the transcript retention rule |
 | `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
+| `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan and on 17 broken copies |
 
 ## Rules
 

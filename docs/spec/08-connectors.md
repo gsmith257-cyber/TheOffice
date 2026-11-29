@@ -18,6 +18,7 @@ Every connector has a `manifest.json` that `control` validates on load. A connec
 | `retry` | idempotency support, the lookup-by-reference operation and the retry rules |
 | `approvals` | the action classes that need approval |
 | `audit_fields` | the fields each receipt records |
+| `usage_feed` | the provider operation that reports usage, used to find idle subscriptions, or the reason there is none. See [venture infrastructure](18-venture-infrastructure.md). |
 | `effects_feed` | the provider operation that lists the provider's own record of effects, for daily reconciliation against the trail, or the reason there is none. See [audit](17-audit-and-transcripts.md). |
 | `account` | the account directory entry. It needs `owner_recoverable_verified_at`. |
 | `bootstrap_steps` | the manual steps the owner did, and the interventions expected later |
@@ -40,8 +41,9 @@ Agents look for missing capabilities. A GM proposes a connector with the hours o
 | Microsoft Graph mail | `executor` | read approved folders, draft and reply for one business mailbox, for inbound and support mail | create the shared mailbox in Outlook, register the app, assign the RBAC scope |
 | SendGrid | `executor` | send transactional and marketing email, and manage suppressions and unsubscribe groups | create the account with the owner's login, authenticate the sending domain, and issue a key with only the sending and suppression permissions, never Full Access or Billing Access |
 | Virtual mailbox | `executor` | receive and scan mail at the postal address commercial email carries | agents choose and buy it under O-11. The owner completes the identity steps. |
-| GitHub | `executor` and developer sandboxes | one repository per venture that ships software, pull requests, CI results | create the organization under O-18. Agents get tokens scoped to one repository. |
-| Azure resources | `executor` | apply change plans the review board approved | create the subscription, billed to the company, and grant the executor's identity a role scoped to the company's resource group |
+| GitHub | `executor` and developer sandboxes | one repository per venture that ships software, pull requests, CI results, and registration of each venture's ephemeral runners | create the organization under O-18. Agents get tokens scoped to one repository. |
+| GitLab, if chosen under O-18 | `executor` and developer sandboxes | the same operations as GitHub, through its own adapter and manifest | create the group. Agents get tokens scoped to one project. |
+| Azure resources | `executor` | apply change plans the review board approved, including runner jobs, App Service domains and DNS zones | create the subscription, billed to the company, and grant the executor's identity a role scoped to the company's resource group |
 | Web fetch | `executor` | search and fetch public pages and marketplace listings for a research task, from the task type's allowlist and within its fetch budget. A request carries only public data, and results return to `query` as `untrusted` evidence. Browser jobs follow [security](07-security.md#browser-automation). | none |
 | Object storage | all | store artifacts and evidence under the business prefix | create the storage account |
 | Ledger export | `control` | CSV export for the accountant | none |

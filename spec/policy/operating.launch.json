@@ -94,6 +94,12 @@
 		"event_retention_days": 2557,
 		"transcript_retention_days": 30
 	},
+	"provisioning": {
+		"max_owner_minutes_per_launch": 60,
+		"renewal_review_days": 14,
+		"idle_days_before_cancel": 30,
+		"open_source_allowed": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "CC0-1.0"]
+	},
 	"experiments": {
 		"max_false_fail_bps": 2000,
 		"max_false_pass_bps": 2000

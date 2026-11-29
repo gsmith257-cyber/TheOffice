@@ -28,7 +28,7 @@ Each metric in `packages/core/metrics` declares:
 | Loop | cycles on time, oldest task in each priority class, the share of runs at each automation level, owner-minutes per venture, open improvement items and the usage or minutes each closed item saved |
 | Delivery | objectives on track, open tickets by severity and age, time to fix an S1, releases and rollbacks, synthetic check pass rate |
 | Management | per manager: follow-ups received, acted on in time, escalated and repeated, and the hit rate of its objectives |
-| Finance and compliance | unmatched money by amount and age, missing receipts, overdue close tasks, open holds, upcoming renewals, open owner exceptions, review deadlines |
+| Finance and compliance | unmatched money by amount and age, missing receipts, overdue close tasks, open holds, upcoming renewals, idle subscriptions and their cost, open owner exceptions, review deadlines |
 | Audit | the chain head, the last segment and the last verification, open `effect.unexplained` items, transcripts held and purged, and every transcript read, with a search by business, role, action, digest or run. The owner opens a transcript from here. |
 | Platform | inference, hosting and tool cost by task and business, reserved against billed, policy denials, retries, spend velocity against the cap |
 

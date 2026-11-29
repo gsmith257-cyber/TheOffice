@@ -135,6 +135,8 @@ A cleared receipt is not spendable until its refund exposure is covered.
 
 A recurring charge is a commitment for its whole forecast horizon. When a role subscribes to a monthly service, treasury reserves `forecast_horizon_months` times the monthly charge. At launch the horizon is 3 months. A $25 per month service therefore needs $75 of `tools` authority, which is more than the $60 opening envelope. Each month, the posted charge settles one month of the reservation and treasury reserves the next month.
 
+Every recurring charge is also a subscription record with its renewal and cancellation path, and a card charge that matches no active subscription goes to suspense. See [venture infrastructure](18-venture-infrastructure.md).
+
 Hosting is a company cost under this rule, owner decision O-8. At launch, managed Postgres at about $16 a month reserves $48 of the $60 `tools` envelope, and the CEO moves authority in from `unallocated` when `tools` runs short.
 
 Seats that the owner pays for, such as the supplied subscriptions, are not commitments of the entity. The economic view in [metrics](12-metrics-and-office.md) still charges their allocated cost to the portfolio. Switching a seat to company-paid reserves its charge at once, under the rule above.

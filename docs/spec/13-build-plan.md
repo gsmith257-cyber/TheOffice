@@ -39,7 +39,8 @@ The source plan built the whole back office before any money could move, and its
 | PR-12c | Staffing: worker hires, staffing allowances, routing with the Controller's input | PR-12a | `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/` | yes |
 | PR-12d | Objectives, tickets and the venture board | PR-12a, PR-09 | `packages/core/objectives/`, `packages/core/tickets/`, `packages/control/delivery/`, `packages/console/board/` | no |
 | PR-12f | Accountability: detection, follow-ups and escalation | PR-09a, PR-12c, PR-12d | `packages/core/accountability/`, `packages/control/accountability/` | no |
-| PR-12e | Venture delivery: repositories, developer sandboxes, CI, releases, synthetic checks | PR-12d, PR-08 | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
+| PR-12g | Provisioning plans, onboarding packets and the subscription register | PR-09b, PR-12d, PR-06 | `packages/core/provisioning/`, `packages/control/provisioning/`, `packages/db/` | yes |
+| PR-12e | Venture delivery: repositories, developer sandboxes, CI, runners, releases, synthetic checks | PR-12d, PR-08 | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
 | PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
@@ -62,7 +63,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
 | 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
-| 9 | PR-09c, PR-12e, PR-12f, PR-15a, PR-15b, PR-15c |
+| 9 | PR-09c, PR-12e, PR-12f, PR-12g, PR-15a, PR-15b, PR-15c |
 | 10 | PR-17 |
 | 11 | PR-18 |
 
@@ -93,7 +94,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-00: Spec and reference model
 
 - [ ] Depends on: nothing.
-- [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
+- [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
 - [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 28 scenarios, 200 steps, invariants held`.
 - [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 14 mutations caught.
@@ -105,7 +106,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-00.
 - [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
-- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `node spec/audit/check.ts`, `node spec/audit/mutations.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `node spec/audit/check.ts`, `node spec/audit/mutations.ts`, `node spec/provisioning/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
 - [ ] Result: a pull request shows one check per gate above.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
@@ -301,14 +302,24 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: screenshots of the board and the portfolio view on a fixture, and a keyboard-only walkthrough.
 - [ ] Perf: the board loads in under 1 second with 500 open tickets.
 
+## PR-12g: Provisioning plans and the subscription register
+
+- [ ] Depends on: PR-09b, PR-12d, PR-06.
+- [ ] Files: `packages/core/provisioning/`, `packages/control/provisioning/`, `packages/db/migrations/`.
+- [ ] Change: the bill of materials, provisioning plans (`prv_`) checked as `spec/provisioning/plan.ts` checks them, onboarding packets on owner exceptions, the subscription register (`sub_`) with its lifecycle, the daily subscription review, and the teardown run at wind-down, per [venture infrastructure](18-venture-infrastructure.md).
+- [ ] Result: the example plan in `spec/provisioning/example.json` runs in `dev`: its change plans reach the review board, its two owner exceptions reach the owner in one batch, and its subscriptions appear in the register.
+- [ ] Unit: each broken plan in `spec/provisioning/check.ts` is refused with the same code. A card charge that matches no active subscription opens a suspense item. A renewal review left undecided becomes a follow-up, and at the notice deadline the subscription follows its `on_no_decision`. A subscription idle for `provisioning.idle_days_before_cancel` opens a cancel task.
+- [ ] Live: none until PR-18.
+- [ ] Perf: none.
+
 ## PR-12e: Venture delivery
 
 - [ ] Depends on: PR-12d, PR-08.
 - [ ] Files: `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/`.
-- [ ] Change: developer sandboxes that hold one venture's repository, CI on every pull request, the `deploy.release` action kind with its checks, automatic rollback, and the hourly synthetic checks that file tickets. This is gate G-60.
+- [ ] Change: developer sandboxes that hold one venture's repository, CI on every pull request with the dependency license check, ephemeral self-hosted runners as Container Apps jobs per [venture infrastructure](18-venture-infrastructure.md), the `deploy.release` action kind with its checks, automatic rollback, and the hourly synthetic checks that file tickets. This is gate G-60.
 - [ ] Result: a fixture bug found by a synthetic check becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships.
-- [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A failed synthetic check after a release rolls it back and opens an S1.
-- [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback.
+- [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A dependency under a license outside `provisioning.open_source_allowed` fails CI until a compliance case allows it. A runner job refuses a public repository, holds no production secret, and exits after one CI job. Only the executor's identity can start or change it. A failed synthetic check after a release rolls it back and opens an S1.
+- [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback. Record how many CI minutes the source host's plan includes.
 - [ ] Perf: none.
 
 ## PR-12f: Accountability
@@ -405,7 +416,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-20 recorded.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
-- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `events` and `activity` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
+- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `events` and `activity` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
 - [ ] Result: the first milestone in the [charter](01-charter.md).
 - [ ] Live: an unrelated customer pays, receives the service and appears in reconciled books.
 

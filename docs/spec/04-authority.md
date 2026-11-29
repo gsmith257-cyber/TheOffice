@@ -130,7 +130,7 @@ Some acts only a person can do. An agent opens an owner exception (`ox_`) and it
 
 | Act | Why it is human-only |
 |---|---|
-| Creating a provider account, passing KYC, enrolling MFA | Providers require a person, and the account's recovery must stay with the owner |
+| Creating a provider account, passing KYC, enrolling MFA | Providers require a person, and the account's recovery must stay with the owner. Agents prepare an onboarding packet for each one, as [venture infrastructure](18-venture-infrastructure.md) describes. |
 | Any outbound bank transfer | No second human exists to approve one |
 | Signing a contract outside delegated authority | Legal capacity |
 | A professional judgment: a legal opinion, a license determination, a tax filing | Professional responsibility |

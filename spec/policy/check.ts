@@ -50,6 +50,10 @@ for (const pr of ["P0", "P1", "P2", "P3"]) {
 }
 for (const k of ["stalled_lease_multiple", "kr_data_max_age_days", "capacity_unclaimed_tasks", "repeat_window_days", "repeat_limit", "manager_review_lapses_per_month"]) positive(`accountability.${k}`, acc[k]);
 for (const k of ["max_false_fail_bps", "max_false_pass_bps"]) bps(`experiments.${k}`, p.experiments?.[k]);
+const prov = p.provisioning ?? {};
+for (const k of ["max_owner_minutes_per_launch", "renewal_review_days", "idle_days_before_cancel"]) positive(`provisioning.${k}`, prov[k]);
+if (!Array.isArray(prov.open_source_allowed) || !prov.open_source_allowed.length || prov.open_source_allowed.some((x: unknown) => typeof x !== "string" || !/^[A-Za-z0-9.+-]+$/.test(x as string)))
+	errors.push("provisioning.open_source_allowed must be a non-empty list of SPDX license ids");
 const audit = p.audit ?? {};
 for (const k of ["segment_minutes", "verify_interval_hours", "reconcile_interval_hours", "event_retention_days", "transcript_retention_days"]) positive(`audit.${k}`, audit[k]);
 // Azure blob immutability allows 1 to 146,000 days. Events outlive transcripts, and an

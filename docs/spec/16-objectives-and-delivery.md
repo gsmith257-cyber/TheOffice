@@ -30,11 +30,11 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 
 ## Development
 
-A venture that ships software, such as a website, an app or an API, has its own repository in the company's GitHub organization. The owner creates the organization under O-18 in the [charter](01-charter.md#owner-decisions).
+A venture that ships software, such as a website, an app or an API, has its own repository in the company's source host organization: GitHub, or GitLab if the owner chooses it. The owner creates the organization under O-18 in the [charter](01-charter.md#owner-decisions). How a venture gets its repository, runners and the rest of its stack is in [venture infrastructure](18-venture-infrastructure.md).
 
 - The GM hires developer workers and at least one QA worker for the venture, under [hiring workers](06-agents-and-models.md#hiring-workers).
 - A developer worker runs in a sandbox that holds only its venture's repository. It has file and shell tools there, and no credentials beyond a token scoped to that repository. It opens pull requests and never merges its own.
-- CI runs the tests on every pull request. A merge needs green CI and a review by a role other than the author.
+- CI runs the tests and the dependency license check on every pull request. A merge needs green CI and a review by a role other than the author. CI never deploys, and its runners follow the rules in [venture infrastructure](18-venture-infrastructure.md).
 - Each fix links its ticket and adds a regression test that fails before the fix and passes after it.
 
 ## Releases
@@ -108,6 +108,7 @@ The console shows one board per venture, so the owner can see what each venture 
 - tasks in flight, and which role or worker holds each one
 - releases, with their QA results and any rollbacks
 - staffing and plan usage against the venture's allowance
+- the provisioning plan's steps, and the venture's subscriptions with their renewal dates and last use
 - spend against the envelopes and the venture's tranche
 - open holds and owner exceptions
 - open follow-ups, who holds each one and how long until it escalates, and each objective at risk with its recovery plan

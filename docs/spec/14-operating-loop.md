@@ -29,6 +29,7 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Monthly scoring | after the close | archived forecasts, outcomes, evaluation results | forecast scores, refreshed evaluation sets, repriced model registry | the tenth business day | the independent reviewer scores the forecasts. The Platform lead refreshes the evaluation sets and reprices the model registry. |
 | Audit segment | every `audit.segment_minutes` | new events | a segment in the audit store | the next segment | the `audit` job. No agent. |
 | Audit verification and reconciliation | daily, after `reconciliation.daily` | the whole chain, the segments, each connector's effects feed, the Activity Log export | `audit.verified`, or `audit.chain_broken` and `effect.unexplained` items | 09:00 | the `audit` job. The Controller acts on what it finds. |
+| Subscription review | daily | the subscription register, usage feeds | `renewal_due` review tasks, and cancel tasks for subscriptions idle `provisioning.idle_days_before_cancel` | 08:00 | `control`. The accountable roles act. |
 | Transcript purge | daily | transcripts past `audit.transcript_retention_days` | `transcript.purged`, except held ones | 23:59 | the `audit` job. No agent. |
 | Monthly policy review | after the scoring | policy, scores, incidents | a signed policy version or "no change" | owner's choice | owner |
 
@@ -203,7 +204,7 @@ A standing authorization never covers the human-only acts in [authority](04-auth
 
 ### The weekly batch
 
-The CEO prepares one owner queue each week, sorted by the value each item blocks. It includes the CEO's proposed standing authorizations, each with the fields above and the past instances it would have covered. Each item shows the exact act, the deep link, and what resumes when it is done. The target is 30 minutes. Items that are due before the batch still reach the owner at once. Those are holds, the owner stop, and anything the watchdog sends to the owner.
+The CEO prepares one owner queue each week, sorted by the value each item blocks. It includes onboarding packets for new vendor accounts, with a launch's packets together, and the CEO's proposed standing authorizations, each with the fields above and the past instances it would have covered. Each item shows the exact act, the deep link, and what resumes when it is done. The target is 30 minutes. Items that are due before the batch still reach the owner at once. Those are holds, the owner stop, and anything the watchdog sends to the owner.
 
 ### Owner-minutes are a cost
 
