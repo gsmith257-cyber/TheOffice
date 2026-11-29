@@ -12,8 +12,11 @@ const treasury = read("spec/treasury/policy.launch.json");
 const limits: Limits = {
 	forecast_horizon_months: treasury.forecast_horizon_months,
 	max_owner_minutes_per_launch: operating.provisioning.max_owner_minutes_per_launch,
+	self_hosted_idle_minutes_before_stop: operating.provisioning.self_hosted_idle_minutes_before_stop,
+	self_hosted_security_patch_days: operating.provisioning.self_hosted_security_patch_days,
 };
 const example: Plan = read("spec/provisioning/example.json");
+const gitlab: Plan = read("spec/provisioning/company-gitlab.json");
 
 const errors: string[] = [];
 const expect = (name: string, ok: boolean, detail = "") => {
@@ -29,6 +32,10 @@ expect("run order respects dependencies", example.steps.every((s) => s.needs.eve
 const t = totals(example, limits);
 expect("committed at the horizon", t.committed_cents === 11058, String(t.committed_cents));
 expect("owner minutes", t.owner_minutes === 25 && t.owner_exceptions === 2, JSON.stringify(t));
+
+// The company's internal GitLab passes, and commits $93.18 for the VM and its disk at the horizon.
+expect("the company GitLab plan passes", checkPlan(gitlab, limits).length === 0, JSON.stringify(checkPlan(gitlab, limits)));
+expect("GitLab plan commitment", totals(gitlab, limits).committed_cents === 9498 && totals(gitlab, limits).owner_minutes === 0, JSON.stringify(totals(gitlab, limits)));
 
 // Each broken copy changes one thing and must be refused with its own code.
 const step = (p: Plan, id: string) => p.steps.find((s) => s.id === id)!;
@@ -51,6 +58,24 @@ const FIXTURES: [string, (p: Plan) => void, string][] = [
 	["a step with no accountable role", (p) => { step(p, "checks").owner_role = ""; }, "no_owner_role"],
 	["an unknown step kind", (p) => { (step(p, "checks") as any).kind = "manual"; }, "unknown_kind"],
 ];
+const SELF_HOSTED: [string, (p: Plan) => void, string][] = [
+	["a self-hosted tool with a public endpoint", (p) => { step(p, "gitlab").self_hosted!.public_endpoint = true; }, "self_hosted_public"],
+	["a self-hosted tool that never stops, with no reason", (p) => { step(p, "gitlab").self_hosted!.idle_stop_minutes = null; }, "self_hosted_idle_stop"],
+	["a self-hosted tool that idles longer than policy allows", (p) => { step(p, "gitlab").self_hosted!.idle_stop_minutes = 240; }, "self_hosted_idle_stop"],
+	["security patches slower than policy", (p) => { step(p, "gitlab").self_hosted!.security_patch_days = 30; }, "self_hosted_patch_too_slow"],
+	["a backup without the configuration", (p) => { step(p, "gitlab").self_hosted!.backup.config = false; }, "self_hosted_backup_incomplete"],
+	["secrets kept outside the vault", (p) => { step(p, "gitlab").self_hosted!.backup.secrets_in_vault = false; }, "self_hosted_backup_incomplete"],
+	["a restore that was never tested", (p) => { step(p, "gitlab").self_hosted!.backup.restore_tested = false; }, "self_hosted_backup_incomplete"],
+	["agents that sign in as administrators", (p) => { step(p, "gitlab").self_hosted!.admin.agents_sign_in = true; }, "self_hosted_admin_access"],
+	["no break-glass path for the owner", (p) => { step(p, "gitlab").self_hosted!.admin.break_glass = "none"; }, "self_hosted_admin_access"],
+	["a self-hosted tool set up outside a change plan", (p) => { step(p, "gitlab").kind = "configure"; }, "self_hosted_not_change_plan"],
+];
+for (const [name, mutate, code] of SELF_HOSTED) {
+	const p: Plan = structuredClone(gitlab);
+	mutate(p);
+	const got = checkPlan(p, limits).map((x) => x.code);
+	expect(`refused: ${name}`, got.includes(code), `got [${got}], want ${code}`);
+}
 for (const [name, mutate, code] of FIXTURES) {
 	const p: Plan = structuredClone(example);
 	mutate(p);
@@ -58,5 +83,5 @@ for (const [name, mutate, code] of FIXTURES) {
 	expect(`refused: ${name}`, got.includes(code), `got [${got}], want ${code}`);
 }
 
-console.log(errors.length ? errors.join("\n") : `ok: the example plan passes, and ${FIXTURES.length} broken plans are each refused for their own reason`);
+console.log(errors.length ? errors.join("\n") : `ok: both example plans pass, and ${FIXTURES.length + SELF_HOSTED.length} broken plans are each refused for their own reason`);
 process.exit(errors.length ? 1 : 0);

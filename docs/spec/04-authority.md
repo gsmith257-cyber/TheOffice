@@ -19,7 +19,7 @@ Roles are data, not code. A role is a stable identity with delegations. Each job
 | Independent reviewer | 1 | yes | A separate identity for challenges and result grading |
 | Review board | 3 roles | yes | The Platform lead, the Controller and the independent reviewer. Approves infrastructure change plans, two of three, never the requester. |
 | QA | at least 1 per venture that ships software | yes | Files tickets and verifies fixes. See [objectives and delivery](16-objectives-and-delivery.md#qa-and-tickets). |
-| Platform lead | 1 | yes | Leads the platform department: the company's hosting, its uptime and its hosting cost. Writes and reviews infrastructure change plans and sits on the review board. |
+| Platform lead | 1 | yes | Leads the platform department: the company's hosting and self-hosted internal tools such as GitLab, their uptime, patches and backups, and their cost. Writes and reviews infrastructure change plans and sits on the review board. |
 | Builders | builder agents | yes | Builder agents in this repository, not runtime agents. They change code through pull requests. |
 
 An inactive role collapses upward. A request routed to the director goes to the CEO until a director exists.

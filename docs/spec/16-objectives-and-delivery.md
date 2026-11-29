@@ -30,7 +30,7 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 
 ## Development
 
-A venture that ships software, such as a website, an app or an API, has its own repository in the company's source host organization: GitHub, or GitLab if the owner chooses it. The owner creates the organization under O-18 in the [charter](01-charter.md#owner-decisions). How a venture gets its repository, runners and the rest of its stack is in [venture infrastructure](18-venture-infrastructure.md).
+A venture that ships software, such as a website, an app or an API, has its own private project on the company's internal GitLab, under O-18 in the [charter](01-charter.md#owner-decisions). This spec says pull request for what GitLab calls a merge request. How a venture gets its repository, runners and the rest of its stack is in [venture infrastructure](18-venture-infrastructure.md).
 
 - The GM hires developer workers and at least one QA worker for the venture, under [hiring workers](06-agents-and-models.md#hiring-workers).
 - A developer worker runs in a sandbox that holds only its venture's repository. It has file and shell tools there, and no credentials beyond a token scoped to that repository. It opens pull requests and never merges its own.

@@ -98,6 +98,9 @@
 		"max_owner_minutes_per_launch": 60,
 		"renewal_review_days": 14,
 		"idle_days_before_cancel": 30,
+		"self_hosted_idle_minutes_before_stop": 30,
+		"self_hosted_security_patch_days": 7,
+		"self_hosted_max_minor_releases_behind": 2,
 		"open_source_allowed": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "CC0-1.0"]
 	},
 	"experiments": {

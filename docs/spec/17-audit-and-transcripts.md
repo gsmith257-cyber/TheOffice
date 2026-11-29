@@ -19,7 +19,7 @@ Within its retention, nobody can rewrite or delete either record: no agent, no b
 | Provider calls | `provider.called` before each call, reads and writes alike: the connector, the operation, the capability nonce and a digest of the request. Its outcome follows in `action.executed`, `action.ambiguous` or a sync record. | `executor` |
 | Owner commands | every console command, with the owner's session: approvals, signatures, stop and resume, cleared exceptions, and every transcript the owner opens | `control`, on the console's behalf |
 | The brain | one git commit per claim, naming its event id, as [the brain](09-memory.md#enforcement) says | `control`'s publisher |
-| Code and deploys | merged pull requests in GitHub. Each control-plane deploy records `platform.deployed` with its commit and image digest when it first starts. Venture releases record `release.deployed`. | GitHub, `control`, the `executor` |
+| Code and deploys | merged merge requests on the internal GitLab, and merged pull requests to this control-plane repository on GitHub. Each control-plane deploy records `platform.deployed` with its commit and image digest when it first starts. Venture releases record `release.deployed`. | GitHub, `control`, the `executor` |
 | Hosting and access | the subscription's Azure Activity Log, including changes the owner makes in the portal, exported to the audit store | Azure Monitor |
 | The audit job | `audit.segment_written`, `audit.verified`, `audit.chain_broken`, `effect.unexplained` | the audit job |
 

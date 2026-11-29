@@ -20,11 +20,28 @@ export type Step = {
 	licensed?: boolean;
 	license_case?: string; // `case_` id of the decided terms review
 	packet?: { vendor: string; quote_cents: number; cancellation: string; terms_case: string; steps: string[] }; // owner exceptions only
+	self_hosted?: SelfHosted; // a tool the company runs itself
+};
+
+// A self-hosted internal tool: reachable only inside the company network, stopped when idle,
+// patched on a deadline, and backed up with its configuration and secrets.
+export type SelfHosted = {
+	public_endpoint: boolean;
+	idle_stop_minutes: number | null; // null means always on
+	always_on_reason?: string;
+	security_patch_days: number;
+	backup: { data: boolean; config: boolean; secrets_in_vault: boolean; restore_tested: boolean };
+	admin: { agents_sign_in: boolean; break_glass: "owner_ssh_key" | "none" };
 };
 
 export type Plan = { id: string; business: string; stack_budget_cents: number; steps: Step[] };
 
-export type Limits = { forecast_horizon_months: number; max_owner_minutes_per_launch: number };
+export type Limits = {
+	forecast_horizon_months: number;
+	max_owner_minutes_per_launch: number;
+	self_hosted_idle_minutes_before_stop: number;
+	self_hosted_security_patch_days: number;
+};
 
 export type Problem = { step: string | null; code: string };
 
@@ -88,6 +105,15 @@ export function checkPlan(plan: Plan, limits: Limits): Problem[] {
 		if (s.monthly_cents > 0 && !s.cancellation) add(s.id, "no_cancellation_path");
 		if (s.licensed && !s.license_case) add(s.id, "license_not_reviewed");
 		if (s.kind === "change_plan" && s.creates && !["resource", "domain"].includes(s.creates.kind)) add(s.id, "change_plan_for_non_resource");
+		const h = s.self_hosted;
+		if (h) {
+			if (s.kind !== "change_plan") add(s.id, "self_hosted_not_change_plan");
+			if (h.public_endpoint) add(s.id, "self_hosted_public");
+			if (h.idle_stop_minutes === null ? !h.always_on_reason : h.idle_stop_minutes > limits.self_hosted_idle_minutes_before_stop) add(s.id, "self_hosted_idle_stop");
+			if (h.security_patch_days > limits.self_hosted_security_patch_days) add(s.id, "self_hosted_patch_too_slow");
+			if (!h.backup.data || !h.backup.config || !h.backup.secrets_in_vault || !h.backup.restore_tested) add(s.id, "self_hosted_backup_incomplete");
+			if (h.admin.agents_sign_in || h.admin.break_glass !== "owner_ssh_key") add(s.id, "self_hosted_admin_access");
+		}
 	}
 	if (!problems.some((p) => p.code === "unknown_need") && runOrder(plan) === null) add(null, "cycle");
 

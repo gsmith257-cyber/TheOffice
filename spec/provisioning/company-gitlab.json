@@ -1,0 +1,13 @@
+{
+	"id": "prv_company_gitlab",
+	"business": "company",
+	"note": "The company's internal GitLab, set up when the first venture that ships software is funded. VM and disk prices are East US list prices read on 29 November 2026. The hours are a planning assumption that PR-12h measures.",
+	"stack_budget_cents": 12000,
+	"steps": [
+		{ "id": "network", "kind": "change_plan", "title": "Company virtual network with subnets for tools, runners and sandboxes, and a private DNS zone", "needs": [], "creates": { "kind": "resource", "name": "company network" }, "setup_cents": 0, "monthly_cents": 50, "min_term_months": 0, "owner_minutes": 0, "owner_role": "platform-lead", "cancellation": "api", "teardown": "remove after every resource in it is gone" },
+		{ "id": "gitlab", "kind": "change_plan", "title": "GitLab Community Edition on a D2as_v5 VM with a 128 GB premium SSD, no public address, started on demand", "needs": ["network"], "creates": { "kind": "resource", "name": "gitlab vm" }, "setup_cents": 0, "monthly_cents": 3106, "min_term_months": 0, "owner_minutes": 0, "owner_role": "platform-lead", "cancellation": "api", "licensed": true, "license_case": "case_gitlab_ce_mit", "teardown": "export every project and its CI history, then remove the VM and disk through a removal plan", "self_hosted": { "public_endpoint": false, "idle_stop_minutes": 30, "security_patch_days": 7, "backup": { "data": true, "config": true, "secrets_in_vault": true, "restore_tested": true }, "admin": { "agents_sign_in": false, "break_glass": "owner_ssh_key" } } },
+		{ "id": "backups", "kind": "change_plan", "title": "Versioned blob container for nightly GitLab backups", "needs": [], "creates": { "kind": "resource", "name": "gitlab backups" }, "setup_cents": 0, "monthly_cents": 10, "min_term_months": 0, "owner_minutes": 0, "owner_role": "platform-lead", "cancellation": "api", "teardown": "keep for the backup retention, then remove" },
+		{ "id": "runners", "kind": "change_plan", "title": "Container Apps environment in the runner subnet for per-venture runner jobs", "needs": ["network", "gitlab"], "creates": { "kind": "resource", "name": "runner environment" }, "setup_cents": 0, "monthly_cents": 0, "min_term_months": 0, "owner_minutes": 0, "owner_role": "platform-lead", "teardown": "remove after every runner job is gone" },
+		{ "id": "automation", "kind": "configure", "title": "Automation token for the executor, in its platform vault scope", "needs": ["gitlab"], "creates": { "kind": "setting", "name": "executor automation token" }, "setup_cents": 0, "monthly_cents": 0, "min_term_months": 0, "owner_minutes": 0, "owner_role": "platform-lead", "teardown": "revoke the token" }
+	]
+}

@@ -6,11 +6,12 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints and `control` only. Developer sandboxes reach only their venture's repository and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md) | its task notes, artifacts and action requests |
+| `runner` | the plan providers' endpoints and `control` only. Developer sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md) | its task notes, artifacts and action requests |
 | `control` | the database only | capability signing key | lifecycle rows, money tables, decisions |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
+| GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
 | `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, delete on transcripts, which immutability blocks until their retention ends | segments, its own events, transcript purges |
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.

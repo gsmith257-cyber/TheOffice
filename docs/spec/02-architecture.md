@@ -59,6 +59,7 @@ The dead-man's switch is the one part that runs outside this database. It is an 
 | Secrets | Azure Key Vault, one secret scope per business, RBAC per identity |
 | Mail | Exchange Online shared mailboxes in the owner's tenant |
 | Audit store | two storage accounts in their own resource group, outside every change plan: one for the trail and the Activity Log export under locked retention, one for agent transcripts with 30-day retention per version. See [audit](17-audit-and-transcripts.md). |
+| Internal tools | a self-managed GitLab on one VM in the company virtual network, with no public address, started on demand, from the first venture that ships software. See [the internal GitLab](18-venture-infrastructure.md#the-internal-gitlab). |
 | Brain | a git repository on an Azure Files share, mounted read-write by `control` and read-only by `brain`. A nightly git bundle goes to versioned Blob storage. |
 | Development | Docker Compose locally and in CI, with an ephemeral Postgres. No cloud cost. |
 

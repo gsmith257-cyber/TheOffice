@@ -30,6 +30,7 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Audit segment | every `audit.segment_minutes` | new events | a segment in the audit store | the next segment | the `audit` job. No agent. |
 | Audit verification and reconciliation | daily, after `reconciliation.daily` | the whole chain, the segments, each connector's effects feed, the Activity Log export | `audit.verified`, or `audit.chain_broken` and `effect.unexplained` items | 09:00 | the `audit` job. The Controller acts on what it finds. |
 | Subscription review | daily | the subscription register, usage feeds | `renewal_due` review tasks, and cancel tasks for subscriptions idle `provisioning.idle_days_before_cancel` | 08:00 | `control`. The accountable roles act. |
+| Self-hosted version check | daily | each self-hosted tool's version and its vendor's releases | an upgrade task for the Platform lead when a security release is out or the tool falls `provisioning.self_hosted_max_minor_releases_behind` releases behind | 10:00 | `control`. The Platform lead acts. |
 | Transcript purge | daily | transcripts past `audit.transcript_retention_days` | `transcript.purged`, except held ones | 23:59 | the `audit` job. No agent. |
 | Monthly policy review | after the scoring | policy, scores, incidents | a signed policy version or "no change" | owner's choice | owner |
 

@@ -44,7 +44,7 @@ node spec/research/simulate.ts --check # the pilot simulation against exact answ
 node spec/roles/lint.ts                # every role skill against its contract
 node spec/audit/check.ts               # the audit chain: tampering cases, golden hashes, retention
 node spec/audit/mutations.ts           # 14 broken audit rules, each must fail the check
-node spec/provisioning/check.ts        # venture launch plans: the example passes, 17 broken plans are refused
+node spec/provisioning/check.ts        # launch and internal-tool plans: both examples pass, 27 broken plans are refused
 spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
 ```
 

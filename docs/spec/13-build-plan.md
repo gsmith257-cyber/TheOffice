@@ -39,8 +39,9 @@ The source plan built the whole back office before any money could move, and its
 | PR-12c | Staffing: worker hires, staffing allowances, routing with the Controller's input | PR-12a | `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/` | yes |
 | PR-12d | Objectives, tickets and the venture board | PR-12a, PR-09 | `packages/core/objectives/`, `packages/core/tickets/`, `packages/control/delivery/`, `packages/console/board/` | no |
 | PR-12f | Accountability: detection, follow-ups and escalation | PR-09a, PR-12c, PR-12d | `packages/core/accountability/`, `packages/control/accountability/` | no |
+| PR-12h | Internal GitLab: the instance, the company network, on-demand start and stop, backups, patching, runners | PR-09b, PR-08 | `infra/gitlab/`, `packages/connectors/gitlab/`, `packages/executor/infra/` | yes |
 | PR-12g | Provisioning plans, onboarding packets and the subscription register | PR-09b, PR-12d, PR-06 | `packages/core/provisioning/`, `packages/control/provisioning/`, `packages/db/` | yes |
-| PR-12e | Venture delivery: repositories, developer sandboxes, CI, runners, releases, synthetic checks | PR-12d, PR-08 | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
+| PR-12e | Venture delivery: repositories, developer sandboxes, CI, runners, releases, synthetic checks | PR-12d, PR-08, PR-12h | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
 | PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
@@ -63,9 +64,10 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
 | 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
-| 9 | PR-09c, PR-12e, PR-12f, PR-12g, PR-15a, PR-15b, PR-15c |
-| 10 | PR-17 |
-| 11 | PR-18 |
+| 9 | PR-09c, PR-12f, PR-12g, PR-12h, PR-15a, PR-15b, PR-15c |
+| 10 | PR-12e |
+| 11 | PR-17 |
+| 12 | PR-18 |
 
 Database migrations land in wave order. Within a wave, the second PR to merge rebases its migration onto the first.
 
@@ -302,6 +304,16 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: screenshots of the board and the portfolio view on a fixture, and a keyboard-only walkthrough.
 - [ ] Perf: the board loads in under 1 second with 500 open tickets.
 
+## PR-12h: Internal GitLab
+
+- [ ] Depends on: PR-09b, PR-08.
+- [ ] Files: `infra/gitlab/`, `packages/connectors/gitlab/`, `packages/executor/infra/`.
+- [ ] Change: the company virtual network and private DNS zone, GitLab Community Edition on one VM with no public address, the executor's GitLab connector, on-demand start, idle deallocation, nightly backups of data and configuration with the secrets file in Key Vault, the version check against GitLab's releases, and GitLab Runner as Container Apps jobs per venture. This follows the plan in `spec/provisioning/company-gitlab.json` and [the internal GitLab](18-venture-infrastructure.md#the-internal-gitlab).
+- [ ] Result: a fixture venture's developer sandbox clones its project, opens a merge request, and its pipeline runs on its own runner.
+- [ ] Unit: a sandbox token for one project cannot read another project. Creating a public project, or changing a project's visibility, is refused by the executor. A runner job refuses to start for another venture's project. A start request while the VM is deallocated starts it, and the waiting work resumes.
+- [ ] Live: in `dev`, the VM deallocates after `provisioning.self_hosted_idle_minutes_before_stop` idle minutes, and the next merge request starts it. Record the start time, and clone, merge request and pipeline times on the D2as_v5. A restore from the latest backup and the Key Vault secrets file gives a working instance. A port scan from outside the company network finds nothing. Record the trigger the runner jobs use.
+- [ ] Perf: from a deallocated VM, the first pipeline starts within 10 minutes.
+
 ## PR-12g: Provisioning plans and the subscription register
 
 - [ ] Depends on: PR-09b, PR-12d, PR-06.
@@ -314,12 +326,12 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## PR-12e: Venture delivery
 
-- [ ] Depends on: PR-12d, PR-08.
+- [ ] Depends on: PR-12d, PR-08, PR-12h.
 - [ ] Files: `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/`.
 - [ ] Change: developer sandboxes that hold one venture's repository, CI on every pull request with the dependency license check, ephemeral self-hosted runners as Container Apps jobs per [venture infrastructure](18-venture-infrastructure.md), the `deploy.release` action kind with its checks, automatic rollback, and the hourly synthetic checks that file tickets. This is gate G-60.
 - [ ] Result: a fixture bug found by a synthetic check becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships.
 - [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A dependency under a license outside `provisioning.open_source_allowed` fails CI until a compliance case allows it. A runner job refuses a public repository, holds no production secret, and exits after one CI job. Only the executor's identity can start or change it. A failed synthetic check after a release rolls it back and opens an S1.
-- [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback. Record how many CI minutes the source host's plan includes.
+- [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback.
 - [ ] Perf: none.
 
 ## PR-12f: Accountability
@@ -414,7 +426,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## PR-18: First live pilot
 
-- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-20 recorded.
+- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-21 recorded.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
 - [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `events` and `activity` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
 - [ ] Result: the first milestone in the [charter](01-charter.md).
