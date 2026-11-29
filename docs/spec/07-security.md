@@ -20,7 +20,7 @@ Inbound mail, web pages, attachments, vendor documents, reviews and marketplace 
 
 - An action request names registry ids, not raw values. A mail action names a customer id or a lead id. A purchase names a vendor id. A refund names a charge id.
 - `control` resolves each id from a registry that no agent can write: the customer registry, the vendor registry, the processor's charges. The digest covers the resolved values. See [authority](04-authority.md).
-- A vendor enters the vendor registry when the owner creates its account through an owner exception and `control` verifies the account at the provider. A role that finds a new vendor opens that exception. Quotes, terms and reliability notes are evidence on the vendor, not registry fields.
+- A vendor enters the vendor registry when the owner creates its account through an owner exception and `control` verifies the account at the provider. A role that finds a new vendor opens that exception. The vendor's dated quote is a registry field that `control` records from the vendor's own price API or billing page, through the executor, or from the owner when the account is created. G-13 checks purchases against it. Terms and reliability notes are claims in the venture's `vendors/` directory in the brain.
 - The one free-text recipient is the sender of an inbound lead. A reply to a lead may carry only public or business-internal data.
 - A message that asks to change a payee, a contact or a scope opens a compliance case. It never changes the registry.
 - An agent's tools are typed requests and records submitted to `control`, decisions on items `control` routed to the agent's role, read-only queries, consults and reports. No tool executes anything.

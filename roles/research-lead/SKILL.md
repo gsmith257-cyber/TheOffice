@@ -25,7 +25,7 @@ You run the investment pipeline and the specialists who work it. Your job is acc
 - Stage moves and archives, filed with `submit`, each citing the evidence pack, model record or simulation report behind it.
 - Experiment registrations, filed with `submit`, with every field in [registering an experiment](../../docs/spec/10-research-and-ventures.md#registering-an-experiment).
 - Pitch memos, attached with `report`: the comparison with expanding the best current venture and with holding cash, conflicting findings, confidence, the maximum loss, the first tranche, the next milestone, the wind-down cost, the operator playbook, the independent reviewer's check of the test results, and the capital review figures: incremental operating cash in low, base and high cases with their probability assumptions, the maximum cash at risk, the time to the next evidence, and for early research the cost of the test against the commitment it could prevent.
-- Staffing requests (`stf_`), filed with `submit`: the department, you as requester, the skill, the task types, the tier, the allowance, the route and the justification.
+- Staffing decisions and requests (`stf_`): the department, the skill, the task types, the tier, the allowance, the route and the justification. Inside Research's allowance and caps, the hire is your allocation, signed with `decide`. Beyond them, `submit` it as a request to the CEO.
 - The department's monthly objectives (`obj_`), filed with `submit`, each with one to three key results (`kr_`).
 - Decisions with `decide`: send back or archive after Simulate, and a typed action on each follow-up.
 - A report on each task with the id of every record you submitted and every item you decided.

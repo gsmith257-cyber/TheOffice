@@ -36,7 +36,7 @@ Ideas move through the team in pipeline order:
 1. **Source.** Creatives and pattern analysts file idea cards. Code merges duplicates by buyer and problem, and the work-in-progress limits apply.
 2. **Screen.** A market researcher builds the evidence pack, and the agent-operability test runs.
 3. **Model.** A quant analyst builds the model record.
-4. **Simulate.** A simulation analyst runs it. An idea whose expected loss exceeds the loss cap of the test its model record proposes, or whose chance of reaching its signal is below `research_team.simulation.min_signal_chance_bps`, 50% at launch, goes back to the quant analyst with the report, or is archived. The Research lead decides which. Simulate has no work-in-progress limit, because the simulation is code and costs no plan usage.
+4. **Simulate.** A simulation analyst submits a simulation run, and the simulation runner runs it, with `spec/research/power.ts` on the test the model record proposes. An idea whose expected loss exceeds the loss cap of the test its model record proposes, or whose chance of reaching its signal is below `research_team.simulation.min_signal_chance_bps`, 50% at launch, goes back to the quant analyst with the report, or is archived. The Research lead decides which. Simulate has no work-in-progress limit, because the simulation is code and costs no plan usage.
 5. **Test and pitch** run as the stage table above describes.
 
 `node spec/research/simulate.ts --example` runs the $49 digest example: $140 a month of acquisition for three months, an acquisition cost between $30 and $120 with $60 most likely, 25% monthly churn and 10% first-month refunds. It prints a mean result of -$24, a 40% chance of breaking even within the three months, a 72% chance of reaching five sales, and an expected loss of $97. Twenty thousand runs take a fraction of a second, so the team can simulate every idea at no usage cost. `simulate.ts` is the reference model: it reads a JSON file of inputs and leaves holdbacks out of the cash path. The simulation runner in build plan PR-15c reads the model record by id, records the code version, enforces the CPU cap and adds holdbacks, each with exact checks.
@@ -86,7 +86,7 @@ Compliance reviews the plan with counsel, and the Controller reviews it with the
 - a "good" value and a "bad" value of the metric, both from the model stage
 - the pass rule, such as "at least 6 paid orders"
 - the spend ceiling, the time window and the refund policy
-- the false-fail rate (a good offer fails the test) and the false-pass rate (a bad offer passes it), computed with `node spec/research/power.ts`
+- the false-fail rate (a good offer fails the test) and the false-pass rate (a bad offer passes it), computed with `node spec/research/power.ts`. `control` computes both when the registration is submitted, so no agent types them.
 
 The launch rule: registration fails when either rate is above `experiments.max_false_fail_bps` or `experiments.max_false_pass_bps`, 20% each at launch. A test that cannot tell good from bad at its spend ceiling is not worth its spend. Change the ceiling, the threshold, the channel or the offer first.
 
