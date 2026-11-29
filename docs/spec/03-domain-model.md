@@ -1,0 +1,190 @@
+# Domain model
+
+This document lists the records, their ids, and the lifecycles that change them. Each lifecycle is a transition table in `packages/core`. Code changes a lifecycle row only through that table, and `control` is the only writer of lifecycle rows.
+
+## Ids
+
+Every id is a ULID with a type prefix, stored as text and branded in TypeScript. A function that takes a `BusinessId` rejects a `TaskId` at compile time.
+
+| Prefix | Record | Notes |
+|---|---|---|
+| `ent_` | legal entity | Owns bank accounts, books and policy versions. |
+| `biz_` | business (venture) | Belongs to one entity. Owns its connectors, mailboxes, secrets scope and ledger dimension. |
+| `env_` | environment | `dev` or `prod` per business. Credentials never cross environments. |
+| `role_` | role identity | A stable identity such as "GM of biz_x". Model calls run under it. |
+| `dlg_` | delegation | Grants a role a permission kind, a scope and limits. Signed and versioned. |
+| `pol_` | policy version | Signed JSON policy document per entity. |
+| `task_` | task | A unit of work with an owner, a budget, a deadline and an acceptance test. |
+| `req_` | action request | A typed request for an external effect. |
+| `dec_` | decision | A signed approval, rejection or return of one action request digest. |
+| `cap_` | capability | A short-lived, signed permission to execute one approved digest. |
+| `res_` | reservation | Held money. See [treasury](05-treasury.md). |
+| `cel_` | ceiling | A venture tranche, an experiment loss cap or a vendor cap. |
+| `obl_` | obligation | A bill, refund owed, tax accrual, card hold or known renewal. |
+| `txn_` | external transaction | A bank, card or processor record, keyed by the provider's own id. |
+| `rcp_` | receipt | The executor's record of a provider call and its result. |
+| `case_` | compliance case | A legal or compliance question with a decision. |
+| `hold_` | hold | A scoped freeze. |
+| `con_` | connector | A provider adapter instance for one business. |
+| `clm_` | memory claim | A durable, sourced statement. |
+| `exp_` | experiment | A registered test with a hypothesis and thresholds. |
+| `evl_` | evaluation | A model, prompt or playbook evaluation run. |
+| `ox_` | owner exception | A request for a human-only act. |
+| `evt_` | event | One row in the append-only log. |
+
+## Ownership
+
+```
+legal entity 1 ── n business 1 ── n environment
+legal entity 1 ── n policy version
+business 1 ── n role, task, connector, experiment, ceiling
+task 1 ── n action request 1 ── n decision
+action request 1 ── 0..1 reservation, 0..1 capability, 0..n receipt
+```
+
+## Task lifecycle
+
+| From | Trigger | To | Who |
+|---|---|---|---|
+| none | created with owner role, tool budget, deadline, acceptance test, handoff cap, expiry | `open` | any role, inside its delegation |
+| `open` | claimed with a lease | `claimed` | the assigned role |
+| `claimed` | lease expires without a heartbeat | `open` | the job queue. The run count goes up. |
+| `claimed` | the task asks for an approval, a consult, an owner act or an external result | `waiting` | the claimant |
+| `waiting` | the answer arrives | `claimed` | `control` |
+| `waiting` | the answer's deadline passes | `waiting` | `control` reassigns the open question to the next accountable role and notifies the task owner |
+| `claimed` | the acceptance test passes on an attached artifact or receipt | `done` | the task's reviewer, never the claimant alone |
+| `claimed`, `waiting` | the tool budget, expiry or handoff cap is exhausted | `failed` | `control` |
+| any non-terminal | the owner stop, a hold on its scope, or its supervisor cancels | `cancelled` | `control` |
+
+`done`, `failed` and `cancelled` are terminal. A follow-up is a new task linked to the old one.
+
+## Action request lifecycle
+
+| From | Trigger | To |
+|---|---|---|
+| none | submitted. `control` computes the digest and routes the approver. | `pending_approval` |
+| none | the action needs no approval under the policy: no spend and an allowlisted action class | `approved` |
+| `pending_approval` | the approver signs an approval of this digest | `approved` |
+| `pending_approval` | the approver rejects it | `rejected` |
+| `pending_approval` | the approver returns it with a typed list of missing fields | `returned` |
+| `pending_approval` | the decision deadline passes | `expired` |
+| `approved` | treasury reserves the money, or the action has no spend | `ready` |
+| `approved` | the reservation is rejected | `rejected` |
+| `ready` | `control` issues a capability and the executor claims it | `executing` |
+| `executing` | the provider confirms the effect | `succeeded` |
+| `executing` | the provider confirms no effect | `failed`. The reservation is released. |
+| `executing` | the result is unknown: a timeout, a crash or a lost response | `ambiguous` |
+| `ambiguous` | a lookup by idempotency key or a reconciliation finds the effect | `succeeded` |
+| `ambiguous` | a lookup finds no effect, and the request can no longer land | `failed` |
+
+A `returned` request is resubmitted as a new request with a new digest. A changed field, such as a payee, amount, recipient or scope, produces a new digest. The old approval does not cover the new digest.
+
+## Venture lifecycle
+
+| From | Trigger | To | Decided by |
+|---|---|---|---|
+| none | the CEO signs a funded pitch | `incubating` | CEO |
+| `incubating` | first verified paid order delivered, and checkout, fulfillment, support and refund each tested | `operating` | GM reports, director verifies |
+| `incubating` | the pilot tranche is spent or its deadline passes without that | `winding_down` | CEO |
+| `operating` | two consecutive sufficiently sampled windows below the contribution target, a refund rate above its threshold, or a material operational miss. A stale data feed does not count. [Research](10-research-and-ventures.md) defines a sufficiently sampled window. | `watch` | automatic |
+| `watch` | the next sufficiently sampled period is back inside the band | `operating` | director |
+| `watch` | the director authorizes a dated recovery experiment with a spend ceiling and exit thresholds | `turnaround` | director |
+| `watch` | the next review finds no testable cause, or the runway is shorter than any recovery experiment | `winding_down` | CEO, after an independent challenge |
+| `turnaround` | exit thresholds met by the deadline | `operating` | director |
+| `turnaround` | deadline missed or loss ceiling exhausted | `winding_down` | CEO |
+| `operating`, `watch` | thesis falsified, a confirmed red flag, or a better use of the capital | `winding_down` | CEO, after an independent challenge |
+| `winding_down` | sales and acquisition stopped, renewals cancelled, customers notified | `commercially_closed` | GM, verified by director |
+| `commercially_closed` | final payouts received, dispute windows passed, refunds settled, taxes filed, credentials revoked, books reconciled | `financially_closed` | accounting and compliance, both |
+
+`financially_closed` is terminal. Records stay under the retention schedule, and delayed dispute monitoring continues. Formal dissolution of an incorporated entity is a separate owner action. Expansion is a tranche release on an `operating` venture, not a state.
+
+Every state keeps an owner and an authorized support and refund path.
+
+There is no `paused` state. A pause is a hold placed by the owner, so the venture keeps its lifecycle state and resumes from it when the hold is released.
+
+## Holds
+
+A hold is a separate layer, not a venture state. Any number of holds can apply at once, each with a scope:
+
+| Scope | Freezes |
+|---|---|
+| action class in one business | for example, all outbound email from `biz_x`, or all ad spend |
+| connector | every call through that connector |
+| business | every new commitment and external write, except the support, refund and remediation actions the hold lists |
+| entity | every business of the entity |
+| portfolio | everything. This is the owner stop. |
+
+- Compliance, treasury, the owner and an automatic red-flag rule can place a hold. A hold takes effect at once and preserves evidence.
+- Only a role with `hold.release` for that hold class can release it, and never the role whose action triggered it. A budget approval never releases a hold.
+- `control` checks holds when it issues a capability, and the executor checks them again before the provider call.
+- A venture under a business hold can still move to `winding_down`. Any other lifecycle transition waits until the hold is released.
+
+## Compliance case lifecycle
+
+| From | Trigger | To |
+|---|---|---|
+| none | opened by any role or by a policy trigger | `open` |
+| `open` | an approved playbook matches | `decided` with allow, allow with conditions, or block, plus a review date |
+| `open` | no playbook matches, or the playbook calls for professional judgment | `referred` to counsel or the owner. The affected action is blocked meanwhile. |
+| `referred` | the human decision is recorded | `decided` |
+| `decided` | the review date passes, or the law, provider terms or product scope change | `open` |
+
+## Connector lifecycle
+
+| From | Trigger | To |
+|---|---|---|
+| none | a GM records the hours or dollars it saves, its projected use and its minimum scopes | `proposed` |
+| `proposed` | the platform role compares providers and the approver funds it | `approved` |
+| `approved` | sandbox tests pass with synthetic data | `tested` |
+| `approved` | sandbox tests fail | `approved`, with the failure recorded. Three failures revoke it. |
+| `tested` | scopes granted for one business, and the owner records the manual bootstrap steps | `live` |
+| `live` | a hold on the connector | `live`, frozen by the hold |
+| any | revoked by the owner, platform or compliance | `revoked` |
+
+A connector author can never grant its own production scopes.
+
+## Memory claim lifecycle
+
+| From | Trigger | To |
+|---|---|---|
+| none | a role proposes a claim with its source and scope | `proposed` |
+| `proposed` | a designated reviewer verifies the source | `verified` |
+| `proposed` | the reviewer rejects it | `rejected` |
+| `verified` | a contradiction is found | `contested` |
+| `verified` | its review deadline passes | `expired` |
+| `contested`, `expired` | revalidated | `verified` |
+| `contested`, `expired` | replaced by a newer claim | `superseded` |
+| `verified`, `contested`, `expired` | the reviewer withdraws it with no replacement | `withdrawn` |
+
+`rejected`, `superseded` and `withdrawn` are terminal.
+
+| State | Current retrieval | Historical review |
+|---|---|---|
+| `verified` | yes | yes |
+| `proposed` | no. Only its author and reviewer see it. | yes |
+| `contested` | no. Its dependent decisions are listed for revalidation. | yes |
+| `expired` | no, until revalidated | yes |
+| `rejected`, `superseded`, `withdrawn` | no | yes |
+
+## Event envelope
+
+Every row in `event` has these fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | `evt_` ULID |
+| `type` | dotted name, such as `budget.reserved` |
+| `at` | commit time |
+| `entity`, `business` | scope. `business` is null for entity-wide events. |
+| `actor` | the role id and the process that wrote it |
+| `correlation` | the task or case this belongs to |
+| `causation` | the event that caused it |
+| `policy_version` | the policy in force |
+| `external_ref` | the provider's id, if any |
+| `payload` | typed per `type` |
+
+The launch event types:
+
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `budget.reserved`, `budget.released`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`.
+
+The console, the timeline and the office map are projections of this one stream. A projection never writes back.

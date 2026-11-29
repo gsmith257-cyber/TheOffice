@@ -1,0 +1,47 @@
+# TheOffice specification
+
+TheOffice is the control plane for a portfolio of small online businesses that agents run. The owner supplies capital and a charter. Agents find, fund, operate and close ventures. The control plane decides what they may spend, see, sign and change.
+
+This spec replaces the source plan in [`docs/source/`](../source/chatgpt-architecture-2026-11-29.md). The [review](review/chatgpt-plan-review.md) lists each verified defect in the source plan and where this spec fixes it.
+
+## Read in this order
+
+| Document | Covers |
+|---|---|
+| [01 Charter](01-charter.md) | the objective, owner inputs, launch constraints, non-goals, owner decisions |
+| [02 Architecture](02-architecture.md) | processes, data flow, deployment, hosting cost |
+| [03 Domain model](03-domain-model.md) | ids, records, every lifecycle, the event envelope |
+| [04 Authority](04-authority.md) | roles, permission kinds, approvals, separation of duties, escalation |
+| [05 Treasury](05-treasury.md) | money rules, normative and executable |
+| [06 Agents and models](06-agents-and-models.md) | the runtime contract, model tiers, subscriptions, inference budgets |
+| [07 Security](07-security.md) | trust boundaries, untrusted input, secrets, provider accounts, the owner stop |
+| [08 Connectors](08-connectors.md) | the manifest, launch connectors, mail |
+| [09 Memory](09-memory.md) | scopes, claims, retrieval enforcement |
+| [10 Research and ventures](10-research-and-ventures.md) | the pipeline, experiment registration, sampling, capital review |
+| [11 Legal and compliance](11-legal-compliance.md) | cases, playbooks, the launch gate |
+| [12 Metrics and office](12-metrics-and-office.md) | the data dictionary, views, the live office |
+| [13 Build plan](13-build-plan.md) | pull requests in landing order, with verification for each |
+| [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes |
+
+## Check the executable parts
+
+```sh
+node spec/treasury/vectors.ts          # 19 scenarios, 114 steps
+spec/treasury/mutations.sh             # 13 broken rules, each must fail the vectors
+node spec/research/power.ts --example  # experiment error rates
+spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
+```
+
+Node 22.18 or later runs the `.ts` files directly.
+
+## Status
+
+| Part | State |
+|---|---|
+| Treasury rules | executable. The vectors pass, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them. |
+| Reservation protocol | modeled in TLA+. Not yet model-checked. |
+| Infrastructure prices | unverified. Price them at bootstrap. |
+| OpenAI subscription claims | unverified. The review session could not reach the provider. |
+| Legal citations in the launch gate | from search summaries. Counsel confirms them in build plan PR-14. |
+
+The decision trail for this spec is [`.audit/spec-v1.tsv`](../../.audit/spec-v1.tsv).

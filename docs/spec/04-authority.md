@@ -1,0 +1,129 @@
+# Authority, approvals and escalation
+
+This document defines who may do what. Agents reason and request. `control` decides, and the executor acts. An agent never holds a provider credential, so an agent that ignores its instructions can still only ask.
+
+## Roles at launch
+
+Roles are data, not code. A role is a stable identity with delegations. Model calls run under the role's identity, whatever model tier they use. A worker that uses a frontier model for one hard analysis keeps worker permissions.
+
+| Role | Instances | Active at launch | Notes |
+|---|---|---|---|
+| Owner | 1 human | yes | Charter, capital, accounts, policy, emergency stop, every human-only act |
+| CEO | 1 | yes | Funds, pauses and winds down ventures. Covers the director role until that role is activated. |
+| Director | 0 | no | Activate when three ventures run, or when GM reviews miss their deadlines two weeks in a row. |
+| Research lead | 1 | yes | Runs the pipeline. Analyst, unit-economics and experiment work run as its tasks. |
+| GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |
+| Worker | on demand | yes | Bounded tasks with a cost ceiling, deadline and acceptance test |
+| Controller | 1 | yes | Reconciliation, close, forecasts archive. Deterministic code does the arithmetic. |
+| Compliance | 1 | yes | Cases, holds and playbooks. Covers U.S. law, export and international intake at launch. |
+| Independent reviewer | 1 | yes | A separate identity for challenges and result grading |
+| Platform | builders | yes | Builder agents in the repository, not runtime agents. They change code through pull requests. |
+
+An inactive role collapses upward. A request routed to the director goes to the CEO until a director exists.
+
+## Permission kinds
+
+A delegation grants one kind of permission. A grant of one kind never implies another.
+
+| Kind | Governs | Judged by |
+|---|---|---|
+| `spend` | committing money | the treasury limits, envelopes and ceilings in [treasury](05-treasury.md) |
+| `data` | sending a data class to a recipient class | the data-flow table below |
+| `scope` | granting a connector a scope or a new class of access | the connector's reviewed pattern. A wider scope goes to the owner. |
+| `hold.release` | releasing one hold class | Compliance or treasury, never the role whose action triggered the hold |
+| `policy` | changing policy, delegations, verifier identity or access boundaries | the owner only |
+| `consult` | asking a specialist | any role |
+
+A zero-dollar action is still judged. Sending mail, granting a scope and changing a customer's contact details are `data` or `scope` actions, and they never pass because their amount is zero.
+
+## Data-flow table
+
+| Data class | May go to | Never to |
+|---|---|---|
+| public | anyone | |
+| business internal | roles of the same business, and its supervisors | another business, the public |
+| customer personal: name, email, order history | that customer's contact on file, and a vendor whose connector manifest declares the class | any other address, another business |
+| payment reference: charge and payout ids | the merchant processor, the Controller | customers other than the payer, the public |
+| secrets | the executor's vault scope | any model context, log, trace or message |
+| owner private: recovery codes, owner mail | the owner | any agent |
+
+Changing a customer's contact on file is its own action. The customer confirms it through the old contact: a link sent to the old address. Until confirmed, messages to the new address carry no customer data.
+
+## Approval binds the whole action
+
+Every external effect is a typed `ActionRequest`. Its digest is the SHA-256 of its canonical JSON, after every reference is resolved. The digest covers every field the executor will use:
+
+- the business, the action kind and the amount with its currency, term and maximum volume
+- the resolved destination: the merchant and checkout domain, the recipient addresses, the refund's original charge id, or the connector scopes
+- the content reference, such as a message body hash
+- the expiry
+
+The executor uses only the fields in the approved action. It resolves nothing at execution time. A changed field means a new digest, and an approval covers exactly one digest.
+
+Payment details have their own gate:
+
+- At launch no agent can send a bank transfer. Card payments on owner-created vendor accounts and processor refunds are the only rails.
+- Refunds go only to the original charge, through the processor.
+- Changing a vendor's payment details or checkout domain is the action `vendor.update_payment_details`. Only the owner approves it, after confirming the change with the vendor through a channel on file. The new details can be used 72 hours later.
+- An inbound message never changes a payee. A message that asks for one opens a compliance case.
+
+## Separation of duties
+
+Each rule is a database constraint or a check in `control`, and each has a test in the build plan.
+
+| Rule | Enforced by |
+|---|---|
+| Each act has one named decider. A wind-down is the CEO's, after an independent challenge. A hold release is Compliance's or the Controller's, by hold class. | the routing table below |
+| An approver is never the requester. | check constraint on `decision` |
+| The role whose action triggered a hold cannot release it. | `hold.release` check |
+| A budget approval cannot release a hold. | separate permission kinds |
+| The executor cannot mark its own exception resolved. | the Controller's role owns reconciliation rows |
+| A claim's author cannot verify it. | check constraint on `memory_claim` |
+| An investment proposer cannot grade its own result. | the Controller archives forecasts, and the independent reviewer grades them |
+| A connector author cannot grant its own production scopes. | `scope` grants come from a different role |
+| Only an owner signature changes policy. | `policy_version` requires the owner's signature |
+
+## Routing a decision
+
+`routeApprover` in [treasury](05-treasury.md) picks the approver for a spend. For the other kinds:
+
+- `data` and `scope` actions inside the reviewed pattern go to the GM of the business. Outside the pattern, they go to the owner.
+- `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either.
+- `policy` goes to the owner.
+
+## Escalating a question
+
+A question is a request for evidence or guidance, not for authority. Questions move one level at a time: worker, GM, CEO, owner.
+
+- Each request carries the business, the task and its parent decision, the requester, the action, the amount and term, the facts, the evidence links, the attempted resolution, the options, a recommendation, the reason for escalating and a response deadline.
+- A role can return a request for missing information only by naming fields of the request schema. A free-text bounce is rejected.
+- A role cannot return the same request twice for the same field. The second time, it must answer or escalate.
+- Each request has a hop cap of 4. At the cap it goes to the owner exceptions inbox.
+- Above the CEO, the next accountable role is the owner. A question that reaches the owner becomes an owner exception.
+- A passed deadline reassigns the question to the next accountable role and notifies the task owner. Unrelated work continues.
+- A consultant's answer is guidance. An approval or a hold release is a separate, explicitly authorized event.
+
+## Independent challenge
+
+A decision that crosses the materiality threshold gets an independent challenge before it is signed. At launch the threshold is any funding decision above 25% of F, any wind-down, and any change to a connector's data classes.
+
+- The challenger gets the evidence before it sees the proposer's conclusion.
+- The challenger runs under its own identity, with its own read path to the evidence. Where two providers are available, it runs on a different provider than the proposer.
+- The decision record keeps the challenge and whether it changed the outcome.
+
+## The owner exceptions inbox
+
+Some acts only a person can do. An agent opens an owner exception (`ox_`) and its task waits.
+
+| Act | Why it is human-only |
+|---|---|
+| Creating a provider account, passing KYC, enrolling MFA | Providers require a person, and the account's recovery must stay with the owner |
+| Creating a card, raising its limit, unfreezing it | Issuer rules, and the card limit is an independent backstop |
+| Any outbound bank transfer | No second human exists to approve one |
+| Signing a contract outside delegated authority | Legal capacity |
+| A professional judgment: a legal opinion, a license determination, a tax filing | Professional responsibility |
+| A policy change | The owner owns the controls |
+
+Each exception names the business, the exact act, a deep link to the provider page, the deadline and the workflow it resumes. The workflow resumes after `control` verifies the act at the provider where it can.
+
+An exception that passes its deadline fails the task that waits on it, with the reason recorded. The action is never taken by default. The console lists open exceptions by age.

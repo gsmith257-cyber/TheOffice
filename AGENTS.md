@@ -1,0 +1,72 @@
+# Builder instructions for TheOffice
+
+TheOffice is the control plane for an agent-run portfolio of small businesses. Read [`docs/spec/README.md`](docs/spec/README.md) before changing anything. The spec is the source of truth. When code and spec disagree, change one of them in the same pull request.
+
+## Set up pstack once per builder environment
+
+pstack is a third-party plugin from the `cursor/plugins` repository. The tested version is pstack 0.15.49, at upstream commit `4d5593ed7f5d978ab643800443aad3d8c131d289`.
+
+| Client | Install | Then |
+|---|---|---|
+| Claude Code | `.claude/settings.json` declares the marketplace and enables the plugin for this project. After you trust the folder, run `claude plugin install pstack@cursor-plugins --scope project` once per clone. Without the settings file, run `/plugin marketplace add cursor/plugins`, then `/plugin install pstack@cursor-plugins`. | `/pstack:setup-pstack` |
+| Cursor | `/add-plugin pstack` | `/setup-pstack` |
+
+Notes:
+
+- A cloud session does not add marketplaces from project settings. Run the install commands in the session.
+- Claude Code leaves auto-update off for third-party marketplaces, so an install stays on the version it got. Test an upgrade with the first-run check below and a representative build before you move to it. Record the new version here.
+- `setup-pstack` asks for a reasoning budget and writes your model choices outside the repository. Never put its role lines in this file.
+
+## Start every substantive task with poteto-mode
+
+`poteto-mode` cannot start itself. Its skill file sets `disable-model-invocation: true`, so this file cannot load it for you. Type it as the first token of the task:
+
+- Claude Code: `/pstack:poteto-mode <task>`
+- Cursor: `/poteto-mode <task>`
+
+A coordinator that sends work to a builder puts the same prefix at the start of every task it sends.
+
+Give the task four things:
+
+1. the intended outcome
+2. the relevant files or evidence
+3. the verification condition
+4. the budget: a pstack reasoning level, plus a turn or usage cap that you enforce yourself. pstack has no cost cap. In headless Claude Code, `--max-turns` sets one.
+
+Record the playbook pstack chose and the verification result in the pull request's `Verification` section.
+
+`poteto-mode` asks for `/deslop` from the `cursor-team-kit` plugin before each commit. The Claude Code marketplace does not list that plugin. In Claude Code, write `Skipped in Claude Code: /deslop. cursor-team-kit is not in the marketplace.` in the PR, and run `/simplify` on the diff instead.
+
+## First-run check
+
+Run this in a fresh builder session to prove the environment works:
+
+```text
+/pstack:poteto-mode Read docs/spec/05-treasury.md. Right after a treasury review, the entity has $300 of cleared cash and a $40 bill outstanding. How much can it commit? Cite the rule and make no edits.
+```
+
+The check passes when all of these hold:
+
+- The reply says $160, and cites the free-cash definition in `docs/spec/05-treasury.md`.
+- The session transcript shows that the session read pstack's `playbooks/investigation.md`. Check the transcript, not the reply.
+- `git status --porcelain` prints nothing afterwards.
+
+In headless mode, pass the plugin's install folder with `--add-dir`, or the session cannot read the plugin's own files. Attach the pstack version and the result to the pull request that sets up the environment.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `node spec/treasury/vectors.ts` | checks the treasury reference model against every golden scenario |
+| `node spec/treasury/vectors.ts --write` | regenerates `spec/treasury/vectors.json` after an intended rule change |
+| `spec/treasury/mutations.sh` | breaks one rule at a time in a temporary copy and checks that the vectors fail |
+| `spec/treasury/tla/check.sh` | model-checks the reservation protocol with TLC. Needs Java. |
+| `node spec/research/power.ts --example` | prints the experiment error-rate table |
+
+## Rules
+
+- A change to a money rule updates `docs/spec/05-treasury.md`, `spec/treasury/model.ts` and the vectors in one pull request. Regenerate `vectors.json` with `--write`, never by hand, and explain each changed step in the PR.
+- No secrets, tokens or customer data in the repository, in tests or in logs.
+- No model identifiers in committed files. Roles name a tier, and the deploy-time registry binds tiers to models.
+- Builder agents never hold production credentials.
+- Pull request title: `type(scope): subject`. Body headings, in this order, with empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.

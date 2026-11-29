@@ -1,0 +1,58 @@
+# Connectors
+
+A connector is one provider adapter in `packages/connectors/<provider>`, plus one instance per business with its own credential. Only the executor runs connector code.
+
+## Manifest
+
+Every connector has a `manifest.json` that `control` validates on load. A connector without a valid manifest cannot go live.
+
+| Field | Meaning |
+|---|---|
+| `owner` | the role accountable for it |
+| `vendor`, `endpoints`, `sdk_version` | the official API hosts and the pinned SDK |
+| `operations` | the allowed operations, each with input and output schemas |
+| `data_classes` | the data classes it may send and receive, from the data-flow table in [authority](04-authority.md) |
+| `auth` | the authentication method, the vault secret references and the scopes |
+| `automated_access` | whether the provider's terms allow automated access, with a link to the clause and the check date |
+| `price`, `rate_limits` | the dated quote and the provider's limits |
+| `retry` | idempotency support, the lookup-by-reference operation and the retry rules |
+| `approvals` | the action classes that need approval |
+| `audit_fields` | the fields each receipt records |
+| `account` | the account directory entry. It needs `owner_recoverable_verified_at`. |
+| `bootstrap_steps` | the manual steps the owner did, and the interventions expected later |
+| `expiry`, `revocation`, `recovery` | when the grant ends, how to revoke it, how the owner recovers the account |
+
+The lifecycle is in the [domain model](03-domain-model.md). A connector author can never grant its own production scopes.
+
+## Finding and reusing connectors
+
+Agents look for missing capabilities. A GM proposes a connector with the hours or dollars it saves, the projected use and the minimum scopes. The registry answers whether another business already vetted the provider. A second business reuses the adapter with its own credential and its own contract.
+
+## Launch connectors
+
+| Connector | Process | Operations at launch | Owner bootstrap |
+|---|---|---|---|
+| Model providers | `runner` | inference on the registered routes | create the Console organizations, link plan credits if O-7 allows, issue API keys |
+| Bank read feed | `executor` | import cleared transactions. A CSV the owner uploads is acceptable. | open the account, designate the operating account |
+| Card on vendor accounts | `executor` | buy or change plans through the vendor's API or billing page | create each vendor account with the owner's login, attach the capped card |
+| Merchant processor | `executor` | hosted checkout, webhooks, refunds to the original charge, payouts, billing pause | create the account and pass KYC, connect the payout account |
+| Microsoft Graph mail | `executor` | read approved folders, draft, reply and send for one business mailbox | create the shared mailbox, register the app, assign the RBAC scope |
+| Object storage | all | store artifacts and evidence under the business prefix | create the storage account |
+| Ledger export | `control` | CSV export for the accountant | none |
+
+The card stays inside vendor accounts that the owner set up. The executor never handles a card number.
+
+Deferred until a venture needs them: a storefront platform, SMS, calendar.
+
+## Microsoft 365 mail
+
+[Security](07-security.md) holds the isolation rules. The connector-specific parts:
+
+- Change notifications are verified with the subscription secret and renewed before expiry. The connector consumes lifecycle events.
+- Missed notifications are recovered with delta queries, from cursors stored per mailbox and folder.
+- Inbound mail enters as untrusted evidence. It can open a task or a case. It cannot change a registry.
+- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out. See [legal and compliance](11-legal-compliance.md).
+
+## SMS is deferred
+
+The source plan's SMS example assumed a $15 all-in trial. A search-derived estimate of 10DLC brand and campaign registration was $19.50 before any messages. The review session could not reach the provider's pricing page. SMS waits until a venture shows customers need it. When it comes, the connector proposal prices registration from the provider's page and routes to the director at opening limits.

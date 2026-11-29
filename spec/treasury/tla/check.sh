@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Model-check the reservation protocol. The safe design must pass. Each unsafe variant must break the rule named here.
+# Needs Java 11 or later. Downloads the pinned TLC jar on first run, or set TLA2TOOLS to a local copy.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+jar="${TLA2TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/tla2tools-1.8.0.jar}"
+if [ ! -s "$jar" ]; then
+	mkdir -p "$(dirname "$jar")"
+	curl -fsSL -o "$jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+fi
+
+status=0
+expect() {
+	local cfg="$1" want="$2" out
+	out="$(mktemp -d)"
+	java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -deadlock -metadir "$out" -config "$cfg" Reservation.tla >"$out/tlc.log" 2>&1 || true
+	if [ "$want" = pass ]; then
+		if grep -q "No error has been found" "$out/tlc.log"; then
+			echo "ok   $cfg: every rule holds ($(grep -o '[0-9,]* distinct states found' "$out/tlc.log"))"
+		else
+			echo "FAIL $cfg: expected no violation"; sed -n '/Error:/,/^$/p' "$out/tlc.log" | head -20; status=1
+		fi
+	elif grep -q "Invariant $want is violated" "$out/tlc.log"; then
+		echo "ok   $cfg: breaks $want, as expected"
+	else
+		echo "FAIL $cfg: expected $want to break"; grep -E "Error|violated|No error" "$out/tlc.log" | head -5; status=1
+	fi
+	rm -rf "$out"
+}
+
+expect safe.cfg pass
+expect read-then-write.cfg EveryCentInOneBucket
+expect no-inflight-wait.cfg NoChargeWithoutReservation
+exit $status

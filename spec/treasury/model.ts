@@ -1,0 +1,341 @@
+// Reference model of treasury authority. Pure functions, integer cents, no I/O.
+// The normative text is docs/spec/05-treasury.md. When the two disagree, fix one of them in the same change.
+// Production code does not import this file. It must reproduce spec/treasury/vectors.json instead.
+
+export type Category = "tools" | "research" | "pilot" | "unallocated";
+export const CATEGORIES: readonly Category[] = ["tools", "research", "pilot", "unallocated"];
+
+export type Approver = "gm" | "director" | "ceo" | "owner";
+export const APPROVAL_LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
+
+export interface Policy {
+	entity: string;
+	reserve: { floor_cents: number; share_bps: number };
+	free_cash_shares_bps: Record<Category, number>;
+	single_action_limits: Record<Exclude<Approver, "owner">, { share_of_free_cash_bps: number; max_cents: number }>;
+	shrink_order: readonly Category[];
+	bank_feed_max_age_hours: number;
+	related_spend_window_hours: number;
+	velocity_cap: { window_hours: number; max_cents: number };
+	// Read by control when it opens recurring and holdback obligations. This model takes those obligations as events.
+	forecast_horizon_months: number;
+	holdbacks: { refund_window_share_bps: number; dispute_share_bps: number; dispute_days: number };
+}
+
+export interface Reservation {
+	category: Category;
+	ceilings: string[];
+	amount: number;
+	approver: Approver;
+	business: string;
+	vendor: string;
+	at: string;
+}
+
+export interface State {
+	cleared: number;
+	// The share-based part of the reserve. Receipts can raise it. Only a review lowers it.
+	reserveShare: number;
+	// Free cash at the last review. Agent approval limits come from it, so they do not shrink with each reservation.
+	limitBasis: number;
+	feedAsOf: string | null;
+	obligations: Record<string, number>;
+	reservations: Record<string, Reservation>;
+	envelopes: Record<Category, number>;
+	// Authority removed by a shrink and owed back before any new split.
+	cuts: Record<Category, number>;
+	// Caps on top of envelopes: a venture tranche, an experiment loss cap, a vendor cap. Rebalancing never touches them.
+	ceilings: Record<string, { limit: number; used: number }>;
+	recentSpend: { reservation: string; business: string; vendor: string; approver: Approver; amount: number; at: string }[];
+	seen: string[];
+}
+
+// `id` on every event is its idempotency key, such as a bank transaction id or a request digest.
+export type Event =
+	| { type: "feed.synced"; id: string; at: string }
+	| { type: "treasury.reviewed"; id: string; at: string }
+	| { type: "ceiling.set"; id: string; ceiling: string; limit: number; at: string }
+	| { type: "deposit.cleared"; id: string; amount: number; at: string }
+	| { type: "debit.unmatched"; id: string; amount: number; at: string }
+	| { type: "obligation.opened"; id: string; obligation: string; amount: number; at: string }
+	| { type: "obligation.paid"; id: string; obligation: string; amount: number; at: string }
+	| { type: "obligation.cancelled"; id: string; obligation: string; at: string }
+	| {
+			type: "reservation.requested";
+			id: string;
+			reservation: string;
+			category: Category;
+			ceilings: string[];
+			amount: number;
+			approver: Approver;
+			business: string;
+			vendor: string;
+			at: string;
+	  }
+	| { type: "reservation.settled"; id: string; reservation: string; amount: number; at: string }
+	| { type: "reservation.released"; id: string; reservation: string; at: string };
+
+export type Rejection =
+	| "stale_feed"
+	| "invalid_amount"
+	| "unknown_reservation"
+	| "unknown_obligation"
+	| "duplicate_reservation"
+	| "category_exhausted"
+	| "unknown_ceiling"
+	| "ceiling_exhausted"
+	| "exceeds_approver_limit"
+	| "velocity_cap"
+	| "insufficient_cash";
+
+export type Outcome = { kind: "applied" } | { kind: "duplicate" } | { kind: "rejected"; reason: Rejection };
+
+export interface Derived {
+	cleared: number;
+	reserveTarget: number;
+	obligations: number;
+	freeCash: number;
+	shortfall: number;
+	envelopes: Record<Category, number>;
+	ceilings: Record<string, { limit: number; used: number }>;
+	limits: Record<Approver, number>;
+}
+
+const zero = (): Record<Category, number> => ({ tools: 0, research: 0, pilot: 0, unallocated: 0 });
+
+export function emptyState(): State {
+	return {
+		cleared: 0,
+		reserveShare: 0,
+		limitBasis: 0,
+		feedAsOf: null,
+		obligations: {},
+		reservations: {},
+		envelopes: zero(),
+		cuts: zero(),
+		ceilings: {},
+		recentSpend: [],
+		seen: [],
+	};
+}
+
+const ceilDiv = (a: number, b: number) => Math.floor((a + b - 1) / b);
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const hoursBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 3_600_000;
+const shareOf = (cleared: number, p: Policy) => ceilDiv(Math.max(cleared, 0) * p.reserve.share_bps, 10_000);
+
+// R: the floor applies at once. The share part moves only as `reserveShare` allows.
+export function reserveTarget(s: State, p: Policy): number {
+	return Math.max(p.reserve.floor_cents, s.reserveShare);
+}
+
+// O: external obligations plus open reservations. Each cent of a commitment counts once.
+export function committed(s: State): number {
+	return sum(Object.values(s.obligations)) + sum(Object.values(s.reservations).map((r) => r.amount));
+}
+
+function freeCash(s: State, p: Policy): number {
+	return Math.max(0, s.cleared - reserveTarget(s, p) - committed(s));
+}
+
+function roleLimits(s: State, p: Policy): Record<Approver, number> {
+	const lim = (r: Exclude<Approver, "owner">) => {
+		const l = p.single_action_limits[r];
+		return Math.min(Math.floor((s.limitBasis * l.share_of_free_cash_bps) / 10_000), l.max_cents);
+	};
+	return { gm: lim("gm"), director: lim("director"), ceo: lim("ceo"), owner: freeCash(s, p) };
+}
+
+export function derive(s: State, p: Policy): Derived {
+	const r = reserveTarget(s, p);
+	const o = committed(s);
+	return {
+		cleared: s.cleared,
+		reserveTarget: r,
+		obligations: o,
+		freeCash: freeCash(s, p),
+		shortfall: Math.max(0, r + o - s.cleared),
+		envelopes: { ...s.envelopes },
+		ceilings: structuredClone(s.ceilings),
+		limits: roleLimits(s, p),
+	};
+}
+
+const within = (p: { at: string }, at: string, hours: number) => hoursBetween(p.at, at) <= hours;
+
+// Related spend: same business and vendor inside the window, counted against the approver limit.
+function relatedSpend(s: State, p: Policy, business: string, vendor: string, at: string): number {
+	return sum(
+		s.recentSpend
+			.filter((x) => x.business === business && x.vendor === vendor && within(x, at, p.related_spend_window_hours))
+			.map((x) => x.amount),
+	);
+}
+
+// Entity-wide spend approved by agents inside the velocity window. Owner approvals do not count.
+function agentVelocity(s: State, p: Policy, at: string): number {
+	return sum(s.recentSpend.filter((x) => x.approver !== "owner" && within(x, at, p.velocity_cap.window_hours)).map((x) => x.amount));
+}
+
+function feedIsFresh(s: State, p: Policy, at: string): boolean {
+	return s.feedAsOf !== null && hoursBetween(s.feedAsOf, at) <= p.bank_feed_max_age_hours;
+}
+
+// The cheapest approver whose single-action limit covers the aggregate. Null means nobody can, at this free cash.
+export function routeApprover(
+	s: State,
+	p: Policy,
+	req: { amount: number; business: string; vendor: string; at: string },
+): Approver | null {
+	const aggregate = req.amount + relatedSpend(s, p, req.business, req.vendor, req.at);
+	const limits = roleLimits(s, p);
+	return APPROVAL_LADDER.find((r) => limits[r] >= aggregate) ?? null;
+}
+
+// Run immediately before the external call. An approval is judged once, under the policy version it was made under.
+// The recheck asks only whether the money is still there to pay and the data is still trustworthy.
+export function recheck(s: State, p: Policy, reservation: string, at: string): { ok: true } | { ok: false; reason: Rejection } {
+	if (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };
+	if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };
+	if (s.cleared < committed(s)) return { ok: false, reason: "insufficient_cash" };
+	return { ok: true };
+}
+
+// Keep the sum of envelopes equal to free cash.
+// Shrink unspent authority in policy order and record each cut. Restore cuts, last cut first, before splitting new headroom by weight.
+function rebalance(s: State, p: Policy): State {
+	const env = { ...s.envelopes };
+	const cuts = { ...s.cuts };
+	let gap = freeCash(s, p) - sum(CATEGORIES.map((c) => env[c]));
+	if (gap < 0) {
+		for (const c of p.shrink_order) {
+			const cut = Math.min(env[c], -gap);
+			env[c] -= cut;
+			cuts[c] += cut;
+			gap += cut;
+		}
+	} else if (gap > 0) {
+		for (const c of [...p.shrink_order].reverse()) {
+			const back = Math.min(cuts[c], gap);
+			env[c] += back;
+			cuts[c] -= back;
+			gap -= back;
+		}
+		let given = 0;
+		for (const c of CATEGORIES) {
+			const share = Math.floor((gap * p.free_cash_shares_bps[c]) / 10_000);
+			env[c] += share;
+			given += share;
+		}
+		env.unallocated += gap - given;
+	}
+	return { ...s, envelopes: env, cuts };
+}
+
+function moveCeilings(c: State["ceilings"], ids: string[], delta: number): State["ceilings"] {
+	const next = structuredClone(c);
+	for (const id of ids) next[id].used += delta;
+	return next;
+}
+
+export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: Outcome } {
+	if (s0.seen.includes(e.id)) return { state: s0, outcome: { kind: "duplicate" } };
+	const reject = (reason: Rejection) => ({ state: { ...s0, seen: [...s0.seen, e.id] }, outcome: { kind: "rejected", reason } as Outcome });
+	let s: State = { ...s0, seen: [...s0.seen, e.id] };
+
+	switch (e.type) {
+		case "feed.synced":
+			s = { ...s, feedAsOf: e.at };
+			break;
+		case "treasury.reviewed": {
+			// The scheduled review is the only event that lowers the reserve or moves agent limits.
+			s = rebalance({ ...s, reserveShare: shareOf(s.cleared, p) }, p);
+			return { state: { ...s, limitBasis: freeCash(s, p) }, outcome: { kind: "applied" } };
+		}
+		case "ceiling.set": {
+			if (!Number.isInteger(e.limit) || e.limit < 0) return reject("invalid_amount");
+			// Lowering a limit below what is used blocks new reservations. It never undoes signed ones.
+			const used = s.ceilings[e.ceiling]?.used ?? 0;
+			s = { ...s, ceilings: { ...s.ceilings, [e.ceiling]: { limit: e.limit, used } } };
+			break;
+		}
+		case "deposit.cleared": {
+			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			const cleared = s.cleared + e.amount;
+			s = { ...s, cleared, reserveShare: Math.max(s.reserveShare, shareOf(cleared, p)) };
+			break;
+		}
+		case "debit.unmatched":
+			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			s = { ...s, cleared: s.cleared - e.amount };
+			break;
+		case "obligation.opened":
+			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			s = { ...s, obligations: { ...s.obligations, [e.obligation]: e.amount } };
+			break;
+		case "obligation.paid":
+		case "obligation.cancelled": {
+			if (!(e.obligation in s.obligations)) return reject("unknown_obligation");
+			const { [e.obligation]: _closed, ...rest } = s.obligations;
+			s = { ...s, obligations: rest, cleared: s.cleared - (e.type === "obligation.paid" ? e.amount : 0) };
+			break;
+		}
+		case "reservation.requested": {
+			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (e.reservation in s.reservations) return reject("duplicate_reservation");
+			if (!feedIsFresh(s, p, e.at)) return reject("stale_feed");
+			if (s.envelopes[e.category] < e.amount) return reject("category_exhausted");
+			if (e.ceilings.some((c) => !(c in s.ceilings))) return reject("unknown_ceiling");
+			if (e.ceilings.some((c) => s.ceilings[c].limit - s.ceilings[c].used < e.amount)) return reject("ceiling_exhausted");
+			const aggregate = e.amount + relatedSpend(s, p, e.business, e.vendor, e.at);
+			if (roleLimits(s, p)[e.approver] < aggregate) return reject("exceeds_approver_limit");
+			if (e.approver !== "owner" && agentVelocity(s, p, e.at) + e.amount > p.velocity_cap.max_cents) return reject("velocity_cap");
+			const { id: _id, type: _type, reservation, ...r } = e;
+			s = {
+				...s,
+				envelopes: { ...s.envelopes, [e.category]: s.envelopes[e.category] - e.amount },
+				reservations: { ...s.reservations, [reservation]: r },
+				ceilings: moveCeilings(s.ceilings, e.ceilings, e.amount),
+				recentSpend: [
+					...s.recentSpend,
+					{ reservation, business: e.business, vendor: e.vendor, approver: e.approver, amount: e.amount, at: e.at },
+				],
+			};
+			break;
+		}
+		case "reservation.settled":
+		case "reservation.released": {
+			const r = s.reservations[e.reservation];
+			if (!r) return reject("unknown_reservation");
+			const actual = e.type === "reservation.settled" ? e.amount : 0;
+			const { [e.reservation]: _closed, ...open } = s.reservations;
+			// An under-run returns to the category it came from. An overrun draws on it, and rebalance absorbs the rest.
+			const back = Math.max(0, s.envelopes[r.category] + (r.amount - actual));
+			s = {
+				...s,
+				cleared: s.cleared - actual,
+				reservations: open,
+				envelopes: { ...s.envelopes, [r.category]: back },
+				ceilings: moveCeilings(s.ceilings, r.ceilings, actual - r.amount),
+				recentSpend:
+					e.type === "reservation.released"
+						? s.recentSpend.filter((x) => x.reservation !== e.reservation)
+						: s.recentSpend.map((x) => (x.reservation === e.reservation ? { ...x, amount: actual } : x)),
+			};
+			break;
+		}
+	}
+	return { state: rebalance(s, p), outcome: { kind: "applied" } };
+}
+
+// Invariants every implementation must hold after every event.
+export function checkInvariants(s: State, p: Policy): string[] {
+	const d = derive(s, p);
+	const env = sum(CATEGORIES.map((c) => s.envelopes[c]));
+	const errors: string[] = [];
+	if (CATEGORIES.some((c) => s.envelopes[c] < 0 || s.cuts[c] < 0)) errors.push("an envelope or a cut is negative");
+	if (env !== d.freeCash) errors.push(`envelopes ${env} != free cash ${d.freeCash}`);
+	if (d.cleared + d.shortfall !== d.reserveTarget + d.obligations + d.freeCash)
+		errors.push("conservation: cleared + shortfall != reserve + obligations + free cash");
+	return errors;
+}

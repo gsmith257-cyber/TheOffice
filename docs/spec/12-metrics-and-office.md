@@ -1,0 +1,59 @@
+# Metrics and the live office
+
+The owner and the agents read the same numbers. Every metric has one definition in the data dictionary, and the read-only API returns exactly what the console shows.
+
+## Data dictionary entry
+
+Each metric in `packages/core/metrics` declares:
+
+| Field | Example for contribution |
+|---|---|
+| `name` | `venture.contribution` |
+| `definition` | net revenue after refunds and discounts, minus attributable delivery, payment fees, support, acquisition and inference |
+| `denominator` | none. It is a sum. Per-subscriber variants divide by active subscribers. |
+| `window` | a sufficiently sampled window, as defined in [research](10-research-and-ventures.md) |
+| `inclusion` | settled ledger postings with this business dimension |
+| `source` | the ledger, never memory |
+| `freshness` | as of the last reconciliation. Shown with its age. |
+| `owner` | the independent reviewer controls the definition. Dashboard authors read only. |
+
+## Views
+
+| View | Metrics |
+|---|---|
+| Portfolio | cleared cash, reserve, free cash, shortfall, commitments, net operating cash flow, operating profit, runway under base and downside forecasts, capital by venture stage |
+| Venture | net revenue, contribution, operating profit after overhead, refund rate, cohort retention, payback, remaining tranche |
+| Research | cash and time per validated or rejected hypothesis, forecast against outcome, independent paying customers, tests stopped at their loss cap, calibration once enough forecasts resolve |
+| Agents and models | accepted results per dollar of credit, audited quality and rework, time to an accepted result, error rate, handoffs per resolved case, sampled necessity of escalations |
+| Finance and compliance | unmatched money by amount and age, missing receipts, overdue close tasks, open holds, upcoming renewals, open owner exceptions, review deadlines |
+| Platform | inference, hosting and tool cost by task and business, reserved against billed, policy denials, retries, spend velocity against the cap |
+
+Three cost numbers stay separate everywhere: cash paid by the entity, credit and subscription usage by provider route, and economic profit after the allocated cost of the supplied subscriptions and any owner-paid hosting.
+
+Operating cash flow is compared with actual bank movements after excluding financing and transfers. Shared overhead and runway show at portfolio level even before any venture has revenue.
+
+## Role metrics
+
+Each role has a service metric it can influence, paired with a quality measure, and a random sample is audited.
+
+| Role | Measured on |
+|---|---|
+| GM support work | verified resolution and repeat contacts |
+| Platform builders | accepted releases and regressions |
+| Procurement | realized total cost and vendor reliability |
+| CEO and directors | incremental return and speed of intervention |
+
+Escalating a real problem never counts against the role that escalated it.
+
+## The live office
+
+The office is a projection of the `event` stream. It never writes back. The launch version is a React page with a lightweight room map, and a richer rendering can come later without changing the event contract.
+
+- Each venture has a room. Research, executive review, compliance and finance have shared rooms.
+- Each role with an open task has an avatar labeled with its role and task. The states `working`, `waiting`, `held`, `idle` and `offline` look different from each other.
+- A handoff animates only when the event log records one.
+- Selecting a desk shows the requested decision, the evidence links, the current spend, the remaining authority, the dependency and the next deadline. A long job shows its last heartbeat and that heartbeat's age.
+- A chronological table and keyboard navigation give the same information as the map.
+- The office shows working summaries, actions and evidence. It never shows model reasoning traces or credentials.
+
+Owner controls in the office call `control`, through the same policy checks as every other request, and are audited: drill down, pause and resume with a reason, revoke a connector, open the vault page, change the policy by signature, and clear an owner exception.

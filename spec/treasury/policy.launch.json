@@ -1,0 +1,45 @@
+{
+	"entity": "ent_launch",
+	"reserve": {
+		"floor_cents": 10000,
+		"share_bps": 2000
+	},
+	"free_cash_shares_bps": {
+		"tools": 1500,
+		"research": 2000,
+		"pilot": 5000,
+		"unallocated": 1500
+	},
+	"single_action_limits": {
+		"gm": {
+			"share_of_free_cash_bps": 500,
+			"max_cents": 5000
+		},
+		"director": {
+			"share_of_free_cash_bps": 1500,
+			"max_cents": 15000
+		},
+		"ceo": {
+			"share_of_free_cash_bps": 2500,
+			"max_cents": 25000
+		}
+	},
+	"shrink_order": [
+		"unallocated",
+		"research",
+		"tools",
+		"pilot"
+	],
+	"bank_feed_max_age_hours": 24,
+	"related_spend_window_hours": 168,
+	"velocity_cap": {
+		"window_hours": 24,
+		"max_cents": 10000
+	},
+	"forecast_horizon_months": 3,
+	"holdbacks": {
+		"refund_window_share_bps": 10000,
+		"dispute_share_bps": 1000,
+		"dispute_days": 120
+	}
+}

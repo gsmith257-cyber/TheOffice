@@ -1,0 +1,75 @@
+# Architecture
+
+The control plane is one TypeScript repository, one Postgres database and four processes split by credential. [ADR 0001](adr/0001-postgres-modular-monolith.md) explains the choice and the exit criteria for the tools it defers.
+
+## Processes and data flow
+
+```
+ inbound mail, web, provider webhooks (untrusted)
+            │
+            ▼
+ ┌────────────────┐  typed ActionRequest   ┌────────────────┐  signed capability  ┌────────────────┐
+ │ runner         │ ─────────────────────▶ │ control        │ ──────────────────▶ │ executor       │ ──▶ providers
+ │ agent loops,   │ ◀───────────────────── │ authority,     │ ◀────────────────── │ adapters,      │
+ │ model gateway  │  decision, evidence    │ treasury,      │  receipt            │ vault access   │
+ └────────────────┘                        │ queue, ledger  │                     └────────────────┘
+                                           └───────┬────────┘
+                                                   │ projections (LISTEN/NOTIFY)
+                                                   ▼
+                                           ┌────────────────┐
+                                           │ console        │ ◀── owner
+                                           └────────────────┘
+```
+
+| Process | Package | Postgres role | Writes |
+|---|---|---|---|
+| `runner` | `packages/runner` | `office_runner` | its task notes, artifacts, action requests, claims it proposes |
+| `control` | `packages/control` | `office_control` | lifecycle rows, decisions, capabilities, envelopes, ceilings, reservations, ledger |
+| `executor` | `packages/executor` | `office_executor` | receipts, sync cursors, inbound provider events |
+| `console` | `packages/console` | `office_console` | nothing. Owner commands call `control`. |
+
+Every process inserts its own facts into `event`. No process updates or deletes an `event` row. Grants enforce both rules.
+
+## Shared packages
+
+| Package | Holds |
+|---|---|
+| `packages/core` | ids, money, policy types, lifecycle transition tables, treasury functions. Pure, no I/O. |
+| `packages/db` | migrations, typed queries, row-level security, role grants |
+| `packages/connectors/<provider>` | one adapter and one manifest per provider |
+
+`packages/core` must reproduce `spec/treasury/vectors.json`. Its test suite runs the vectors.
+
+## Job queue and timers
+
+The job queue is graphile-worker in the same Postgres database. A job claim uses `SKIP LOCKED`, and a job that dies loses its lease and runs again. Every job is idempotent: it reads the current state, compares it to the goal and applies the difference. Timers, such as approval deadlines, lease expiry and the weekly treasury review, are scheduled jobs.
+
+## Deployment
+
+| Component | Launch choice |
+|---|---|
+| Processes | Azure Container Apps, one app per process, each with its own managed identity |
+| Database | Azure Database for PostgreSQL Flexible Server, the smallest burstable size, with point-in-time restore |
+| Secrets | Azure Key Vault, one secret scope per business, RBAC per identity |
+| Mail | Exchange Online shared mailboxes in the owner's tenant |
+| Development | Docker Compose locally and in CI, with an ephemeral Postgres. No cloud cost. |
+
+Container Apps gives each process its own identity. One VM would not, because every process on a VM can request tokens for every identity attached to it.
+
+## Hosting cost
+
+The review session could not reach Azure's pricing pages. A search-derived estimate for the database plus app hosting was $25.14 a month. Price each item from the provider's page at bootstrap and record it in the cost register with the date.
+
+The [recurring cost rule](05-treasury.md#recurring-costs) decides who pays. A monthly service reserves three months of its charge from the `tools` envelope. The opening `tools` envelope is $60, so the entity can carry at most $20 a month of hosting. Anything above that is owner-paid until revenue covers it. That is owner decision O-8 in the [charter](01-charter.md). The economic view charges owner-paid hosting to the portfolio either way.
+
+## Environments
+
+- `dev` and `prod` have separate databases, vaults, identities and provider accounts. Provider test modes back `dev`.
+- A business gets its own vault scope, ledger dimension, mailbox, connectors and storage prefix in each environment.
+- Network egress is restricted per process, as listed in [security](07-security.md).
+
+## Observability
+
+- Structured logs and traces carry the business, the task, the correlation id and the policy version. They redact secrets, card fields and customer personal data before storage.
+- The console reads projections of the `event` stream: the office map, the timeline and the metric views. See [metrics and office](12-metrics-and-office.md).
+- On reconnect, the console reads from its last cursor and shows a stale indicator until it catches up.
