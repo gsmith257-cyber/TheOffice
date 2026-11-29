@@ -24,6 +24,7 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 | [14 Operating loop](14-operating-loop.md) | the daily, weekly and monthly cycles, the watchdog, task types, cost levers, the owner's week, the improvement loop, the nightly rehearsal |
 | [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
 | [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
+| [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) | why Postgres stays, and why it costs nothing before the first live pilot |
 
 ## Check the executable parts
 
@@ -42,7 +43,7 @@ Node 22.18 or later runs the `.ts` files directly.
 |---|---|
 | Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
 | Reservation protocol | modeled in TLA+. Not yet model-checked. |
-| Infrastructure prices | unverified. Price them at bootstrap. |
+| Infrastructure prices | database and VM list prices checked on 29 November 2026, in [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). Other items are priced at PR-18. |
 | OpenAI subscription claims | unverified. The review session could not reach the provider. |
 | Legal citations in the launch gate | from search summaries. Counsel confirms them in build plan PR-14. |
 

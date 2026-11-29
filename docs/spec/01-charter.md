@@ -23,8 +23,8 @@ These are defaults. The owner can change each one in a signed policy version.
 
 - One legal entity and one pilot venture.
 - Customers in the United States only. Checkout blocks other billing countries.
-- Digital products and services only. No inventory, shipping or physical fulfillment.
-- Excluded categories: regulated financial services, health, legal services, gambling, adult content, firearms, crypto assets, lending, employment, political content, and products for children or that collect children's data.
+- Any business model the agents can operate themselves: software, digital products, services the agents deliver, and physical goods fulfilled by partners with APIs, such as print-on-demand, dropshipping or third-party logistics. A venture qualifies when it passes the agent-operability test in [research](10-research-and-ventures.md#the-agent-operability-test).
+- Excluded categories, because each needs a license, a professional, or liability the agents cannot carry: regulated financial services, health, legal services, gambling, adult content, firearms, crypto assets, lending, employment, political content, and products for children or that collect children's data. The owner can change this list under O-5.
 - No sensitive personal data: no health data, government ids, precise location or biometrics.
 - Customer-facing agents say they are AI.
 

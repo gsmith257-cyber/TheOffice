@@ -17,7 +17,7 @@ Treasury computes these per legal entity, from that entity's designated operatin
 | Term | Symbol | Definition |
 |---|---|---|
 | Cleared cash | B | The reconciled, cleared, unrestricted balance. It excludes pending deposits, unsettled processor payouts, credit lines and money held for others. |
-| Committed | O | Open external obligations plus open reservations. Obligations are bills, refunds owed, accrued taxes, unmatched card holds and known renewals inside the forecast horizon. |
+| Committed | O | Open external obligations plus open reservations. Obligations are bills, refunds owed, accrued taxes, unmatched card holds, known renewals inside the forecast horizon, committed inventory and fulfillment-partner charges, and service-level credits owed. |
 | Reserve target | R | `max(reserve.floor_cents, reserve_share)`. `reserve_share` is stored. A cleared receipt raises it to `ceil(B × reserve.share_bps / 10000)` when that is higher. Only a treasury review lowers it. |
 | Free cash | F | `max(0, B − R − O)` |
 | Shortfall | S | `max(0, R + O − B)`. A shortfall above zero means existing obligations reach into the reserve. The console shows it in red. |

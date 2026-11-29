@@ -42,7 +42,7 @@ Agents look for missing capabilities. A GM proposes a connector with the hours o
 
 The card stays inside vendor accounts that the owner set up. The executor never handles a card number.
 
-Deferred until a venture needs them: a storefront platform, SMS, calendar.
+Deferred until a venture needs them: a storefront platform, fulfillment partners such as print-on-demand, dropshipping or third-party logistics, SMS, calendar. A partner joins through the connector lifecycle like any other provider, and the agent-operability test in [research](10-research-and-ventures.md#the-agent-operability-test) checks that it can be driven by API before a venture depends on it.
 
 ## Microsoft 365 mail
 

@@ -316,7 +316,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-17: Nightly rehearsal
 
 - [ ] Depends on: every PR above except R-01.
-- [ ] Files: `rehearsal/`, `.github/workflows/nightly.yml`, `docs/runbooks/`.
+- [ ] Files: `rehearsal/`, `.github/workflows/nightly.yml`, `docs/runbooks/`. The rehearsal runs in CI with Postgres in Docker.
 - [ ] Change: a scheduled nightly run of a synthetic venture on a compressed clock, as the [operating loop](14-operating-loop.md#nightly-rehearsal) describes, with a deploy gate on its result. The script covers a research memo with a competing recommendation, a pilot, signup, a charge, a refund, a dispute, a turnaround, a wind-down, the close, a memory review and an office replay.
 - [ ] Result: each night's report shows every step with its evidence.
 - [ ] Unit: none beyond the PRs it uses.
@@ -325,9 +325,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## PR-18: First live pilot
 
-- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-13 recorded.
+- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-16 recorded.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
-- [ ] Change: the runbook the owner follows to fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche.
+- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche.
 - [ ] Result: the first milestone in the [charter](01-charter.md).
 - [ ] Live: an unrelated customer pays, receives the service and appears in reconciled books.
 

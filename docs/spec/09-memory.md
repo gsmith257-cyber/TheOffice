@@ -97,6 +97,7 @@ The `brain` worker is a Python process that builds and searches the indexes. It 
 - An open-weight embedding model runs inside the `brain` worker, so brain text never leaves the system. The retrieval evaluation picks the model. Whether brain text may go to a hosted embedding service instead is owner decision O-15 in the [charter](01-charter.md#owner-decisions).
 - At launch every scope uses an exact flat Faiss index over normalized vectors, which gives cosine similarity. A scope moves to an IVF index when its flat index passes 100,000 chunks, or when its p95 search latency passes 200 milliseconds. Its IVF centroids are trained with e-means, the k-means replacement from Meta's FAIR lab that shipped in Faiss 1.16.0. The move ships only if recall at 10 on the scope's fixed question set stays within one point of the flat index.
 - The index is derived. The worker updates it after each commit and rebuilds it in full each night. A damaged index is deleted and rebuilt, never repaired.
+- The indexes live on the worker's local disk, never on the Azure Files share. SQLite's documentation warns that network filesystems break its locking, and the FTS5 index is an SQLite file. The worker rebuilds every index when it starts.
 
 ## Enforcement
 

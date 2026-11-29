@@ -18,6 +18,12 @@ Notes:
 - Claude Code leaves auto-update off for third-party marketplaces, so an install stays on the version it got. Test an upgrade with the first-run check below and a representative build before you move to it. Record the new version here.
 - `setup-pstack` asks for a reasoning budget and writes your model choices outside the repository. Never put its role lines in this file.
 
+## Microsoft and Azure documentation
+
+`.mcp.json` (Claude Code) and `.cursor/mcp.json` (Cursor) add the official Microsoft Learn MCP server at `https://learn.microsoft.com/api/mcp`. Its `microsoft_docs_search` tool searches Microsoft and Azure documentation. Use it before you cite an Azure limit, price page or API behavior in the spec or in code. The server needs no key. A cloud session can reach it only when its network allows `learn.microsoft.com`. The TheOffice cloud environment allows it.
+
+For Azure prices, query the Azure Retail Prices API at `https://prices.azure.com/api/retail/prices`. It needs no key either. Record each price with the date you read it.
+
 ## Start every substantive task with poteto-mode
 
 `poteto-mode` cannot start itself. Its skill file sets `disable-model-invocation: true`, so this file cannot load it for you. Type it as the first token of the task:

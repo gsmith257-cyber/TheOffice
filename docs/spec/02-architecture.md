@@ -53,8 +53,8 @@ The dead-man's switch is the one part that runs outside this database. It is a s
 
 | Component | Launch choice |
 |---|---|
-| Processes | Azure Container Apps, one app per process, each with its own managed identity |
-| Database | Azure Database for PostgreSQL Flexible Server, the smallest burstable size, with point-in-time restore |
+| Processes | Azure Container Apps from PR-18, one app per process, each with its own managed identity |
+| Database | Postgres. Docker in development, CI and the nightly rehearsal. In production from PR-18, the first option in [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) that passes its check. |
 | Secrets | Azure Key Vault, one secret scope per business, RBAC per identity |
 | Mail | Exchange Online shared mailboxes in the owner's tenant |
 | Brain | a git repository on an Azure Files share, mounted read-write by `control` and read-only by `brain`. A nightly git bundle goes to versioned Blob storage. |
@@ -64,7 +64,7 @@ Container Apps gives each process its own identity. One VM would not, because ev
 
 ## Hosting cost
 
-The review session could not reach Azure's pricing pages. A search-derived estimate for the database plus app hosting was $25.14 a month. Price each item from the provider's page at bootstrap and record it in the cost register with the date.
+Nothing runs in the cloud before build plan PR-18, except the dead-man's switch. Development, CI and the nightly rehearsal use Docker. [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) gives the database options and their list prices: managed Postgres is about $16 a month, and HorizonDB's free tier may be $0. Price the Container Apps and Key Vault items from the provider's page at PR-18, and record each item in the cost register with its date.
 
 The [recurring cost rule](05-treasury.md#recurring-costs) decides who pays. A monthly service reserves three months of its charge from the `tools` envelope. The opening `tools` envelope is $60, so the entity can carry at most $20 a month of hosting. Anything above that is owner-paid until revenue covers it. That is owner decision O-8 in the [charter](01-charter.md). The economic view charges owner-paid hosting to the portfolio either way.
 

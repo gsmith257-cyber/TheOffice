@@ -7,7 +7,7 @@ Research is the investment pipeline. Its job is accurate recommendations and che
 | Stage | Work and evidence | Decision |
 |---|---|---|
 | Source | Scan lawful public sources, marketplaces, search demand, reviews, competitor pricing, support complaints and past internal experiments. Group duplicates by buyer and problem. | Fund a market screen |
-| Screen | Name the paying buyer, the substitute they use now, the purchase trigger, a reachable channel, the delivery method and the dependencies. Check the launch constraints in the [charter](01-charter.md), data rights and platform terms. Estimate owner touches per month. | Rank for a test, or archive with reasons. Archive an idea that needs more than one hour of owner time a month, unless the CEO argues for it. |
+| Screen | Name the paying buyer, the substitute they use now, the purchase trigger, a reachable channel, the delivery method and the dependencies. Check the launch constraints in the [charter](01-charter.md), data rights and platform terms. Run the agent-operability test below. Estimate owner touches per month. | Rank for a test, or archive with reasons. Archive an idea that fails the agent-operability test, or that needs more than one hour of owner time a month unless the CEO argues for it. |
 | Model | Estimate reachable demand bottom-up. Model price, acquisition cost, fulfillment, refunds, payment fees, inference, support, fixed costs, cash timing and the downside. Vary the two assumptions most likely to change the decision. | Choose the cheapest test that could disprove the thesis |
 | Test | Register the experiment, below. Run interviews, a truthful landing page, a paid pilot or limited live delivery. | The independent reviewer checks raw results and their uncertainty |
 | Pitch | Compare with expanding the best current venture and with holding cash. Include conflicting findings, confidence, the maximum loss, the first tranche, the next milestone, the wind-down cost and the operator playbook. | The CEO signs fund, defer, retest or decline |
@@ -15,6 +15,20 @@ Research is the investment pipeline. Its job is accurate recommendations and che
 | Scale | Show repeatable acquisition, delivery, positive contribution and enough cash through the collection cycle | Release another tranche, raise limits, or keep the venture at its size |
 
 Every memo separates forecast figures, observed results and claims nobody can verify. Independent customer behavior and reconciled paid receipts outweigh several articles that trace to one source.
+
+## The agent-operability test
+
+Any business model can enter the pipeline. A venture qualifies only when the agents can run it themselves. The Screen stage records a yes or no, with evidence, for each line:
+
+| Test | Passes when |
+|---|---|
+| Every recurring operation has a path | Each one is a provider API call through a connector, or a task type an agent can run. |
+| No step needs a person | Nothing needs someone on site, on a phone call, or holding a license. Owner touches stay under one hour a month. |
+| Partners can be driven by API | Each fulfillment or delivery partner has an API, an account the owner creates and can recover, and terms that allow automated access. |
+| Obligations have a price | Inventory, shipping, returns, warranties and service-level credits can each be reserved as a treasury obligation. |
+| Compliance has a path | A reviewed playbook covers the offer, or a case can be opened and decided before the test starts. |
+
+An idea with any "no" is archived with the reason. The memo template in `research/` carries these lines.
 
 ## Registering an experiment
 

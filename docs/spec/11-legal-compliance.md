@@ -32,6 +32,9 @@ Any role can open a case. Policy opens one automatically on a trigger. A case re
 | Reviews and testimonials | no fake, AI-written or bought reviews, and no review gating or suppression | 16 C.F.R. Part 465 |
 | Privacy | a published privacy notice that matches the data the venture actually collects | state privacy law, per counsel |
 | Refund policy | the published refund policy matches the processor's settings and the treasury holdback | the offer's own terms |
+| Shipping times, for physical goods | each offer states a shipping time the fulfillment partner's API can meet, and a delayed order triggers the delay notice and the option to cancel | 16 C.F.R. § 435.2, read from eCFR on 29 November 2026 |
+| Product safety, for physical goods | the product and its partner pass a compliance case before the first listing | per counsel |
+| Service terms, for services | published terms state what the agents deliver, by when, and the remedy when they miss it | the offer's own terms |
 
 The review session could reach these sources only through search summaries, because the official hosts were blocked. Counsel confirms each citation and its current text before the first live pilot. That confirmation is a box in build plan PR-14.
 

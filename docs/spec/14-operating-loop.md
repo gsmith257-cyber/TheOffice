@@ -174,14 +174,14 @@ Every night, a synthetic venture runs the whole loop in test mode on a compresse
 - Reconciliation must end with no unexplained difference.
 - Once a week the rehearsal includes the owner stop drill. It passes only with zero provider calls after the stop, other than stop-runbook actions.
 
-A failed rehearsal blocks deploys until it passes again. The rehearsal uses the `dev` environment, the processor's test mode and the small tier, through the Batch API where it can. It may use at most 5% of a route's month.
+A failed rehearsal blocks deploys until it passes again. The rehearsal runs in CI with Postgres in Docker, the processor's test mode and the small tier, through the Batch API where it can. It may use at most 5% of a route's month.
 
 ## Research starts before the platform
 
 Screening ideas spends no cash. Until the `runner` exists, the owner runs the research loop in sessions the owner starts and directs. That fits the provider's description of ordinary, individual use of the subscription seats, quoted in [agents and models](06-agents-and-models.md#the-supplied-subscriptions-are-builder-seats). Each memo goes in `research/` as a file with the fields the pipeline will hold:
 
 - the buyer, the substitute, the purchase trigger, the channel and the delivery method
-- the launch-constraint check from the [charter](01-charter.md)
+- the launch-constraint check from the [charter](01-charter.md) and the agent-operability test from [research](10-research-and-ventures.md#the-agent-operability-test)
 - estimated owner touches per month
 - the model-stage numbers and the cheapest disproving test, with its `spec/research/power.ts` error rates
 
