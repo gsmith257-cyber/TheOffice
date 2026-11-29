@@ -22,6 +22,7 @@ const items: Item[] = [
 	{ id: "lib_privacy", version: "2.0.0", kind: "legal", status: "approved", owner_role: "compliance", author: "compliance", reviewer: "independent-reviewer", counsel_confirmed: true, license: "company-owned", files: [{ path: "privacy.md", sha256: h("d") }] },
 	{ id: "lib_brand_company", version: "1.0.0", kind: "brand", status: "approved", owner_role: "ceo", author: "designer@company", reviewer: "ceo", license: "company-owned", files: [{ path: "logo.svg", sha256: h("e") }] },
 	{ id: "lib_starter", version: "1.0.0", kind: "code", status: "approved", owner_role: "platform-lead", author: "developer@biz_a", reviewer: "platform-lead", license: "MIT", files: [{ path: "gitlab:library/site-starter@v1.0.0", sha256: h("f") }] },
+	{ id: "lib_font_display", version: "1.0.0", kind: "brand", status: "approved", owner_role: "gm", author: "designer@biz_a", reviewer: "gm@biz_a", license: "commercial font license, company-wide", terms_case: "case_font_terms", files: [{ path: "display.woff2", sha256: h("2") }] },
 	{ id: "lib_footer", version: "0.1.0", kind: "legal", status: "draft", owner_role: "compliance", author: "compliance", license: "company-owned", files: [{ path: "footer.md", sha256: h("1") }] },
 ];
 
@@ -39,6 +40,7 @@ const ITEM_CASES: [string, Partial<Item>, string][] = [
 	["a legal template approved before counsel confirmed it", { counsel_confirmed: false }, "legal_unconfirmed"],
 	["a version that is not semver", { version: "v2" }, "bad_version"],
 	["a license outside the allowed list", { license: "GPL-3.0-only" }, "license_not_allowed"],
+	["a third-party asset with no terms case", { license: "commercial font license", terms_case: undefined }, "license_not_allowed"],
 	["a file without a hash", { files: [{ path: "terms.md", sha256: "" }] }, "file_unpinned"],
 	["an unknown kind", { kind: "music" as any }, "unknown_kind"],
 	["no owner role", { owner_role: "" }, "no_owner_role"],

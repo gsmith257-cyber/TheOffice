@@ -13,7 +13,7 @@ This document says how agents plan that stack, pay for it, set it up, keep it le
 
 Agents cannot create an account at a new vendor. Providers require a person, and the account's recovery must stay with the owner, as the [owner exceptions inbox](04-authority.md#the-owner-exceptions-inbox) says. Everything around that act is agent work: choosing the vendor and the plan, the price, the terms review, the exact sign-up steps, and all configuration afterwards. The owner's part is one sitting per venture launch, no longer than `provisioning.max_owner_minutes_per_launch`, 60 minutes at launch. Tools the company runs itself, such as its internal GitLab, need no vendor account at all.
 
-`spec/provisioning/plan.ts` is the reference checker for the plans below. `node spec/provisioning/check.ts` runs it on two plans: the launch of the $49 a month digest in [research](10-research-and-ventures.md#example-a-49-a-month-data-digest), and the company's internal GitLab. It checks that both pass, and that 27 broken copies are each refused for their own reason.
+`spec/provisioning/plan.ts` is the reference checker for the plans below. `node spec/provisioning/check.ts` runs it on two plans: the launch of the $49 a month digest in [research](10-research-and-ventures.md#example-a-49-a-month-data-digest), and the company's internal GitLab. It checks that both pass, and that 28 broken copies are each refused for their own reason.
 
 ## Three ways to get something
 
@@ -94,20 +94,20 @@ App Service domains are billed yearly to the Azure subscription. They are regist
 
 ## Self-hosted internal tools
 
-The owner decided on 29 November 2026, under O-18, that the company runs its own GitLab, reachable only inside the company network, and that other tools may be self-hosted the same way. A self-hosted tool needs no vendor account, so it costs no owner minutes. It costs hosting, patching and backups instead. Every self-hosted tool follows these rules, and `checkPlan` refuses a plan that breaks one:
+The owner decided on 29 November 2026, under O-18, that the company runs its own GitLab, reachable only inside the company network, and that other tools may be self-hosted the same way. A self-hosted tool needs no vendor account. Its only owner minutes are the break-glass confirmation below, 10 in the GitLab plan. It costs hosting, patching and backups instead. Every self-hosted tool follows these rules, and `checkPlan` refuses a plan that breaks one:
 
 - **Internal only.** No public IP address and no public DNS name. The tool sits in the company virtual network, behind network rules that admit only the subnets that need it, and resolves through a private DNS zone.
 - **Stopped when idle.** The executor starts the tool when queued work needs it, and deallocates it, or hibernates it where the VM size supports that, after `provisioning.self_hosted_idle_minutes_before_stop` minutes idle, 30 at launch. Azure bills no compute for a deallocated VM, only its disks, per [VM states and billing](https://learn.microsoft.com/azure/virtual-machines/states-billing#power-states-and-billing). The tool's change plan approves starting and stopping in advance, and never a resize. A tool that must stay on records why.
 - **Patched on a deadline.** A security release is applied within `provisioning.self_hosted_security_patch_days`, 7 at launch, and the tool never falls more than `provisioning.self_hosted_max_minor_releases_behind` monthly releases behind. Each upgrade is a change plan that takes a backup first and names the restore as its rollback.
 - **Backed up whole.** Data, configuration and secrets are all backed up, and the secrets go to Key Vault, not to blob storage. A restore is tested before the tool holds real work, and again each quarter with the Postgres restore drill.
-- **Nobody signs in as administrator.** Agents never sign in. The executor holds a scoped automation token in its platform vault scope. The VM's only administrator login is the owner's SSH key, for break-glass use.
-- **The license allows it.** Compliance records the license in a terms case before the plan runs.
+- **Nobody signs in as administrator.** Agents never sign in. The executor holds a scoped automation token in its platform vault scope. The VM's only administrator login is the owner's SSH key, for break-glass use. The owner confirms that key with a console command, which sets the connector manifest's `owner_recoverable_verified_at`, as gate G-24 requires before the connector goes live.
+- **The license allows it.** Compliance records the license in a terms case before the plan runs, and the plan step names that case.
 
 ### The internal GitLab
 
 GitLab's own requirements set the size. For one node they give a baseline of 8 vCPU and 16 GB of memory, and at least 8 GB in a memory-constrained setup. They advise against burstable instances, network file systems such as Azure Files, and non-SSD storage. See [installation requirements](https://github.com/gitlabhq/gitlabhq/blob/master/doc/install/requirements.md), read from GitLab's official source mirror on 29 November 2026.
 
-- **Edition and license.** GitLab Community Edition. GitLab's license file puts everything outside its `ee/` and `jh/` directories under the MIT Expat license.
+- **Edition and license.** GitLab Community Edition. GitLab's license file puts the code outside its `ee/` and `jh/` directories under the MIT Expat license. Its `doc/` directory is under CC BY-SA 4.0, and third-party components keep their own licenses.
 - **Size.** It starts at the memory-constrained floor: a D2as_v5 VM with 2 vCPU and 8 GiB, which is not burstable, and a 128 GB premium SSD, with GitLab's bundled Postgres. 2 vCPU is below GitLab's baseline. PR-12h measures clone, merge request and pipeline times, and the Platform lead resizes through a change plan if they miss.
 - **When it is created.** It is created when the first venture that ships software is funded, and not before.
 - **Access.**

@@ -23,8 +23,13 @@ for (let i = 0; i < 20; i++)
 		id: `evt_${String(i).padStart(4, "0")}`,
 		type: types[i % types.length],
 		at: `2026-11-29T10:${String(i).padStart(2, "0")}:00Z`,
-		actor: i % 2 ? "gm@biz_a" : "executor",
+		entity: "ent_launch",
 		business: "biz_a",
+		actor: i % 2 ? "gm@biz_a" : "executor",
+		correlation: `task_${String(i >> 2).padStart(4, "0")}`,
+		causation: i === 0 ? null : `evt_${String(i - 1).padStart(4, "0")}`,
+		policy_version: "pol_0001",
+		external_ref: i % 5 === 4 ? `ch_${i}` : null,
 		payload: { amount_cents: 1000 + i, digest: `d${i}` },
 	});
 const segs = segments(log.slice(0, 15), 5); // events 1 to 15 anchored, 16 to 20 not yet
@@ -47,10 +52,11 @@ for (const bad of [1.5, Number.NaN, undefined, 2 ** 60])
 	expect("key order does not change the hash", hashOf({ ...unsigned, payload: { digest: "d0", amount_cents: 1000 } }) === hash);
 }
 
-// Golden vector: any implementation of the chain must reproduce these two hashes for
-// the fixture log above. A second implementation in Python matched them on 29 November 2026.
-expect("golden hash of event 1", log[0].hash === "2faa7d65b2389cb5aafb7a4b41a7cd241aba0ce9ac82f7c98d883630847be684", log[0].hash);
-expect("golden head after event 20", log[19].hash === "1d568f42a4ebeadc5768214d9dc3d1c32d96149debb46fbcf627488f34d48b24", log[19].hash);
+// Golden vector: any implementation of the chain must reproduce these two hashes for the
+// fixture log above, every envelope field included. A second implementation in Python matched
+// them on 29 November 2026. The database test hashes stored fixture rows with these values.
+expect("golden hash of event 1", log[0].hash === "9de624ff72167b08807a54fad9fb059098c347c2d5d7f8cec0cc78a9279de2bd", log[0].hash);
+expect("golden head after event 20", log[19].hash === "12aeb9f776f3cc3e71e0d771880807afe07c56826c12ec8aa1b019c02cac11a4", log[19].hash);
 
 // 2. An intact log verifies.
 expect("intact log verifies", verify(log, segs) === null, JSON.stringify(verify(log, segs)));

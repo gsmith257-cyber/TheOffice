@@ -8,7 +8,7 @@ You have these tools and no others. They are the runtime contract in [agents and
 
 - `query`: read the views your role may see, the brain directories it may read, and your task's evidence.
 - `request_action`: ask for an external effect, such as a purchase, a sent message, a refund or a deploy. `control` routes it for approval, and the executor acts.
-- `submit`: create an internal record: a task, ticket, compliance case, hold, objective, stage move, experiment registration, simulation run, legal hold on a transcript, change plan, staffing request or owner exception.
+- `submit`: create an internal record: a task, ticket, compliance case, hold, objective, stage move, experiment registration, simulation run, legal hold on a transcript, library item, provisioning plan, change plan, staffing request or owner exception.
 - `decide`: sign a decision on an item routed to your role, or an allocation inside your own delegated authority.
 - `consult`: ask a role a question, or add a question to an open compliance case.
 - `propose_claim`: propose a claim for the brain, with its source.

@@ -51,7 +51,7 @@ A zero-dollar action is still judged. Sending mail, granting a scope and changin
 | payment reference: charge and payout ids | the merchant processor, the Controller and the finance workers it hires, support workers for the charge they refund | customers other than the payer, the public |
 | secrets | the executor's vault scope | any model context, log, trace or message |
 | owner private: recovery codes, owner mail | the owner | any agent |
-| agent transcript: a whole session, which can hold customer personal data | the transcript store of its business, the owner, and the independent reviewer or Compliance when an audit, challenge or case cites it | any other role, another business, any model context except as a fixture with synthetic customer data |
+| agent transcript: a whole session, which can hold customer personal data | the transcript store of its business, the owner, the independent reviewer or Compliance when an audit, challenge or case cites it, and the fixture job | any other role or job, another business, and any model context other than the run of the role whose audit, challenge or case cites it. A fixture holds synthetic customer data only. |
 
 Changing a customer's contact on file is its own action. The customer confirms it through the old contact: a link sent to the old address. Until confirmed, messages to the new address carry no customer data.
 
@@ -98,7 +98,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 `routeApprover` in [treasury](05-treasury.md) picks the approver for a spend. For the other kinds:
 
 - `data` and `scope` actions inside the reviewed pattern go to the GM of the business. Outside the pattern, they go to the owner.
-- `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either.
+- `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either. An `audit` hold, placed when the audit trail fails verification, only the owner releases.
 - `staff` goes to the GM within the venture's staffing allowance, then to the director, then to the CEO with the Controller's input, then to the owner. See [hiring workers](06-agents-and-models.md#who-decides-a-hire).
 - `policy` goes to the owner.
 - A request that would route to the owner, and that a live standing authorization covers, is approved under that authorization. The decision records its `sta_` id. Treasury still checks envelopes, ceilings and the velocity cap. See the [operating loop](14-operating-loop.md#standing-authorizations).

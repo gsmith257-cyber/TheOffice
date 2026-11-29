@@ -14,7 +14,8 @@ export type Item = {
 	author: string;
 	reviewer?: string;
 	counsel_confirmed?: boolean; // legal items only
-	license: string; // "company-owned" or an SPDX id
+	license: string; // "company-owned", an SPDX id, or a third-party license name
+	terms_case?: string; // a decided compliance case, required for a license outside the open-source list
 	files: { path: string; sha256: string }[];
 };
 
@@ -48,7 +49,7 @@ export function checkItem(item: Item, allowedLicenses: string[]): Problem[] {
 		else if (item.reviewer === item.author) out.push({ code: "self_approved" });
 	}
 	if (item.kind === "legal" && item.status === "approved" && !item.counsel_confirmed) out.push({ code: "legal_unconfirmed" });
-	if (item.license !== "company-owned" && !allowedLicenses.includes(item.license)) out.push({ code: "license_not_allowed" });
+	if (item.license !== "company-owned" && !allowedLicenses.includes(item.license) && !item.terms_case) out.push({ code: "license_not_allowed" });
 	for (const f of item.files) if (!/^[0-9a-f]{64}$/.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
 	return out;
 }

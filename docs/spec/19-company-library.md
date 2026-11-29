@@ -7,32 +7,32 @@ The company builds things once. When one venture makes something another could u
 - how a change reaches every venture that uses an item
 - what is kept when a venture closes
 
-`spec/library/library.ts` is the reference model for these rules. `node spec/library/check.ts` checks them on fixtures: valid items, 8 broken items, 12 reuse decisions and the update tasks a new or withdrawn version opens.
+`spec/library/library.ts` is the reference model for these rules. `node spec/library/check.ts` checks them on fixtures: valid items, 9 broken items, 12 reuse decisions and the update tasks a new or withdrawn version opens.
 
 ## What the library holds
 
 | Kind | Examples | Reviewed by | Stored as |
 |---|---|---|---|
-| `legal` | terms of service, privacy notice, refund policy, AI disclosure text, the commercial email footer, automatic-renewal terms, shipping policy, service terms | Compliance, with counsel's confirmation before launch-gate use | a template with named variables |
+| `legal` | terms of service, privacy notice, refund policy, AI disclosure text, the commercial email footer, automatic-renewal terms, shipping policy, service terms | the independent reviewer, with counsel's confirmation before launch-gate use. Compliance writes legal items, so it never approves them. | a template with named variables |
 | `brand` | the company brand, and one kit per venture: name, logo files, colors, type, voice, and its trademark case | the venture's GM. The CEO for the company brand. | a card, with files in object storage |
 | `design` | design systems with their `DESIGN.md`, page templates, components | a designer other than the author | a tag of a project in the internal GitLab's `library` group |
-| `code` | starter projects, modules, CI templates | the Platform lead | a tag of a project in the `library` group |
-| `infra` | change plan templates for a runner job, an app, a database, DNS, and the company GitLab | the Platform lead | a JSON template |
-| `vendor` | onboarding packets and evaluations of vendors the company has used | procurement, with the Controller | a card |
+| `code` | starter projects, modules, CI templates | the Platform lead, or the independent reviewer when the Platform lead wrote it | a tag of a project in the `library` group |
+| `infra` | change plan templates for a runner job, an app, a database, DNS, and the company GitLab | the Controller or the independent reviewer, the review board members other than the Platform lead | a JSON template |
+| `vendor` | onboarding packets and evaluations of vendors the company has used | the Controller. Procurement writes vendor items. | a card |
 | `support` | verified answers and message templates | the GM of the venture that wrote it, and Compliance when it states a policy | a card |
 
 Idea cards, pattern cards and model records already live in the brain's research directories. The library links to them and does not copy them.
 
-The library never holds customer data or secrets. It holds a third-party asset only with its license, and the license's scope says whether other ventures may use it.
+The library never holds customer data or secrets. It holds a third-party asset, such as a licensed font, only with its license and a decided terms case, and the license's scope says whether other ventures may use it.
 
 ## Item cards
 
-The library is the `library/` directory of the [brain](09-memory.md#layout), one directory per item: `library/<kind>/<slug>/`. Each holds an `ITEM.md` whose frontmatter has:
+The library is the `library/` directory of the [brain](09-memory.md#layout), one directory per item: `library/<kind>/<slug>/`. An item scoped to one business, such as a live venture's unpublished brand kit, sits in `ventures/biz_<id>/library/<kind>/<slug>/` instead, so only that business and its supervisors can read it. Each holds an `ITEM.md` whose frontmatter has:
 
 - the id (`lib_`), kind, title and version, numbered as semver
 - the status: `draft`, `approved`, `deprecated` or `withdrawn`
 - the owner role and the scope: the company, or one business
-- the license, `company-owned` or an SPDX id, and its scope
+- the license, `company-owned`, an SPDX id, or a third-party license with its decided terms case, and the license's scope
 - provenance: the task that made it and the items it came from
 - the variables of a template, and what it fits: offer kinds, jurisdictions and business shapes
 - approvals: the reviewer, the case id, and counsel's confirmation for a legal item
@@ -52,7 +52,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 - Every task type whose output is a kind the library holds is marked `reusable_kind`. Its result must carry a library search record: the query, the items considered, and one decision.
 - The decision is one of three: reuse an approved item at a named version; adapt an approved or deprecated version into a new version; or create something new, with the reason no item fits.
 - `control` refuses the result without the record. It also refuses the result when the decision names an item the search did not consider, a draft, a withdrawn version, or, for a plain reuse, a deprecated one. That is `acceptResult` in the model.
-- Agents search with the brain's search over the library cards, filtered by kind and fit.
+- Agents search with the brain's search over the library cards, filtered by kind and fit. An `approved` item is current, and a search for adapting also returns `deprecated` ones. Library cards are parsed as items, not claims, so the claim rules in [the brain](09-memory.md#search) do not apply to them.
 - When a task makes something another venture could use, its role submits it to the library as the task closes. The publisher shows the reviewer the three nearest existing items, and the reviewer decides whether it is a new item or a new version of one of them.
 - The bill of materials in a model record names the library items it reuses, so a reused item costs no set-up time. See [venture infrastructure](18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 

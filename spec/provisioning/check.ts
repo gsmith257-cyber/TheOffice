@@ -35,7 +35,7 @@ expect("owner minutes", t.owner_minutes === 25 && t.owner_exceptions === 2, JSON
 
 // The company's internal GitLab passes, and commits $93.18 for the VM and its disk at the horizon.
 expect("the company GitLab plan passes", checkPlan(gitlab, limits).length === 0, JSON.stringify(checkPlan(gitlab, limits)));
-expect("GitLab plan commitment", totals(gitlab, limits).committed_cents === 9498 && totals(gitlab, limits).owner_minutes === 0, JSON.stringify(totals(gitlab, limits)));
+expect("GitLab plan commitment", totals(gitlab, limits).committed_cents === 9498 && totals(gitlab, limits).owner_minutes === 10, JSON.stringify(totals(gitlab, limits)));
 
 // Each broken copy changes one thing and must be refused with its own code.
 const step = (p: Plan, id: string) => p.steps.find((s) => s.id === id)!;
@@ -69,6 +69,7 @@ const SELF_HOSTED: [string, (p: Plan) => void, string][] = [
 	["agents that sign in as administrators", (p) => { step(p, "gitlab").self_hosted!.admin.agents_sign_in = true; }, "self_hosted_admin_access"],
 	["no break-glass path for the owner", (p) => { step(p, "gitlab").self_hosted!.admin.break_glass = "none"; }, "self_hosted_admin_access"],
 	["a self-hosted tool set up outside a change plan", (p) => { step(p, "gitlab").kind = "configure"; }, "self_hosted_not_change_plan"],
+	["a self-hosted tool whose license nobody reviewed", (p) => { delete step(p, "gitlab").license_case; }, "self_hosted_license_unreviewed"],
 ];
 for (const [name, mutate, code] of SELF_HOSTED) {
 	const p: Plan = structuredClone(gitlab);

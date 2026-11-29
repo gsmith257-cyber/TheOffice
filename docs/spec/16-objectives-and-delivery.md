@@ -41,7 +41,9 @@ A venture that ships software, such as a website, an app or an API, has its own 
 
 Every development task runs in pstack's poteto-mode, at the version pinned in [`roles/third-party.json`](../../roles/third-party.json). Builders of this repository work the same way, as `AGENTS.md` says.
 
-- poteto-mode cannot start itself, because its skill sets `disable-model-invocation`. So the runner opens each development session with `/pstack:poteto-mode`, followed by the four things it needs: the intended outcome, the relevant files and evidence, the verification condition, and the budget.
+- The runner loads the pinned pstack plugin whole with `--plugin-dir`, so its playbooks are on disk and its skills answer to `/pstack:`, as Claude Code's [plugins reference](https://code.claude.com/docs/en/plugins-reference.md) describes.
+- poteto-mode cannot start itself, because its skill sets `disable-model-invocation`. So the runner opens each development session with `/pstack:poteto-mode`, followed by the four things it needs: the intended outcome, the relevant files and evidence, the verification condition, and the budget. Claude Code's [headless docs](https://code.claude.com/docs/en/headless.md) say a skill named at the start of a headless prompt runs. PR-12 confirms it for this one.
+- Managed `PreToolUse` and `SubagentStart` hooks record every file and shell call and every subagent in the [audit trail](17-audit-and-transcripts.md#what-the-trail-records), and the transcript includes subagent text.
 - The runner writes pstack's model settings from the model registry when the session starts, so no model id enters a repository.
 - poteto-mode starts subagents. Their usage counts against the task's budget, and their number against `loop.fan_out.children_per_task`.
 - poteto-mode asks for `/deslop` before each commit. That needs the `cursor-team-kit` plugin, which the Claude Code marketplace does not list, so sessions run `/simplify` on the diff instead.

@@ -3,12 +3,19 @@
 // packages/core must produce the same hashes for the same events.
 import { createHash } from "node:crypto";
 
+// Every field of the event envelope in docs/spec/03-domain-model.md, except the chain's
+// own fields. The database assigns `at` and `actor`, so a golden test hashes stored rows.
 export type EventBody = {
 	id: string;
 	type: string;
 	at: string;
-	actor: string;
+	entity: string;
 	business: string | null;
+	actor: string;
+	correlation: string | null;
+	causation: string | null;
+	policy_version: string;
+	external_ref: string | null;
 	payload: unknown;
 };
 export type Event = EventBody & { seq: number; prev_hash: string; hash: string };

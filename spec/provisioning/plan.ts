@@ -113,6 +113,7 @@ export function checkPlan(plan: Plan, limits: Limits): Problem[] {
 			if (h.security_patch_days > limits.self_hosted_security_patch_days) add(s.id, "self_hosted_patch_too_slow");
 			if (!h.backup.data || !h.backup.config || !h.backup.secrets_in_vault || !h.backup.restore_tested) add(s.id, "self_hosted_backup_incomplete");
 			if (h.admin.agents_sign_in || h.admin.break_glass !== "owner_ssh_key") add(s.id, "self_hosted_admin_access");
+			if (!s.license_case) add(s.id, "self_hosted_license_unreviewed");
 		}
 	}
 	if (!problems.some((p) => p.code === "unknown_need") && runOrder(plan) === null) add(null, "cycle");

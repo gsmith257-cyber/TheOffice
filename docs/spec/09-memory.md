@@ -44,6 +44,7 @@ A scope is a directory. Access follows the directory.
 | `ventures/biz_<id>/` | the GM, verified by a reviewer | roles of that business and their supervisors |
 | `departments/<department>/` | department reviewers | department members and authorized case participants |
 | `library/<kind>/` | the item's author, approved by a reviewer of its kind, as the [company library](19-company-library.md) says | every role |
+| `ventures/biz_<id>/library/` | the same, for an item scoped to one business | roles of that business and their supervisors |
 | `portfolio/` | the CEO, verified by the independent reviewer | the CEO, directors within their mandate, and the owner |
 
 A lesson crosses business boundaries only as a published, redacted claim in `portfolio/`. Raw customer records, mail and case files stay in their source systems. Financial facts come from the ledger, and current obligations come from the compliance case register.
@@ -109,6 +110,7 @@ The `brain` worker is a Python process that builds and searches the indexes. It 
 - The worker searches only the indexes of those scopes, so a vector from another scope is never scored. A vector match grants no access.
 - Reading a file checks its path against the caller's scopes again.
 - Current retrieval returns only claims whose `status` is `verified` and whose `review_by` date has not passed. Historical review can read every state.
+- Library items under `library/` and `ventures/biz_<id>/library/` are not claims. The publisher parses them as items, and an item is current when it is `approved`. A search for adapting also returns `deprecated` items. See the [company library](19-company-library.md#reuse-before-you-create).
 
 ## Review windows
 

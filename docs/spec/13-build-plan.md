@@ -30,10 +30,10 @@ The source plan built the whole back office before any money could move, and its
 | PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/` | yes |
 | PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
 | PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
-| PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12 | `packages/audit/`, `infra/audit/`, `packages/db/` | yes |
+| PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14 | `packages/audit/`, `infra/audit/`, `packages/db/`, `packages/console/audit/` | yes |
 | PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/` | yes |
 | PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/` | yes |
-| PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner | PR-07 | `packages/runner/` | no |
+| PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner | PR-07 | `packages/runner/`, `packages/control/tools/`, `roles/`, `evals/` | no |
 | PR-12a | Task-type registry and the automation ladder | PR-12 | `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/` | no |
 | PR-12b | Scheduler: priority classes, briefings, off-peak work, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
 | PR-12c | Staffing: worker hires, staffing allowances, routing with the Controller's input | PR-12a | `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/` | yes |
@@ -43,7 +43,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-12g | Provisioning plans, onboarding packets and the subscription register | PR-09b, PR-12d, PR-06 | `packages/core/provisioning/`, `packages/control/provisioning/`, `packages/db/` | yes |
 | PR-12e | Venture delivery: repositories, developer sandboxes, CI, runners, releases, synthetic checks | PR-12d, PR-08, PR-12h | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
 | PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
-| PR-13a | Company library: item cards, reuse before create, versions and update tasks | PR-13, PR-12a, PR-12h | `packages/control/library/`, `packages/core/library/` | yes |
+| PR-13a | Company library: item cards, reuse before create, versions and update tasks | PR-13, PR-12a, PR-12h, PR-14 | `packages/control/library/`, `packages/core/library/`, `packages/core/tasks/`, `packages/executor/`, `packages/connectors/gitlab/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
 | PR-15b | Venture lifecycle: transition guards, the automatic `watch` trigger, close checks, the metric registry | PR-15, PR-10, PR-09a | `packages/core/ventures/`, `packages/control/ventures/`, `packages/core/metrics/`, `spec/ventures/` | yes |
@@ -139,9 +139,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-02.
 - [ ] Files: `packages/db/`, `compose.yaml`.
-- [ ] Change: tables for the records in the [domain model](03-domain-model.md). Four database roles with grants. `event` is written only through `append_event()`, which assigns `seq`, `prev_hash` and `hash` as [audit](17-audit-and-transcripts.md) describes. No role has `UPDATE`, `DELETE` or `TRUNCATE` on it, a trigger refuses them, and its owner is a role no process logs in as. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
+- [ ] Change: tables for the records in the [domain model](03-domain-model.md). Five database roles with grants: `office_runner`, `office_control`, `office_executor`, `office_console` and `office_audit`. `event` is written only through `append_event()`, which assigns `seq`, `prev_hash` and `hash` as [audit](17-audit-and-transcripts.md) describes. No role has `UPDATE`, `DELETE` or `TRUNCATE` on it, a trigger refuses them, and its owner is a role no process logs in as. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
 - [ ] Result: `docker compose up db` and `pnpm db:migrate` give an empty schema.
-- [ ] Unit: as `office_runner`, an insert into `reservation` fails. As any role, `UPDATE event`, `DELETE FROM event` and `TRUNCATE event` fail. The fixture log in `spec/audit/check.ts`, written through `append_event()`, reproduces its two golden hashes. An unbalanced journal entry fails at commit. A decision whose approver is its requester fails.
+- [ ] Unit: as `office_runner`, an insert into `reservation` fails. As any role, `UPDATE event`, `DELETE FROM event` and `TRUNCATE event` fail. The database's hash function, applied to the fixture rows of `spec/audit/check.ts` stored with every envelope field, reproduces its two golden hashes. `append_event()` assigns `at` and `actor` itself, so the golden test hashes stored rows. `restore_events()` refuses every caller but `office_audit`, and refuses while writes are open. An unbalanced journal entry fails at commit. A decision whose approver is its requester fails.
 - [ ] Live: the migration runs on a fresh database and on one restored from a dump of the previous migration.
 - [ ] Perf: none.
 
@@ -227,8 +227,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## PR-09c: Audit job and transcript store
 
-- [ ] Depends on: PR-09a, PR-08, PR-12.
-- [ ] Files: `packages/audit/`, `infra/audit/`, `packages/db/migrations/`.
+- [ ] Depends on: PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14.
+- [ ] Files: `packages/audit/`, `infra/audit/`, `packages/db/migrations/`, `packages/console/audit/`.
 - [ ] Change: the audit job from [audit](17-audit-and-transcripts.md): a segment every `audit.segment_minutes`, verification every `audit.verify_interval_hours`, provider reconciliation through each connector's `effects_feed` every `audit.reconcile_interval_hours`, the transcript store with version-level retention, legal holds, the daily purge, and the console's audit and transcript views. The job has its own identity and its own Azure Monitor action group.
 - [ ] Result: the console shows the chain head, the last segment, the last verification and every open `effect.unexplained`.
 - [ ] Unit: each tampering case in `spec/audit/check.ts` run against the database is caught with the same reason and sequence number. A rewrite after the last segment passes verification, as the model says, and the next segment anchors it. A held transcript survives its retention, and a released one past retention is purged. Reading a transcript records `transcript.viewed`.
@@ -258,10 +258,10 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-12: Runner and model gateway
 
 - [ ] Depends on: PR-07.
-- [ ] Files: `packages/runner/`, `roles/`, `evals/`.
+- [ ] Files: `packages/runner/`, `packages/control/tools/`, `roles/`, `evals/`.
 - [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, the role skills from [`roles/`](../../roles/README.md), the pinned third-party skills from `roles/third-party.json`, and an evaluation runner. The runner copies only the task type's skill and the third-party skills it uses into each session, opens development sessions with `/pstack:poteto-mode`, and writes pstack's model settings from the registry. Each session runs with only the MCP tools on.
 - [ ] Result: a GM daily review runs on a fixture venture and files a report.
-- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. A session started with a built-in shell tool on fails to start. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
+- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. Outside a developer, designer or QA sandbox, a session started with a built-in shell tool on fails to start. In a sandbox, every file and shell call and every subagent start has its `agent.tool_called` row before it runs, and a call is denied when `control` cannot record it. The stream carries subagent text. pstack loads through `--plugin-dir`, and a development session's first prompt is `/pstack:poteto-mode`. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
 - [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run.
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
 
@@ -357,8 +357,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## PR-13a: Company library
 
-- [ ] Depends on: PR-13, PR-12a, PR-12h.
-- [ ] Files: `packages/core/library/`, `packages/control/library/`.
+- [ ] Depends on: PR-13, PR-12a, PR-12h, PR-14.
+- [ ] Files: `packages/core/library/`, `packages/control/library/`, `packages/core/tasks/`, `packages/executor/`, `packages/connectors/gitlab/`.
 - [ ] Change: item cards in the brain's `library/` directory, the publisher's item checks, search records on results of `reusable_kind` task types, instances, update tasks, and protected tags in the internal GitLab's `library` group, per the [company library](19-company-library.md). The first items are PR-14's legal templates and the company brand.
 - [ ] Result: a second fixture venture launches with the first one's legal templates, brand structure and site starter, and its tasks record each reuse.
 - [ ] Unit: each case in `spec/library/check.ts` gives the same result against the database. Moving or deleting a published tag is refused.
@@ -439,7 +439,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-21 recorded.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
-- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `events` and `activity` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
+- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `events`, `activity` and transcript `runs` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
 - [ ] Result: the first milestone in the [charter](01-charter.md).
 - [ ] Live: an unrelated customer pays, receives the service and appears in reconciled books.
 

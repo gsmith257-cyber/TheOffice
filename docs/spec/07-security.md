@@ -6,13 +6,13 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints and `control` only. Developer sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md) | its task notes, artifacts and action requests |
-| `control` | the database only | capability signing key | lifecycle rows, money tables, decisions |
+| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, action requests and transcripts |
+| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
 | GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
-| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, delete on transcripts, which immutability blocks until their retention ends | segments, its own events, transcript purges |
+| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`. | segments, its own events, legal holds, transcript purges, and rows rebuilt from segments |
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
 
@@ -87,7 +87,7 @@ The stop's exit test fails on any provider charge or authenticated call after th
 ## Backups, restore and replay
 
 - Postgres runs with point-in-time restore. A restore drill runs before the first live pilot and quarterly after it. The drill restores the brain repository from its nightly bundle at the same time, then replays the git log against the event table.
-- After a restore, `control` first rebuilds any events the restore lost from the audit segments, and the chain must verify. Every external write stays frozen until that and reconciliation against the providers pass. The event log replays into the projections. A replay never re-executes an action, because receipts are keyed by capability nonce.
+- After a restore, the audit job first rebuilds any events the restore lost from the audit segments, inserting the anchored rows exactly as they were through `restore_events()`, and the chain must verify. Every external write stays frozen until that and reconciliation against the providers pass. The event log replays into the projections. A replay never re-executes an action, because receipts are keyed by capability nonce.
 
 ## Dependencies and connector code
 
