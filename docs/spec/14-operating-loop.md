@@ -26,7 +26,7 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Weekly owner batch | the owner's chosen slot (O-13) | the owner queue | cleared exceptions, signed standing authorizations | the end of the slot | owner. The CEO prepares the queue. |
 | Weekly improvement review | Wednesday 09:00 | the improvement backlog | up to 5 items assigned to builders | Wednesday 17:00 | Platform lead |
 | Monthly close | the first business day | ledger, reconciliations | the close package in [treasury](05-treasury.md#reconciliation-and-close) | the fifth business day | Controller, reviewed by the independent reviewer |
-| Monthly scoring | after the close | archived forecasts, outcomes, evaluation results | forecast scores, refreshed evaluation sets, repriced model registry | the tenth business day | independent reviewer and Platform lead |
+| Monthly scoring | after the close | archived forecasts, outcomes, evaluation results | forecast scores, refreshed evaluation sets, repriced model registry | the tenth business day | the independent reviewer scores the forecasts. The Platform lead refreshes the evaluation sets and reprices the model registry. |
 | Monthly policy review | after the scoring | policy, scores, incidents | a signed policy version or "no change" | owner's choice | owner |
 
 A cycle that passes its deadline records `cycle.missed`. Its output is then absent, and each downstream cycle runs on what it has and says so in its own output. A GM that misses the daily review dispatches no new discretionary tasks that day. Customer obligations still run.
@@ -126,7 +126,7 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 
 ### Dead-man's switch
 
-The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage, and `venture.daily_report` writes one too. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when a heartbeat blob has had no write for 2 hours. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane. The alert rule costs about $0.50 a month, and the action group's first 1,000 emails a month are free, per the Azure Monitor price list on 29 November 2026.
+The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage, and `venture.daily_report` writes one too. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when a heartbeat blob has had no write for 2 hours. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane. Builders deploy it from `infra/deadman/` in PR-09a, outside every change plan, and no runtime identity can change or remove it. The alert rule costs about $0.50 a month, and the action group's first 1,000 emails a month are free, per the Azure Monitor price list on 29 November 2026.
 
 ## Accountability
 

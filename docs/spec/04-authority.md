@@ -33,7 +33,7 @@ A delegation grants one kind of permission. A grant of one kind never implies an
 | `spend` | committing money | the treasury limits, envelopes and ceilings in [treasury](05-treasury.md) |
 | `data` | sending a data class to a recipient class | the data-flow table below |
 | `scope` | granting a connector a scope or a new class of access | the connector's reviewed pattern. A wider scope goes to the owner. |
-| `hold.release` | releasing one hold class | Compliance or treasury, never the role whose action triggered the hold |
+| `hold.release` | releasing one hold class | Compliance or treasury, never the role whose request the hold blocks |
 | `policy` | changing policy, standing delegations, verifier identity or access boundaries | the owner only. Delegating one approved change plan to a named worker is an `infra` grant, not a policy change. |
 | `consult` | asking a specialist | any role |
 | `infra` | creating, resizing and removing hosting resources | an approved change plan and a delegation scoped to it, which a GM, a director or, for company hosting, the CEO issues. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
@@ -80,7 +80,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 |---|---|
 | Each act has one named decider. A wind-down is the CEO's, after an independent challenge. A hold release is Compliance's or the Controller's, by hold class. | the routing table below |
 | An approver is never the requester. | check constraint on `decision` |
-| The role whose action triggered a hold cannot release it. | `hold.release` check |
+| The role whose request a hold blocks cannot release it. | `hold.release` check |
 | A budget approval cannot release a hold. | separate permission kinds |
 | The executor cannot mark its own exception resolved. | the Controller's role owns reconciliation rows |
 | A claim's author cannot verify it. | the brain publisher's pre-commit check, and a nightly lint over the brain |

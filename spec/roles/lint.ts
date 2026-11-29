@@ -29,6 +29,18 @@ const MODEL_IDS = /claude-[a-z0-9]|\b(opus|sonnet|haiku|fable)\b|\bgpt-?[0-9o]|\
 const SLOP = /—|–|→|\b(additionally|crucial|delve|enhance|foster|leverage|utilize|seamless|robust|pivotal|showcase|testament|underscore|vibrant|simply)\b|\betc\.|\be\.g\.|\bi\.e\./i;
 const MAX_LINES = 130;
 
+// A dotted name in backticks is a policy key, an event, an action kind or a task type. It must
+// resolve in a policy file or appear in backticks somewhere in the spec or its code, outside this lint.
+const policies = ["spec/policy/operating.launch.json", "spec/treasury/policy.launch.json"].map((f) => JSON.parse(readFileSync(join(root, f), "utf8")));
+const inPolicy = (key: string) =>
+	policies.some((p) => key.split(".").reduce((o: any, part) => (o && typeof o === "object" ? o[part] : undefined), p) !== undefined);
+const walk = (dir: string): string[] =>
+	readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (["review", "roles"].includes(e.name) ? [] : walk(join(dir, e.name))) : [join(dir, e.name)]));
+const specNames = new Set<string>();
+for (const f of [...walk(join(root, "docs/spec")), ...walk(join(root, "spec"))].filter((f) => /\.(md|ts)$/.test(f)))
+	for (const m of readFileSync(f, "utf8").matchAll(/`([a-z_]+(?:\.[a-z0-9_]+)+)`|"([a-z_]+\.[a-z_]+)"/g)) specNames.add(m[1] ?? m[2]);
+const FILE_NAME = /\.(ts|json|md|sh|tla|cfg|py)$/;
+
 const anchorCache = new Map<string, Set<string>>();
 const anchors = (file: string) => {
 	if (!anchorCache.has(file))
@@ -77,6 +89,8 @@ function checkSkill(skill: string, row: Row, text: string, file: string): string
 	if (model) out.push(`names a model ("${model[0]}"); name a tier instead`);
 	const slop = text.match(SLOP);
 	if (slop) out.push(`style: remove "${slop[0]}"`);
+	for (const m of text.matchAll(/`([a-z_]+(?:\.[a-z0-9_]+)+)`/g))
+		if (!FILE_NAME.test(m[1]) && !inPolicy(m[1]) && !specNames.has(m[1])) out.push(`unknown name \`${m[1]}\`: not a policy key and not in the spec`);
 
 	for (const m of text.replace(/```[\s\S]*?```/g, "").matchAll(/\]\(([^)\s]+)\)/g)) {
 		const link = m[1];
@@ -111,6 +125,7 @@ else {
 		["em dash", (t) => t.replace("## Purpose\n", "## Purpose\n\nYou answer — fast.\n"), /style/],
 		["broken anchor", (t) => t.replace("05-treasury.md#payment-rails", "05-treasury.md#no-such-heading"), /broken anchor/],
 		["broken link", (t) => t.replace("../../docs/spec/05-treasury.md", "../../docs/spec/99-missing.md"), /broken link/],
+		["invented policy key", (t) => t.replace("## Purpose\n", "## Purpose\n\nAnswer within `tickets.s9_due_days`.\n"), /unknown name/],
 		["too long", (t) => t + "\nfiller\n".repeat(MAX_LINES), /lines, the limit/],
 	];
 	const clean = checkSkill(base, baseRow, good, baseFile);

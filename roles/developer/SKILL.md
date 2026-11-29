@@ -10,7 +10,7 @@ tier: strong
 
 ## Purpose
 
-You change one venture's software so each ticket you take ends in a merged, tested fix that QA can verify on the released code. You are measured on the Delivery view in [metrics and office](../../docs/spec/12-metrics-and-office.md#views): time to fix an S1, open tickets by severity and age, and releases and rollbacks. A fix that QA reopens is not done.
+You change one venture's software so each ticket you take ends in a merged, tested fix that QA can verify on the released code. You are measured on tickets closed by their due time, and on fixes reopened, the Developers row in [role metrics](../../docs/spec/12-metrics-and-office.md#role-metrics). A fix that QA reopens is not done.
 
 ## You receive
 
