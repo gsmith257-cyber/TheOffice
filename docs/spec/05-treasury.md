@@ -65,6 +65,7 @@ A ceiling is a cap that applies on top of the envelope. Venture tranches, experi
 | GM | 5% of the limit basis, at most $50 |
 | Director | 15% of the limit basis, at most $150 |
 | CEO | 25% of the limit basis, at most $250 |
+| Standing authorization | F now. It counts toward the velocity cap, and the authorization's own caps apply. |
 | Owner | F now |
 
 The limit basis is F at the last treasury review. A limit decides who approves. The envelopes and ceilings decide whether the money exists. When F falls to zero, the envelopes are zero and nothing is approvable, whatever the limits say.
@@ -73,7 +74,7 @@ The limit basis is F at the last treasury review. A limit decides who approves. 
 - The amount includes fees, taxes, usage caps and the full non-cancellable term. A $28 per month plan with a 12-month commitment is a $336 request.
 - `routeApprover` returns the cheapest approver whose limit covers the aggregate. Null means nobody can approve it at the current F. The request then becomes a funding proposal to the owner.
 - The approver is never the requester. A GM's own purchase routes to the next approver up.
-- Agent approvals across the entity stop at the velocity cap: at launch, $100 in any 24 hours. Owner approvals do not count toward it. The cap limits how fast a runaway agent or a compromised role can spend.
+- Agent approvals across the entity stop at the velocity cap: at launch, $100 in any 24 hours. Owner approvals do not count toward it. Approvals under a standing authorization do. The cap limits how fast a runaway agent or a compromised role can spend.
 - A request must also fit its envelope and every named ceiling. A request can pass the approver limit and still fail `category_exhausted`.
 
 The table shows each scenario right after a treasury review.
@@ -92,20 +93,21 @@ At opening the envelopes are tools $60, research $80, pilot $200 and unallocated
 | From | Event | To | Effect |
 |---|---|---|---|
 | none | `reservation.requested`, all checks pass | open | Envelope and ceilings decrease by the amount. The amount joins O. |
-| none | `reservation.requested`, a check fails | none | Rejected with one reason: `stale_feed`, `category_exhausted`, `unknown_ceiling`, `ceiling_exhausted`, `exceeds_approver_limit`, `velocity_cap`, `invalid_amount` or `duplicate_reservation`. |
+| none | `reservation.requested`, a check fails | none | Rejected with one reason: `stale_feed`, `category_exhausted`, `unknown_ceiling`, `ceiling_exhausted`, `exceeds_approver_limit`, `velocity_cap`, `open_suspense`, `invalid_amount` or `duplicate_reservation`. |
 | open | `reservation.settled` with the actual amount | settled | B decreases by the actual amount. The reservation leaves O. An under-run returns to the envelope it came from. An overrun draws on that envelope, and rebalancing absorbs the rest. |
 | open | `reservation.released` | released | The amount returns to its envelope and ceilings. |
 
-The checks run in this order: amount, duplicate id, feed freshness, envelope, ceilings, approver limit, velocity cap.
+The checks run in this order: amount, duplicate id, feed freshness, open suspense, envelope, ceilings, approver limit, velocity cap. The vector "rejections follow the stated check order" pins each adjacent pair.
 
 Every event carries an `id` that is its idempotency key: a bank transaction id, a webhook delivery id or a request digest. A second event with the same `id` changes nothing. A settlement for a reservation that is no longer open is rejected as `unknown_reservation` and goes to the reconciliation queue. It never posts twice.
 
 ## Recheck before execution
 
-An approval is judged once, under the policy version it was made under. The executor calls `recheck` immediately before the provider call. The recheck does not judge the approval again. It fails in three cases:
+An approval is judged once, under the policy version it was made under. The executor calls `recheck` immediately before the provider call. The recheck does not judge the approval again. It fails in four cases:
 
 - The reservation is no longer open.
 - The bank feed is stale.
+- A reconciliation difference is open in suspense.
 - Cleared cash no longer covers all commitments, so B is less than O. A chargeback or an unknown debit can cause this.
 
 `control` separately checks, at capability issue and again at execution, that no hold or owner stop covers the action, that the approval has not expired, and that the approving role's delegation is still active.
@@ -114,7 +116,7 @@ A policy change never cancels a signed reservation. The console flags each open 
 
 ## Feed freshness
 
-If the bank feed is older than `bank_feed_max_age_hours`, which is 24 at launch, treasury rejects every new reservation with `stale_feed`. An unexplained reconciliation difference that affects F has the same effect. Settlements, releases and refunds from money already earmarked continue through their own controls.
+If the bank feed is older than `bank_feed_max_age_hours`, which is 24 at launch, treasury rejects every new reservation with `stale_feed`. Any item open in suspense on the operating account has the same effect, with `open_suspense`. Counting every open item, not only those that affect F, removes a judgment call. `owner.resume` and the first start after a restore also wait until suspense is empty. Settlements, releases and refunds from money already earmarked continue through their own controls.
 
 ## Receipts and holdbacks
 
@@ -122,7 +124,7 @@ A cleared receipt is not spendable until its refund exposure is covered.
 
 - When the processor reports a sale, treasury opens a holdback obligation for the receipt's refund exposure. At launch the holdback is 100% of the receipt (`holdbacks.refund_window_share_bps`) until the offer's refund window closes.
 - When the window closes, the holdback is released, minus any refund issued.
-- A dispute holdback of 10% of the receipt stays open for 120 days after the sale. Check that window against the processor's dispute terms at bootstrap.
+- When the refund window closes, the refund holdback is replaced by a dispute holdback of 10% of the receipt, plus the processor's dispute fee. The two never stack. The dispute holdback stays open for 120 days after the later of payment and delivery, or 180 days for payment methods other than cards. Stripe's dispute documentation gives these windows.
 - See the vector "a refundable receipt stays held until its refund window closes".
 
 ## Recurring costs
@@ -154,6 +156,7 @@ The model has not been run yet. Build plan PR-01 runs it in CI.
 The launch has one business checking account and one human-created virtual card.
 
 - The owner creates the card and sets its issuer-side monthly limit. That limit is an independent backstop, and the owner sets it no higher than the sum of the `tools`, `research` and `pilot` envelopes. Use a merchant-locked card where the issuer supports it.
+- The limit is a backstop only while no agent can change it. Mercury's Cards API lets a write-scoped token create cards, raise limits and unfreeze them. Every bank token an agent-reachable process holds is read-only, and only the owner holds a token with card or write scopes.
 - The owner attaches the card to each vendor account when creating that account. The executor buys through the vendor's API or billing on that account, so card numbers never pass through the system. Card data stays out of storage, logs, screenshots and model context.
 - Agents cannot send ACH transfers or wires at launch. An outbound transfer is an owner action.
 - Refunds go through the merchant processor to the original payment method. No refund goes to a new destination.
@@ -211,4 +214,4 @@ The owner edits the policy in the console. A policy version is a JSON document w
 
 ## Requesting more owner capital
 
-The CEO may propose more owner cash after five unrelated paying customers, two consecutive 30-day periods of positive contribution after direct costs, reconciled receipts, no unresolved material finance or compliance issue, and a concrete use for the next tranche. The proposal shows contribution after allocated subscription costs, the expected incremental return, the downside and the stop condition. The owner decides. Nothing withdraws from the owner's bank automatically.
+The CEO may propose more owner cash when the conditions in [research](10-research-and-ventures.md#additional-owner-capital) hold. The proposal shows contribution after allocated subscription costs, the expected incremental return, the downside and the stop condition. The owner decides. Nothing withdraws from the owner's bank automatically.

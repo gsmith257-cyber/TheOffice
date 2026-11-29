@@ -2,6 +2,8 @@
 
 The other documents say what agents may do. This one says what runs every day, week and month, what keeps it running when a step stalls, and how the work gets cheaper over time.
 
+The numbers in this document are launch defaults. They live in `spec/policy/operating.launch.json`, which the owner signs under O-16, and code reads them from there, never from this text.
+
 Four rules hold throughout:
 
 - Every cycle produces a typed output by a deadline, and the next cycle reads that output.
@@ -81,7 +83,7 @@ The `runner` takes work from one queue in priority classes.
 
 | Class | Holds | Starved? |
 |---|---|---|
-| P0 | customer obligations, money exceptions, holds | never. P0 has a reserved share of every route. |
+| P0 | customer obligations, money exceptions, holds | never. P0 has a reserved 10% of every route, `p0_reserved_bps` in the operating policy. |
 | P1 | daily venture operations | waits only for P0 |
 | P2 | experiments | waits for P0 and P1 |
 | P3 | research sourcing, improvement work, evaluations | runs on spare credit |
@@ -123,7 +125,7 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 
 ### Dead-man's switch
 
-The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage, and `venture.daily_report` writes one too. A separate scheduled check reads both. It shares no process, database or identity with the control plane, and it emails the owner when either heartbeat is more than 2 hours late. Build plan PR-09a picks its Azure service and prices it.
+The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage, and `venture.daily_report` writes one too. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when a heartbeat blob has had no write for 2 hours. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane. The alert rule costs about $0.50 a month, and the action group's first 1,000 emails a month are free, per the Azure Monitor price list on 29 November 2026.
 
 ## The owner's week
 

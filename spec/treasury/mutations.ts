@@ -1,0 +1,89 @@
+// Prove the vectors can fail. Each entry breaks one rule in a temporary copy of model.ts, and the vectors must reject it.
+// The working tree is never changed.
+//   node spec/treasury/mutations.ts
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
+const model = readFileSync(join(here, "model.ts"), "utf8");
+
+const mutations: [name: string, from: string, to: string][] = [
+	["cent residuals go to pilot", "env.unallocated += gap - given;", "env.pilot += gap - given;"],
+	["the reserve share rounds down", "ceilDiv(Math.max(cleared, 0)", "Math.floor(Math.max(cleared, 0)"],
+	["shrink runs in reverse order", "for (const c of p.shrink_order) {", "for (const c of [...p.shrink_order].reverse()) {"],
+	["replayed events apply again", "if (s0.seen.includes(e.id)) return", "if (false) return"],
+	["an under-run is not returned", "(r.amount - actual)", "0"],
+	["ceilings never record use", "for (const id of ids) next[id].used += delta;", "for (const id of ids) next[id].used += 0;"],
+	["cuts are never restored", "const back = Math.min(cuts[c], gap);", "const back = 0;"],
+	["receipts do not raise the reserve", "reserveShare: Math.max(s.reserveShare, shareOf(cleared, p))", "reserveShare: s.reserveShare"],
+	["settlement lowers the reserve", "cleared: s.cleared - actual,", "cleared: s.cleared - actual, reserveShare: shareOf(s.cleared - actual, p),"],
+	["limits follow live free cash", "Math.floor((s.limitBasis * l.share_of_free_cash_bps)", "Math.floor((freeCash(s, p) * l.share_of_free_cash_bps)"],
+	["no velocity cap", "agentVelocity(s, p, e.at) + e.amount > p.velocity_cap.max_cents", "false"],
+	["recheck ignores missing cash", "if (s.cleared < committed(s)) return", "if (false) return"],
+	["owner spend counts toward the agent velocity cap", 'x.approver !== "owner" && within', "within"],
+	["a release keeps the money out of its envelope", 'const actual = e.type === "reservation.settled" ? e.amount : 0;', 'const actual = e.type === "reservation.settled" ? e.amount : r.amount;'],
+	[
+		"a release leaves its ceilings used",
+		"ceilings: moveCeilings(s.ceilings, r.ceilings, actual - r.amount),",
+		'ceilings: e.type === "reservation.released" ? s.ceilings : moveCeilings(s.ceilings, r.ceilings, actual - r.amount),',
+	],
+	["paying an obligation leaves cleared cash unchanged", 'cleared: s.cleared - (e.type === "obligation.paid" ? e.amount : 0)', "cleared: s.cleared"],
+	["no duplicate reservation check", 'if (e.reservation in s.reservations) return reject("duplicate_reservation");', ""],
+	[
+		"no amount check on requests",
+		'if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");\n\t\t\tif (e.reservation',
+		"if (e.reservation",
+	],
+	["recheck ignores a stale feed", 'if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };', ""],
+	["recheck ignores a closed reservation", 'if (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };', ""],
+	["a negative ceiling limit is accepted", 'if (!Number.isInteger(e.limit) || e.limit < 0) return reject("invalid_amount");', ""],
+	[
+		"velocity is checked before the approver limit",
+		'if (roleLimits(s, p)[e.approver] < aggregate) return reject("exceeds_approver_limit");\n\t\t\tif (e.approver !== "owner" && agentVelocity(s, p, e.at) + e.amount > p.velocity_cap.max_cents) return reject("velocity_cap");',
+		'if (e.approver !== "owner" && agentVelocity(s, p, e.at) + e.amount > p.velocity_cap.max_cents) return reject("velocity_cap");\n\t\t\tif (roleLimits(s, p)[e.approver] < aggregate) return reject("exceeds_approver_limit");',
+	],
+	[
+		"the feed is checked after the envelope",
+		'if (!feedIsFresh(s, p, e.at)) return reject("stale_feed");\n\t\t\tif (Object.keys(s.suspense).length > 0) return reject("open_suspense");\n\t\t\tif (s.envelopes[e.category] < e.amount) return reject("category_exhausted");',
+		'if (Object.keys(s.suspense).length > 0) return reject("open_suspense");\n\t\t\tif (s.envelopes[e.category] < e.amount) return reject("category_exhausted");\n\t\t\tif (!feedIsFresh(s, p, e.at)) return reject("stale_feed");',
+	],
+	["standing approvals skip the velocity cap", 'if (e.approver !== "owner" && agentVelocity', 'if (e.approver !== "owner" && e.approver !== "standing" && agentVelocity'],
+	["requests ignore open suspense", 'if (Object.keys(s.suspense).length > 0) return reject("open_suspense");', ""],
+	["recheck ignores open suspense", 'if (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };', ""],
+	["suspense clears an item that is not open", 'if (!(e.item in s.suspense)) return reject("unknown_suspense");', ""],
+	["routing ignores inactive roles and the requester", "(active.includes(r) && r !== req.requester)", "true"],
+	["policy shares are not summed", "if (sum(CATEGORIES.map((c) => p?.free_cash_shares_bps?.[c] ?? 0)) !== 10_000) errors.push", "if (false) errors.push"],
+	["the shrink order is not checked", "if (order.length !== CATEGORIES.length || !CATEGORIES.every((c) => order.includes(c)))", "if (false)"],
+	[
+		"role limits are not checked for order",
+		"if (lo && hi && (lo.share_of_free_cash_bps > hi.share_of_free_cash_bps || lo.max_cents > hi.max_cents))",
+		"if (false)",
+	],
+];
+
+let failed = 0;
+for (const [name, from, to] of mutations) {
+	const count = model.split(from).length - 1;
+	if (count !== 1) {
+		console.log(`FAIL ${name}: the target text appears ${count} times, not once`);
+		failed++;
+		continue;
+	}
+	const tmp = mkdtempSync(join(tmpdir(), "treasury-mutant-"));
+	for (const f of ["vectors.ts", "vectors.json", "policy.launch.json"]) copyFileSync(join(here, f), join(tmp, f));
+	writeFileSync(join(tmp, "model.ts"), model.replace(from, to));
+	try {
+		execFileSync(process.execPath, [join(tmp, "vectors.ts")], { stdio: "pipe" });
+		console.log(`FAIL ${name}: the vectors still pass`);
+		failed++;
+	} catch (err) {
+		const first = String((err as { stdout?: Buffer }).stdout ?? "").split("\n")[0];
+		console.log(`ok   ${name}: ${first.slice(0, 110)}`);
+	}
+	rmSync(tmp, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(failed ? 1 : 0);

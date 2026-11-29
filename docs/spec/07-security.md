@@ -52,12 +52,12 @@ Every provider account is created by the owner. This rule closes the path where 
 
 ## Microsoft 365 isolation
 
-- Owner and recovery mailboxes live outside the tenant that agents' apps can reach. If they must share the tenant, an exclusive management scope covers them.
+- Owner and recovery mailboxes live outside the tenant that agents' apps can reach. There is no fallback: Microsoft's application RBAC documentation says "Exclusive management scopes don't restrict app access."
 - The owner creates shared mailboxes by hand at launch. There is no automated Exchange provisioner, because a provisioner with organization-wide write can tag any mailbox into a business's scope.
 - Each business gets its own Entra app registration. Exchange RBAC for Applications grants it `Mail.Read`, `Mail.ReadWrite` or `Mail.Send` only over a management scope keyed to a custom attribute. Only the owner can write that attribute.
 - No app holds tenant-wide `Mail.*` Graph application permissions. Those grants add to Exchange RBAC grants and would defeat the scope.
 - The isolation test runs at bootstrap, after every scope change and weekly. Business A's app reads A's mailbox and is denied B's mailbox, the owner mailbox and the recovery mailbox.
-- Not yet verified: how exclusive scopes apply to service principals. The bootstrap test checks it in the real tenant before the first business mailbox goes live.
+- App permission changes take between 30 minutes and 2 hours to apply, per the same page. The isolation test runs at least 2 hours after a scope change, or uses `Test-ServicePrincipalAuthorization`.
 
 ## Browser automation
 
@@ -72,9 +72,9 @@ The owner can stop one action class, one business, one entity or the whole portf
 The stop runs these steps in order:
 
 1. `control` records `owner.stop` and refuses every new capability in scope.
-2. The executor switches to stop mode. It accepts only capabilities for the stop runbook: pause customer billing, pause ad campaigns, cancel scheduled sends. The owner chooses per business whether billing pauses or delivery continues to honor what customers paid for.
+2. The executor switches to stop mode. It accepts only capabilities for the stop runbook: pause customer billing and void its open invoices, pause ad campaigns, cancel scheduled sends. A paused subscription still retries invoices created before the pause unless they are voided. The owner chooses per business whether billing pauses or delivery continues to honor what customers paid for.
 3. The executor checks the stop flag before each provider call and between the steps of a long call. An in-flight call that cannot be stopped is recorded as residual exposure.
-4. For a portfolio or entity stop, `control` disables the executor's service principals and revokes provider grants that the provider lets it revoke. The executor process stops, and the access tokens in its memory go with it.
+4. For a portfolio or entity stop, `control` disables the executor's service principals, removes their role assignments, scales the executor apps to zero, and revokes provider grants that the provider lets it revoke. Disabling a principal stops new tokens. Tokens already issued stay valid until they expire: 60 to 90 minutes for app tokens, and managed-identity tokens can stay cached for about 24 hours. Scaling to zero removes the processes that hold them.
 5. `control` opens an owner exception for each step only a person can do, such as freezing the card at the issuer, with a deep link.
 
 The stop's exit test fails on any provider charge or authenticated call after the stop timestamp other than stop-runbook actions. It reads executor receipts and, where available, the provider's own logs. Reporting residual exposure does not pass the test.

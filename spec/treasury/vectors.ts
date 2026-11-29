@@ -2,11 +2,17 @@
 //   node spec/treasury/vectors.ts          check the model against every expectation and against vectors.json
 //   node spec/treasury/vectors.ts --write  regenerate vectors.json after an intended rule change
 import { readFileSync, writeFileSync } from "node:fs";
-import { apply, checkInvariants, derive, emptyState, recheck, routeApprover } from "./model.ts";
+import { EVENT_TYPES, RECHECK_RESULTS, REJECTIONS, apply, checkInvariants, derive, emptyState, parsePolicy, recheck, routeApprover } from "./model.ts";
 import type { Approver, Category, Derived, Event, Policy, Rejection, State } from "./model.ts";
 
 const here = new URL(".", import.meta.url);
-const policy: Policy = JSON.parse(readFileSync(new URL("policy.launch.json", here), "utf8"));
+const rawPolicy: unknown = JSON.parse(readFileSync(new URL("policy.launch.json", here), "utf8"));
+const parsed = parsePolicy(rawPolicy);
+if (!parsed.ok) {
+	console.error(`policy.launch.json is invalid:\n${parsed.errors.join("\n")}`);
+	process.exit(1);
+}
+const policy: Policy = parsed.policy;
 
 type Expect = Partial<Omit<Derived, "envelopes" | "limits" | "ceilings">> & {
 	envelopes?: Partial<Record<Category, number>>;
@@ -16,7 +22,7 @@ type Expect = Partial<Omit<Derived, "envelopes" | "limits" | "ceilings">> & {
 type Step =
 	| { event: Event; outcome?: "applied" | "duplicate" | Rejection; expect?: Expect }
 	| { recheck: string; at: string; expect: "ok" | Rejection }
-	| { route: { amount: number; business: string; vendor: string; at: string }; expect: Approver | null };
+	| { route: { amount: number; business: string; vendor: string; at: string; requester?: Approver; active?: Approver[] }; expect: Approver | null };
 interface Scenario {
 	name: string;
 	source: string;
@@ -47,6 +53,11 @@ const settle = (reservation: string, amount: number, bankTxn: string): { event: 
 const review = (h = 0): Step => ({ event: { type: "treasury.reviewed", id: id(), at: t(h) } });
 const unhold = (obligation: string): Step => ({ event: { type: "obligation.cancelled", id: id(), obligation, at: t(1) } });
 const opening = (): Step[] => [sync(), deposit(50_000), review()];
+const suspend = (item: string, amount: number, h = 1): Step => ({ event: { type: "suspense.opened", id: id(), item, amount, at: t(h) } });
+const unsuspend = (item: string, h = 1): Step => ({ event: { type: "suspense.cleared", id: id(), item, at: t(h) } });
+const release = (reservation: string): { event: Event } => ({ event: { type: "reservation.released", id: id(), reservation, at: t(2) } });
+const as = (step: { event: Event }, eventId: string): { event: Event } => ({ event: { ...step.event, id: eventId } });
+const sized = (step: { event: Event }, amount: number): { event: Event } => ({ event: { ...step.event, amount } as Event });
 
 const scenarios: Scenario[] = [
 	{
@@ -247,6 +258,115 @@ const scenarios: Scenario[] = [
 			{ ...reserve("r-e5", "research", 100, "gm", "ads-3", 1, ["exp-x"]), outcome: "unknown_ceiling" },
 		],
 	},
+	{
+		name: "a released reservation returns its money and its ceiling",
+		source: "docs/spec/05-treasury.md, reservation lifecycle; enforcement review H1",
+		steps: [
+			...opening(),
+			cap("cap-r", 5_000),
+			{ ...reserve("r-rel", "tools", 1_500, "gm", "vendor-a", 1, ["cap-r"]), expect: { envelopes: { tools: 4_500 }, ceilings: { "cap-r": { limit: 5_000, used: 1_500 } } } },
+			{ ...release("r-rel"), expect: { cleared: 50_000, freeCash: 40_000, envelopes: { tools: 6_000 }, ceilings: { "cap-r": { limit: 5_000, used: 0 } } } },
+			{ ...reserve("r-rel-2", "tools", 1_500, "gm"), outcome: "applied" },
+			{ ...release("r-rel"), outcome: "unknown_reservation" },
+		],
+	},
+	{
+		name: "paying an obligation lowers cleared cash and closes it",
+		source: "docs/spec/05-treasury.md, cash terms; enforcement review H1",
+		steps: [
+			...opening(),
+			{ ...owe("bill-p", 3_000), expect: { freeCash: 37_000 } },
+			{ event: { type: "obligation.paid", id: "bank-txn-20", obligation: "bill-p", amount: 3_000, at: t(1) }, expect: { cleared: 47_000, obligations: 0, freeCash: 37_000 } },
+			{ event: { type: "obligation.paid", id: "bank-txn-21", obligation: "bill-p", amount: 3_000, at: t(1) }, outcome: "unknown_obligation", expect: { cleared: 47_000 } },
+			{ event: { type: "obligation.cancelled", id: id(), obligation: "bill-x", at: t(1) }, outcome: "unknown_obligation" },
+		],
+	},
+	{
+		name: "malformed events are rejected",
+		source: "docs/spec/05-treasury.md, reservation lifecycle; enforcement review H1",
+		steps: [
+			...opening(),
+			{ ...sized(reserve("r-zero", "tools", 1, "gm"), 0), outcome: "invalid_amount" },
+			{ ...sized(reserve("r-frac", "tools", 1, "gm"), 1_050.5), outcome: "invalid_amount" },
+			{ ...deposit(-5), outcome: "invalid_amount" },
+			{ event: { type: "debit.unmatched", id: id(), amount: 0, at: t(1) }, outcome: "invalid_amount" },
+			{ ...owe("bill-zero", 0), outcome: "invalid_amount" },
+			{ ...cap("cap-neg", -1), outcome: "invalid_amount" },
+			{ ...suspend("s-zero", 0), outcome: "invalid_amount" },
+			{ ...unsuspend("s-none"), outcome: "unknown_suspense" },
+			{ ...reserve("r-once", "tools", 1_000, "gm"), outcome: "applied" },
+			{ ...as(reserve("r-once", "tools", 1_000, "gm"), "req-r-once-again"), outcome: "duplicate_reservation", expect: { envelopes: { tools: 5_000 } } },
+		],
+	},
+	{
+		name: "rejections follow the stated check order",
+		source: "docs/spec/05-treasury.md, reservation lifecycle check order; enforcement review H1",
+		steps: [
+			...opening(),
+			{ ...reserve("r-ord", "tools", 1_000, "gm", "vendor-o"), outcome: "applied" },
+			{ ...as(sized(reserve("r-ord", "tools", 1, "gm", "vendor-o"), 0), "req-ord-amount"), outcome: "invalid_amount" },
+			{ ...as(reserve("r-ord", "tools", 1_000, "gm", "vendor-o", 30), "req-ord-dup"), outcome: "duplicate_reservation" },
+			suspend("s-ord", 100),
+			{ ...reserve("r-ord-feed", "tools", 99_999, "gm", "vendor-o", 30), outcome: "stale_feed" },
+			sync(30),
+			{ ...reserve("r-ord-susp", "tools", 99_999, "gm", "vendor-o", 30), outcome: "open_suspense" },
+			unsuspend("s-ord", 30),
+			{ ...reserve("r-ord-env", "tools", 99_999, "gm", "vendor-o", 30, ["no-such-ceiling"]), outcome: "category_exhausted" },
+			cap("cap-o", 500),
+			{ ...reserve("r-ord-cel", "tools", 3_000, "gm", "vendor-p", 30, ["cap-o"]), outcome: "ceiling_exhausted" },
+			reserve("r-ord-v1", "pilot", 4_000, "director", "vendor-q", 30),
+			reserve("r-ord-v2", "pilot", 4_000, "director", "vendor-r", 30),
+			{ ...reserve("r-ord-lim", "tools", 2_500, "gm", "vendor-s", 30), outcome: "exceeds_approver_limit" },
+		],
+	},
+	{
+		name: "recheck fails on a stale feed, an open difference and a closed reservation",
+		source: "docs/spec/05-treasury.md, recheck before execution; enforcement review H1 and H4",
+		steps: [
+			...opening(),
+			reserve("r-chk", "tools", 1_000, "gm"),
+			{ recheck: "r-chk", at: t(30), expect: "stale_feed" },
+			suspend("s-chk", 100),
+			{ recheck: "r-chk", at: t(1), expect: "open_suspense" },
+			unsuspend("s-chk"),
+			{ recheck: "r-chk", at: t(1), expect: "ok" },
+			settle("r-chk", 1_000, "bank-txn-30"),
+			{ recheck: "r-chk", at: t(2), expect: "unknown_reservation" },
+		],
+	},
+	{
+		name: "an open reconciliation difference stops new commitments",
+		source: "docs/spec/05-treasury.md, feed freshness; enforcement review H4",
+		steps: [
+			...opening(),
+			suspend("s-1", 500),
+			{ ...reserve("r-sus", "tools", 1_000, "gm"), outcome: "open_suspense" },
+			unsuspend("s-1"),
+			{ ...reserve("r-sus-2", "tools", 1_000, "gm"), outcome: "applied" },
+		],
+	},
+	{
+		name: "standing authorizations count toward the velocity cap",
+		source: "docs/spec/14-operating-loop.md, standing authorizations; enforcement review H2",
+		steps: [
+			...opening(),
+			reserve("r-st1", "pilot", 4_000, "director", "vendor-1"),
+			reserve("r-st2", "pilot", 4_000, "director", "vendor-2"),
+			{ ...reserve("r-st3", "pilot", 4_000, "standing", "vendor-3"), outcome: "velocity_cap" },
+			{ ...reserve("r-st4", "pilot", 4_000, "owner", "vendor-3"), outcome: "applied" },
+		],
+	},
+	{
+		name: "routing skips inactive roles and the requester",
+		source: "docs/spec/04-authority.md, inactive roles collapse upward; enforcement review M1",
+		steps: [
+			...opening(),
+			{ route: { amount: 4_500, business: "biz-1", vendor: "sms", at: t(1), active: ["gm", "ceo", "owner"] }, expect: "ceo" },
+			{ route: { amount: 1_500, business: "biz-1", vendor: "sms", at: t(1), requester: "gm", active: ["gm", "ceo", "owner"] }, expect: "ceo" },
+			{ route: { amount: 1_500, business: "biz-1", vendor: "sms", at: t(1) }, expect: "gm" },
+			{ route: { amount: 50_000, business: "biz-1", vendor: "sms", at: t(1) }, expect: null },
+		],
+	},
 ];
 
 type Trace = { scenario: string; source: string; steps: unknown[] };
@@ -289,6 +409,37 @@ function run(sc: Scenario): { trace: Trace; failures: string[] } {
 
 const results = scenarios.map(run);
 const failures = results.flatMap((r) => r.failures);
+
+// Coverage gate: every event type, rejection and recheck result must appear in some scenario.
+const seenTypes = new Set<string>();
+const seenResults = new Set<string>();
+for (const sc of scenarios)
+	for (const step of sc.steps) {
+		if ("event" in step) {
+			seenTypes.add(step.event.type);
+			seenResults.add(step.outcome ?? "applied");
+		} else if ("recheck" in step) seenResults.add(`recheck:${step.expect}`);
+	}
+for (const type of EVENT_TYPES) if (!seenTypes.has(type)) failures.push(`coverage: no scenario uses event type ${type}`);
+for (const reason of REJECTIONS)
+	if (!seenResults.has(reason) && !seenResults.has(`recheck:${reason}`)) failures.push(`coverage: no scenario produces ${reason}`);
+for (const result of RECHECK_RESULTS) if (!seenResults.has(`recheck:${result}`)) failures.push(`coverage: no recheck returns ${result}`);
+
+// Invalid policies must be refused, each for its own reason.
+const invalidPolicies: { name: string; change: (p: Policy) => void; error: string }[] = [
+	{ name: "shares sum to 9900", change: (p) => (p.free_cash_shares_bps.tools = 1_400), error: "free_cash_shares_bps must sum to 10000" },
+	{ name: "shrink order drops pilot", change: (p) => (p.shrink_order = ["unallocated", "research", "tools"]), error: "shrink_order must list each category exactly once" },
+	{ name: "GM share above director share", change: (p) => (p.single_action_limits.gm.share_of_free_cash_bps = 9_000), error: "single_action_limits.gm must not exceed single_action_limits.director" },
+	{ name: "a share above 10000", change: (p) => (p.reserve.share_bps = 12_000), error: "reserve.share_bps must be at most 10000 basis points" },
+	{ name: "a negative floor", change: (p) => (p.reserve.floor_cents = -1), error: "reserve.floor_cents must be a nonnegative integer" },
+	{ name: "a zero feed age", change: (p) => (p.bank_feed_max_age_hours = 0), error: "bank_feed_max_age_hours must be a positive integer" },
+];
+for (const bad of invalidPolicies) {
+	const copy = structuredClone(policy);
+	bad.change(copy);
+	const r = parsePolicy(copy);
+	if (r.ok || !r.errors.includes(bad.error)) failures.push(`policy fixture "${bad.name}": want error "${bad.error}", got ${r.ok ? "accepted" : r.errors.join("; ")}`);
+}
 const file = new URL("vectors.json", here);
 const body = `${JSON.stringify({ policy, scenarios: results.map((r) => r.trace) }, null, "\t")}\n`;
 

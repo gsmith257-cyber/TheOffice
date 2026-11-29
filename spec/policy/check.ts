@@ -1,0 +1,58 @@
+// Check the owner's operating policy, and check that the spec's credit-split table states the same numbers.
+//   node spec/policy/check.ts
+import { readFileSync } from "node:fs";
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+const p = JSON.parse(read("operating.launch.json"));
+const errors: string[] = [];
+
+const nat = (path: string, v: unknown) => {
+	if (!Number.isInteger(v) || (v as number) < 0) errors.push(`${path} must be a nonnegative integer`);
+};
+const positive = (path: string, v: unknown) => {
+	if (!Number.isInteger(v) || (v as number) <= 0) errors.push(`${path} must be a positive integer`);
+};
+const bps = (path: string, v: unknown) => {
+	nat(path, v);
+	if ((v as number) > 10_000) errors.push(`${path} must be at most 10000 basis points`);
+};
+
+if (typeof p.entity !== "string" || p.entity === "") errors.push("entity must name the legal entity");
+const split: Record<string, number> = p.inference_split_bps ?? {};
+for (const [k, v] of Object.entries(split)) bps(`inference_split_bps.${k}`, v);
+if (Object.values(split).reduce((a, b) => a + b, 0) !== 10_000) errors.push("inference_split_bps must sum to 10000");
+bps("p0_reserved_bps", p.p0_reserved_bps);
+bps("backpressure.pause_p3_at_bps", p.backpressure?.pause_p3_at_bps);
+bps("backpressure.p0_p1_only_at_bps", p.backpressure?.p0_p1_only_at_bps);
+if (!(p.backpressure?.pause_p3_at_bps < p.backpressure?.p0_p1_only_at_bps)) errors.push("backpressure must pause P3 before it limits work to P0 and P1");
+if (!["small", "fast", "strong", "frontier"].includes(p.staffing?.max_gm_hire_tier)) errors.push("staffing.max_gm_hire_tier must be a model tier");
+for (const k of ["max_active_workers_per_venture", "idle_days_before_retirement", "flag_after_tasks", "flag_below_average_points"])
+	positive(`staffing.${k}`, p.staffing?.[k]);
+for (const [k, v] of Object.entries(p.loop?.wip ?? {})) positive(`loop.wip.${k}`, v);
+for (const [k, v] of Object.entries(p.loop?.fan_out ?? {})) positive(`loop.fan_out.${k}`, v);
+for (const k of ["briefing_max_tokens", "owner_minutes_per_idea_per_month", "watchdog_interval_minutes", "deadman_heartbeat_hours"]) positive(`loop.${k}`, p.loop?.[k]);
+positive("loop.ladder.l2_min_runs", p.loop?.ladder?.l2_min_runs);
+positive("loop.ladder.l3_replay_runs", p.loop?.ladder?.l3_replay_runs);
+bps("loop.ladder.l2_min_accepted_bps", p.loop?.ladder?.l2_min_accepted_bps);
+bps("loop.ladder.l2_sample_bps", p.loop?.ladder?.l2_sample_bps);
+bps("challenge.funding_share_of_limit_basis_bps", p.challenge?.funding_share_of_limit_basis_bps);
+if (!Array.isArray(p.auto_approve_action_kinds)) errors.push("auto_approve_action_kinds must be a list");
+
+// The table in docs/spec/06-agents-and-models.md must state the same split.
+const rows: Record<string, string> = {
+	gm_reviews_and_cases: "GM daily reviews and customer cases",
+	workers: "Workers",
+	research: "Research",
+	ceo_challenge_and_evaluation: "CEO, independent challenge and evaluation",
+	controller_and_compliance: "Controller and Compliance",
+	nightly_rehearsal: "Nightly rehearsal",
+};
+const doc = read("../../docs/spec/06-agents-and-models.md");
+for (const [key, label] of Object.entries(rows)) {
+	const m = doc.match(new RegExp(`^\\| ${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\| (\\d+)% \\|$`, "m"));
+	if (!m) errors.push(`06-agents-and-models.md has no row for "${label}"`);
+	else if (Number(m[1]) * 100 !== split[key]) errors.push(`06-agents-and-models.md says ${label} is ${m[1]}%, the policy says ${split[key] / 100}%`);
+}
+
+console.log(errors.length ? errors.join("\n") : "ok: operating policy valid, and the credit-split table matches it");
+process.exit(errors.length ? 1 : 0);

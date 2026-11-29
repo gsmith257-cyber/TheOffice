@@ -70,6 +70,7 @@ action request 1 ── 0..1 reservation, 0..1 capability, 0..n receipt
 | `waiting` | the answer's deadline passes | `waiting` | `control` reassigns the open question to the next accountable role and notifies the task owner |
 | `claimed` | the acceptance test passes on an attached artifact or receipt | `done` | the task's reviewer, never the claimant alone |
 | `claimed`, `waiting` | the tool budget, expiry or handoff cap is exhausted | `failed` | `control` |
+| `waiting` | the owner exception it waits on passes its deadline | `failed`, with the reason recorded | `control` |
 | any non-terminal | the owner stop, a hold on its scope, or its supervisor cancels | `cancelled` | `control` |
 
 `done`, `failed` and `cancelled` are terminal. A follow-up is a new task linked to the old one.
@@ -85,8 +86,10 @@ action request 1 ── 0..1 reservation, 0..1 capability, 0..n receipt
 | `pending_approval` | the approver returns it with a typed list of missing fields | `returned` |
 | `pending_approval` | the decision deadline passes | `expired` |
 | `approved` | treasury reserves the money, or the action has no spend | `ready` |
+| `approved` | the approval's expiry passes before the reservation | `expired` |
 | `approved` | the reservation is rejected | `rejected` |
 | `ready` | `control` issues a capability and the executor claims it | `executing` |
+| `ready` | the capability's expiry passes before the executor claims it | `expired`. The reservation is released. |
 | `executing` | the provider confirms the effect | `succeeded` |
 | `executing` | the provider confirms no effect | `failed`. The reservation is released. |
 | `executing` | the result is unknown: a timeout, a crash or a lost response | `ambiguous` |
@@ -203,6 +206,6 @@ Every row in `event` has these fields:
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `budget.reserved`, `budget.released`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`.
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `treasury.reviewed`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.

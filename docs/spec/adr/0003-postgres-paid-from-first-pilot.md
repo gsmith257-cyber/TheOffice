@@ -11,9 +11,9 @@ The owner asked whether SQLite would be cheaper than Postgres in Azure. These ar
 | Managed Postgres | Azure Database for PostgreSQL Flexible Server B1MS at $0.017 an hour, plus the 32 GB storage minimum at $0.115 per GB | about $16 |
 | Self-hosted Postgres | a B1s Linux VM at $0.0104 an hour, plus a 32 GiB Standard SSD (E4) at $2.40 | about $10 |
 | SQLite | the same VM and disk | about $10 |
-| Azure HorizonDB | a "1 vCore Free Tier" meter at $0 an hour, with free storage and backup meters | $0, limits unknown |
+| Azure HorizonDB | $0 free-tier meters exist, but no documented free tier. The smallest documented cluster is 2 vCores at $0.18266 per vCore-hour. | about $267 |
 
-The HorizonDB free tier appears in the price list, but the documentation reachable from the review session did not state its limits.
+HorizonDB became generally available in November 2026. Its price list carries $0 "1 vCore Free Tier" meters, but no documentation or pricing page reachable on 29 November 2026 described a free tier. Fabric HorizonDB is a separate preview product that only its creator's identity can connect to, so it fails the roles check. The Azure free account's 12 months of B1MS is for new Azure customers only.
 
 ## Why not SQLite
 
@@ -31,7 +31,7 @@ The saving is about $6 a month against managed Postgres, and nothing against sel
 - Postgres stays the only database.
 - Nothing pays for a database before build plan PR-18. Development, CI and the nightly rehearsal run Postgres in Docker.
 - At PR-18, the production database is the first of these that passes its check:
-	1. HorizonDB's free tier. It passes when its documented limits fit the launch workload, it permits production use, and it supports roles and grants, `LISTEN/NOTIFY`, `SKIP LOCKED` and point-in-time restore. Record each answer with its source.
+	1. HorizonDB's free tier, once Microsoft documents it. It passes when its documented limits fit the launch workload, it permits production use, and it supports roles and grants, `LISTEN/NOTIFY`, `SKIP LOCKED` and point-in-time restore. On 29 November 2026 it fails, because no terms are published. Record each answer with its source.
 	2. Azure Database for PostgreSQL Flexible Server B1MS, at about $16 a month.
 	3. Postgres on a B1s VM with nightly base backups and WAL archiving to Blob storage, at about $10 a month. The owner then owns patching and the restore drill.
 - The [recurring cost rule](../05-treasury.md#recurring-costs) applies. At $16 a month, three months reserve $48 of the $60 opening `tools` envelope.

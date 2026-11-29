@@ -40,9 +40,9 @@ A rerun shows that a result reproduces. It does not show that the reviewer's pro
 | SEC-4 | Zero-dollar actions, including connector scope grants, skip the authority ladder. | VERIFIED | Permission kinds. [Authority](../04-authority.md#permission-kinds) |
 | SEC-5 | Splitting a purchase avoids escalation. | VERIFIED | Related-spend aggregation and the velocity cap. Two vectors. |
 | SEC-6 | The vendor onboarding mailbox is the provider's password-reset channel, so the agent controls owner recovery. | VERIFIED | The owner creates every provider account with an owner-held login. [Security](../07-security.md#provider-accounts-belong-to-the-owner) |
-| SEC-7 | The Exchange provisioner can tag owner or recovery mailboxes into a business's scope, and the isolation test still passes. | PLAUSIBLE | No automated provisioner. Owner and recovery mailboxes sit outside the agents' reach. The isolation test covers them. PR-11 settles the open question on exclusive scopes. |
+| SEC-7 | The Exchange provisioner can tag owner or recovery mailboxes into a business's scope, and the isolation test still passes. | VERIFIED on 29 November 2026: Microsoft's application RBAC page says exclusive management scopes don't restrict app access | No automated provisioner. Owner and recovery mailboxes live outside the tenant agents' apps reach, with no exclusive-scope fallback. The isolation test covers them. |
 | SEC-8 | After the owner stop, charges continue and credentials stay live. | VERIFIED, by simulation against the cited docs | The stop runbook and an exit test of zero provider calls after the stop. [Security](../07-security.md#the-owner-stop) |
-| SEC-9 | The bank's request-to-send approval path needs a second human the plan does not have. | VERIFIED | No agent-initiated transfers. Owner decision O-12. |
+| SEC-9 | The bank's request-to-send approval path needs a second human the plan does not have. | VERIFIED, and Mercury's API reference also lets a write-scoped token create cards, raise limits and unfreeze them | No agent-initiated transfers, owner decision O-12. Every agent-reachable bank token is read-only, so the card limit stays a real backstop. |
 | SEC-10 | SMS registration costs more than the $15 SMS ceiling. | PLAUSIBLE | SMS is deferred. [Connectors](../08-connectors.md#sms-is-deferred) |
 | SEC-11 | Customer-facing legal duties are missing: AI disclosure, automatic renewal, commercial email, reviews, privacy. | VERIFIED for the absence. The citations are search-derived. | The launch gate. Counsel confirms the sources in PR-14. [Legal and compliance](../11-legal-compliance.md#launch-gate) |
 | SEC-12 | Browser automation of provider sites conflicts with at least one provider's terms. | PLAUSIBLE | The manifest field `automated_access`. [Connectors](../08-connectors.md#manifest) |
@@ -73,8 +73,9 @@ These came from the architecture pass, not from a reviewer's finding.
 - Action requests name registry ids. `control` resolves them, so untrusted text never becomes a destination.
 - Roles name model tiers, and a deploy-time registry binds tiers to models, so the spec does not age with each model release.
 - An operating loop, added after the review: cycles with outputs and deadlines, a watchdog in plain code, task types with an automation ladder, inference cost levers, standing authorizations, an improvement loop that agents can feed but not apply, and a nightly rehearsal. See [operating loop](../14-operating-loop.md).
+- An enforcement review on 29 November 2026 found 60 rules that depended on judgment, prose or memory. The [gate register](../15-gates.md) gives each a mechanism, a test and an owning PR. Two of them were defects in the reference model: the vectors missed 10 of 11 single-rule breaks, and standing authorizations skipped the velocity cap. Both are fixed, and the vectors now have a coverage gate and 31 mutations.
 - A TLA+ model of the reservation protocol. It has not been run yet. Build plan PR-01 runs it.
-- The core treasury rules are executable: `spec/treasury/model.ts` and 19 golden scenarios, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them. Holdback and recurring-cost amounts are not yet modeled.
+- The core treasury rules are executable: `spec/treasury/model.ts` and 27 golden scenarios, and each of the 31 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are not yet modeled.
 
 ## Evidence
 

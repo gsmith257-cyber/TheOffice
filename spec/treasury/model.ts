@@ -5,14 +5,16 @@
 export type Category = "tools" | "research" | "pilot" | "unallocated";
 export const CATEGORIES: readonly Category[] = ["tools", "research", "pilot", "unallocated"];
 
-export type Approver = "gm" | "director" | "ceo" | "owner";
+// `standing` is a request the owner approved in advance through a standing authorization. It counts toward the velocity cap.
+export type Approver = "gm" | "director" | "ceo" | "standing" | "owner";
+export type AgentApprover = "gm" | "director" | "ceo";
 export const APPROVAL_LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 
 export interface Policy {
 	entity: string;
 	reserve: { floor_cents: number; share_bps: number };
 	free_cash_shares_bps: Record<Category, number>;
-	single_action_limits: Record<Exclude<Approver, "owner">, { share_of_free_cash_bps: number; max_cents: number }>;
+	single_action_limits: Record<AgentApprover, { share_of_free_cash_bps: number; max_cents: number }>;
 	shrink_order: readonly Category[];
 	bank_feed_max_age_hours: number;
 	related_spend_window_hours: number;
@@ -42,6 +44,8 @@ export interface State {
 	limitBasis: number;
 	feedAsOf: string | null;
 	obligations: Record<string, number>;
+	// Open reconciliation differences on the operating account. Any open item stops new commitments.
+	suspense: Record<string, number>;
 	reservations: Record<string, Reservation>;
 	envelopes: Record<Category, number>;
 	// Authority removed by a shrink and owed back before any new split.
@@ -53,6 +57,22 @@ export interface State {
 }
 
 // `id` on every event is its idempotency key, such as a bank transaction id or a request digest.
+export const EVENT_TYPES = [
+	"feed.synced",
+	"treasury.reviewed",
+	"ceiling.set",
+	"deposit.cleared",
+	"debit.unmatched",
+	"obligation.opened",
+	"obligation.paid",
+	"obligation.cancelled",
+	"suspense.opened",
+	"suspense.cleared",
+	"reservation.requested",
+	"reservation.settled",
+	"reservation.released",
+] as const;
+
 export type Event =
 	| { type: "feed.synced"; id: string; at: string }
 	| { type: "treasury.reviewed"; id: string; at: string }
@@ -62,6 +82,8 @@ export type Event =
 	| { type: "obligation.opened"; id: string; obligation: string; amount: number; at: string }
 	| { type: "obligation.paid"; id: string; obligation: string; amount: number; at: string }
 	| { type: "obligation.cancelled"; id: string; obligation: string; at: string }
+	| { type: "suspense.opened"; id: string; item: string; amount: number; at: string }
+	| { type: "suspense.cleared"; id: string; item: string; at: string }
 	| {
 			type: "reservation.requested";
 			id: string;
@@ -77,18 +99,25 @@ export type Event =
 	| { type: "reservation.settled"; id: string; reservation: string; amount: number; at: string }
 	| { type: "reservation.released"; id: string; reservation: string; at: string };
 
-export type Rejection =
-	| "stale_feed"
-	| "invalid_amount"
-	| "unknown_reservation"
-	| "unknown_obligation"
-	| "duplicate_reservation"
-	| "category_exhausted"
-	| "unknown_ceiling"
-	| "ceiling_exhausted"
-	| "exceeds_approver_limit"
-	| "velocity_cap"
-	| "insufficient_cash";
+export const REJECTIONS = [
+	"stale_feed",
+	"open_suspense",
+	"invalid_amount",
+	"unknown_reservation",
+	"unknown_obligation",
+	"unknown_suspense",
+	"duplicate_reservation",
+	"category_exhausted",
+	"unknown_ceiling",
+	"ceiling_exhausted",
+	"exceeds_approver_limit",
+	"velocity_cap",
+	"insufficient_cash",
+] as const;
+export type Rejection = (typeof REJECTIONS)[number];
+
+// The results `recheck` can return, for the coverage gate in vectors.ts.
+export const RECHECK_RESULTS = ["ok", "unknown_reservation", "stale_feed", "open_suspense", "insufficient_cash"] as const;
 
 export type Outcome = { kind: "applied" } | { kind: "duplicate" } | { kind: "rejected"; reason: Rejection };
 
@@ -112,6 +141,7 @@ export function emptyState(): State {
 		limitBasis: 0,
 		feedAsOf: null,
 		obligations: {},
+		suspense: {},
 		reservations: {},
 		envelopes: zero(),
 		cuts: zero(),
@@ -141,11 +171,12 @@ function freeCash(s: State, p: Policy): number {
 }
 
 function roleLimits(s: State, p: Policy): Record<Approver, number> {
-	const lim = (r: Exclude<Approver, "owner">) => {
+	const lim = (r: AgentApprover) => {
 		const l = p.single_action_limits[r];
 		return Math.min(Math.floor((s.limitBasis * l.share_of_free_cash_bps) / 10_000), l.max_cents);
 	};
-	return { gm: lim("gm"), director: lim("director"), ceo: lim("ceo"), owner: freeCash(s, p) };
+	const f = freeCash(s, p);
+	return { gm: lim("gm"), director: lim("director"), ceo: lim("ceo"), standing: f, owner: f };
 }
 
 export function derive(s: State, p: Policy): Derived {
@@ -183,15 +214,19 @@ function feedIsFresh(s: State, p: Policy, at: string): boolean {
 	return s.feedAsOf !== null && hoursBetween(s.feedAsOf, at) <= p.bank_feed_max_age_hours;
 }
 
-// The cheapest approver whose single-action limit covers the aggregate. Null means nobody can, at this free cash.
+// The cheapest active approver, other than the requester, whose single-action limit covers the aggregate.
+// The owner is always active and is never skipped. Null means nobody can approve it at this free cash.
 export function routeApprover(
 	s: State,
 	p: Policy,
-	req: { amount: number; business: string; vendor: string; at: string },
+	req: { amount: number; business: string; vendor: string; at: string; requester?: Approver; active?: readonly Approver[] },
 ): Approver | null {
 	const aggregate = req.amount + relatedSpend(s, p, req.business, req.vendor, req.at);
 	const limits = roleLimits(s, p);
-	return APPROVAL_LADDER.find((r) => limits[r] >= aggregate) ?? null;
+	const active = req.active ?? APPROVAL_LADDER;
+	return (
+		APPROVAL_LADDER.filter((r) => r === "owner" || (active.includes(r) && r !== req.requester)).find((r) => limits[r] >= aggregate) ?? null
+	);
 }
 
 // Run immediately before the external call. An approval is judged once, under the policy version it was made under.
@@ -199,6 +234,7 @@ export function routeApprover(
 export function recheck(s: State, p: Policy, reservation: string, at: string): { ok: true } | { ok: false; reason: Rejection } {
 	if (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };
 	if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };
+	if (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };
 	if (s.cleared < committed(s)) return { ok: false, reason: "insufficient_cash" };
 	return { ok: true };
 }
@@ -282,10 +318,21 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 			s = { ...s, obligations: rest, cleared: s.cleared - (e.type === "obligation.paid" ? e.amount : 0) };
 			break;
 		}
+		case "suspense.opened":
+			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			s = { ...s, suspense: { ...s.suspense, [e.item]: e.amount } };
+			break;
+		case "suspense.cleared": {
+			if (!(e.item in s.suspense)) return reject("unknown_suspense");
+			const { [e.item]: _cleared, ...rest } = s.suspense;
+			s = { ...s, suspense: rest };
+			break;
+		}
 		case "reservation.requested": {
 			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
 			if (e.reservation in s.reservations) return reject("duplicate_reservation");
 			if (!feedIsFresh(s, p, e.at)) return reject("stale_feed");
+			if (Object.keys(s.suspense).length > 0) return reject("open_suspense");
 			if (s.envelopes[e.category] < e.amount) return reject("category_exhausted");
 			if (e.ceilings.some((c) => !(c in s.ceilings))) return reject("unknown_ceiling");
 			if (e.ceilings.some((c) => s.ceilings[c].limit - s.ceilings[c].used < e.amount)) return reject("ceiling_exhausted");
@@ -328,6 +375,51 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 		}
 	}
 	return { state: rebalance(s, p), outcome: { kind: "applied" } };
+}
+
+// Parse an owner-signed policy at the boundary. Every rule here protects an invariant the vectors rely on.
+export function parsePolicy(raw: unknown): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
+	const p = raw as Policy;
+	const errors: string[] = [];
+	const nat = (path: string, v: unknown) => {
+		if (!Number.isInteger(v) || (v as number) < 0) errors.push(`${path} must be a nonnegative integer`);
+	};
+	const bps = (path: string, v: unknown) => {
+		nat(path, v);
+		if ((v as number) > 10_000) errors.push(`${path} must be at most 10000 basis points`);
+	};
+	const positive = (path: string, v: unknown) => {
+		if (!Number.isInteger(v) || (v as number) <= 0) errors.push(`${path} must be a positive integer`);
+	};
+	if (typeof p?.entity !== "string" || p.entity === "") errors.push("entity must name the legal entity");
+	nat("reserve.floor_cents", p?.reserve?.floor_cents);
+	bps("reserve.share_bps", p?.reserve?.share_bps);
+	for (const c of CATEGORIES) bps(`free_cash_shares_bps.${c}`, p?.free_cash_shares_bps?.[c]);
+	if (sum(CATEGORIES.map((c) => p?.free_cash_shares_bps?.[c] ?? 0)) !== 10_000) errors.push("free_cash_shares_bps must sum to 10000");
+	const order = p?.shrink_order ?? [];
+	if (order.length !== CATEGORIES.length || !CATEGORIES.every((c) => order.includes(c)))
+		errors.push("shrink_order must list each category exactly once");
+	const roles: AgentApprover[] = ["gm", "director", "ceo"];
+	for (const r of roles) {
+		bps(`single_action_limits.${r}.share_of_free_cash_bps`, p?.single_action_limits?.[r]?.share_of_free_cash_bps);
+		nat(`single_action_limits.${r}.max_cents`, p?.single_action_limits?.[r]?.max_cents);
+	}
+	for (let i = 1; i < roles.length; i++) {
+		const lo = p?.single_action_limits?.[roles[i - 1]];
+		const hi = p?.single_action_limits?.[roles[i]];
+		if (lo && hi && (lo.share_of_free_cash_bps > hi.share_of_free_cash_bps || lo.max_cents > hi.max_cents))
+			errors.push(`single_action_limits.${roles[i - 1]} must not exceed single_action_limits.${roles[i]}`);
+	}
+	positive("bank_feed_max_age_hours", p?.bank_feed_max_age_hours);
+	positive("related_spend_window_hours", p?.related_spend_window_hours);
+	positive("velocity_cap.window_hours", p?.velocity_cap?.window_hours);
+	nat("velocity_cap.max_cents", p?.velocity_cap?.max_cents);
+	positive("forecast_horizon_months", p?.forecast_horizon_months);
+	bps("holdbacks.refund_window_share_bps", p?.holdbacks?.refund_window_share_bps);
+	bps("holdbacks.dispute_share_bps", p?.holdbacks?.dispute_share_bps);
+	positive("holdbacks.dispute_days", p?.holdbacks?.dispute_days);
+	nat("paid_inference_overage_cents_per_month", p?.paid_inference_overage_cents_per_month);
+	return errors.length ? { ok: false, errors } : { ok: true, policy: p };
 }
 
 // Invariants every implementation must hold after every event.

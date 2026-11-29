@@ -79,7 +79,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | The role whose action triggered a hold cannot release it. | `hold.release` check |
 | A budget approval cannot release a hold. | separate permission kinds |
 | The executor cannot mark its own exception resolved. | the Controller's role owns reconciliation rows |
-| A claim's author cannot verify it. | check constraint on `memory_claim` |
+| A claim's author cannot verify it. | the brain publisher's pre-commit check, and a nightly lint over the brain |
 | An investment proposer cannot grade its own result. | the Controller archives forecasts, and the independent reviewer grades them |
 | A connector author cannot grant its own production scopes. | `scope` grants come from a different role |
 | A CEO staffing decision cites the Controller's input. | `control` refuses the decision without the consult attached |
@@ -109,7 +109,7 @@ A question is a request for evidence or guidance, not for authority. Questions m
 
 ## Independent challenge
 
-A decision that crosses the materiality threshold gets an independent challenge before it is signed. At launch the threshold is any funding decision above 25% of F, any wind-down, and any change to a connector's data classes.
+A decision that crosses the materiality threshold gets an independent challenge before it is signed. At launch the threshold is any funding decision above 25% of the limit basis from the last treasury review, any wind-down, and any change to a connector's data classes. The values are the `challenge` section of `spec/policy/operating.launch.json`.
 
 - The challenger gets the evidence before it sees the proposer's conclusion.
 - The challenger runs under its own identity, with its own read path to the evidence. Where two providers are available, it runs on a different provider than the proposer.
@@ -122,7 +122,7 @@ Some acts only a person can do. An agent opens an owner exception (`ox_`) and it
 | Act | Why it is human-only |
 |---|---|
 | Creating a provider account, passing KYC, enrolling MFA | Providers require a person, and the account's recovery must stay with the owner |
-| Creating a card, raising its limit, unfreezing it | Issuer rules, and the card limit is an independent backstop |
+| Creating a card, raising its limit, unfreezing it | The card limit is an independent backstop only while no agent can reach a token that changes cards. Mercury's Cards API lets a write-scoped token create cards, raise limits and unfreeze them, so every agent-reachable bank token is read-only. |
 | Any outbound bank transfer | No second human exists to approve one |
 | Signing a contract outside delegated authority | Legal capacity |
 | A professional judgment: a legal opinion, a license determination, a tax filing | Professional responsibility |

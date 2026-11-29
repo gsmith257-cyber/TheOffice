@@ -66,7 +66,7 @@ The Claude Max plan includes monthly credits for the Claude Platform: $100 a mon
 |---|---|---|
 | Claude Console organization A | Max plan 1 monthly credits | amount and mechanics verified from the provider page. Posted balance not yet verified. |
 | Claude Console organization B | Max plan 2 monthly credits | same as A |
-| OpenAI organization | the ChatGPT plan's API grant, if one exists | not verified. The provider's pages could not be reached from the review session. |
+| OpenAI organization | the plan's API credits benefit: $500 per monthly billing period on the $500 Pro tier | verified on 29 November 2026. The first grant is prorated, credits expire at the end of each cycle, the plan links to one API organization that the plan owner must own, and Codex usage through API keys is excluded. Service credits are non-transferable. |
 
 - The gateway counts only balances that have actually posted and been verified. It never counts a nominal grant.
 - The two Claude organizations are two separate routes. Their balances never combine.
@@ -77,7 +77,7 @@ The Claude Max plan includes monthly credits for the Claude Platform: $100 a mon
 
 At the illustrative rate of $0.04 per call of 10,000 input and 2,000 output tokens on a strong-tier model, $100 of credit is about 2,500 calls a month, or about 80 a day. That rate is from the pricing page checked on 29 November 2026. Treat it as an order of magnitude, and recompute it from the registry.
 
-The launch split of each route's monthly credit:
+The launch split of each route's monthly credit is `inference_split_bps` in `spec/policy/operating.launch.json`, which the owner signs under O-14. `node spec/policy/check.ts` fails when this table and the file disagree:
 
 | Use | Share of the route |
 |---|---|
@@ -136,6 +136,8 @@ Every staffing request the CEO decides carries the Controller's input. The Contr
 The input informs the decision. The CEO decides. `control` refuses to record a CEO staffing decision without the Controller's input attached. A late input leaves the request waiting, and the watchdog flags it.
 
 ### Limits and retirement
+
+The limits are the `staffing` section of `spec/policy/operating.launch.json`.
 
 | Limit | Launch default |
 |---|---|

@@ -66,9 +66,10 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 |---|---|
 | `node spec/treasury/vectors.ts` | checks the treasury reference model against every golden scenario |
 | `node spec/treasury/vectors.ts --write` | regenerates `spec/treasury/vectors.json` after an intended rule change |
-| `spec/treasury/mutations.sh` | breaks one rule at a time in a temporary copy and checks that the vectors fail |
+| `node spec/treasury/mutations.ts` | breaks one rule at a time in a temporary copy and checks that the vectors fail |
 | `spec/treasury/tla/check.sh` | model-checks the reservation protocol with TLC. Needs Java. |
 | `node spec/research/power.ts --example` | prints the experiment error-rate table |
+| `node spec/policy/check.ts` | checks the operating policy, and that the spec's credit-split table matches it |
 
 ## Rules
 

@@ -10,6 +10,7 @@ The source plan built the whole back office before any money could move, and its
 - Every exit test asserts a positive result as well as a negative one. "Exactly one of two racing purchases commits" replaces "both cannot commit".
 - Each component lands no later than the first test that needs it. Build-phase costs are owner-paid (owner decision O-8), so no milestone waits on treasury funds that do not exist yet.
 - The company runs as a loop. Plain code checks its liveness, and a nightly rehearsal gates every deploy. See the [operating loop](14-operating-loop.md).
+- Rules are gates, not reminders. The [gate register](15-gates.md) assigns each gate to a PR, and a PR is not done until the tests of the gates it owns pass.
 
 ## Pull requests in landing order
 
@@ -37,6 +38,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
+| PR-15b | Venture lifecycle: transition guards, the automatic `watch` trigger, close checks, the metric registry | PR-15, PR-10, PR-09a | `packages/core/ventures/`, `packages/control/ventures/`, `packages/core/metrics/`, `spec/ventures/` | yes |
 | PR-15a | Improvement backlog and the weekly improvement review | PR-12a, PR-09a | `packages/control/improvement/`, `packages/db/` | no |
 | PR-16 | Office view and timeline | PR-09 | `packages/console/office/` | yes |
 | PR-17 | Nightly rehearsal in test systems, with stop and restore drills and a deploy gate | every PR above except R-01 | `rehearsal/`, `.github/workflows/`, `docs/runbooks/` | yes |
@@ -54,7 +56,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
 | 8 | PR-09a, PR-12b, PR-12c, PR-14, PR-15, PR-16 |
-| 9 | PR-15a |
+| 9 | PR-15a, PR-15b |
 | 10 | PR-17 |
 | 11 | PR-18 |
 
@@ -87,9 +89,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: nothing.
 - [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
-- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 19 scenarios, 114 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `spec/treasury/mutations.sh` shows that each of its 13 mutations of `model.ts` fails them.
-- [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md).
+- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 27 scenarios, 191 steps, invariants held`.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 31 mutations of `model.ts` fails them.
+- [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
 
@@ -97,8 +99,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-00.
 - [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
-- [ ] Change: CI runs the vectors, `spec/treasury/mutations.sh`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and a lint that fails on model identifiers in committed files.
-- [ ] Result: a pull request shows five checks.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Result: a pull request shows one check per gate above.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
 - [ ] Perf: CI wall time under 5 minutes, baseline recorded on the first run.
@@ -119,7 +121,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/treasury/`.
 - [ ] Change: port `spec/treasury/model.ts` into typed production code. The policy is parsed from signed JSON at the boundary.
 - [ ] Result: the core test suite replays every trace in `spec/treasury/vectors.json`.
-- [ ] Unit: all 114 steps match outcome and derived values. The 13 mutations in `spec/treasury/mutations.sh`, adapted to the port, each fail the suite.
+- [ ] Unit: all 191 steps match outcome and derived values. The 31 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
 - [ ] Live: none. This is pure code.
 - [ ] Perf: none.
 
@@ -220,7 +222,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Change: a per-business app with an Exchange RBAC for Applications scope, change notifications with delta recovery, and outbound footers.
 - [ ] Result: mail to the business's shared mailbox opens a task, and an approved reply sends.
 - [ ] Unit: a reply to a recipient outside the data-flow table is rejected before the provider call.
-- [ ] Live: in the real tenant, business A's app reads A's mailbox, and is denied B's mailbox, the owner mailbox and the recovery mailbox. Record the commands and outputs. This test also settles the open question on exclusive scopes for service principals.
+- [ ] Live: in the real tenant, business A's app reads A's mailbox, and is denied B's mailbox, the owner mailbox and the recovery mailbox. Record the commands and outputs. Run it at least 2 hours after the last scope change, because app permission changes take up to 2 hours to apply.
 - [ ] Perf: none.
 
 ## PR-12: Runner and model gateway
@@ -303,6 +305,16 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
 
+## PR-15b: Venture lifecycle
+
+- [ ] Depends on: PR-15, PR-10, PR-09a.
+- [ ] Files: `packages/core/ventures/`, `packages/control/ventures/`, `packages/core/metrics/`, `spec/ventures/`.
+- [ ] Change: the venture lifecycle as a transition table with guards, the pure `evaluateVentureTriggers` function with golden vectors, the computed close checks, and the metric registry. These are gates G-42 to G-44.
+- [ ] Result: a fixture venture moves to `watch` only from a trigger event, and cannot close while a dispute window is open.
+- [ ] Unit: a stale feed with a low window gives `data_incident` and no transition. Closing with a 119-day-old sale is refused with `dispute_window_open`. The API and the console return the same value for every registered metric.
+- [ ] Live: none until PR-17.
+- [ ] Perf: none.
+
 ## PR-16: Office view
 
 - [ ] Depends on: PR-09.
@@ -335,7 +347,6 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - The TLA+ model has not been run. PR-01 runs it.
 - Every infrastructure price is unverified, and so is every OpenAI subscription claim. Price them at bootstrap.
-- Whether Exchange exclusive scopes apply to service principals. PR-11 settles it in the real tenant.
 - The legal citations in the launch gate came from search summaries. PR-14 has counsel confirm them.
 - e-means' gains for IVF training come from secondary coverage of its paper. PR-13's benchmark measures them on this workload before any scope moves to IVF.
 - The loop's numbers are launch defaults, untested: the cycle deadlines, the work-in-progress limits, the ladder thresholds, the alert timings and the 8,000-token briefing cap. The nightly rehearsal and the monthly scoring cycle test them.
