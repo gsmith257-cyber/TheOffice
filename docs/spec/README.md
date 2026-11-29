@@ -21,6 +21,7 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 | [11 Legal and compliance](11-legal-compliance.md) | cases, playbooks, the launch gate |
 | [12 Metrics and office](12-metrics-and-office.md) | the data dictionary, views, the live office |
 | [13 Build plan](13-build-plan.md) | pull requests in landing order, with verification for each |
+| [14 Operating loop](14-operating-loop.md) | the daily, weekly and monthly cycles, the watchdog, task types, cost levers, the owner's week, the improvement loop, the nightly rehearsal |
 | [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes |
 
 ## Check the executable parts

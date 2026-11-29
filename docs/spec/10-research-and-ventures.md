@@ -7,7 +7,7 @@ Research is the investment pipeline. Its job is accurate recommendations and che
 | Stage | Work and evidence | Decision |
 |---|---|---|
 | Source | Scan lawful public sources, marketplaces, search demand, reviews, competitor pricing, support complaints and past internal experiments. Group duplicates by buyer and problem. | Fund a market screen |
-| Screen | Name the paying buyer, the substitute they use now, the purchase trigger, a reachable channel, the delivery method and the dependencies. Check the launch constraints in the [charter](01-charter.md), data rights and platform terms. | Rank for a test, or archive with reasons |
+| Screen | Name the paying buyer, the substitute they use now, the purchase trigger, a reachable channel, the delivery method and the dependencies. Check the launch constraints in the [charter](01-charter.md), data rights and platform terms. Estimate owner touches per month. | Rank for a test, or archive with reasons. Archive an idea that needs more than one hour of owner time a month, unless the CEO argues for it. |
 | Model | Estimate reachable demand bottom-up. Model price, acquisition cost, fulfillment, refunds, payment fees, inference, support, fixed costs, cash timing and the downside. Vary the two assumptions most likely to change the decision. | Choose the cheapest test that could disprove the thesis |
 | Test | Register the experiment, below. Run interviews, a truthful landing page, a paid pilot or limited live delivery. | The independent reviewer checks raw results and their uncertainty |
 | Pitch | Compare with expanding the best current venture and with holding cash. Include conflicting findings, confidence, the maximum loss, the first tranche, the next milestone, the wind-down cost and the operator playbook. | The CEO signs fund, defer, retest or decline |
@@ -59,6 +59,12 @@ Automatic venture triggers compare a window of results with its target. At launc
 - A window that reaches 90 days with fewer than 30 orders goes to the GM's review as "low volume". It never triggers `watch` on contribution alone.
 - The `watch` trigger needs two consecutive sufficiently sampled windows below target. A refund-rate trigger needs at least 10 orders in the window. An operational miss, such as an undelivered order, triggers `watch` at once.
 - A stale or missing payment feed is a data incident, not a drop in sales. The GM checks freshness before any trigger is evaluated.
+
+## Limits on work in progress
+
+The work-in-progress limits in the [operating loop](14-operating-loop.md#scheduling-and-inference-cost) apply to the pipeline: 10 ideas in Screen, 5 in Model, 3 experiments in Test and 1 live pilot at launch. A new idea enters a full stage only when another leaves it.
+
+Until the `runner` exists, the owner runs this pipeline in sessions the owner starts, and each memo goes in `research/`. See the [operating loop](14-operating-loop.md#research-starts-before-the-platform).
 
 ## Capital review
 

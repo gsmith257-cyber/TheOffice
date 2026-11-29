@@ -14,6 +14,7 @@ The CEO may leave capital idle. Starting a venture, growing revenue and keeping 
 | Builder seats | one top-tier ChatGPT plan and two Claude Max plans, owner-paid |
 | Identity and mail | the owner's Entra and Microsoft 365 tenant |
 | Hosting | the owner's existing Azure subscription, where available |
+| Owner time | one weekly batch of about 30 minutes, plus holds and stops as they happen. See the [operating loop](14-operating-loop.md#the-owners-week). |
 | Legal operator | a U.S.-based owner |
 
 ## Launch constraints
@@ -67,3 +68,4 @@ The owner records each decision at bootstrap as a setting with a review date. Ot
 | O-10 | The first offer's refund policy | a 14-day full refund |
 | O-11 | The postal address that commercial email must carry | a virtual mailbox, owner-paid until revenue covers it |
 | O-12 | Whether a second human may approve outbound transfers | none at launch, so no agent-initiated transfers |
+| O-13 | The weekly owner batch slot, and the channel for watchdog and dead-man's switch alerts | Friday morning, and email to an owner address outside the agents' tenant |

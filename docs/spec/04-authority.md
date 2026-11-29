@@ -90,6 +90,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 - `data` and `scope` actions inside the reviewed pattern go to the GM of the business. Outside the pattern, they go to the owner.
 - `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either.
 - `policy` goes to the owner.
+- A request that would route to the owner, and that a live standing authorization covers, is approved under that authorization. The decision records its `sta_` id. Treasury still checks envelopes, ceilings and the velocity cap. See the [operating loop](14-operating-loop.md#standing-authorizations).
 
 ## Escalating a question
 
@@ -127,3 +128,5 @@ Some acts only a person can do. An agent opens an owner exception (`ox_`) and it
 Each exception names the business, the exact act, a deep link to the provider page, the deadline and the workflow it resumes. The workflow resumes after `control` verifies the act at the provider where it can.
 
 An exception that passes its deadline fails the task that waits on it, with the reason recorded. The action is never taken by default. The console lists open exceptions by age.
+
+The CEO gathers open exceptions into the owner's weekly batch, sorted by the value each blocks. A standing authorization can replace the owner's approval of a repeated spend or data action. It can never replace an act in the table above.

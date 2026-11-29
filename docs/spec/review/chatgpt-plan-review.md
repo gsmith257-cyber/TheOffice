@@ -72,6 +72,7 @@ These came from the architecture pass, not from a reviewer's finding.
 - Holds are a separate layer over any lifecycle state, not a state of their own.
 - Action requests name registry ids. `control` resolves them, so untrusted text never becomes a destination.
 - Roles name model tiers, and a deploy-time registry binds tiers to models, so the spec does not age with each model release.
+- An operating loop, added after the review: cycles with outputs and deadlines, a watchdog in plain code, task types with an automation ladder, inference cost levers, standing authorizations, an improvement loop that agents can feed but not apply, and a nightly rehearsal. See [operating loop](../14-operating-loop.md).
 - A TLA+ model of the reservation protocol. It has not been run yet. Build plan PR-01 runs it.
 - The core treasury rules are executable: `spec/treasury/model.ts` and 19 golden scenarios, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them. Holdback and recurring-cost amounts are not yet modeled.
 

@@ -42,7 +42,9 @@ Every process inserts its own facts into `event`. No process updates or deletes 
 
 ## Job queue and timers
 
-The job queue is graphile-worker in the same Postgres database. A job claim uses `SKIP LOCKED`, and a job that dies loses its lease and runs again. Every job is idempotent: it reads the current state, compares it to the goal and applies the difference. Timers, such as approval deadlines, lease expiry and the weekly treasury review, are scheduled jobs.
+The job queue is graphile-worker in the same Postgres database. A job claim uses `SKIP LOCKED`, and a job that dies loses its lease and runs again. Every job is idempotent: it reads the current state, compares it to the goal and applies the difference. Timers, such as approval deadlines, lease expiry, the cycles of the [operating loop](14-operating-loop.md#cycles) and the watchdog, are scheduled jobs.
+
+The dead-man's switch is the one part that runs outside this database. It is a scheduled check in a separate Azure resource group, with its own identity, that reads the heartbeats the watchdog and the daily review write to object storage. See the [operating loop](14-operating-loop.md#dead-mans-switch).
 
 ## Deployment
 

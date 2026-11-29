@@ -25,24 +25,16 @@ Runtime agents have these tools and no others:
 | `request_action` | Submit a typed `ActionRequest` to `control` |
 | `consult` | Open a question to a specialist role or a compliance case |
 | `propose_claim` | Propose a memory claim with its source |
+| `propose_improvement` | File an item in the improvement backlog, with its evidence |
 | `report` | Attach an artifact or a result to the task |
 
 No tool executes an external effect. See [authority](04-authority.md) and [security](07-security.md).
 
 ## Scheduling
 
-Agents wake on events and schedules. They do not run continuously.
+Agents wake on events and on the cycles in the [operating loop](14-operating-loop.md#cycles). They do not run continuously. Each run starts from a computed briefing, not from raw history, and runs a registered task type.
 
-| Role | Wakes for |
-|---|---|
-| CEO | the weekly capital review, a pitch, a wind-down proposal, a material event |
-| Research lead | the weekly pipeline review, a finished experiment |
-| GM | the daily venture review, a customer case, a blocked task |
-| Controller | the daily reconciliation, the monthly close |
-| Compliance | a new case, a playbook review date |
-| Worker | a task assignment |
-
-Deterministic code does arithmetic, reconciliation, schema checks, routing and scheduling. A model call is for judgment and language only.
+Deterministic code does arithmetic, reconciliation, schema checks, routing and scheduling. A model call is for judgment and language only. Recurring work moves down the automation ladder in the operating loop until code does it.
 
 ## Model tiers
 
@@ -90,14 +82,15 @@ The launch split of each route's monthly credit:
 | Use | Share of the route |
 |---|---|
 | GM daily reviews and customer cases | 35% |
-| Workers | 30% |
+| Workers | 25% |
 | Research | 15% |
 | CEO, independent challenge and evaluation | 15% |
 | Controller and Compliance | 5% |
+| Nightly rehearsal | 5% |
 
 - The gateway reserves each call's worst-case cost against the route before dispatch, then reconciles with the provider's reported usage.
 - Caps apply per task, per role per day, per business and per route.
-- When a route reaches 80% of its month, low-value work, such as research sourcing, waits for the next cycle.
+- The priority classes, backpressure thresholds, prompt caching, Batch API use and fan-out caps are in the [operating loop](14-operating-loop.md#scheduling-and-inference-cost).
 
 ## Costs in the books
 

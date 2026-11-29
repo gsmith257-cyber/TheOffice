@@ -24,7 +24,8 @@ Each metric in `packages/core/metrics` declares:
 | Portfolio | cleared cash, reserve, free cash, shortfall, commitments, net operating cash flow, operating profit, runway under base and downside forecasts, capital by venture stage |
 | Venture | net revenue, contribution, operating profit after overhead, refund rate, cohort retention, payback, remaining tranche |
 | Research | cash and time per validated or rejected hypothesis, forecast against outcome, independent paying customers, tests stopped at their loss cap, calibration once enough forecasts resolve |
-| Agents and models | accepted results per dollar of credit, audited quality and rework, time to an accepted result, error rate, handoffs per resolved case, sampled necessity of escalations |
+| Agents and models | accepted results per dollar of credit, by task type, audited quality and rework, time to an accepted result, error rate, handoffs per resolved case, sampled necessity of escalations |
+| Loop | cycles on time, oldest task in each priority class, the share of runs at each automation level, owner-minutes per venture, open improvement items and the credit or minutes each closed item saved |
 | Finance and compliance | unmatched money by amount and age, missing receipts, overdue close tasks, open holds, upcoming renewals, open owner exceptions, review deadlines |
 | Platform | inference, hosting and tool cost by task and business, reserved against billed, policy denials, retries, spend velocity against the cap |
 

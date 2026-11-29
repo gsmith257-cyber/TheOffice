@@ -30,6 +30,10 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `exp_` | experiment | A registered test with a hypothesis and thresholds. |
 | `evl_` | evaluation | A model, prompt or playbook evaluation run. |
 | `ox_` | owner exception | A request for a human-only act. |
+| `sta_` | standing authorization | A signed owner approval for a class of actions, with caps and an expiry. |
+| `tty_` | task type | A registered kind of task with schemas, an acceptance check and an automation level. |
+| `cyc_` | cycle run | One run of a loop cycle, with its planned time and output. |
+| `imp_` | improvement item | A problem the loop found, with a proposed change and its metric. |
 | `evt_` | event | One row in the append-only log. |
 
 ## Ownership
@@ -46,7 +50,7 @@ action request 1 ── 0..1 reservation, 0..1 capability, 0..n receipt
 
 | From | Trigger | To | Who |
 |---|---|---|---|
-| none | created with owner role, tool budget, deadline, acceptance test, handoff cap, expiry | `open` | any role, inside its delegation |
+| none | created with a task type, owner role, tool budget, deadline, acceptance test, handoff cap, expiry and priority class | `open` | any role, inside its delegation and its fan-out caps |
 | `open` | claimed with a lease | `claimed` | the assigned role |
 | `claimed` | lease expires without a heartbeat | `open` | the job queue. The run count goes up. |
 | `claimed` | the task asks for an approval, a consult, an owner act or an external result | `waiting` | the claimant |
@@ -185,6 +189,6 @@ Every row in `event` has these fields:
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `budget.reserved`, `budget.released`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`.
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `budget.reserved`, `budget.released`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.
