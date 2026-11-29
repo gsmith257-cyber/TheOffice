@@ -50,7 +50,7 @@ Rules for every skill:
 - Link to the spec with relative links. From `roles/<skill>/SKILL.md` the spec is at `../../docs/spec/` and the policy files are at `../../spec/policy/`.
 - Use the spec's names for records, states, action kinds, events, policy keys and gates.
 - Name model tiers, never models.
-- The agent's tools are the MCP tools in [agents and models](../docs/spec/06-agents-and-models.md#runtime-contract): `query`, `request_action`, `consult`, `propose_claim`, `propose_improvement` and `report`. Developer and QA workers also have file and shell tools inside their venture's sandbox. A skill never tells an agent to act any other way.
+- The agent's tools are the MCP tools in [agents and models](../docs/spec/06-agents-and-models.md#runtime-contract): `query`, `request_action` for external effects, `submit` for internal records, `decide` for decisions routed to the role, `consult` for questions, `propose_claim`, `propose_improvement` and `report`. Developer and QA workers also have file and shell tools inside their venture's sandbox. A skill never tells an agent to act any other way.
 - Restate a number from the policy files only with its policy key, so a reader can check it.
 - Keep each skill to 130 lines or fewer, in plain, direct sentences.
 
