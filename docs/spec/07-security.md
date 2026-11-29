@@ -11,6 +11,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
+| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, delete on transcripts, which immutability blocks until their retention ends | segments, its own events, transcript purges |
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
 
@@ -39,7 +40,7 @@ A capability is a signed permission to execute one approved digest.
 - Machine credentials and OAuth refresh tokens live in Azure Key Vault, one scope per business. Only the executor's identity for that business can read the scope.
 - Access tokens stay in executor memory. They are never written to the database, the vault or a log.
 - Card numbers never enter the system. The executor uses the processor's hosted or tokenized checkout.
-- Traces and logs redact secrets, card fields and customer personal data before storage.
+- Traces and logs redact secrets, card fields and customer personal data before storage. Agent transcripts redact secrets and card fields, and keep customer personal data for their 30 days under the access rules in [audit](17-audit-and-transcripts.md).
 
 ## Provider accounts belong to the owner
 
@@ -85,7 +86,7 @@ The stop's exit test fails on any provider charge or authenticated call after th
 ## Backups, restore and replay
 
 - Postgres runs with point-in-time restore. A restore drill runs before the first live pilot and quarterly after it. The drill restores the brain repository from its nightly bundle at the same time, then replays the git log against the event table.
-- After a restore, every external write stays frozen until reconciliation against the providers passes. The event log replays into the projections. A replay never re-executes an action, because receipts are keyed by capability nonce.
+- After a restore, `control` first rebuilds any events the restore lost from the audit segments, and the chain must verify. Every external write stays frozen until that and reconciliation against the providers pass. The event log replays into the projections. A replay never re-executes an action, because receipts are keyed by capability nonce.
 
 ## Dependencies and connector code
 

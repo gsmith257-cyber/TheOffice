@@ -30,6 +30,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/` | yes |
 | PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
 | PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
+| PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12 | `packages/audit/`, `infra/audit/`, `packages/db/` | yes |
 | PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/` | yes |
 | PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/` | yes |
 | PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner | PR-07 | `packages/runner/` | no |
@@ -61,7 +62,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
 | 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
-| 9 | PR-12e, PR-12f, PR-15a, PR-15b, PR-15c |
+| 9 | PR-09c, PR-12e, PR-12f, PR-15a, PR-15b, PR-15c |
 | 10 | PR-17 |
 | 11 | PR-18 |
 
@@ -76,7 +77,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 | 0. Builder environment | PR-00, PR-01 | A fresh builder session passes the first-run check in `AGENTS.md`. CI is green on the vectors, the mutations and the TLA+ model. |
 | 1. Control plane kernel | PR-02 to PR-09a | Exactly one of two racing purchases commits. A replayed debit changes free cash once. No role can raise its own limit. Killing a job releases or settles its reservation. The owner stop blocks every new capability. A standing authorization approves a covered request and refuses one outside its caps. A missed cycle raises an alert, and stopping the control plane makes the dead-man's switch email the owner. |
 | 2. Back office | PR-10, PR-11 | A test-mode sale, fee, payout and refund reconcile end to end. Business A reads its own mailbox and is denied B's, the owner's and the recovery mailbox. A duplicated webhook posts once. |
-| 3. Rehearsal | PR-12 to PR-17 | The nightly rehearsal passes seven nights in a row: the whole venture, from research memo to financial close, with every cycle on time. The owner stop drill shows zero provider calls after the stop. A restore drill reconciles before writes resume. |
+| 3. Rehearsal | PR-09c, PR-12 to PR-17 | The nightly rehearsal passes seven nights in a row: the whole venture, from research memo to financial close, with every cycle on time. The owner stop drill shows zero provider calls after the stop. A restore drill reconciles before writes resume. |
 | 4. First live pilot | PR-18 | An unrelated customer pays, gets the service, and appears in reconciled books. The GM reports all-in contribution and explains the cash difference. |
 
 ## R-01: Research track
@@ -92,10 +93,10 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-00: Spec and reference model
 
 - [ ] Depends on: nothing.
-- [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
+- [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
 - [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 28 scenarios, 200 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 14 mutations caught.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
@@ -104,7 +105,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-00.
 - [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
-- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `node spec/audit/check.ts`, `node spec/audit/mutations.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
 - [ ] Result: a pull request shows one check per gate above.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
@@ -134,9 +135,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-02.
 - [ ] Files: `packages/db/`, `compose.yaml`.
-- [ ] Change: tables for the records in the [domain model](03-domain-model.md). Four database roles with grants. `event` is insert-only for every role. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
+- [ ] Change: tables for the records in the [domain model](03-domain-model.md). Four database roles with grants. `event` is written only through `append_event()`, which assigns `seq`, `prev_hash` and `hash` as [audit](17-audit-and-transcripts.md) describes. No role has `UPDATE`, `DELETE` or `TRUNCATE` on it, a trigger refuses them, and its owner is a role no process logs in as. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
 - [ ] Result: `docker compose up db` and `pnpm db:migrate` give an empty schema.
-- [ ] Unit: as `office_runner`, an insert into `reservation` fails. As any role, an `UPDATE event` fails. An unbalanced journal entry fails at commit. A decision whose approver is its requester fails.
+- [ ] Unit: as `office_runner`, an insert into `reservation` fails. As any role, `UPDATE event`, `DELETE FROM event` and `TRUNCATE event` fail. The fixture log in `spec/audit/check.ts`, written through `append_event()`, reproduces its two golden hashes. An unbalanced journal entry fails at commit. A decision whose approver is its requester fails.
 - [ ] Live: the migration runs on a fresh database and on one restored from a dump of the previous migration.
 - [ ] Perf: none.
 
@@ -186,7 +187,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/executor/`.
 - [ ] Change: capability verification, the nonce check, `recheck`, the stop flag check, receipts, and `ambiguous` handling with lookup by idempotency key. A fake provider loses responses and charges late on purpose.
 - [ ] Result: a purchase against the fake provider settles, and its receipt links to the capability.
-- [ ] Unit: a timed-out purchase executes exactly once across 100 runs with random lost responses. A capability runs once. A tampered request fails the digest check. A purchase under an owner stop never reaches the fake provider.
+- [ ] Unit: a timed-out purchase executes exactly once across 100 runs with random lost responses. A capability runs once. A tampered request fails the digest check. A purchase under an owner stop never reaches the fake provider. Every call to the fake provider, read or write, has a `provider.called` row committed before it, and with the database unreachable the executor makes no call.
 - [ ] Live: replay each TLA+ counterexample path from PR-01 against the executor with the fake provider. The safe design blocks each one.
 - [ ] Perf: none.
 
@@ -217,8 +218,18 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Change: `cycle_run` rows and the schedule from the [operating loop](14-operating-loop.md#cycles), the watchdog checks, the heartbeats, the external dead-man's switch, and the daily money invariant check.
 - [ ] Result: the console shows each cycle's last run and the open alerts.
 - [ ] Unit: a cycle past its deadline records `cycle.missed` and alerts the cycle owner's supervisor. A second miss in a week alerts the owner. A planted invariant break places a treasury hold. Each watchdog check fires on a fixture that trips it and stays silent on one that does not.
-- [ ] Live: stop the control plane in `dev`. The dead-man's switch emails the owner within 2 hours and 15 minutes. Record the email's timestamp. Price the chosen Azure service from its pricing page and record it in the cost register.
+- [ ] Live: stop the control plane in `dev`. The dead-man's switch emails the owner within 2 hours and 15 minutes. Record the email's timestamp. Price the chosen Azure service from its pricing page and record it in the `price` field of the Azure resources connector manifest.
 - [ ] Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks.
+
+## PR-09c: Audit job and transcript store
+
+- [ ] Depends on: PR-09a, PR-08, PR-12.
+- [ ] Files: `packages/audit/`, `infra/audit/`, `packages/db/migrations/`.
+- [ ] Change: the audit job from [audit](17-audit-and-transcripts.md): a segment every `audit.segment_minutes`, verification every `audit.verify_interval_hours`, provider reconciliation through each connector's `effects_feed` every `audit.reconcile_interval_hours`, the transcript store with version-level retention, legal holds, the daily purge, and the console's audit and transcript views. The job has its own identity and its own Azure Monitor action group.
+- [ ] Result: the console shows the chain head, the last segment, the last verification and every open `effect.unexplained`.
+- [ ] Unit: each tampering case in `spec/audit/check.ts` run against the database is caught with the same reason and sequence number. A rewrite after the last segment passes verification, as the model says, and the next segment anchors it. A held transcript survives its retention, and a released one past retention is purged. Reading a transcript records `transcript.viewed`.
+- [ ] Live: in `dev`, under a test policy locked at one day, the Azure minimum: deleting a segment fails, overwriting one fails, and deleting the storage account fails. A transcript under a legal hold cannot be deleted. Record each refusal and the error Azure returns.
+- [ ] Perf: verifying one million events takes under 5 minutes.
 
 ## PR-10: Merchant processor connector
 
@@ -246,8 +257,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/runner/`, `roles/`, `evals/`.
 - [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, the role skills from [`roles/`](../../roles/README.md), and an evaluation runner. The runner copies only the task type's skill into each session. Each session runs with only the MCP tools on.
 - [ ] Result: a GM daily review runs on a fixture venture and files a report.
-- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. A session started with a built-in shell tool on fails to start. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
-- [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger.
+- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. A session started with a built-in shell tool on fails to start. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
+- [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run.
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
 
 ## PR-12a: Task-type registry and the automation ladder
@@ -387,14 +398,14 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Change: a scheduled nightly run of a synthetic venture on a compressed clock, as the [operating loop](14-operating-loop.md#nightly-rehearsal) describes, with a deploy gate on its result. The script covers a research memo with a competing recommendation, a pilot, signup, a charge, a refund, a dispute, a turnaround, a wind-down, the close, a memory review and an office replay.
 - [ ] Result: each night's report shows every step with its evidence.
 - [ ] Unit: none beyond the PRs it uses.
-- [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume. A wind-down keeps refunds and records. A failed night blocks deploys. Plan usage stays under 5% of each route's week.
+- [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume, and the events lost to the restore are rebuilt from the audit segments first. A tamper drill edits an anchored event as the table's owner, and the next verification records `audit.chain_broken` and places an entity hold. A charge created directly in the processor's test dashboard is reported as `effect.unexplained` within a day. The rehearsal uses a local write-once store with the same interface. PR-09c tests Azure's own immutability. A wind-down keeps refunds and records. A failed night blocks deploys. Plan usage stays under 5% of each route's week.
 - [ ] Perf: rehearsal wall time, with the first passing night as the baseline.
 
 ## PR-18: First live pilot
 
-- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-16 recorded.
+- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-20 recorded.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
-- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche.
+- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `events` and `activity` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
 - [ ] Result: the first milestone in the [charter](01-charter.md).
 - [ ] Live: an unrelated customer pays, receives the service and appears in reconciled books.
 

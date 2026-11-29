@@ -50,6 +50,13 @@ for (const pr of ["P0", "P1", "P2", "P3"]) {
 }
 for (const k of ["stalled_lease_multiple", "kr_data_max_age_days", "capacity_unclaimed_tasks", "repeat_window_days", "repeat_limit", "manager_review_lapses_per_month"]) positive(`accountability.${k}`, acc[k]);
 for (const k of ["max_false_fail_bps", "max_false_pass_bps"]) bps(`experiments.${k}`, p.experiments?.[k]);
+const audit = p.audit ?? {};
+for (const k of ["segment_minutes", "verify_interval_hours", "reconcile_interval_hours", "event_retention_days", "transcript_retention_days"]) positive(`audit.${k}`, audit[k]);
+// Azure blob immutability allows 1 to 146,000 days. Events outlive transcripts, and an
+// anchor interval longer than the verify interval would leave a verify with nothing new.
+if (audit.event_retention_days > 146_000) errors.push("audit.event_retention_days exceeds the 146,000-day immutability maximum");
+if (audit.transcript_retention_days > audit.event_retention_days) errors.push("audit.transcript_retention_days must not exceed audit.event_retention_days");
+if (audit.segment_minutes > audit.verify_interval_hours * 60) errors.push("audit.segment_minutes must not exceed the verify interval");
 bps("accountability.kr_grace_bps", acc.kr_grace_bps);
 bps("accountability.kr_pace_tolerance_bps", acc.kr_pace_tolerance_bps);
 const team = p.research_team ?? {};

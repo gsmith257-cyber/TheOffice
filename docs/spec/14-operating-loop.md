@@ -27,6 +27,9 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Weekly improvement review | Wednesday 09:00 | the improvement backlog | up to 5 items assigned to builders | Wednesday 17:00 | Platform lead |
 | Monthly close | the first business day | ledger, reconciliations | the close package in [treasury](05-treasury.md#reconciliation-and-close) | the fifth business day | Controller, reviewed by the independent reviewer |
 | Monthly scoring | after the close | archived forecasts, outcomes, evaluation results | forecast scores, refreshed evaluation sets, repriced model registry | the tenth business day | the independent reviewer scores the forecasts. The Platform lead refreshes the evaluation sets and reprices the model registry. |
+| Audit segment | every `audit.segment_minutes` | new events | a segment in the audit store | the next segment | the `audit` job. No agent. |
+| Audit verification and reconciliation | daily, after `reconciliation.daily` | the whole chain, the segments, each connector's effects feed, the Activity Log export | `audit.verified`, or `audit.chain_broken` and `effect.unexplained` items | 09:00 | the `audit` job. The Controller acts on what it finds. |
+| Transcript purge | daily | transcripts past `audit.transcript_retention_days` | `transcript.purged`, except held ones | 23:59 | the `audit` job. No agent. |
 | Monthly policy review | after the scoring | policy, scores, incidents | a signed policy version or "no change" | owner's choice | owner |
 
 A cycle that passes its deadline records `cycle.missed`. Its output is then absent, and each downstream cycle runs on what it has and says so in its own output. A GM that misses the daily review dispatches no new discretionary tasks that day. Customer obligations still run.

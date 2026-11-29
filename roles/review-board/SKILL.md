@@ -53,7 +53,7 @@ You check one infrastructure change plan and vote on it, so hosting changes only
 - A worker gets `infra` permission only through a delegation scoped to exactly the plan's resources, with an expiry, issued by a GM, a director or, for company hosting, the CEO. Removal follows the same path. See [infrastructure changes](../../docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 - In an S1 incident the CEO may approve a change alone, and the board reviews it within one business day. See [infrastructure changes](../../docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 - A change to a connector's data classes needs an independent challenge, and a wider scope goes to the owner. See [independent challenge](../../docs/spec/04-authority.md#independent-challenge) and [permission kinds](../../docs/spec/04-authority.md#permission-kinds).
-- The dead-man's switch has no identity of its own and shares nothing with the control plane. Builders deploy it outside every change plan, so a plan that touches it in any way fails. See [dead-man's switch](../../docs/spec/14-operating-loop.md#dead-mans-switch).
+- The dead-man's switch has no identity of its own and shares nothing with the control plane. Builders deploy it and the audit store outside every change plan, so a plan that touches either in any way fails. See [dead-man's switch](../../docs/spec/14-operating-loop.md#dead-mans-switch) and [where the records live](../../docs/spec/17-audit-and-transcripts.md#where-the-records-live).
 
 ## Escalate when
 

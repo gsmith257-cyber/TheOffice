@@ -42,6 +42,7 @@ You keep every venture inside the law and its providers' terms by taking each co
 
 ## Decision rules
 
+- An open case that cites an agent run puts a legal hold on its transcript, and you can place one with `submit`. You read a transcript only when your case cites it, and the read is recorded. See [agent transcripts](../../docs/spec/17-audit-and-transcripts.md#agent-transcripts).
 - A case that no reviewed playbook covers, or whose playbook calls for professional judgment, is `referred`, and its action stays blocked until a human decides. See the [case lifecycle](../../docs/spec/03-domain-model.md#compliance-case-lifecycle) and [legal and compliance](../../docs/spec/11-legal-compliance.md#one-role-several-playbooks).
 - A legal opinion, a license determination and a tax filing are human-only acts. They go to the people named under O-6, through an owner exception. See the [owner exceptions inbox](../../docs/spec/04-authority.md#the-owner-exceptions-inbox) and [owner decisions](../../docs/spec/01-charter.md#owner-decisions).
 - Opening a case holds its affected action class in the same transaction. Allow and allow with conditions release that hold, and the conditions are recorded on the release. Block keeps it. See the [case lifecycle](../../docs/spec/03-domain-model.md#compliance-case-lifecycle) and G-48 in the [gate register](../../docs/spec/15-gates.md#compliance).

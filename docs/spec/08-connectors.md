@@ -18,6 +18,7 @@ Every connector has a `manifest.json` that `control` validates on load. A connec
 | `retry` | idempotency support, the lookup-by-reference operation and the retry rules |
 | `approvals` | the action classes that need approval |
 | `audit_fields` | the fields each receipt records |
+| `effects_feed` | the provider operation that lists the provider's own record of effects, for daily reconciliation against the trail, or the reason there is none. See [audit](17-audit-and-transcripts.md). |
 | `account` | the account directory entry. It needs `owner_recoverable_verified_at`. |
 | `bootstrap_steps` | the manual steps the owner did, and the interventions expected later |
 | `expiry`, `revocation`, `recovery` | when the grant ends, how to revoke it, how the owner recovers the account |

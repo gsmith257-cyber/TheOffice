@@ -75,3 +75,5 @@ The owner records each decision at bootstrap as a setting with a review date. Ot
 | O-16 | The operating loop's defaults | open | the `loop`, `plan_usage`, `tickets`, `review_board`, `challenge`, `accountability`, `experiments`, `research_team` and `auto_approve_action_kinds` sections of `spec/policy/operating.launch.json` |
 | O-17 | Email services | decided | SendGrid for outbound email, and Outlook shared mailboxes for inbound and support mail. The owner creates both accounts. |
 | O-18 | The GitHub organization for venture repositories | open | The owner creates an organization for Agentic First LLC. Agents get tokens scoped to one repository. |
+| O-19 | How long agent transcripts are kept | decided | 30 days, `audit.transcript_retention_days`, longer only under a legal hold. See [audit](17-audit-and-transcripts.md#agent-transcripts). |
+| O-20 | How long the audit trail is kept | open | 7 years, `audit.event_retention_days`, to be confirmed with the accountant under O-6. Locking the retention policy cannot be undone. See [audit](17-audit-and-transcripts.md#where-the-records-live). |

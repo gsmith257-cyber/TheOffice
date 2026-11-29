@@ -40,7 +40,8 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `tkt_` | ticket | A bug, feature or chore for a venture's software, with severity and owner. |
 | `chg_` | change plan | A reviewed plan to create, resize or remove hosting resources. |
 | `fup_` | follow-up | Work that is not getting done, with the role that must act on it. See [accountability](14-operating-loop.md#accountability). |
-| `evt_` | event | One row in the append-only log. |
+| `run_` | agent run | One agent session, with its transcript. See [audit](17-audit-and-transcripts.md). |
+| `evt_` | event | One row in the append-only, hash-chained log. |
 
 ## Ownership
 
@@ -199,6 +200,7 @@ Every row in `event` has these fields:
 | Field | Meaning |
 |---|---|
 | `id` | `evt_` ULID |
+| `seq` | gapless position in the chain, assigned by `append_event()` |
 | `type` | dotted name, such as `budget.reserved` |
 | `at` | commit time |
 | `entity`, `business` | scope. `business` is null for entity-wide events. |
@@ -208,9 +210,10 @@ Every row in `event` has these fields:
 | `policy_version` | the policy in force |
 | `external_ref` | the provider's id, if any |
 | `payload` | typed per `type` |
+| `prev_hash`, `hash` | the previous event's hash, and this event's SHA-256 over `prev_hash` and its canonical JSON. See [audit](17-audit-and-transcripts.md). |
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `treasury.reviewed`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.referred`, `case.decided`, `case.reopened`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`.
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `treasury.reviewed`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.referred`, `case.decided`, `case.reopened`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`, `agent_run.started`, `agent_run.finished`, `agent.tool_called`, `provider.called`, `platform.deployed`, `audit.segment_written`, `audit.verified`, `audit.chain_broken`, `effect.unexplained`, `transcript.held`, `transcript.released`, `transcript.viewed`, `transcript.purged`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.

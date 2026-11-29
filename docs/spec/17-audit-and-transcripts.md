@@ -1,0 +1,107 @@
+# Audit trail and agent transcripts
+
+The company keeps two records of what happens:
+
+- **The audit trail** records every action: every agent tool call, request, decision, provider call, owner command, deploy and hosting change. It is kept for `audit.event_retention_days`, 2,557 days (7 years) at launch. That is owner decision O-20.
+- **Agent transcripts** record every agent session in full: what the agent was given, what it wrote, every tool call and every result. Each is kept for `audit.transcript_retention_days`, 30 days, which the owner decided on 29 November 2026 under O-19. Legal holds can keep it longer.
+
+Within its retention, nobody can rewrite or delete either record: no agent, no builder and not the owner. Azure's locked immutability policies enforce that. What a policy does not cover is an unpaid subscription: Microsoft's documentation says normal data retention terms then apply. The audit store is part of the hosting the company pays for. Code can check the trail at any time, and a daily job does.
+
+`spec/audit/chain.ts` is the reference model for the trail and the retention rule. `node spec/audit/check.ts` checks it against tampering cases and golden hashes, and `node spec/audit/mutations.ts` breaks it 14 ways and checks that each break is caught.
+
+## What the trail records
+
+| Source | Recorded | Written by |
+|---|---|---|
+| Agent runs | `agent_run.started`: the role, the skill and its content hash, the task type, tier, route and a hash of the briefing. `agent_run.finished`: usage, outcome, and the transcript's SHA-256 and size. | `runner` |
+| Agent tool calls | `agent.tool_called` for every call of every tool: the run, the tool, digests of the input and the result, and whether `control` allowed it. | `control`, which serves every tool |
+| Requests, decisions and money | the action request lifecycle, every `decide`, reservations, settlements, ledger entries, holds and cases | `control` |
+| Provider calls | `provider.called` before each call, reads and writes alike: the connector, the operation, the capability nonce and a digest of the request. Its outcome follows in `action.executed`, `action.ambiguous` or a sync record. | `executor` |
+| Owner commands | every console command, with the owner's session: approvals, signatures, stop and resume, cleared exceptions, and every transcript the owner opens | `control`, on the console's behalf |
+| The brain | one git commit per claim, naming its event id, as [the brain](09-memory.md#enforcement) says | `control`'s publisher |
+| Code and deploys | merged pull requests in GitHub. Each control-plane deploy records `platform.deployed` with its commit and image digest when it first starts. Venture releases record `release.deployed`. | GitHub, `control`, the `executor` |
+| Hosting and access | the subscription's Azure Activity Log, including changes the owner makes in the portal, exported to the audit store | Azure Monitor |
+| The audit job | `audit.segment_written`, `audit.verified`, `audit.chain_broken`, `effect.unexplained` | the audit job |
+
+An action that cannot be recorded does not happen. The executor calls a provider only after its `provider.called` row commits, in the same transaction that claims the capability's nonce. `control` answers a tool call only after its `agent.tool_called` row commits. A console command commits its event in the same transaction as its change.
+
+The `runner` does not parse tool calls out of the transcript. `control` records them as it serves them, so the trail does not depend on any CLI's output format.
+
+## How the trail resists tampering
+
+1. **Append-only.** Every event goes through one database function, `append_event()`. No process role has `UPDATE`, `DELETE` or `TRUNCATE` on `event`, a trigger refuses those statements anyway, and the table's owner is a role that no process logs in as. Gate G-21 already maps each event type to the one role that may write it.
+2. **Hash chain.** Each event has a gapless `seq`, the previous event's hash in `prev_hash`, and its own `hash`. The hash is the SHA-256 of `prev_hash`, a newline, and the canonical JSON of the rest of the event. Canonical JSON sorts object keys, has no whitespace and allows integers only, since money is integer cents. Changing, removing, inserting or reordering any event breaks every hash after it. One writer at a time holds the chain's lock, which the launch volume allows.
+3. **Anchored outside the database.** Every `audit.segment_minutes`, 15 at launch, the audit job writes every event since the last segment, with the chain head, as one blob in the audit store. The store's container has a locked time-based retention policy of `audit.event_retention_days`. Azure documents that a locked policy cannot be deleted or shortened, that its blobs cannot be modified or deleted until their retention ends, and that a storage account holding them cannot be deleted. See [immutable storage](https://learn.microsoft.com/azure/storage/blobs/immutable-storage-overview) and [container-level WORM policies](https://learn.microsoft.com/azure/storage/blobs/immutable-container-level-worm-policies#scenarios), read on 29 November 2026.
+4. **Verified every day.** Every `audit.verify_interval_hours`, 24 at launch, the audit job recomputes the whole chain and compares every event with its copy in the segments. A difference records `audit.chain_broken`, places an entity hold on new commitments that only the owner can release, and emails the owner through the audit job's own Azure Monitor action group, not through `control`.
+
+The segments matter because someone with database administrator rights can rewrite an event and recompute every hash after it. The chain alone cannot show that. The segments can, because they were written before the rewrite and cannot be changed. The window this leaves is the events newer than the last segment, at most 15 minutes of them. `spec/audit/check.ts` keeps that blind spot as a passing case, so nobody can claim more than the design gives. Reconciliation against the providers, below, covers the window: an effect at a provider that the trail does not explain is found within a day, whatever the database says.
+
+After a point-in-time restore, the database can end before the last segment. `control` rebuilds the missing events from the segments, and verification must pass, before any write resumes. That joins the restore rules in [security](07-security.md#backups-restore-and-replay).
+
+## Reconciling against the providers
+
+Every `audit.reconcile_interval_hours`, 24 at launch, each live connector reads the provider's own record of effects. Its manifest names the operation in `effects_feed`:
+
+- the bank's cleared transactions, as [reconciliation](05-treasury.md#reconciliation-and-close) already does
+- the processor's charges, refunds and payouts
+- the business mailbox's sent items, and the email service's send log where the provider offers one
+- each venture repository's merged pull requests and deployments
+- the Azure Activity Log export, matched against `change.applied`
+
+The executor fetches each feed and stores what it returns. The audit job, which is independent of `control`, matches each provider effect to a `provider.called` row and its receipt. An effect with no match records `effect.unexplained`. That opens a P0 task for the Controller, places a treasury hold on the entity's new commitments, and alerts the owner. The Controller releases the hold once the cause is found and recorded, or the owner does. A change the owner made in the Azure portal is not unexplained, but it is listed in the owner's weekly batch, so the owner confirms each one. A connector without an effects feed records why in its manifest, and the review that takes it live sees that.
+
+## Agent transcripts
+
+A transcript is one agent session's whole record, as the CLI emits it: the briefing, every model message, every tool call and its result, usage, and the final result.
+
+- **Capture.** The `runner` streams the session's machine-readable output to the transcript store as the session runs. For Claude Code that is `--output-format stream-json --verbose`, per [headless mode](https://code.claude.com/docs/en/headless.md). The runner also passes `--no-session-persistence`, so no second copy stays on the runner's disk. Claude Code would otherwise keep one for 30 days by default, per [sessions](https://code.claude.com/docs/en/sessions.md). Codex has its own JSON event output. Its documentation could not be reached from the build environment on 29 November 2026, so PR-12 records the exact flags for both tools and shows that each stream holds every tool call.
+- **Contents.** The redactor in gate G-25 removes secrets and card fields before the write. Customer personal data stays, because the transcript exists to show what the agent saw. That is why transcripts are kept 30 days and read by so few roles.
+- **Integrity.** The transcript's SHA-256 and size go in `agent_run.finished`. A run whose transcript does not store fails, and its result is not accepted. The hash stays in the trail after the transcript is deleted, so the trail still proves what ran.
+- **Retention.** Each transcript is a blob version with its own time-based retention of `audit.transcript_retention_days`. Until then nobody can delete it. Azure's lifecycle rules cannot delete blobs under an immutability policy, per [lifecycle management](https://learn.microsoft.com/azure/storage/blobs/lifecycle-management-overview#known-issues-and-limitations), so a daily purge job deletes each transcript on day 30 and records `transcript.purged`.
+- **Legal holds.** `control` places a legal hold on a transcript that is cited by an open compliance case, an S1 incident, a customer dispute, an owner exception or an independent reviewer's audit. Compliance, the independent reviewer and the owner can also place one with `submit`. A hold records `transcript.held`. When the last hold on a transcript is released, `transcript.released` is recorded, and the purge job deletes it if its 30 days have passed.
+- **Who reads them.** The owner can read any transcript in the console. The independent reviewer can read the transcripts its audits and challenges cite, and Compliance can read those its cases cite, through `query`, labeled `untrusted`. No other role reads transcripts. Every read records `transcript.viewed`, with the reader and the reason.
+- **Evaluation fixtures.** A transcript chosen for an evaluation replay set under gate G-36 is copied into a fixture within its 30 days, with every customer's personal data replaced by synthetic values. A fixture never holds a real customer's data.
+- **Customers are told.** Each venture's privacy notice says that support conversations are kept in agent transcripts for up to 30 days, and longer under a legal hold. The privacy check in the [launch gate](11-legal-compliance.md#launch-gate) covers it.
+
+Builder sessions are not runtime agents. Their record is the pull request, and each commit names the builder session in its trailer.
+
+## Where the records live
+
+Two storage accounts sit in their own resource group. The owner creates them at bootstrap, and builders deploy their settings from `infra/audit/`. Like the dead-man's switch, they sit outside every change plan, and no runtime identity can change them.
+
+| Account and container | Immutability | Retention | Written by | Read by |
+|---|---|---|---|---|
+| audit, `events` | container-level time-based policy, locked | `audit.event_retention_days` | the audit job, which can only create blobs | the audit job, the owner |
+| audit, `activity` | the same | the same | the Activity Log diagnostic setting | the audit job, the owner |
+| transcripts, `runs` | version-level, a locked 30-day default for every version, legal holds per version | `audit.transcript_retention_days` | the `runner` | `control` for permitted reads, the owner. The purge job may only delete. |
+
+Every policy is locked, because an unlocked one can be shortened or deleted, and its blobs with it. Locking cannot be undone. Once the `events` policy is locked, those blobs and their account stay for the full retention. That is the point of locking, and it is why the retention is an owner decision. Microsoft recommends locking a policy within 24 hours of testing it. PR-09c tests the behavior in `dev` under a policy locked at one day, the minimum. PR-18 creates the production policies and locks them before the first live pilot.
+
+## Cost
+
+East US list prices from the Azure Retail Prices API, read on 29 November 2026: hot LRS block blob storage at $0.0208 per GB-month, and write operations at $0.05 per 10,000.
+
+| Item | Launch estimate | Monthly cost |
+|---|---|---|
+| Segments | 96 writes a day, about 2,900 a month | about $0.02 |
+| Events | 50,000 events a month at 1 KB, about 4.2 GB after seven years | under $0.10, at year seven |
+| Transcripts | 3,000 runs a month at 200 KB compressed, about 0.6 GB held at a time | about $0.03, writes included |
+| Activity Log export | hourly blobs | a few cents |
+
+The total stays under $1 a month at launch volume. Immutability adds no capacity charge, per [immutable storage](https://learn.microsoft.com/azure/storage/blobs/immutable-storage-overview#pricing). The costs go in the Azure resources connector manifest's `price` field.
+
+## Policy
+
+The `audit` section of `spec/policy/operating.launch.json`:
+
+| Key | Launch value | Means |
+|---|---|---|
+| `segment_minutes` | 15 | how often events are anchored, and so the longest stretch reconciliation alone covers |
+| `verify_interval_hours` | 24 | how often the whole chain is checked against the segments |
+| `reconcile_interval_hours` | 24 | how often provider records are matched against the trail |
+| `event_retention_days` | 2557 | how long the trail is kept. Owner decision O-20, with the accountant's advice. |
+| `transcript_retention_days` | 30 | how long transcripts are kept. Owner decision O-19. |
+
+`node spec/policy/check.ts` refuses an event retention above Azure's 146,000-day maximum, a transcript retention longer than the event retention, and a segment interval longer than the verify interval.
+
+The rules in this document are gates G-68 to G-73 in the [gate register](15-gates.md).

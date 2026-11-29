@@ -4,7 +4,7 @@ This document covers how runtime agents run, which models they use, and how infe
 
 ## Runtime contract
 
-An agent run is one task executed under one role identity, with the one role skill its task type names. The skills are in [`roles/`](../../roles/README.md), and every run also loads [`roles/COMMON.md`](../../roles/COMMON.md), the rules all roles share.
+An agent run is one task executed under one role identity, with the one role skill its task type names. The skills are in [`roles/`](../../roles/README.md), and every run also loads [`roles/COMMON.md`](../../roles/COMMON.md), the rules all roles share. `control` records every tool call before it answers, and the `runner` stores each run's whole transcript for 30 days. See [audit](17-audit-and-transcripts.md).
 
 ```ts
 interface AgentRun {
@@ -23,7 +23,7 @@ Runtime agents have these tools and no others:
 | Tool | Does |
 |---|---|
 | `query` | Read-only views: the ledger, the venture's metrics, launch-gate passes, live hosting resources with their change plans, the brain directories the role may read, by browsing or by search, and the task's evidence. A research task can also search and fetch public pages through the web fetch connector in [connectors](08-connectors.md#launch-connectors). Fetched pages come back labeled `untrusted`. |
-| `submit` | Create a typed internal record in `control`: a task, ticket, compliance case, hold, objective, stage move, experiment registration, simulation run, change plan, staffing request, standing-authorization proposal, connector proposal, ledger correction, archived forecast or owner exception. `control` checks its schema and the role's delegation. |
+| `submit` | Create a typed internal record in `control`: a task, ticket, compliance case, hold, objective, stage move, experiment registration, simulation run, legal hold on a transcript, change plan, staffing request, standing-authorization proposal, connector proposal, ledger correction, archived forecast or owner exception. `control` checks its schema and the role's delegation. |
 | `decide` | Sign a decision of one of two kinds. A decision on an item `control` routed to this role: an approval of an action request's digest, a staffing request, an objective, a case's decision, referral or reopening, a hold release, a claim verification, a suspense item's owner, deadline or clearing, a ticket's triage, verification or reopening, a release check's pass or fail, a readiness-plan review, a follow-up action, a pipeline stage or venture lifecycle transition, or a change-plan vote. Or an allocation inside the role's own delegated authority, which has no separate requester: a hire within the role's staffing allowance, a tranche ceiling, a director pool, a staffing allowance, `envelope.moved`, or an `infra` grant of an approved change plan. `control` refuses a routed decision by the item's requester, and any decision outside the role's delegation. |
 | `request_action` | Submit a typed `ActionRequest` to `control`, for an external effect |
 | `consult` | Ask a specialist role a question, or add a question to an open compliance case. A new case is opened with `submit`. |

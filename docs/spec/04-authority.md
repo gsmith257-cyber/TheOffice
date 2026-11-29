@@ -51,6 +51,7 @@ A zero-dollar action is still judged. Sending mail, granting a scope and changin
 | payment reference: charge and payout ids | the merchant processor, the Controller and the finance workers it hires, support workers for the charge they refund | customers other than the payer, the public |
 | secrets | the executor's vault scope | any model context, log, trace or message |
 | owner private: recovery codes, owner mail | the owner | any agent |
+| agent transcript: a whole session, which can hold customer personal data | the transcript store of its business, the owner, and the independent reviewer or Compliance when an audit, challenge or case cites it | any other role, another business, any model context except as a fixture with synthetic customer data |
 
 Changing a customer's contact on file is its own action. The customer confirms it through the old contact: a link sent to the old address. Until confirmed, messages to the new address carry no customer data.
 

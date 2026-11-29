@@ -30,8 +30,9 @@ The control plane is one repository, one Postgres database, one brain repository
 | `executor` | `packages/executor` | `office_executor` | receipts, sync cursors, inbound provider events |
 | `console` | `packages/console` | `office_console` | nothing. Owner commands call `control`. |
 | `brain` | `packages/brain`, in Python | none | its index directory only. It reads the brain repository read-only. |
+| `audit` | `packages/audit` | `office_audit` | segments in the audit store, the `audit.*`, `effect.unexplained` and `transcript.purged` events, and transcript purges. It reads `event` and the executor's stored provider feeds, and is independent of `control`. See [audit](17-audit-and-transcripts.md). |
 
-Every process inserts its own facts into `event`. No process updates or deletes an `event` row. Grants enforce both rules.
+Every process inserts its own facts into `event`, through `append_event()`, which hash-chains each row to the one before. No process updates or deletes an `event` row. Grants enforce both rules, and the `audit` process anchors the chain outside the database, as [audit](17-audit-and-transcripts.md) describes.
 
 ## Shared packages
 
@@ -57,6 +58,7 @@ The dead-man's switch is the one part that runs outside this database. It is an 
 | Database | Postgres. Docker in development, CI and the nightly rehearsal. In production from PR-18, the first option in [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) that passes its check. |
 | Secrets | Azure Key Vault, one secret scope per business, RBAC per identity |
 | Mail | Exchange Online shared mailboxes in the owner's tenant |
+| Audit store | two storage accounts in their own resource group, outside every change plan: one for the trail and the Activity Log export under locked retention, one for agent transcripts with 30-day retention per version. See [audit](17-audit-and-transcripts.md). |
 | Brain | a git repository on an Azure Files share, mounted read-write by `control` and read-only by `brain`. A nightly git bundle goes to versioned Blob storage. |
 | Development | Docker Compose locally and in CI, with an ephemeral Postgres. No cloud cost. |
 
@@ -66,7 +68,7 @@ Container Apps gives each process its own identity. One VM would not, because ev
 
 Nothing runs in the cloud before build plan PR-18, except the dead-man's switch. Development, CI and the nightly rehearsal use Docker. [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) gives the database options and their list prices: managed Postgres is about $16 a month. Container Apps includes a free monthly grant per subscription of 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests. Past the grant, five always-on replicas cost roughly $28 to $93 a month, so every process that can scale to zero does, and `control` runs at one small replica. Key Vault costs $0.03 per 10,000 operations. These prices were read from the Azure Retail Prices API and the Container Apps billing page on 29 November 2026. Record each item's dated price in the `price` field of the Azure resources connector manifest.
 
-The company pays for hosting from its own account, owner decision O-8 in the [charter](01-charter.md), under the [recurring cost rule](05-treasury.md#recurring-costs): a monthly service reserves three months of its charge from the `tools` envelope. The opening `tools` envelope is $60, so hosting above $20 a month needs authority moved in from `unallocated` with `envelope.moved`, and every resource needs a change plan the review board approved.
+The audit store costs under $1 a month at launch volume, as [audit](17-audit-and-transcripts.md) works out. The company pays for hosting from its own account, owner decision O-8 in the [charter](01-charter.md), under the [recurring cost rule](05-treasury.md#recurring-costs): a monthly service reserves three months of its charge from the `tools` envelope. The opening `tools` envelope is $60, so hosting above $20 a month needs authority moved in from `unallocated` with `envelope.moved`, and every resource needs a change plan the review board approved.
 
 ## Environments
 
