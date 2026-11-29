@@ -1,0 +1,2 @@
+# Temporary git worktrees that Claude Code creates for subagents
+.claude/worktrees/
