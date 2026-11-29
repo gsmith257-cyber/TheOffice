@@ -72,10 +72,12 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/policy/check.ts` | checks the operating policy, and that the spec's credit-split table matches it |
 | `node spec/loop/check.ts` | checks the accountability chain's cases |
 | `node spec/research/simulate.ts --check` | checks the pilot simulation against exact answers |
+| `node spec/roles/lint.ts` | checks every runtime role skill in `roles/` against `roles/README.md` |
 
 ## Rules
 
 - A change to a money rule updates `docs/spec/05-treasury.md`, `spec/treasury/model.ts` and the vectors in one pull request. Regenerate `vectors.json` with `--write`, never by hand, and explain each changed step in the PR.
+- A change to a spec rule updates every role skill in `roles/` that states it, in the same pull request. `grep -rl` the section's anchor in `roles/` to find them, and run `node spec/roles/lint.ts`.
 - No secrets, tokens or customer data in the repository, in tests or in logs.
 - No model identifiers in committed files. Roles name a tier, and the deploy-time registry binds tiers to models.
 - Builder agents never hold production credentials.

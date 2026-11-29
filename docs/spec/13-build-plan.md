@@ -104,7 +104,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-00.
 - [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
-- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
 - [ ] Result: a pull request shows one check per gate above.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
@@ -244,9 +244,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-07.
 - [ ] Files: `packages/runner/`, `roles/`, `evals/`.
-- [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, role definitions as versioned files, and an evaluation runner. Each session runs with only the MCP tools on.
+- [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, the role skills from [`roles/`](../../roles/README.md), and an evaluation runner. The runner copies only the task type's skill into each session. Each session runs with only the MCP tools on.
 - [ ] Result: a GM daily review runs on a fixture venture and files a report.
-- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. A session started with a built-in shell tool on fails to start. The API-key route stays off.
+- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. A session started with a built-in shell tool on fails to start. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds exactly one skill. The API-key route stays off.
 - [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger.
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
 
@@ -256,7 +256,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/migrations/`.
 - [ ] Change: task-type files with schemas, acceptance checks, evaluation sets and playbooks, the `adhoc` rules, the per-type stats, and the ladder's promotion and demotion rules from the [operating loop](14-operating-loop.md#task-types).
 - [ ] Result: the GM daily review runs as a registered task type, and its acceptance rate shows in the console.
-- [ ] Unit: a result that fails its output schema is rejected without a reviewer call. A task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level. A third repeat of the same `adhoc` work files an improvement item. A task type that touches money starts at L1.
+- [ ] Unit: a result that fails its output schema is rejected without a reviewer call. Registry load rejects a task type that names no skill, or a skill missing from `roles/`. A hire whose task types name different skills is refused. A task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level. A third repeat of the same `adhoc` work files an improvement item. A task type that touches money starts at L1.
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
 

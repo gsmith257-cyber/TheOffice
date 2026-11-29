@@ -4,7 +4,7 @@ This document defines who may do what. Agents reason and request. `control` deci
 
 ## Roles at launch
 
-Roles are data, not code. A role is a stable identity with delegations. Model calls run under the role's identity, whatever model tier they use. A worker that uses a frontier model for one hard analysis keeps worker permissions.
+Roles are data, not code. A role is a stable identity with delegations. Each job a role does has a skill in [`roles/`](../../roles/README.md), which tells the agent how to do it. Model calls run under the role's identity, whatever model tier they use. A worker that uses a frontier model for one hard analysis keeps worker permissions.
 
 | Role | Instances | Active at launch | Notes |
 |---|---|---|---|
@@ -13,13 +13,14 @@ Roles are data, not code. A role is a stable identity with delegations. Model ca
 | Director | 0 | no | Activate when three ventures run, or when GM reviews miss their deadlines two weeks in a row. |
 | Research lead | 1 | yes | Runs the pipeline and the research team: creatives, market researchers, pattern analysts, quant analysts and simulation analysts. See [the research team](10-research-and-ventures.md#the-research-team). |
 | GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |
-| Worker | hired by a GM | yes | Bounded tasks of named task types, each with a cost ceiling, deadline and acceptance test. See [hiring workers](06-agents-and-models.md#hiring-workers). |
+| Worker | hired by a GM or a department lead | yes | Bounded tasks of named task types, under one skill, each with a cost ceiling, deadline and acceptance test. See [hiring workers](06-agents-and-models.md#hiring-workers). |
 | Controller | 1 | yes | Reconciliation, close, forecasts archive. Deterministic code does the arithmetic. |
 | Compliance | 1 | yes | Cases, holds and playbooks. Covers U.S. law, export and international intake at launch. |
 | Independent reviewer | 1 | yes | A separate identity for challenges and result grading |
 | Review board | 3 roles | yes | The Platform lead, the Controller and the independent reviewer. Approves infrastructure change plans, two of three, never the requester. |
 | QA | at least 1 per venture that ships software | yes | Files tickets and verifies fixes. See [objectives and delivery](16-objectives-and-delivery.md#qa-and-tickets). |
-| Platform | builders | yes | Builder agents in the repository, not runtime agents. They change code through pull requests. |
+| Platform lead | 1 | yes | Leads the platform department: the company's hosting, its uptime and its hosting cost. Writes and reviews infrastructure change plans and sits on the review board. |
+| Builders | builder agents | yes | Builder agents in this repository, not runtime agents. They change code through pull requests. |
 
 An inactive role collapses upward. A request routed to the director goes to the CEO until a director exists.
 

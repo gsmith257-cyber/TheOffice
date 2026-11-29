@@ -4,11 +4,12 @@ This document covers how runtime agents run, which models they use, and how infe
 
 ## Runtime contract
 
-An agent run is one task executed under one role identity.
+An agent run is one task executed under one role identity, with the one role skill its task type names. The skills are in [`roles/`](../../roles/README.md).
 
 ```ts
 interface AgentRun {
 	role: RoleId;
+	skill: SkillId; // roles/<skill>/SKILL.md, named by the task type; the role must be in its runs_as
 	task: TaskId;
 	tier: ModelTier; // "frontier" | "strong" | "fast" | "small"
 	route: ProviderRoute; // which plan account runs it
@@ -80,7 +81,7 @@ Each route's weekly usage, after the builder share, splits by use. The split is 
 
 ## Hiring workers
 
-A worker is a role identity that a GM hires to run named task types. A hire costs plan usage, not cash. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
+A worker is a role identity that a GM hires to run named task types. A department lead hires workers for its department the same way: the Research lead for the research team, the Controller for finance. Each hire names one skill from [`roles/`](../../roles/README.md), and every task type in the hire must name that skill. A hire costs plan usage, not cash. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
 
 ### Staffing allowances
 
@@ -91,7 +92,8 @@ Each route's monthly `Workers` share from the table above flows down in layers:
 | CEO staffing pool | the route's `Workers` share, minus what is assigned below it | the policy split |
 | Director pool | a slice of the CEO pool, for the ventures that director supervises | the CEO, at the weekly capital review |
 | Venture staffing allowance | a slice for one venture's workers | the CEO, or a director within its pool |
-| Worker allowance | one worker's weekly usage | the venture's GM |
+| Department staffing allowance | a slice for one department's workers: research, finance, compliance or platform | the CEO |
+| Worker allowance | one worker's weekly usage | the venture's GM, or the department lead |
 
 - An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
 - At launch no director exists, so the CEO assigns venture allowances directly.
@@ -103,6 +105,7 @@ Each route's monthly `Workers` share from the table above flows down in layers:
 | The request | Decider | Condition |
 |---|---|---|
 | hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold |
+| the same, within a department's unassigned staffing allowance | the department lead | the same caps, applied to the department |
 | more staffing allowance for a venture, within the director's unassigned pool | the director | none |
 | more allowance than the director's pool holds, or a request from a venture with no director | the CEO | the decision must cite the Controller's input |
 | more usage than every route holds this week | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
@@ -136,7 +139,7 @@ The limits are the `staffing` section of `spec/policy/operating.launch.json`.
 - After 10 tasks, a worker whose acceptance rate is 10 points below its task types' average is flagged in the GM's daily review. The GM retires it or narrows its task types.
 - A retired worker's unspent allowance returns to the venture's staffing allowance.
 
-A staffing request (`stf_`) names the business, the requester, the task types, the tier, the allowance, the route, and the justification: the accepted results expected per month and the queued tasks the worker would take.
+A staffing request (`stf_`) names the business or department, the requester, the skill, the task types, the tier, the allowance, the route, and the justification: the accepted results expected per month and the queued tasks the worker would take.
 
 ## Costs in the books
 

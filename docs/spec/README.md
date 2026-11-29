@@ -24,6 +24,7 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 | [14 Operating loop](14-operating-loop.md) | the daily, weekly and monthly cycles, the watchdog, task types, cost levers, the owner's week, the improvement loop, the nightly rehearsal |
 | [15 Gate register](15-gates.md) | every rule that code enforces, with its mechanism, its test and the PR that owns it |
 | [16 Objectives and delivery](16-objectives-and-delivery.md) | objectives, development, releases, QA tickets, infrastructure change plans, the venture board |
+| [Role skills](../../roles/README.md) | one skill per job: what each runtime role receives, produces and must never do |
 | [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
 | [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
 | [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) | why Postgres stays, and why it costs nothing before the first live pilot |
@@ -38,6 +39,7 @@ node spec/research/power.ts --example  # experiment error rates
 node spec/policy/check.ts              # the operating policy, and the credit-split table against it
 node spec/loop/check.ts                # the accountability chain: who must act on unfinished work
 node spec/research/simulate.ts --check # the pilot simulation against exact answers
+node spec/roles/lint.ts                # every role skill against its contract
 spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
 ```
 
