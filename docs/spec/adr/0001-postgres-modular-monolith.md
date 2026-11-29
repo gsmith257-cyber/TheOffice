@@ -83,7 +83,7 @@ The race test is one conditional `UPDATE ... WHERE remaining >= amount` in one t
 
 ## Decision
 
-Use shape B. It gives each piece of state one owner and one writer. It keeps the money rules in one language with golden vectors, and it runs on one small database. A builder learns Postgres and TypeScript, which every later phase needs anyway.
+Use shape B. The decision rests on state ownership, one language for money rules, and fewer runtimes to secure. Hosting prices were not verified in the review session. A cheaper price for the shape A services would not change the decision, because shape A still splits the money rules across two languages and two stores. It gives each piece of state one owner and one writer. It keeps the money rules in one language with golden vectors, and it runs on one small database. A builder learns Postgres and TypeScript, which every later phase needs anyway.
 
 ## Exit criteria for each deferred tool
 

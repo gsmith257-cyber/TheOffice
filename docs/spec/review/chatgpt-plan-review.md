@@ -10,7 +10,9 @@ The defects appear once money moves, once an attacker supplies a field, or once 
 
 ## Verdicts
 
-- **VERIFIED**: the rerun shows the failure against the plan's own text or a faithful prototype of its rule.
+- **VERIFIED**: the rerun shows the failure against the plan's own text or a prototype of its rule.
+
+A rerun shows that a result reproduces. It does not show that the reviewer's prototype models the plan correctly. The parent session read one prototype in full, `approval_binding.py`, and checked the reviewers' claims about pstack and the treasury tables against its own reading. It did not audit the other scripts line by line.
 - **PLAUSIBLE**: the failure is shown, but part of the evidence came from search summaries, because the review session's network blocked the primary page.
 
 ## Money
@@ -25,7 +27,7 @@ The defects appear once money moves, once an attacker supplies a field, or once 
 | M6 | A refundable receipt is either spendable or owed, and the cheap reading breaches the reserve. | VERIFIED | Holdbacks per receipt. [Treasury](../05-treasury.md#receipts-and-holdbacks) |
 | M7 | The section 3 pilot does not fit the section 7 envelopes. $280 buys four sales at a $60 acquisition cost. | VERIFIED | The experiment registration gate. The example is corrected in [research](../10-research-and-ventures.md). |
 | M8 | The launch policy fails the plan's own validation rule: a null cap and no entity scope. | VERIFIED | `spec/treasury/policy.launch.json` has an entity and a non-null velocity cap. |
-| M9 | The stack is a monthly bill, and the $60 tools envelope is granted once. | VERIFIED. Prices are search-derived. | The recurring cost rule, owner decision O-8, and the smaller stack in [ADR 0001](../adr/0001-postgres-modular-monolith.md) |
+| M9 | The stack is a monthly bill, and the $60 tools envelope is granted once. | VERIFIED for the structure: a monthly bill against a one-time grant. The dollar figures are search-derived and unverified. | The recurring cost rule, owner decision O-8, and the smaller stack in [ADR 0001](../adr/0001-postgres-modular-monolith.md) |
 | M10 | Consumer plan capacity for unattended runtime agents is not supported by the provider's published terms. No OpenAI claim could be checked. | VERIFIED for Claude, from fetched pages. NOT VERIFIED for OpenAI. | Subscriptions are builder seats. Runtime uses API keys funded by posted credits, and owner decision O-7 covers the entity question. [Agents and models](../06-agents-and-models.md) |
 
 ## Security
@@ -71,7 +73,7 @@ These came from the architecture pass, not from a reviewer's finding.
 - Action requests name registry ids. `control` resolves them, so untrusted text never becomes a destination.
 - Roles name model tiers, and a deploy-time registry binds tiers to models, so the spec does not age with each model release.
 - A TLA+ model of the reservation protocol. It has not been run yet. Build plan PR-01 runs it.
-- The treasury rules are executable: `spec/treasury/model.ts` and 19 golden scenarios, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them.
+- The core treasury rules are executable: `spec/treasury/model.ts` and 19 golden scenarios, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them. Holdback and recurring-cost amounts are not yet modeled.
 
 ## Evidence
 
@@ -81,4 +83,4 @@ These came from the architecture pass, not from a reviewer's finding.
 | `evidence/security/` | the security reviewer's scripts, its search notes, and `rerun.log`. The fetched provider docs are not committed. |
 | `evidence/delivery/` | the delivery reviewer's scripts and `rerun.log`. Three probes drove a live Claude Code session. The log replays their saved results. |
 
-The scripts expect the review session's scratch layout and are kept as written. The logs are the outputs the parent session reran.
+The scripts expect the review session's scratch layout. They are kept as written, except that model names are replaced by `[model]`. That replacement breaks `money/scripts/m11_inference.py`, whose price lookup keys on model names, and it means the live probes need a `MODEL` variable. The logs are the outputs the parent session reran before the replacement, with the same names replaced.

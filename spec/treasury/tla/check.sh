@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # Model-check the reservation protocol. The safe design must pass. Each unsafe variant must break the rule named here.
 # Needs Java 11 or later. Downloads the pinned TLC jar on first run, or set TLA2TOOLS to a local copy.
+# The jar must match the SHA-256 below, recorded on 29 November 2026 from the v1.8.0 release asset.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 jar="${TLA2TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/tla2tools-1.8.0.jar}"
+sha256=df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469
 if [ ! -s "$jar" ]; then
 	mkdir -p "$(dirname "$jar")"
 	curl -fsSL -o "$jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
 fi
+if ! echo "$sha256  $jar" | sha256sum -c --quiet -; then
+	echo "FAIL $jar does not match the pinned SHA-256" >&2
+	exit 1
+fi
 
+# No -deadlock flag: in TLC it turns deadlock checking off, and a leaked reservation shows up as a deadlock.
 status=0
 expect() {
 	local cfg="$1" want="$2" out
 	out="$(mktemp -d)"
-	java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -deadlock -metadir "$out" -config "$cfg" Reservation.tla >"$out/tlc.log" 2>&1 || true
+	java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -metadir "$out" -config "$cfg" Reservation.tla >"$out/tlc.log" 2>&1 || true
 	if [ "$want" = pass ]; then
 		if grep -q "No error has been found" "$out/tlc.log"; then
 			echo "ok   $cfg: every rule holds ($(grep -o '[0-9,]* distinct states found' "$out/tlc.log"))"

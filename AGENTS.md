@@ -4,7 +4,7 @@ TheOffice is the control plane for an agent-run portfolio of small businesses. R
 
 ## Set up pstack once per builder environment
 
-pstack is a third-party plugin from the `cursor/plugins` repository. The tested version is pstack 0.15.49, at upstream commit `4d5593ed7f5d978ab643800443aad3d8c131d289`.
+pstack is a third-party plugin from the `cursor/plugins` repository. This spec was written against pstack 0.15.49, at upstream commit `4d5593ed7f5d978ab643800443aad3d8c131d289`, by reading its skills. No fresh session has yet installed it from these instructions and passed the first-run check below. The first builder to do so records the result here.
 
 | Client | Install | Then |
 |---|---|---|
@@ -13,7 +13,8 @@ pstack is a third-party plugin from the `cursor/plugins` repository. The tested 
 
 Notes:
 
-- A cloud session does not add marketplaces from project settings. Run the install commands in the session.
+- The Claude Code settings docs say a cloud session does not add marketplaces from project settings. In a cloud session, run the install commands yourself.
+- `.claude/settings.json` pins the marketplace to the commit above with `sha`. The Claude Code docs say the field needs Claude Code 2.1.324 or later. No client has loaded this file yet, so if your client rejects the field, report it and remove the pin.
 - Claude Code leaves auto-update off for third-party marketplaces, so an install stays on the version it got. Test an upgrade with the first-run check below and a representative build before you move to it. Record the new version here.
 - `setup-pstack` asks for a reasoning budget and writes your model choices outside the repository. Never put its role lines in this file.
 

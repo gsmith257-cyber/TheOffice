@@ -83,7 +83,7 @@ The CEO may propose more owner cash when all of these hold:
 - reconciled receipts, and no unresolved material finance or compliance issue
 - a concrete use for the next tranche, with its stop condition
 
-The 60-day, 30-order test replaces the source plan's "two consecutive 30-day periods". At launch volume, two 30-day periods let a venture losing $40 a month pass within six months about one time in five.
+The 60-day, 30-order test replaces the source plan's "two consecutive 30-day periods". Under the delivery reviewer's assumed cost model, two 30-day periods let a venture losing $40 a month pass within six months about one time in five. The 60-day, 30-order values are launch defaults chosen without a simulation. At launch volume, 30 orders may take several months, renewals included. Revisit the values before the first capital request.
 
 ## Intervention and shutdown
 

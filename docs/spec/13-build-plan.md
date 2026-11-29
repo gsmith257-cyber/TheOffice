@@ -6,7 +6,7 @@ This plan takes the repository from a spec to a first live pilot. It is a checkl
 
 The source plan built the whole back office before any money could move, and its exit tests could pass against a control plane that did nothing. This plan changes three things:
 
-- Money paths come first, proven by the treasury vectors and the TLA+ model before any provider is connected.
+- Money paths come first. The treasury vectors prove the sequential rules now. The TLA+ model must pass in PR-01 before any provider is connected.
 - Every exit test asserts a positive result as well as a negative one. "Exactly one of two racing purchases commits" replaces "both cannot commit".
 - Each component lands no later than the first test that needs it. Build-phase costs are owner-paid (owner decision O-8), so no milestone waits on treasury funds that do not exist yet.
 
@@ -72,11 +72,11 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-01: Continuous integration
 
 - [ ] Depends on: PR-00.
-- [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/` for parse fixes only.
+- [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
 - [ ] Change: CI runs the vectors, `spec/treasury/mutations.sh`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and a lint that fails on model identifiers in committed files.
 - [ ] Result: a pull request shows five checks.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
-- [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR.
+- [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
 - [ ] Perf: CI wall time under 5 minutes, baseline recorded on the first run.
 
 ## PR-02: Workspace setup
@@ -115,7 +115,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/control/treasury/`, `packages/db/migrations/`.
 - [ ] Change: `reserve`, `settle`, `release` and `review` as transactions. A reservation is one conditional `UPDATE ... WHERE remaining >= $amount` per envelope and ceiling. Event ids are unique keys, so a replay is a no-op.
 - [ ] Result: the vectors replay against the database and match the core results.
-- [ ] Unit: 50 runs of two concurrent connections racing for the last $15 with $10 each. Every run commits exactly one. A replayed settlement leaves free cash unchanged and returns `duplicate`.
+- [ ] Unit: 50 runs of two concurrent connections racing for the last $15 with $10 each. Every run commits exactly one. A replayed settlement leaves free cash unchanged and returns `duplicate`. A $25 monthly service reserves `forecast_horizon_months` times $25, and posting a month's charge settles one month and reserves the next. The reference model does not cover this rule, so these tests are its first check.
 - [ ] Live: a script kills the control process between reserve and settle, then restarts it. The reservation is then released or settled, never left open with no task.
 - [ ] Perf: reservation latency at 20 concurrent requests on the dev database. Record p50 and p95 as the baseline. A later PR that raises p95 by 50% fails.
 
@@ -165,7 +165,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/connectors/processor/`.
 - [ ] Change: hosted checkout, webhook verification and deduplication, refunds to the original charge only, payouts, billing pause, and holdback obligations on each sale.
 - [ ] Result: in test mode, a sale, a payout and a refund appear in the ledger and reconcile.
-- [ ] Unit: a duplicated webhook posts once. A refund request naming any destination other than the original charge is rejected before the provider call.
+- [ ] Unit: a duplicated webhook posts once. A refund request naming any destination other than the original charge is rejected before the provider call. A sale opens a refund holdback at `holdbacks.refund_window_share_bps` and a dispute holdback at `holdbacks.dispute_share_bps`, and each releases on its date. The reference model takes holdbacks as given obligations, so these tests are the first check of their amounts.
 - [ ] Live: run the full test-mode flow against the provider's sandbox.
 - [ ] Perf: none.
 

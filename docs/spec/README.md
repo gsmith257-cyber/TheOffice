@@ -38,7 +38,7 @@ Node 22.18 or later runs the `.ts` files directly.
 
 | Part | State |
 |---|---|
-| Treasury rules | executable. The vectors pass, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them. |
+| Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 13 mutations in `spec/treasury/mutations.sh` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
 | Reservation protocol | modeled in TLA+. Not yet model-checked. |
 | Infrastructure prices | unverified. Price them at bootstrap. |
 | OpenAI subscription claims | unverified. The review session could not reach the provider. |
