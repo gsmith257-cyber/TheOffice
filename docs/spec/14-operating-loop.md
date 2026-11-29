@@ -127,6 +127,62 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 
 The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage, and `venture.daily_report` writes one too. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when a heartbeat blob has had no write for 2 hours. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane. The alert rule costs about $0.50 a month, and the action group's first 1,000 emails a month are free, per the Azure Monitor price list on 29 November 2026.
 
+## Accountability
+
+Plain code finds work that is not getting done and makes the accountable manager act on it. A manager who does not act is acted on by the role above. The rules are a reference model in `spec/loop/followups.ts`, checked by `node spec/loop/check.ts`. Their thresholds are the `accountability` section of the operating policy.
+
+### The chain
+
+| Work belongs to | Accountable | The role above |
+|---|---|---|
+| a venture | its GM | the venture's director, or the CEO while no director exists |
+| a department | its lead | the CEO |
+| a director's ventures | the director | the CEO |
+| the company | the CEO | the owner |
+
+### What counts as not getting done
+
+| Kind | When | Accountable |
+|---|---|---|
+| `unassigned` | an open task has had no claimant for longer than its priority allows: 15 minutes for P0, 4 hours for P1, 1 day for P2, 3 days for P3 | the scope's manager |
+| `stalled` | a claimed task has shown no progress for two leases, or has passed its deadline | the scope's manager |
+| `capacity` | a venture has five or more P1 or P2 tasks unassigned past their limit | the GM. Hiring is the expected action. |
+| `overdue_ticket` | an open ticket has passed its due time | the GM |
+| `objective_at_risk` | after a quarter of an objective's time, a key result is more than 20 points behind its pace line, where the pace line is the share of time elapsed and progress is the share of the planned change achieved | the objective's owner |
+| `objective_no_data` | a key result's metric has not updated in 7 days | the objective's owner |
+
+The watchdog runs detection on every pass. Each finding opens one follow-up (`fup_`) per item, never a second while one is open.
+
+### What the accountable role must do
+
+A follow-up closes only through a typed action. A comment alone closes nothing.
+
+| Action | Means |
+|---|---|
+| assign | give the work to a named worker who has room |
+| hire | file a staffing request under [hiring workers](06-agents-and-models.md#hiring-workers). The follow-up stays open until the worker is active and has claimed the work. |
+| unblock | attach the missing input or decision |
+| replan | split the work into new tasks with owners and deadlines, or cancel what is no longer needed, with a reason |
+| extend | move the deadline once, by no more than its original length. A second extension needs the role above. |
+| recovery plan | for an objective at risk: the cause, the actions with owners and dates, and a new forecast. The role above must accept it. |
+| escalate | hand the work up with the reason the role cannot fix it |
+
+After an action, the next watchdog pass checks the item again. The follow-up closes when the condition clears, and otherwise stays open until the action's own deadline.
+
+### When the accountable role does not act
+
+- A follow-up is due 1 hour after it opens for P0 work, 24 hours for P1, 48 hours for P2, and 96 hours for P3. Objectives count as P2.
+- A follow-up past its due time with no action moves to the role above, with a fresh due time. The role above now acts on the work and on the manager: it assigns help, approves more allowance, takes the work over, or changes the plan.
+- A third follow-up on the same item within 7 days opens one level up from the start, because the manager's fixes are not holding.
+- When a follow-up at the CEO goes unanswered, it reaches the owner: at once for P0 work, otherwise in the weekly batch.
+- The weekly capital review lists every follow-up that reached the CEO and every objective at risk.
+
+### Managing the managers
+
+Each manager has a record: follow-ups received, acted on in time, escalated and repeated, and the hit rate of its objectives. The role above sees it on the board. When more than 3 of a manager's follow-ups pass their due time in a month, the role above must review that manager. It can change the manager's playbook through the improvement loop, narrow its scope, or replace the role instance.
+
+Escalating within the due time counts as acting. Only letting a follow-up pass its due time counts against a manager, so a role is never penalized for raising a real problem.
+
 ## The owner's week
 
 ### Standing authorizations

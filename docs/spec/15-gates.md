@@ -1,6 +1,6 @@
 # Gate register
 
-A gate is a rule that code enforces, so that nobody has to remember it and no agent has to judge it. This register lists every gate in the spec, G-01 to G-60. Each row names the mechanism, the test that proves it, and the build plan PR that owns it. A PR is not done until the tests of the gates it owns pass.
+A gate is a rule that code enforces, so that nobody has to remember it and no agent has to judge it. This register lists every gate in the spec, G-01 to G-63. Each row names the mechanism, the test that proves it, and the build plan PR that owns it. A PR is not done until the tests of the gates it owns pass.
 
 Three reviewers built this list on 29 November 2026 by reading the spec for rules that depended on an agent's judgment, prose, or someone's memory. The "From" column cites their finding ids: H, M and L for the money and security review, F for the agents and loop review, E for the domain and build review. Overlapping findings are merged into one gate. Two findings were confirmed by running code: H1, where 10 of 11 extra mutations passed the old vectors, and H2, read from the model. The rest were checked against the spec text.
 
@@ -105,6 +105,9 @@ A gate marked **done** is enforced in this repository now. Every other gate is e
 | G-58 | **done in the model.** Only the CEO or the owner moves authority between envelopes | Event `envelope.moved`, with rejections `invalid_allocator` and `category_exhausted` | Vector "the CEO moves unspent authority between envelopes" | PR-00, PR-03 | owner decision O-8 |
 | G-59 | A physical-goods venture incubates only after counsel and accounting review its plan | The research stage guard into Incubate requires the readiness plan, with Compliance's review with counsel and the Controller's review with the accountant recorded. | Incubating a physical-goods idea without both reviews is refused. | PR-15 | owner request |
 | G-60 | Releases ship only when they are safe, and roll back on their own | `deploy.release` requires green CI, a QA pass on preview, no open S1 or S2 in scope, and a rollback. A failed synthetic check within an hour of a release rolls it back and opens an S1. | A release with an open S1 is refused. | PR-12e | owner request |
+| G-61 | **done in the model.** Work that is not getting done reaches someone who must act, and climbs when they do not | `spec/loop/followups.ts` detects unassigned, stalled, capacity, overdue-ticket, at-risk and no-data cases, opens one follow-up per item, escalates past due follow-ups up the chain, and opens repeats one level higher. `node spec/loop/check.ts` holds 23 cases. PR-12f ports it to `packages/core`. | A GM's follow-up left past its due time moves to the director, or to the CEO while no director exists. | PR-00, PR-12f | owner request |
+| G-62 | A follow-up closes only through an action | Typed actions: assign, hire, unblock, replan, extend once, recovery plan accepted by the role above, escalate. The next watchdog pass rechecks the item. | A follow-up with only a comment stays open. A second extension without the role above is refused. | PR-12f | owner request |
+| G-63 | Managers who let follow-ups lapse are reviewed | Each manager's record counts follow-ups past due. More than 3 in a month opens a review task for the role above. | A fourth lapsed follow-up in a month opens a review of that manager. | PR-12f | owner request |
 
 ## Rules that stay judgment
 

@@ -36,6 +36,7 @@ node spec/treasury/vectors.ts          # 28 scenarios, 200 steps
 node spec/treasury/mutations.ts         # 33 broken rules, each must fail the vectors
 node spec/research/power.ts --example  # experiment error rates
 node spec/policy/check.ts              # the operating policy, and the credit-split table against it
+node spec/loop/check.ts                # the accountability chain: who must act on unfinished work
 spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
 ```
 

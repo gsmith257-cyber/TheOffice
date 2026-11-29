@@ -26,7 +26,7 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 | `active` | at the deadline, the metric misses the target | `missed` |
 | `active` | dropped by a decision with a reason | `dropped` |
 
-`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
+`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand. An objective that falls behind its pace line before the deadline opens a follow-up, as [accountability](14-operating-loop.md#accountability) describes. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
 
 ## Development
 
@@ -110,5 +110,6 @@ The console shows one board per venture, so the owner can see what each venture 
 - staffing and plan usage against the venture's allowance
 - spend against the envelopes and the venture's tranche
 - open holds and owner exceptions
+- open follow-ups, who holds each one and how long until it escalates, and each objective at risk with its recovery plan
 
 A portfolio view lists every venture with its objectives' status and its open S1 and S2 count. The boards are read-only projections of the event log, like the office map. A table view and keyboard navigation give the same information.

@@ -112,6 +112,7 @@ A question is a request for evidence or guidance, not for authority. Questions m
 - Above the CEO, the next accountable role is the owner. A question that reaches the owner becomes an owner exception.
 - A passed deadline reassigns the question to the next accountable role and notifies the task owner. Unrelated work continues.
 - A consultant's answer is guidance. An approval or a hold release is a separate, explicitly authorized event.
+- Work that is not getting done escalates by follow-up, not by question. See [accountability](14-operating-loop.md#accountability).
 
 ## Independent challenge
 

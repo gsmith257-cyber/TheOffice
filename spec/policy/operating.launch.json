@@ -63,5 +63,26 @@
 			"independent_reviewer"
 		],
 		"approvals_required": 2
+	},
+	"accountability": {
+		"unclaimed_minutes": {
+			"P0": 15,
+			"P1": 240,
+			"P2": 1440,
+			"P3": 4320
+		},
+		"stalled_lease_multiple": 2,
+		"kr_grace_bps": 2500,
+		"kr_pace_tolerance_bps": 2000,
+		"kr_data_max_age_days": 7,
+		"capacity_unclaimed_tasks": 5,
+		"followup_due_hours": {
+			"P0": 1,
+			"P1": 24,
+			"P2": 48,
+			"P3": 96
+		},
+		"repeat_window_days": 7,
+		"repeat_limit": 2
 	}
 }

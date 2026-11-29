@@ -37,6 +37,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-12b | Scheduler: priority classes, briefings, off-peak work, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
 | PR-12c | Staffing: worker hires, staffing allowances, routing with the Controller's input | PR-12a | `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/` | yes |
 | PR-12d | Objectives, tickets and the venture board | PR-12a, PR-09 | `packages/core/objectives/`, `packages/core/tickets/`, `packages/control/delivery/`, `packages/console/board/` | no |
+| PR-12f | Accountability: detection, follow-ups and escalation | PR-09a, PR-12c, PR-12d | `packages/core/accountability/`, `packages/control/accountability/` | no |
 | PR-12e | Venture delivery: repositories, developer sandboxes, CI, releases, synthetic checks | PR-12d, PR-08 | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
 | PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
@@ -59,7 +60,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
 | 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
-| 9 | PR-12e, PR-15a, PR-15b |
+| 9 | PR-12e, PR-12f, PR-15a, PR-15b |
 | 10 | PR-17 |
 | 11 | PR-18 |
 
@@ -102,7 +103,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-00.
 - [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
-- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
 - [ ] Result: a pull request shows one check per gate above.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
@@ -297,6 +298,16 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A failed synthetic check after a release rolls it back and opens an S1.
 - [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback.
 - [ ] Perf: none.
+
+## PR-12f: Accountability
+
+- [ ] Depends on: PR-09a, PR-12c, PR-12d.
+- [ ] Files: `packages/core/accountability/`, `packages/control/accountability/`.
+- [ ] Change: port `spec/loop/followups.ts` to `packages/core`, run detection in every watchdog pass, add the typed actions and the manager record, and show follow-ups on the venture board. These are gates G-61 to G-63.
+- [ ] Result: a fixture GM ignores a stalled task, and the follow-up reaches the CEO with no director active, then the owner's batch.
+- [ ] Unit: every case in `spec/loop/check.ts` passes against the port. A comment does not close a follow-up. A `hire` action keeps it open until the worker claims the work.
+- [ ] Live: none until PR-17.
+- [ ] Perf: a detection pass finishes in under 10 seconds with 10,000 open tasks.
 
 ## PR-13: The brain
 

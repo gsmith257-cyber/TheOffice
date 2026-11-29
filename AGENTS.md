@@ -70,6 +70,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `spec/treasury/tla/check.sh` | model-checks the reservation protocol with TLC. Needs Java. |
 | `node spec/research/power.ts --example` | prints the experiment error-rate table |
 | `node spec/policy/check.ts` | checks the operating policy, and that the spec's credit-split table matches it |
+| `node spec/loop/check.ts` | checks the accountability chain's cases |
 
 ## Rules
 

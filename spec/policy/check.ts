@@ -43,6 +43,16 @@ bps("loop.ladder.l2_min_accepted_bps", p.loop?.ladder?.l2_min_accepted_bps);
 bps("loop.ladder.l2_sample_bps", p.loop?.ladder?.l2_sample_bps);
 bps("challenge.funding_share_of_limit_basis_bps", p.challenge?.funding_share_of_limit_basis_bps);
 if (!Array.isArray(p.auto_approve_action_kinds)) errors.push("auto_approve_action_kinds must be a list");
+const acc = p.accountability ?? {};
+for (const pr of ["P0", "P1", "P2", "P3"]) {
+	positive(`accountability.unclaimed_minutes.${pr}`, acc.unclaimed_minutes?.[pr]);
+	positive(`accountability.followup_due_hours.${pr}`, acc.followup_due_hours?.[pr]);
+}
+for (const k of ["stalled_lease_multiple", "kr_data_max_age_days", "capacity_unclaimed_tasks", "repeat_window_days", "repeat_limit"]) positive(`accountability.${k}`, acc[k]);
+bps("accountability.kr_grace_bps", acc.kr_grace_bps);
+bps("accountability.kr_pace_tolerance_bps", acc.kr_pace_tolerance_bps);
+const order = ["P0", "P1", "P2", "P3"].map((pr) => acc.unclaimed_minutes?.[pr]);
+if (order.some((v, i) => i > 0 && v < order[i - 1])) errors.push("accountability.unclaimed_minutes must not shrink from P0 to P3");
 
 // The table in docs/spec/06-agents-and-models.md must state the same split.
 const rows: Record<string, string> = {
