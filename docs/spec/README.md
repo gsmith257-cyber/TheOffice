@@ -16,13 +16,14 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 | [06 Agents and models](06-agents-and-models.md) | the runtime contract, model tiers, subscriptions, inference budgets |
 | [07 Security](07-security.md) | trust boundaries, untrusted input, secrets, provider accounts, the owner stop |
 | [08 Connectors](08-connectors.md) | the manifest, launch connectors, mail |
-| [09 Memory](09-memory.md) | scopes, claims, retrieval enforcement |
+| [09 The brain](09-memory.md) | the Markdown brain: layout, scopes, claim files, search with Faiss, enforcement |
 | [10 Research and ventures](10-research-and-ventures.md) | the pipeline, experiment registration, sampling, capital review |
 | [11 Legal and compliance](11-legal-compliance.md) | cases, playbooks, the launch gate |
 | [12 Metrics and office](12-metrics-and-office.md) | the data dictionary, views, the live office |
 | [13 Build plan](13-build-plan.md) | pull requests in landing order, with verification for each |
 | [14 Operating loop](14-operating-loop.md) | the daily, weekly and monthly cycles, the watchdog, task types, cost levers, the owner's week, the improvement loop, the nightly rehearsal |
-| [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes |
+| [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
+| [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
 
 ## Check the executable parts
 

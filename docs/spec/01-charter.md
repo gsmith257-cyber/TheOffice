@@ -64,8 +64,11 @@ The owner records each decision at bootstrap as a setting with a review date. Ot
 | O-6 | Who resolves professional exceptions: counsel, an accountant | named before the first live pilot |
 | O-7 | Whether the owner's plan credits may fund the entity's runtime inference | no plan credits until the owner decides. See [agents and models](06-agents-and-models.md). |
 | O-8 | Who pays for build-phase hosting | owner-paid, outside treasury, recorded as allocated cost |
-| O-9 | The treasury policy: reserve, weights, limits, velocity cap, review cadence | `spec/treasury/policy.launch.json` |
+| O-9 | The treasury policy: reserve, weights, approval limits, velocity cap, holdbacks, review cadence, and the paid inference overage cap | `spec/treasury/policy.launch.json`, with paid overage at $0 |
 | O-10 | The first offer's refund policy | a 14-day full refund |
 | O-11 | The postal address that commercial email must carry | a virtual mailbox, owner-paid until revenue covers it |
 | O-12 | Whether a second human may approve outbound transfers | none at launch, so no agent-initiated transfers |
 | O-13 | The weekly owner batch slot, and the channel for watchdog and dead-man's switch alerts | Friday morning, and email to an owner address outside the agents' tenant |
+| O-14 | Staffing limits: workers per venture, the highest tier a GM may hire, and the split of each route's credit among roles | 5 workers, the strong tier, and the split in [agents and models](06-agents-and-models.md#inference-budget) |
+| O-15 | Whether brain text may go to a hosted embedding service | no. An open-weight model runs inside the `brain` worker. See [the brain](09-memory.md#search). |
+| O-16 | The operating loop's defaults: cycle times, work-in-progress limits, the one-hour owner-time cap per idea, the automation ladder thresholds and alert timings | the values in the [operating loop](14-operating-loop.md) |

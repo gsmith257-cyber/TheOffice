@@ -26,7 +26,7 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `case_` | compliance case | A legal or compliance question with a decision. |
 | `hold_` | hold | A scoped freeze. |
 | `con_` | connector | A provider adapter instance for one business. |
-| `clm_` | memory claim | A durable, sourced statement. |
+| `clm_` | memory claim | A durable, sourced statement, stored as one Markdown file in the brain. See [the brain](09-memory.md). |
 | `exp_` | experiment | A registered test with a hypothesis and thresholds. |
 | `evl_` | evaluation | A model, prompt or playbook evaluation run. |
 | `ox_` | owner exception | A request for a human-only act. |
@@ -34,6 +34,7 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `tty_` | task type | A registered kind of task with schemas, an acceptance check and an automation level. |
 | `cyc_` | cycle run | One run of a loop cycle, with its planned time and output. |
 | `imp_` | improvement item | A problem the loop found, with a proposed change and its metric. |
+| `stf_` | staffing request | A request to hire, resize or retire a worker, or to move staffing allowance. |
 | `evt_` | event | One row in the append-only log. |
 
 ## Ownership
@@ -45,6 +46,17 @@ business 1 ── n role, task, connector, experiment, ceiling
 task 1 ── n action request 1 ── n decision
 action request 1 ── 0..1 reservation, 0..1 capability, 0..n receipt
 ```
+
+## Worker lifecycle
+
+| From | Trigger | To | Who |
+|---|---|---|---|
+| none | a staffing request is approved | `active` | the decider in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
+| `active` | its allowance is spent, or a hold covers it | `paused` | `control` |
+| `paused` | the allowance is raised, the cycle resets, or the hold is released | `active` | `control` |
+| `active`, `paused` | the GM retires it, or 14 days pass with no task | `retired` | the GM or `control` |
+
+`retired` is terminal. Its unspent allowance returns to the venture's staffing allowance.
 
 ## Task lifecycle
 
@@ -149,6 +161,8 @@ A connector author can never grant its own production scopes.
 
 ## Memory claim lifecycle
 
+A claim's state is the `status` field in its file's frontmatter. `control`'s brain publisher is the only writer, and it makes each transition below as one git commit.
+
 | From | Trigger | To |
 |---|---|---|
 | none | a role proposes a claim with its source and scope | `proposed` |
@@ -189,6 +203,6 @@ Every row in `event` has these fields:
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `budget.reserved`, `budget.released`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`.
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `budget.reserved`, `budget.released`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.decided`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.

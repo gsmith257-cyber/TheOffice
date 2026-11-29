@@ -10,6 +10,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 | `control` | the database only | capability signing key | lifecycle rows, money tables, decisions |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
 | `console` | `control` only | the owner's session | nothing directly |
+| `brain` | none | none | its own index directory |
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
 
@@ -82,7 +83,7 @@ The stop's exit test fails on any provider charge or authenticated call after th
 
 ## Backups, restore and replay
 
-- Postgres runs with point-in-time restore. A restore drill runs before the first live pilot and quarterly after it.
+- Postgres runs with point-in-time restore. A restore drill runs before the first live pilot and quarterly after it. The drill restores the brain repository from its nightly bundle at the same time, then replays the git log against the event table.
 - After a restore, every external write stays frozen until reconciliation against the providers passes. The event log replays into the projections. A replay never re-executes an action, because receipts are keyed by capability nonce.
 
 ## Dependencies and connector code

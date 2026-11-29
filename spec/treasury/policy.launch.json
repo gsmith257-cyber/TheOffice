@@ -41,5 +41,6 @@
 		"refund_window_share_bps": 10000,
 		"dispute_share_bps": 1000,
 		"dispute_days": 120
-	}
+	},
+	"paid_inference_overage_cents_per_month": 0
 }

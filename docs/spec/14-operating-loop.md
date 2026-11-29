@@ -16,11 +16,11 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Cycle | Trigger | Reads | Produces | Deadline | Owner |
 |---|---|---|---|---|---|
 | Daily reconcile | the bank feed sync | bank feed, processor events | `reconciliation.daily`: matched items and the suspense list | 07:00 | Controller. Code does the matching. |
-| Daily venture review | `reconciliation.daily` | the venture briefing | `venture.daily_report`: state, metric changes, exceptions, the tasks planned with their budgets, the decisions requested | 09:00 | GM |
+| Daily venture review | `reconciliation.daily` | the venture briefing | `venture.daily_report`: state, metric changes, exceptions, the tasks planned with their budgets, hires and retirements, staffing requests, the decisions requested | 09:00 | GM |
 | Task execution | a planned task | the task and its briefing | an accepted artifact or receipt | the task's own deadline | the assigned role |
 | Weekly treasury review | Monday 06:00 | ledger and policy | `treasury.reviewed` | 06:30 | `control`. No agent. |
 | Weekly research review | Monday 09:00 | the pipeline, finished experiments | a ranked pipeline, new registrations, archived ideas | Monday 17:00 | Research lead |
-| Weekly capital review | both Monday reviews | the week's daily reports, the treasury review, the research ranking | `capital.memo` and the allocation decisions | Tuesday 12:00 | CEO, with the independent challenge where material |
+| Weekly capital review | both Monday reviews | the week's daily reports, the treasury review, the research ranking, open staffing requests with the Controller's input | `capital.memo`, the allocation decisions and the venture staffing allowances | Tuesday 12:00 | CEO, with the independent challenge where material |
 | Weekly owner batch | the owner's chosen slot (O-13) | the owner queue | cleared exceptions, signed standing authorizations | the end of the slot | owner. The CEO prepares the queue. |
 | Weekly improvement review | Wednesday 09:00 | the improvement backlog | up to 5 items assigned to builders | Wednesday 17:00 | Platform |
 | Monthly close | the first business day | ledger, reconciliations | the close package in [treasury](05-treasury.md#reconciliation-and-close) | the fifth business day | Controller, reviewed by the independent reviewer |
@@ -37,7 +37,7 @@ An agent run starts from a briefing, not from raw history. Code builds the brief
 2. the role's open tasks and the decisions waiting on it
 3. changed metrics, each with its target and its change since the last cycle
 4. exceptions and watchdog alerts in the role's scope
-5. up to 10 verified claims ranked for the task
+5. up to 10 verified claims from the [brain](09-memory.md), ranked for the task, plus the `README.md` index of the role's main scope
 6. the budget left for the task, the role and the route
 
 The first item changes rarely, so it goes first and is cached. The rest varies, so it comes after. A briefing is capped at 8,000 tokens. An agent that needs more calls `query`.
@@ -118,6 +118,7 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 | bank feed | the feed is stale | the Controller and the owner. Spending stops on its own, per [treasury](05-treasury.md#feed-freshness). |
 | owner queue | an owner exception is older than 7 days | the owner's weekly batch, at the top |
 | caps | a fan-out or work-in-progress cap is hit | Platform |
+| staffing | a staffing request waits more than one business day for the Controller's input, or a worker has had no task for 14 days | the CEO. An idle worker is retired automatically. |
 | money invariants | the live treasury state fails `checkInvariants` from `spec/treasury/model.ts`, run daily | a treasury hold on the entity, and the owner at once |
 
 ### Dead-man's switch

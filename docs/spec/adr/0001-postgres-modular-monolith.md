@@ -93,7 +93,7 @@ Use shape B. The decision rests on state ownership, one language for money rules
 | OPA | A process outside the TypeScript codebase must evaluate the same policy, or an external auditor requires policies in a standard language. |
 | QuickBooks Online | Monthly revenue justifies the subscription, or the accountant or tax preparer needs it. Until then, export the ledger. |
 | Metabase | The owner asks a question the console's SQL views cannot answer twice in one month. |
-| A separate vector database | The `pgvector` index exceeds the database's memory, or retrieval latency exceeds the task's budget. |
+| A separate vector database | Superseded by [ADR 0002](0002-markdown-brain-with-faiss.md): the brain is Markdown files, searched with Faiss in its own worker. |
 
 ## Consequences
 

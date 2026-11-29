@@ -1,6 +1,6 @@
 # Architecture
 
-The control plane is one TypeScript repository, one Postgres database and four processes split by credential. [ADR 0001](adr/0001-postgres-modular-monolith.md) explains the choice and the exit criteria for the tools it defers.
+The control plane is one repository, one Postgres database, one brain repository and five processes split by credential. [ADR 0001](adr/0001-postgres-modular-monolith.md) explains the database and the first four processes. [ADR 0002](adr/0002-markdown-brain-with-faiss.md) explains the brain and the fifth process, `brain`. Every process is TypeScript except `brain`, which is Python because Faiss is.
 
 ## Processes and data flow
 
@@ -19,6 +19,8 @@ The control plane is one TypeScript repository, one Postgres database and four p
                                            ┌────────────────┐
                                            │ console        │ ◀── owner
                                            └────────────────┘
+
+ control ── writes ──▶ brain repository (Markdown, git) ◀── reads ── brain worker ──▶ search results to control
 ```
 
 | Process | Package | Postgres role | Writes |
@@ -27,6 +29,7 @@ The control plane is one TypeScript repository, one Postgres database and four p
 | `control` | `packages/control` | `office_control` | lifecycle rows, decisions, capabilities, envelopes, ceilings, reservations, ledger |
 | `executor` | `packages/executor` | `office_executor` | receipts, sync cursors, inbound provider events |
 | `console` | `packages/console` | `office_console` | nothing. Owner commands call `control`. |
+| `brain` | `packages/brain`, in Python | none | its index directory only. It reads the brain repository read-only. |
 
 Every process inserts its own facts into `event`. No process updates or deletes an `event` row. Grants enforce both rules.
 
@@ -54,6 +57,7 @@ The dead-man's switch is the one part that runs outside this database. It is a s
 | Database | Azure Database for PostgreSQL Flexible Server, the smallest burstable size, with point-in-time restore |
 | Secrets | Azure Key Vault, one secret scope per business, RBAC per identity |
 | Mail | Exchange Online shared mailboxes in the owner's tenant |
+| Brain | a git repository on an Azure Files share, mounted read-write by `control` and read-only by `brain`. A nightly git bundle goes to versioned Blob storage. |
 | Development | Docker Compose locally and in CI, with an ephemeral Postgres. No cloud cost. |
 
 Container Apps gives each process its own identity. One VM would not, because every process on a VM can request tokens for every identity attached to it.

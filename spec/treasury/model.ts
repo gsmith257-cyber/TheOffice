@@ -20,6 +20,8 @@ export interface Policy {
 	// Read by control when it opens recurring and holdback obligations. This model takes those obligations as events.
 	forecast_horizon_months: number;
 	holdbacks: { refund_window_share_bps: number; dispute_share_bps: number; dispute_days: number };
+	// Read by the model gateway. Zero means an exhausted route queues its work and never spends cash.
+	paid_inference_overage_cents_per_month: number;
 }
 
 export interface Reservation {

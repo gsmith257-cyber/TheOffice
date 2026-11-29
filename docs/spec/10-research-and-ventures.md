@@ -96,4 +96,4 @@ The 60-day, 30-order test replaces the source plan's "two consecutive 30-day per
 The venture lifecycle, with every trigger and decider, is in the [domain model](03-domain-model.md). Two rules apply across it.
 
 - A shutdown has two completion points. `commercially_closed` stops sales and acquisition. `financially_closed` follows final payouts, dispute windows, open claims, taxes and retention duties. Formal dissolution of an incorporated entity is a separate owner action.
-- Every material result records the original prediction, the actual outcome, the likely cause, competing explanations and where the lesson might transfer. A second reviewer checks it before it becomes a published lesson in [memory](09-memory.md).
+- Every material result records the original prediction, the actual outcome, the likely cause, competing explanations and where the lesson might transfer. A second reviewer checks it before it becomes a published lesson in [brain](09-memory.md).

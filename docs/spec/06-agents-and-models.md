@@ -21,7 +21,7 @@ Runtime agents have these tools and no others:
 
 | Tool | Does |
 |---|---|
-| `query` | Read-only views: the ledger, the venture's metrics, the role's memory scope, the task's evidence |
+| `query` | Read-only views: the ledger, the venture's metrics, the brain directories the role may read, by browsing or by search, the task's evidence |
 | `request_action` | Submit a typed `ActionRequest` to `control` |
 | `consult` | Open a question to a specialist role or a compliance case |
 | `propose_claim` | Propose a memory claim with its source |
@@ -71,7 +71,7 @@ The Claude Max plan includes monthly credits for the Claude Platform: $100 a mon
 - The gateway counts only balances that have actually posted and been verified. It never counts a nominal grant.
 - The two Claude organizations are two separate routes. Their balances never combine.
 - The provider's credit terms say credits "may only be used by the holder of the Anthropic account to which the Credits are associated." If a venture is a separate legal entity, whether the owner's plan credits may fund its API use is owner decision O-7 in the [charter](01-charter.md). Until the owner decides, runtime inference uses no plan credits.
-- Paid API fallback, extra usage and auto-recharge stay off at launch. The cash overage cap is $0. When a route runs out, its work queues.
+- Paid API fallback, extra usage and auto-recharge stay off at launch. The cash overage cap is $0, set by `paid_inference_overage_cents_per_month` in the treasury policy. When a route runs out, its work queues.
 
 ## Inference budget
 
@@ -91,6 +91,64 @@ The launch split of each route's monthly credit:
 - The gateway reserves each call's worst-case cost against the route before dispatch, then reconciles with the provider's reported usage.
 - Caps apply per task, per role per day, per business and per route.
 - The priority classes, backpressure thresholds, prompt caching, Batch API use and fan-out caps are in the [operating loop](14-operating-loop.md#scheduling-and-inference-cost).
+
+## Hiring workers
+
+A worker is a role identity that a GM hires to run named task types. A hire costs credit, not cash. Each worker has a monthly credit allowance on one provider route. A worker runs only when it has a task, so hiring one starts no process.
+
+### Staffing allowances
+
+Each route's monthly `Workers` share from the table above flows down in layers:
+
+| Holder | Allowance | Set by |
+|---|---|---|
+| CEO staffing pool | the route's `Workers` share, minus what is assigned below it | the policy split |
+| Director pool | a slice of the CEO pool, for the ventures that director supervises | the CEO, at the weekly capital review |
+| Venture staffing allowance | a slice for one venture's workers | the CEO, or a director within its pool |
+| Worker allowance | one worker's monthly credit | the venture's GM |
+
+- An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
+- At launch no director exists, so the CEO assigns venture allowances directly.
+- Allowances reset with the route's credit cycle. Paid overage stays off, so no staffing decision can spend cash.
+- A worker that needs a paid tool goes through a normal spend request in [treasury](05-treasury.md).
+
+### Who decides a hire
+
+| The request | Decider | Condition |
+|---|---|---|
+| hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold |
+| more staffing allowance for a venture, within the director's unassigned pool | the director | none |
+| more allowance than the director's pool holds, or a request from a venture with no director | the CEO | the decision must cite the Controller's input |
+| more credit than the route holds this month | the owner | only as a policy change that enables paid overage. The Controller's input states its cash cost. |
+
+A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
+
+### The Controller's input
+
+Every staffing request the CEO decides carries the Controller's input. The Controller answers the request as a consult within one business day, with:
+
+- the route's balance and its forecast burn to the end of the credit cycle
+- each venture's assigned and used staffing allowance
+- the accepted results per credit of the requesting venture's current workers
+- the cash cost, which is zero while paid overage is off
+- a recommendation
+
+The input informs the decision. The CEO decides. `control` refuses to record a CEO staffing decision without the Controller's input attached. A late input leaves the request waiting, and the watchdog flags it.
+
+### Limits and retirement
+
+| Limit | Launch default |
+|---|---|
+| active workers per venture | 5 |
+| highest tier a GM may hire | strong. A frontier-tier worker needs the CEO. |
+| automatic retirement | after 14 days with no task |
+
+- Each hire names its task types. A worker runs only those task types, and a task type that touches money or customer data still starts at L1 on the [automation ladder](14-operating-loop.md#the-automation-ladder).
+- When a worker's allowance is spent, its tasks wait. The GM can raise the allowance within the venture's staffing allowance.
+- After 10 tasks, a worker whose acceptance rate is 10 points below its task types' average is flagged in the GM's daily review. The GM retires it or narrows its task types.
+- A retired worker's unspent allowance returns to the venture's staffing allowance.
+
+A staffing request (`stf_`) names the business, the requester, the task types, the tier, the allowance, the route, and the justification: the accepted results expected per month and the queued tasks the worker would take.
 
 ## Costs in the books
 

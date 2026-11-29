@@ -13,7 +13,7 @@ Roles are data, not code. A role is a stable identity with delegations. Model ca
 | Director | 0 | no | Activate when three ventures run, or when GM reviews miss their deadlines two weeks in a row. |
 | Research lead | 1 | yes | Runs the pipeline. Analyst, unit-economics and experiment work run as its tasks. |
 | GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |
-| Worker | on demand | yes | Bounded tasks with a cost ceiling, deadline and acceptance test |
+| Worker | hired by a GM | yes | Bounded tasks of named task types, each with a cost ceiling, deadline and acceptance test. See [hiring workers](06-agents-and-models.md#hiring-workers). |
 | Controller | 1 | yes | Reconciliation, close, forecasts archive. Deterministic code does the arithmetic. |
 | Compliance | 1 | yes | Cases, holds and playbooks. Covers U.S. law, export and international intake at launch. |
 | Independent reviewer | 1 | yes | A separate identity for challenges and result grading |
@@ -33,6 +33,7 @@ A delegation grants one kind of permission. A grant of one kind never implies an
 | `hold.release` | releasing one hold class | Compliance or treasury, never the role whose action triggered the hold |
 | `policy` | changing policy, delegations, verifier identity or access boundaries | the owner only |
 | `consult` | asking a specialist | any role |
+| `staff` | hiring, resizing and retiring workers, and moving staffing allowance | the staffing allowances and the routing in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
 
 A zero-dollar action is still judged. Sending mail, granting a scope and changing a customer's contact details are `data` or `scope` actions, and they never pass because their amount is zero.
 
@@ -81,6 +82,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | A claim's author cannot verify it. | check constraint on `memory_claim` |
 | An investment proposer cannot grade its own result. | the Controller archives forecasts, and the independent reviewer grades them |
 | A connector author cannot grant its own production scopes. | `scope` grants come from a different role |
+| A CEO staffing decision cites the Controller's input. | `control` refuses the decision without the consult attached |
 | Only an owner signature changes policy. | `policy_version` requires the owner's signature |
 
 ## Routing a decision
@@ -89,6 +91,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 
 - `data` and `scope` actions inside the reviewed pattern go to the GM of the business. Outside the pattern, they go to the owner.
 - `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either.
+- `staff` goes to the GM within the venture's staffing allowance, then to the director, then to the CEO with the Controller's input, then to the owner. See [hiring workers](06-agents-and-models.md#who-decides-a-hire).
 - `policy` goes to the owner.
 - A request that would route to the owner, and that a live standing authorization covers, is approved under that authorization. The decision records its `sta_` id. Treasury still checks envelopes, ceilings and the velocity cap. See the [operating loop](14-operating-loop.md#standing-authorizations).
 

@@ -33,7 +33,8 @@ The source plan built the whole back office before any money could move, and its
 | PR-12 | Runner: model gateway, route credit ledger, agent tools, evaluation runner | PR-07 | `packages/runner/` | no |
 | PR-12a | Task-type registry and the automation ladder | PR-12 | `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/` | no |
 | PR-12b | Scheduler: priority classes, briefings, prompt caching, Batch API, backpressure, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
-| PR-13 | Memory: claims, lifecycle, scoped retrieval | PR-04, PR-12 | `packages/control/memory/`, `packages/db/` | no |
+| PR-12c | Staffing: worker hires, staffing allowances, routing with the Controller's input | PR-12a | `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/` | yes |
+| PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
 | PR-15a | Improvement backlog and the weekly improvement review | PR-12a, PR-09a | `packages/control/improvement/`, `packages/db/` | no |
@@ -52,7 +53,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 5 | PR-07 |
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
-| 8 | PR-09a, PR-12b, PR-14, PR-15, PR-16 |
+| 8 | PR-09a, PR-12b, PR-12c, PR-14, PR-15, PR-16 |
 | 9 | PR-15a |
 | 10 | PR-17 |
 | 11 | PR-18 |
@@ -252,15 +253,25 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: one cached call and one batch request per route. Reconcile the provider's reported cache-read tokens and batch discount with the reservation.
 - [ ] Perf: credit per accepted result for the GM daily review on the same fixture day, with and without caching and batching. Take the baseline from PR-12. Keep a lever only if it lowers the number by more than the run-to-run spread.
 
-## PR-13: Memory
+## PR-12c: Staffing
 
-- [ ] Depends on: PR-04, PR-12.
-- [ ] Files: `packages/control/memory/`, `packages/db/migrations/`.
-- [ ] Change: claims, their lifecycle, row-level security, and `pgvector` retrieval filtered before the similarity search.
-- [ ] Result: a GM retrieves a verified lesson published in the portfolio scope.
-- [ ] Unit: current retrieval returns the verified claim and omits the proposed, contested, expired and withdrawn ones. Business B's GM cannot retrieve business A's venture-scope claims, even with an exact text match.
+- [ ] Depends on: PR-12a.
+- [ ] Files: `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/migrations/`.
+- [ ] Change: the layered staffing allowances per route, worker records and their lifecycle, staffing requests and their routing, the required Controller input for CEO decisions, the caps, automatic retirement, and the console's staffing view, all from [hiring workers](06-agents-and-models.md#hiring-workers).
+- [ ] Result: a GM hires a worker for a task type within its allowance. A request beyond it reaches the CEO with the Controller's input attached.
+- [ ] Unit: a GM hire that would push the venture's worker allowances past its staffing allowance is refused. With no director, a GM's request beyond its allowance routes to the CEO. A CEO staffing decision without the Controller's input is refused. A sixth worker in one venture is refused, and so is a GM's frontier-tier hire. A worker with no task for 14 days is retired, and its allowance returns to the venture. A request for more credit than the route holds routes to the owner as a policy change.
 - [ ] Live: none until PR-17.
-- [ ] Perf: retrieval p95 under 200 milliseconds at 10,000 claims.
+- [ ] Perf: none.
+
+## PR-13: The brain
+
+- [ ] Depends on: PR-07, PR-12.
+- [ ] Files: `packages/control/brain/`, `packages/brain/`, `infra/brain/`.
+- [ ] Change: the brain layout and claim files from [the brain](09-memory.md), the publisher in `control` with its pre-commit scan, generated `README.md` indexes, and the Python `brain` worker with a flat Faiss index and an SQLite FTS5 index per scope, merged by reciprocal rank fusion. Pin the Faiss version, at 1.16.0 or later.
+- [ ] Result: a GM browses its venture's `README.md`, and a search returns a verified lesson published in `portfolio/`.
+- [ ] Unit: current retrieval returns the verified claim and omits the proposed, contested, expired and withdrawn ones. Business B's GM cannot retrieve business A's claims, even with an exact text match, and the worker never opens A's index for B's search. The publisher refuses a file that holds an email address or a key-like string. Killing `control` between a commit and its event is found and finished by the replay.
+- [ ] Live: none until PR-17.
+- [ ] Perf: search p95 under 200 milliseconds at 10,000 chunks with a flat index. A benchmark script builds an IVF index on a synthetic 200,000-chunk scope twice, once with e-means centroids and once with standard k-means, and reports recall at 10 against the flat index and training time for each. The move-to-IVF rule cites its results.
 
 ## PR-14: Compliance and the launch gate
 
@@ -326,4 +337,5 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - Every infrastructure price is unverified, and so is every OpenAI subscription claim. Price them at bootstrap.
 - Whether Exchange exclusive scopes apply to service principals. PR-11 settles it in the real tenant.
 - The legal citations in the launch gate came from search summaries. PR-14 has counsel confirm them.
+- e-means' gains for IVF training come from secondary coverage of its paper. PR-13's benchmark measures them on this workload before any scope moves to IVF.
 - The loop's numbers are launch defaults, untested: the cycle deadlines, the work-in-progress limits, the ladder thresholds, the alert timings and the 8,000-token briefing cap. The nightly rehearsal and the monthly scoring cycle test them.
