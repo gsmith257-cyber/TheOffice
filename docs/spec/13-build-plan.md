@@ -43,6 +43,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
 | PR-15b | Venture lifecycle: transition guards, the automatic `watch` trigger, close checks, the metric registry | PR-15, PR-10, PR-09a | `packages/core/ventures/`, `packages/control/ventures/`, `packages/core/metrics/`, `spec/ventures/` | yes |
+| PR-15c | Research team: specialty task types, idea and pattern cards, model records, the simulation runner | PR-15, PR-12a, PR-12c | `packages/control/research/`, `task-types/research/`, `packages/runner/simulation/` | no |
 | PR-15a | Improvement backlog and the weekly improvement review | PR-12a, PR-09a | `packages/control/improvement/`, `packages/db/` | no |
 | PR-16 | Office view and timeline | PR-09 | `packages/console/office/` | yes |
 | PR-17 | Nightly rehearsal in test systems, with stop and restore drills and a deploy gate | every PR above except R-01 | `rehearsal/`, `.github/workflows/`, `docs/runbooks/` | yes |
@@ -60,7 +61,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
 | 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
-| 9 | PR-12e, PR-12f, PR-15a, PR-15b |
+| 9 | PR-12e, PR-12f, PR-15a, PR-15b, PR-15c |
 | 10 | PR-17 |
 | 11 | PR-18 |
 
@@ -103,7 +104,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-00.
 - [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
-- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
 - [ ] Result: a pull request shows one check per gate above.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
@@ -358,6 +359,16 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: a stale feed with a low window gives `data_incident` and no transition. Closing with a 119-day-old sale is refused with `dispute_window_open`. The API and the console return the same value for every registered metric.
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
+
+## PR-15c: Research team
+
+- [ ] Depends on: PR-15, PR-12a, PR-12c.
+- [ ] Files: `packages/control/research/`, `task-types/research/`, `packages/runner/simulation/`.
+- [ ] Change: task types for the five research specialties with their output schemas, idea and pattern cards, model records, the Simulate stage, and a simulation runner that executes `simulate.ts`-style code in a sandbox with the CPU cap. These are gates G-64 to G-66.
+- [ ] Result: two creatives and a pattern analyst file ideas, duplicates merge, and one idea reaches Pitch with its evidence pack, model and simulation report.
+- [ ] Unit: a pattern card without its "not copied" list is refused. An idea's author cannot advance it. A simulation rerun with its recorded seed reproduces its report. A simulation past the CPU cap is stopped and recorded as failed.
+- [ ] Live: none until PR-17.
+- [ ] Perf: 20,000 simulation runs finish in under 5 seconds in the sandbox.
 
 ## PR-16: Office view
 

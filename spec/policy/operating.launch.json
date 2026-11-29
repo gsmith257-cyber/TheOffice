@@ -84,5 +84,26 @@
 		},
 		"repeat_window_days": 7,
 		"repeat_limit": 2
+	},
+	"research_team": {
+		"launch_size": {
+			"creative": 2,
+			"market_researcher": 1,
+			"pattern_analyst": 1,
+			"quant_analyst": 1,
+			"simulation_analyst": 1
+		},
+		"usage_split_bps": {
+			"creative": 2000,
+			"market_researcher": 3000,
+			"pattern_analyst": 2000,
+			"quant_analyst": 1500,
+			"simulation_analyst": 1500
+		},
+		"simulation": {
+			"runs": 20000,
+			"cpu_seconds_max": 60,
+			"min_signal_chance_bps": 5000
+		}
 	}
 }

@@ -16,6 +16,40 @@ Research is the investment pipeline. Its job is accurate recommendations and che
 
 Every memo separates forecast figures, observed results and claims nobody can verify. Independent customer behavior and reconciled paid receipts outweigh several articles that trace to one source.
 
+## The research team
+
+The Research lead runs a team of specialists. Each specialty is a set of task types with a typed output. The Research lead hires them within Research's staffing allowance, under [hiring workers](06-agents-and-models.md#hiring-workers).
+
+| Specialty | Does | Output | Tier |
+|---|---|---|---|
+| Creative | generates new venture ideas from demand signals, inside the charter's constraints. Each creative works through one lens, such as an underserved buyer, a manual service the agents could automate, or a data product, so the ideas do not converge. | an idea card: the buyer, the problem, the offer, why now, and the lens | strong |
+| Market researcher | gathers sourced evidence for an idea: buyers, substitutes, purchase triggers, channels, prices and complaints | an evidence pack: claims in the brain, each with its source | fast or strong |
+| Pattern analyst | finds business models that already make money, with independent evidence that they do, and maps each one to a version the agents can run | a pattern card: the pattern, the evidence it works, what to copy, what must differ, and its fit to the constraints | strong |
+| Quant analyst | builds the unit-economics model: bottom-up demand, price, the acquisition-cost range, contribution, cash timing, fixed costs and the downside | a model record with low, base and high values for each assumption | strong |
+| Simulation analyst | runs the model through `spec/research/simulate.ts` and `spec/research/power.ts`: the cash path, the chance of breaking even, the chance of reaching the test's signal, the expected loss, and which assumption moves the decision most | a simulation report with its inputs, seed and results | small. The simulation itself is code. |
+| Independent reviewer | challenges the pitch | a challenge record | frontier |
+
+The launch team is two creatives with different lenses and one of each other specialty. The team's size and its share of Research's usage are the `research_team` section of `spec/policy/operating.launch.json`.
+
+Ideas move through the team in pipeline order:
+
+1. **Source.** Creatives and pattern analysts file idea cards. Code merges duplicates by buyer and problem, and the work-in-progress limits apply.
+2. **Screen.** A market researcher builds the evidence pack, and the agent-operability test runs.
+3. **Model.** A quant analyst builds the model record.
+4. **Simulate.** A simulation analyst runs it. An idea whose expected loss exceeds its experiment's loss cap, or whose chance of reaching its signal is below 50%, goes back to the quant analyst with the report, or is archived.
+5. **Test and pitch** run as the stage table above describes.
+
+`node spec/research/simulate.ts --example` runs the $49 digest example: $140 a month of acquisition for three months, an acquisition cost between $30 and $120 with $60 most likely, 25% monthly churn and 10% first-month refunds. It prints a mean result of -$24, a 40% chance of breaking even within the three months, a 72% chance of reaching five sales, and an expected loss of $97. Twenty thousand runs take a fraction of a second, so the team can simulate every idea at no usage cost.
+
+Four rules hold. They are gates G-64 to G-66 in the [gate register](15-gates.md):
+
+- **Copy the model, never the expression.** A pattern analyst copies how a business makes money: its offer shape, pricing structure, channel and fulfillment. It never copies names, trademarks, logos, copyrighted text or images, site designs or proprietary data. Each pattern card lists what is not copied, and Compliance reviews the card before its idea leaves Screen.
+- **Simulations are reproducible code.** A simulation reads its inputs from the quant model record by id, never retyped. It uses a recorded seed, stays under the CPU cap per run, and reproduces exactly when rerun.
+- **New simulation shapes ship with exact checks.** A simulation for a business shape other than a subscription is new code. It comes through the improvement loop with exact-answer cases, as `simulate.ts --check` has.
+- **Nobody grades their own idea.** The author of an idea card can never move it to the next stage. The evidence, the model and the simulation decide.
+
+Until the `runner` exists, the owner can run each specialty as its own session, with the same output templates in `research/`.
+
 ## The agent-operability test
 
 Any business model can enter the pipeline. A venture qualifies only when the agents can run it themselves. The Screen stage records a yes or no, with evidence, for each line:

@@ -51,6 +51,15 @@ for (const pr of ["P0", "P1", "P2", "P3"]) {
 for (const k of ["stalled_lease_multiple", "kr_data_max_age_days", "capacity_unclaimed_tasks", "repeat_window_days", "repeat_limit"]) positive(`accountability.${k}`, acc[k]);
 bps("accountability.kr_grace_bps", acc.kr_grace_bps);
 bps("accountability.kr_pace_tolerance_bps", acc.kr_pace_tolerance_bps);
+const team = p.research_team ?? {};
+for (const [k, v] of Object.entries(team.launch_size ?? {})) positive(`research_team.launch_size.${k}`, v);
+const teamSplit: Record<string, number> = team.usage_split_bps ?? {};
+for (const [k, v] of Object.entries(teamSplit)) bps(`research_team.usage_split_bps.${k}`, v);
+if (Object.values(teamSplit).reduce((a, b) => a + b, 0) !== 10_000) errors.push("research_team.usage_split_bps must sum to 10000");
+if (JSON.stringify(Object.keys(teamSplit).sort()) !== JSON.stringify(Object.keys(team.launch_size ?? {}).sort())) errors.push("research_team.usage_split_bps and launch_size must name the same specialties");
+positive("research_team.simulation.runs", team.simulation?.runs);
+positive("research_team.simulation.cpu_seconds_max", team.simulation?.cpu_seconds_max);
+bps("research_team.simulation.min_signal_chance_bps", team.simulation?.min_signal_chance_bps);
 const order = ["P0", "P1", "P2", "P3"].map((pr) => acc.unclaimed_minutes?.[pr]);
 if (order.some((v, i) => i > 0 && v < order[i - 1])) errors.push("accountability.unclaimed_minutes must not shrink from P0 to P3");
 

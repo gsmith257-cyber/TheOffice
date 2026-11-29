@@ -11,7 +11,7 @@ Roles are data, not code. A role is a stable identity with delegations. Model ca
 | Owner | 1 human | yes | Charter, capital, accounts, policy, emergency stop, every human-only act |
 | CEO | 1 | yes | Funds, pauses and winds down ventures. Covers the director role until that role is activated. |
 | Director | 0 | no | Activate when three ventures run, or when GM reviews miss their deadlines two weeks in a row. |
-| Research lead | 1 | yes | Runs the pipeline. Analyst, unit-economics and experiment work run as its tasks. |
+| Research lead | 1 | yes | Runs the pipeline and the research team: creatives, market researchers, pattern analysts, quant analysts and simulation analysts. See [the research team](10-research-and-ventures.md#the-research-team). |
 | GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |
 | Worker | hired by a GM | yes | Bounded tasks of named task types, each with a cost ceiling, deadline and acceptance test. See [hiring workers](06-agents-and-models.md#hiring-workers). |
 | Controller | 1 | yes | Reconciliation, close, forecasts archive. Deterministic code does the arithmetic. |
