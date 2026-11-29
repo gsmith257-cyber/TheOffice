@@ -103,6 +103,10 @@
 		"self_hosted_max_minor_releases_behind": 2,
 		"open_source_allowed": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "CC0-1.0"]
 	},
+	"library": {
+		"legal_update_days": 7,
+		"update_days": 30
+	},
 	"experiments": {
 		"max_false_fail_bps": 2000,
 		"max_false_pass_bps": 2000

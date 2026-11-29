@@ -62,7 +62,7 @@ The owner decided on 29 November 2026 that runtime agents use the usage included
 - `plan_usage.builder_reserve_bps`, 30% of each account's weekly limit at launch, is held back for builder sessions the owner starts.
 - No API keys and no API credits are used, and paid overage stays at $0. The API-key route stays in the gateway, switched off.
 - Agents never create, share or sign in to accounts. The owner signs each tool in once on the `runner`, and the session tokens live in the `runner`'s vault scope.
-- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer and QA workers are the exception: they run with file and shell tools inside a sandbox that holds only their venture's repository. A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
+- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer, designer and QA workers are the exception: they run with file and shell tools inside a sandbox that holds only their venture's repository, and with the third-party skills their role skill names, pinned in [`roles/third-party.json`](../../roles/third-party.json). A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
 
 ## Inference budget
 

@@ -43,6 +43,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-12g | Provisioning plans, onboarding packets and the subscription register | PR-09b, PR-12d, PR-06 | `packages/core/provisioning/`, `packages/control/provisioning/`, `packages/db/` | yes |
 | PR-12e | Venture delivery: repositories, developer sandboxes, CI, runners, releases, synthetic checks | PR-12d, PR-08, PR-12h | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
 | PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
+| PR-13a | Company library: item cards, reuse before create, versions and update tasks | PR-13, PR-12a, PR-12h | `packages/control/library/`, `packages/core/library/` | yes |
 | PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
 | PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
 | PR-15b | Venture lifecycle: transition guards, the automatic `watch` trigger, close checks, the metric registry | PR-15, PR-10, PR-09a | `packages/core/ventures/`, `packages/control/ventures/`, `packages/core/metrics/`, `spec/ventures/` | yes |
@@ -65,7 +66,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
 | 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
 | 9 | PR-09c, PR-12f, PR-12g, PR-12h, PR-15a, PR-15b, PR-15c |
-| 10 | PR-12e |
+| 10 | PR-12e, PR-13a |
 | 11 | PR-17 |
 | 12 | PR-18 |
 
@@ -96,7 +97,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-00: Spec and reference model
 
 - [ ] Depends on: nothing.
-- [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
+- [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `spec/library/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
 - [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 28 scenarios, 200 steps, invariants held`.
 - [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 14 mutations caught.
@@ -108,7 +109,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-00.
 - [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
-- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `node spec/audit/check.ts`, `node spec/audit/mutations.ts`, `node spec/provisioning/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `node spec/audit/check.ts`, `node spec/audit/mutations.ts`, `node spec/provisioning/check.ts`, `node spec/library/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
 - [ ] Result: a pull request shows one check per gate above.
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
@@ -258,7 +259,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-07.
 - [ ] Files: `packages/runner/`, `roles/`, `evals/`.
-- [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, the role skills from [`roles/`](../../roles/README.md), and an evaluation runner. The runner copies only the task type's skill into each session. Each session runs with only the MCP tools on.
+- [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, the role skills from [`roles/`](../../roles/README.md), the pinned third-party skills from `roles/third-party.json`, and an evaluation runner. The runner copies only the task type's skill and the third-party skills it uses into each session, opens development sessions with `/pstack:poteto-mode`, and writes pstack's model settings from the registry. Each session runs with only the MCP tools on.
 - [ ] Result: a GM daily review runs on a fixture venture and files a report.
 - [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. A session started with a built-in shell tool on fails to start. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
 - [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run.
@@ -270,7 +271,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/migrations/`.
 - [ ] Change: task-type files with schemas, acceptance checks, evaluation sets and playbooks, the `adhoc` rules, the per-type stats, and the ladder's promotion and demotion rules from the [operating loop](14-operating-loop.md#task-types).
 - [ ] Result: the GM daily review runs as a registered task type, and its acceptance rate shows in the console.
-- [ ] Unit: a result that fails its output schema is rejected without a reviewer call. Registry load rejects a task type that names no skill, or a skill missing from `roles/`. A hire whose task types name different skills is refused. A task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level. A third repeat of the same `adhoc` work files an improvement item. A task type that touches money starts at L1.
+- [ ] Unit: a result that fails its output schema is rejected without a reviewer call. Registry load rejects a task type that names no skill, or a skill missing from `roles/`, and a developer task type whose `opens_with` is not `/pstack:poteto-mode`. A hire whose task types name different skills is refused. A task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level. A third repeat of the same `adhoc` work files an improvement item. A task type that touches money starts at L1.
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
 
@@ -328,7 +329,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-12d, PR-08, PR-12h.
 - [ ] Files: `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/`.
-- [ ] Change: developer sandboxes that hold one venture's repository, CI on every pull request with the dependency license check, ephemeral self-hosted runners as Container Apps jobs per [venture infrastructure](18-venture-infrastructure.md), the `deploy.release` action kind with its checks, automatic rollback, and the hourly synthetic checks that file tickets. This is gate G-60.
+- [ ] Change: developer sandboxes that hold one venture's repository, CI on every pull request with the dependency license check, ephemeral self-hosted runners as Container Apps jobs per [venture infrastructure](18-venture-infrastructure.md), designer sandboxes with the pinned impeccable skill and its engine baked in, `npx impeccable detect` in CI and in QA's release check, the `deploy.release` action kind with its checks, automatic rollback, and the hourly synthetic checks that file tickets. This is gate G-60.
 - [ ] Result: a fixture bug found by a synthetic check becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships.
 - [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A dependency under a license outside `provisioning.open_source_allowed` fails CI until a compliance case allows it. A runner job refuses a public repository, holds no production secret, and exits after one CI job. Only the executor's identity can start or change it. A failed synthetic check after a release rolls it back and opens an S1.
 - [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback.
@@ -354,11 +355,21 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: none until PR-17.
 - [ ] Perf: search p95 under 200 milliseconds at 10,000 chunks with a flat index. A benchmark script builds an IVF index on a synthetic 200,000-chunk scope twice, once with e-means centroids and once with standard k-means, and reports recall at 10 against the flat index and training time for each. The move-to-IVF rule cites its results.
 
+## PR-13a: Company library
+
+- [ ] Depends on: PR-13, PR-12a, PR-12h.
+- [ ] Files: `packages/core/library/`, `packages/control/library/`.
+- [ ] Change: item cards in the brain's `library/` directory, the publisher's item checks, search records on results of `reusable_kind` task types, instances, update tasks, and protected tags in the internal GitLab's `library` group, per the [company library](19-company-library.md). The first items are PR-14's legal templates and the company brand.
+- [ ] Result: a second fixture venture launches with the first one's legal templates, brand structure and site starter, and its tasks record each reuse.
+- [ ] Unit: each case in `spec/library/check.ts` gives the same result against the database. Moving or deleting a published tag is refused.
+- [ ] Live: none until PR-18.
+- [ ] Perf: a library search returns within 500 milliseconds for 1,000 items.
+
 ## PR-14: Compliance and the launch gate
 
 - [ ] Depends on: PR-10, PR-11.
 - [ ] Files: `packages/control/compliance/`, `playbooks/`.
-- [ ] Change: cases, playbooks with tests, and the launch gate from [legal and compliance](11-legal-compliance.md).
+- [ ] Change: cases, playbooks with tests, and the launch gate from [legal and compliance](11-legal-compliance.md). Each legal document is a template with named variables, which counsel confirms once. PR-13a publishes the templates as library items.
 - [ ] Result: checkout stays blocked until every launch gate check passes.
 - [ ] Unit: each gate check fails on a fixture that breaks it, such as a checkout without renewal consent or an email without a postal address.
 - [ ] Live: counsel confirms each cited source and its current text. Record who confirmed it and when.

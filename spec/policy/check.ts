@@ -55,6 +55,8 @@ for (const k of ["max_owner_minutes_per_launch", "renewal_review_days", "idle_da
 nat("provisioning.self_hosted_max_minor_releases_behind", prov.self_hosted_max_minor_releases_behind);
 if (!Array.isArray(prov.open_source_allowed) || !prov.open_source_allowed.length || prov.open_source_allowed.some((x: unknown) => typeof x !== "string" || !/^[A-Za-z0-9.+-]+$/.test(x as string)))
 	errors.push("provisioning.open_source_allowed must be a non-empty list of SPDX license ids");
+for (const k of ["legal_update_days", "update_days"]) positive(`library.${k}`, p.library?.[k]);
+if (p.library?.legal_update_days > p.library?.update_days) errors.push("library.legal_update_days must not exceed library.update_days");
 const audit = p.audit ?? {};
 for (const k of ["segment_minutes", "verify_interval_hours", "reconcile_interval_hours", "event_retention_days", "transcript_retention_days"]) positive(`audit.${k}`, audit[k]);
 // Azure blob immutability allows 1 to 146,000 days. Events outlive transcripts, and an

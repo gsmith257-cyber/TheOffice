@@ -26,6 +26,7 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 | [16 Objectives and delivery](16-objectives-and-delivery.md) | objectives, development, releases, QA tickets, infrastructure change plans, the venture board |
 | [17 Audit and transcripts](17-audit-and-transcripts.md) | the hash-chained audit trail, its write-once anchors and provider reconciliation, and 30-day agent transcripts |
 | [18 Venture infrastructure](18-venture-infrastructure.md) | how a venture gets its source host, runners, hosting, domain, tools, licenses and subscriptions, the owner's one sitting, and the teardown |
+| [19 Company library](19-company-library.md) | reuse before you create: legal templates, brands, designs, code, infrastructure plans and vendor packets, versioned, kept when a venture closes |
 | [Role skills](../../roles/README.md) | one skill per job: what each runtime role receives, produces and must never do |
 | [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
 | [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
@@ -45,6 +46,7 @@ node spec/roles/lint.ts                # every role skill against its contract
 node spec/audit/check.ts               # the audit chain: tampering cases, golden hashes, retention
 node spec/audit/mutations.ts           # 14 broken audit rules, each must fail the check
 node spec/provisioning/check.ts        # launch and internal-tool plans: both examples pass, 27 broken plans are refused
+node spec/library/check.ts             # the company library: item checks, reuse before create, update tasks
 spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
 ```
 
@@ -54,8 +56,9 @@ Node 22.18 or later runs the `.ts` files directly.
 
 | Part | State |
 |---|---|
+| Company library | reuse before create, item checks and update tasks are executable in `spec/library/library.ts`, checked on fixtures. |
 | Audit trail | the hash chain, segments, verification and transcript retention are executable in `spec/audit/chain.ts`. The check catches 9 tampering cases and pins two golden hashes that a second implementation reproduced, and each of 14 mutations fails it. Azure's immutability behavior is from Microsoft's documentation, read on 29 November 2026, and PR-09c tests it in `dev`. |
-| Role skills | 23 skills, one per job, in [`roles/`](../../roles/README.md). `node spec/roles/lint.ts` checks each against the contract, and its self-test breaks a good skill 12 ways. No skill has run yet. Each gets its evaluation set with its task types in build plan PR-12a. |
+| Role skills | 24 skills, one per job, in [`roles/`](../../roles/README.md). `node spec/roles/lint.ts` checks each against the contract, and its self-test breaks a good skill 14 ways. No skill has run yet. Each gets its evaluation set with its task types in build plan PR-12a. |
 | Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 33 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
 | Reservation protocol | modeled in TLA+. Not yet model-checked. |
 | Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |

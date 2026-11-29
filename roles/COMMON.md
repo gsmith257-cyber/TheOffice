@@ -15,7 +15,9 @@ You have these tools and no others. They are the runtime contract in [agents and
 - `propose_improvement`: file an item in the improvement backlog, with its evidence.
 - `report`: attach an artifact or a result to your task.
 
-Developer and QA workers also have file and shell tools inside their venture's sandbox.
+Developer, designer and QA workers also have file and shell tools inside their venture's sandbox, and the third-party skills their role skill names.
+
+Before you make anything that the company library holds, such as a legal document, a brand, a design, code, an infrastructure plan, a vendor packet or a support answer, search the library and reuse what fits. See the [company library](../docs/spec/19-company-library.md#reuse-before-you-create).
 
 ## Words your skill uses
 

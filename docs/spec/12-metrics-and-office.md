@@ -30,6 +30,7 @@ Each metric in `packages/core/metrics` declares:
 | Management | per manager: follow-ups received, acted on in time, escalated and repeated, and the hit rate of its objectives |
 | Finance and compliance | unmatched money by amount and age, missing receipts, overdue close tasks, open holds, upcoming renewals, idle subscriptions and their cost, open owner exceptions, review deadlines |
 | Audit | the chain head, the last segment and the last verification, open `effect.unexplained` items, transcripts held and purged, and every transcript read, with a search by business, role, action, digest or run. The owner opens a transcript from here. |
+| Library | items by kind and status, the share of reusable work that reused an item, open update tasks by age, and withdrawn items still in use |
 | Platform | inference, hosting and tool cost by task and business, reserved against billed, policy denials, retries, spend velocity against the cap |
 
 Three cost numbers stay separate everywhere: cash paid by the entity, plan usage by route, and economic profit after the allocated cost of the supplied subscriptions.
@@ -51,6 +52,7 @@ Each role has a service metric it can influence, paired with a quality measure, 
 | Research lead and team | ideas that passed their next stage, and the forecast error of funded pitches |
 | Platform lead | hosting cost against approved plans, and uptime from the synthetic checks |
 | Developers | tickets closed by their due time, and fixes reopened |
+| Designers | design release checks with no P0 or P1 audit findings, and the share of design work that reused library items |
 | QA | tickets verified by their due time, and S1 and S2 tickets first found in production |
 | Marketing | qualified leads and orders per dollar of acquisition, and opt-outs and complaints per send |
 | CEO and directors | incremental return and speed of intervention |

@@ -24,6 +24,12 @@ specRoles.delete("role");
 
 const HEADINGS = ["Purpose", "You receive", "You produce", "How to work", "Decision rules", "Escalate when", "Never", "Before you submit"];
 const KEYS = "name,description,runs_as,reports_to,tier";
+const KEYS_WITH_USES = `${KEYS},uses`;
+
+// Third-party skills a role skill may load, pinned by commit, with licenses from the allowed list.
+type ThirdParty = { name: string; commit: string; license: string; routes: string[]; used_by: string[]; invoke: string };
+const thirdParty: ThirdParty[] = JSON.parse(readFileSync(join(root, "roles/third-party.json"), "utf8")).skills;
+const allowedLicenses: string[] = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8")).provisioning.open_source_allowed;
 const TIERS = new Set(["small", "fast", "strong", "frontier"]);
 const MODEL_IDS = /claude-[a-z0-9]|\b(opus|sonnet|haiku|fable)\b|\bgpt-?[0-9o]|\bo[134]-|gemini|llama|mistral/i;
 const SLOP = /—|–|→|\b(additionally|crucial|delve|enhance|foster|leverage|utilize|seamless|robust|pivotal|showcase|testament|underscore|vibrant|simply)\b|\betc\.|\be\.g\.|\bi\.e\./i;
@@ -60,7 +66,15 @@ function checkSkill(skill: string, row: Row, text: string, file: string): string
 		const m = line.match(/^([a-z_]+):\s*(.*)$/);
 		if (m) meta[m[1]] = m[2].trim();
 	}
-	if (Object.keys(meta).join(",") !== KEYS) out.push(`frontmatter keys are ${Object.keys(meta).join(",")}, want ${KEYS}`);
+	const keys = Object.keys(meta).join(",");
+	if (keys !== KEYS && keys !== KEYS_WITH_USES) out.push(`frontmatter keys are ${keys}, want ${KEYS}, optionally followed by uses`);
+	const uses = (meta.uses ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+	for (const u of uses) {
+		const t = thirdParty.find((x) => x.name === u);
+		if (!t) out.push(`uses "${u}", which is not in roles/third-party.json`);
+		else if (!t.used_by.includes(skill)) out.push(`uses "${u}", but roles/third-party.json does not list ${skill} in its used_by`);
+	}
+	for (const t of thirdParty) if (t.used_by.includes(skill) && !uses.includes(t.name)) out.push(`roles/third-party.json lists ${skill} for "${t.name}", but its frontmatter does not use it`);
 	if (meta.name !== skill) out.push(`name is "${meta.name}", want "${skill}"`);
 	const runsAs = (meta.runs_as ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 	if (runsAs.join(",") !== row.runsAs.join(",")) out.push(`runs_as is "${meta.runs_as}", want "${row.runsAs.join(", ")}"`);
@@ -111,6 +125,13 @@ function checkText(text: string, file: string): string[] {
 
 const errors: string[] = [];
 
+for (const t of thirdParty) {
+	if (!/^[0-9a-f]{40}$/.test(t.commit)) errors.push(`roles/third-party.json: ${t.name} is not pinned to a full commit`);
+	if (!allowedLicenses.includes(t.license)) errors.push(`roles/third-party.json: ${t.name}'s license ${t.license} is not in provisioning.open_source_allowed`);
+	if (!t.routes?.length || !t.invoke?.startsWith("/")) errors.push(`roles/third-party.json: ${t.name} needs its routes and its invocation`);
+	for (const u of t.used_by) if (!skills.has(u)) errors.push(`roles/third-party.json: ${t.name} is used by "${u}", which is not a skill`);
+}
+
 // roles/COMMON.md is loaded into every session. Its tool list must be the runtime contract's.
 const commonFile = join(root, "roles/COMMON.md");
 if (!existsSync(commonFile)) errors.push("roles/COMMON.md is missing");
@@ -145,6 +166,7 @@ else {
 		["broken anchor", (t) => t.replace("05-treasury.md#payment-rails", "05-treasury.md#no-such-heading"), /broken anchor/],
 		["broken link", (t) => t.replace("../../docs/spec/05-treasury.md", "../../docs/spec/99-missing.md"), /broken link/],
 		["invented policy key", (t) => t.replace("## Purpose\n", "## Purpose\n\nAnswer within `tickets.s9_due_days`.\n"), /unknown name/],
+		["uses an unknown third-party skill", (t) => t.replace(/^tier: (.*)$/m, "tier: $1\nuses: magic-kit"), /not in roles\/third-party.json/],
 		["too long", (t) => t + "\nfiller\n".repeat(MAX_LINES), /lines, the limit/],
 	];
 	const clean = checkSkill(base, baseRow, good, baseFile);

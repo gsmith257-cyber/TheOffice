@@ -22,7 +22,7 @@ Any role can open a case. Policy opens one automatically on a trigger. A case re
 
 ## Launch gate
 
-`control` blocks checkout and every outbound campaign for a venture until each check below passes a test in the rehearsal environment. Each check is a playbook with a test, and the rehearsal in the [build plan](13-build-plan.md) runs all of them.
+`control` blocks checkout and every outbound campaign for a venture until each check below passes a test in the rehearsal environment. Each check is a playbook with a test, and the rehearsal in the [build plan](13-build-plan.md) runs all of them. The documents a venture publishes, such as its terms, privacy notice and refund policy, come from legal templates in the [company library](19-company-library.md), which counsel confirms once per template, not once per venture.
 
 | Check | What the test shows | Source the playbook cites |
 |---|---|---|

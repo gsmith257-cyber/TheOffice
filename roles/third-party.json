@@ -1,0 +1,33 @@
+{
+	"note": "Third-party skills that runtime sessions may load, pinned by commit. The runner copies only these, from its image, and the skills that name them in `uses`. See roles/README.md.",
+	"skills": [
+		{
+			"name": "pstack",
+			"source": "https://github.com/cursor/plugins",
+			"path": "pstack",
+			"commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+			"version": "0.15.49",
+			"license": "MIT",
+			"invoke": "/pstack:poteto-mode",
+			"routes": ["claude-code"],
+			"used_by": ["developer", "designer"],
+			"network": "none",
+			"settings": "the runner writes pstack's role-to-model settings from the model registry at session start, so no model id enters a repository",
+			"limits": ["/deslop needs the cursor-team-kit plugin, which the Claude Code marketplace does not list, so sessions run /simplify instead", "subagent usage counts against the task's own budget"]
+		},
+		{
+			"name": "impeccable",
+			"source": "https://github.com/pbakaus/impeccable",
+			"path": ".claude/skills/impeccable",
+			"commit": "89dd7ea1627fa5a68fc528212293fa9e46ee8972",
+			"version": "main on 29 November 2026",
+			"license": "Apache-2.0",
+			"invoke": "/impeccable",
+			"routes": ["claude-code", "codex"],
+			"used_by": ["designer", "developer", "qa"],
+			"network": "none",
+			"settings": "IMPECCABLE_LIVE_COPY_AGENT=off, DO_NOT_TRACK=1, and telemetry false in .impeccable/config.json",
+			"limits": ["live mode is off, because its Apply step can start an agent CLI with approvals and sandboxing bypassed", "the design hook runs only from the pinned copy, with the engine binary baked into the sandbox image, so nothing downloads at run time", "the catalog of visual directions at impeccable.style is unreachable from the sandbox, and PR-12e records how the skill behaves without it", "image generation is off unless the route supports it and the image license allows commercial use"]
+		}
+	]
+}

@@ -57,6 +57,7 @@ Every task names a task type from the registry in `task-types/`. A task type (`t
 |---|---|
 | `role` | the role that runs it |
 | `skill` | the role skill in [`roles/`](../../roles/README.md) its runs load. The `role` must be in the skill's `runs_as`. |
+| `reusable_kind` | the library kind its output belongs to, if any. A result then needs a library search record, as the [company library](19-company-library.md) says. |
 | `tier` | the model tier, per [agents and models](06-agents-and-models.md#model-tiers) |
 | `budget` | calls, tokens and usage per run |
 | `input`, `output` | JSON schemas |

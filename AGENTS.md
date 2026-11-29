@@ -42,6 +42,12 @@ Give the task four things:
 
 Record the playbook pstack chose and the verification result in the pull request's `Verification` section.
 
+Runtime development agents work the same way: the runner opens every development session with `/pstack:poteto-mode`, as [development work](docs/spec/16-objectives-and-delivery.md#development-work-runs-in-poteto-mode) says.
+
+## Design work uses impeccable
+
+UI work in this repository, such as the console, the office view and the venture board, uses the [impeccable](https://github.com/pbakaus/impeccable) skill at the commit pinned in `roles/third-party.json`. Install it from that commit, with live mode and telemetry off, as [design work](docs/spec/16-objectives-and-delivery.md#design-work-uses-impeccable) describes. Venture design work at runtime uses the same pin.
+
 `poteto-mode` asks for `/deslop` from the `cursor-team-kit` plugin before each commit. The Claude Code marketplace does not list that plugin. In Claude Code, write `Skipped in Claude Code: /deslop. cursor-team-kit is not in the marketplace.` in the PR, and run `/simplify` on the diff instead.
 
 ## First-run check
@@ -75,6 +81,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/roles/lint.ts` | checks every runtime role skill in `roles/` against `roles/README.md` |
 | `node spec/audit/check.ts` | checks the audit chain model against tampering cases, golden hashes and the transcript retention rule |
 | `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
+| `node spec/library/check.ts` | checks the company library rules: item checks, reuse before create, and update tasks |
 | `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 27 broken copies |
 
 ## Rules

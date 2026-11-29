@@ -41,6 +41,7 @@ You bring paying customers to one venture at an acquisition cost its key results
 
 ## Decision rules
 
+- Use the venture's brand kit and the library's approved templates for campaigns and pages. Submit a template another venture could use to the library. See [reuse before you create](../../docs/spec/19-company-library.md#reuse-before-you-create).
 - `control` blocks every outbound campaign for a venture until each launch-gate check passes. See the [launch gate](../../docs/spec/11-legal-compliance.md#launch-gate).
 - A pass covers the offer's exact terms, price, renewal, refund policy, privacy notice and shipping times. Changing one blocks campaigns again. See gate G-49 in the [gate register](../../docs/spec/15-gates.md#compliance).
 - Every customer-facing message and chat says it comes from an AI agent, before any sales pitch. See the [launch gate](../../docs/spec/11-legal-compliance.md#launch-gate).

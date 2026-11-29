@@ -33,9 +33,30 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 A venture that ships software, such as a website, an app or an API, has its own private project on the company's internal GitLab, under O-18 in the [charter](01-charter.md#owner-decisions). This spec says pull request for what GitLab calls a merge request. How a venture gets its repository, runners and the rest of its stack is in [venture infrastructure](18-venture-infrastructure.md).
 
 - The GM hires developer workers and at least one QA worker for the venture, under [hiring workers](06-agents-and-models.md#hiring-workers).
-- A developer worker runs in a sandbox that holds only its venture's repository. It has file and shell tools there, and no credentials beyond a token scoped to that repository. It opens pull requests and never merges its own.
+- A developer or designer worker runs in a sandbox that holds only its venture's repository. It has file and shell tools there, and no credentials beyond a token scoped to that repository. It opens pull requests and never merges its own.
 - CI runs the tests and the dependency license check on every pull request. A merge needs green CI and a review by a role other than the author. CI never deploys, and its runners follow the rules in [venture infrastructure](18-venture-infrastructure.md).
 - Each fix links its ticket and adds a regression test that fails before the fix and passes after it.
+
+### Development work runs in poteto-mode
+
+Every development task runs in pstack's poteto-mode, at the version pinned in [`roles/third-party.json`](../../roles/third-party.json). Builders of this repository work the same way, as `AGENTS.md` says.
+
+- poteto-mode cannot start itself, because its skill sets `disable-model-invocation`. So the runner opens each development session with `/pstack:poteto-mode`, followed by the four things it needs: the intended outcome, the relevant files and evidence, the verification condition, and the budget.
+- The runner writes pstack's model settings from the model registry when the session starts, so no model id enters a repository.
+- poteto-mode starts subagents. Their usage counts against the task's budget, and their number against `loop.fan_out.children_per_task`.
+- poteto-mode asks for `/deslop` before each commit. That needs the `cursor-team-kit` plugin, which the Claude Code marketplace does not list, so sessions run `/simplify` on the diff instead.
+- Development tasks run on the Claude Code routes, where pstack installs. PR-12 checks whether Codex can load it.
+- The pull request's `Verification` section records the playbook poteto-mode chose and its result.
+
+### Design work uses impeccable
+
+Design work for a venture is done by a designer worker with the impeccable skill, pinned in [`roles/third-party.json`](../../roles/third-party.json). That covers a brand, a site, app screens, and a design review. A developer whose task changes UI loads it too.
+
+- The project keeps the context files impeccable writes, `PRODUCT.md` and `DESIGN.md`, and the shared files it says belong in the repository.
+- CI runs `npx impeccable detect --json` on the changed UI files, at the pinned version. QA runs the detector against the preview environment, for the rules that need a rendered page, and `/impeccable audit` in its release check. Findings become tickets by severity.
+- Live mode is off, because its Apply step can start an agent CLI with approvals and sandboxing bypassed. Telemetry is off. The design hook runs only from the pinned copy, with the engine baked into the sandbox image, so nothing downloads at run time. The sandbox cannot reach impeccable.style, and PR-12e records how the skill behaves without it.
+- An image is generated only where the route supports image generation and the image's license allows commercial use.
+- Designers search the [company library](19-company-library.md#reuse-before-you-create) before they design, and publish brand kits and reusable components to it.
 
 ## Releases
 
