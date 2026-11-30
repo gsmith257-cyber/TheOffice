@@ -9,6 +9,7 @@ Run the check with `node spec/treasury/vectors.ts`.
 - Money is integer cents in the entity's currency. The launch currency is USD.
 - Shares are basis points. 10,000 basis points is 100%.
 - A reserve target rounds up to the next cent. Shares of free cash and approval limits round down.
+- Every amount in an event is a safe integer, at most 2^53 − 1 cents, so every sum stays exact. A ceiling limit may be zero. Every other amount must be positive: a deposit, an unmatched debit, an obligation, a payment, a suspense item, a move between envelopes, a request and a settlement. Treasury rejects any other amount as `invalid_amount` and changes nothing.
 
 ## Cash terms
 
@@ -55,7 +56,7 @@ The CEO or the owner may move unspent authority from one envelope to another wit
 
 ## Ceilings
 
-A ceiling is a cap that applies on top of the envelope. Venture tranches, experiment loss caps and vendor caps are ceilings. A reservation names the ceilings it draws on, and each one must have room.
+A ceiling is a cap that applies on top of the envelope. Venture tranches, experiment loss caps and vendor caps are ceilings. A reservation names the ceilings it draws on, each one once, and each one must have room for the whole amount.
 
 - Reserving adds the amount to each named ceiling's `used`. Releasing subtracts it. Settling adjusts `used` to the actual amount.
 - Rebalancing never changes a ceiling. A pilot's loss allowance is never restarted by a new cash event.
@@ -97,11 +98,13 @@ At opening the envelopes are tools $60, research $80, pilot $200 and unallocated
 | From | Event | To | Effect |
 |---|---|---|---|
 | none | `reservation.requested`, all checks pass | open | Envelope and ceilings decrease by the amount. The amount joins O. |
-| none | `reservation.requested`, a check fails | none | Rejected with one reason: `stale_feed`, `category_exhausted`, `unknown_ceiling`, `ceiling_exhausted`, `exceeds_approver_limit`, `velocity_cap`, `open_suspense`, `invalid_amount` or `duplicate_reservation`. |
+| none | `reservation.requested`, a check fails | none | Rejected with one reason: `stale_feed`, `category_exhausted`, `unknown_ceiling`, `ceiling_exhausted`, `exceeds_approver_limit`, `velocity_cap`, `open_suspense`, `invalid_amount`, `duplicate_ceiling` or `duplicate_reservation`. |
 | open | `reservation.settled` with the actual amount | settled | B decreases by the actual amount. The reservation leaves O. An under-run returns to the envelope it came from. An overrun draws on that envelope, and rebalancing absorbs the rest. |
 | open | `reservation.released` | released | The amount returns to its envelope and ceilings. |
 
-The checks run in this order: amount, duplicate id, feed freshness, open suspense, envelope, ceilings, approver limit, velocity cap. The vector "rejections follow the stated check order" pins each adjacent pair.
+The checks run in this order: amount, ceiling list, duplicate id, feed freshness, open suspense, envelope, ceilings, approver limit, velocity cap. A request that names one ceiling twice fails the ceiling-list check with `duplicate_ceiling`. Counted twice, it would charge the ceiling twice for one purchase. Counted once, it would hide a malformed request. The vector "rejections follow the stated check order" pins each adjacent pair.
+
+A settlement or a payment checks its amount first, then that its reservation or obligation is still open. A settlement of zero is rejected as `invalid_amount`, because every settlement is a bank transaction that moved money. A reservation that ends with no charge is released, and an obligation that closes with no payment is cancelled.
 
 Every event carries an `id` that is its idempotency key: a bank transaction id, a webhook delivery id or a request digest. A second event with the same `id` changes nothing. A settlement for a reservation that is no longer open is rejected as `unknown_reservation` and goes to the reconciliation queue. It never posts twice.
 

@@ -52,6 +52,7 @@ const settle = (reservation: string, amount: number, bankTxn: string): { event: 
 });
 const review = (h = 0): Step => ({ event: { type: "treasury.reviewed", id: id(), at: t(h) } });
 const unhold = (obligation: string): Step => ({ event: { type: "obligation.cancelled", id: id(), obligation, at: t(1) } });
+const pay = (obligation: string, amount: number): Step => ({ event: { type: "obligation.paid", id: id(), obligation, amount, at: t(1) } });
 const opening = (): Step[] => [sync(), deposit(50_000), review()];
 const suspend = (item: string, amount: number, h = 1): Step => ({ event: { type: "suspense.opened", id: id(), item, amount, at: t(h) } });
 const unsuspend = (item: string, h = 1): Step => ({ event: { type: "suspense.cleared", id: id(), item, at: t(h) } });
@@ -317,6 +318,8 @@ const scenarios: Scenario[] = [
 			reserve("r-ord-v1", "pilot", 4_000, "director", "vendor-q", 30),
 			reserve("r-ord-v2", "pilot", 4_000, "director", "vendor-r", 30),
 			{ ...reserve("r-ord-lim", "tools", 2_500, "gm", "vendor-s", 30), outcome: "exceeds_approver_limit" },
+			{ ...as(sized(reserve("r-ord", "tools", 1, "gm", "vendor-o", 30, ["cap-o", "cap-o"]), 0), "req-ord-amount-ceil"), outcome: "invalid_amount" },
+			{ ...as(reserve("r-ord", "tools", 100, "gm", "vendor-o", 30, ["cap-o", "cap-o"]), "req-ord-ceil-twice"), outcome: "duplicate_ceiling" },
 		],
 	},
 	{
@@ -378,6 +381,42 @@ const scenarios: Scenario[] = [
 			{ event: { type: "envelope.moved", id: id(), from: "tools", to: "tools", amount: 1_000, approver: "ceo", at: t(1) }, outcome: "invalid_amount" },
 			{ event: { type: "envelope.moved", id: id(), from: "research", to: "tools", amount: 1_000, approver: "ceo", at: t(1) }, expect: { envelopes: { research: 7_000, tools: 8_500, unallocated: 4_500 } } },
 			{ ...reserve("r-host", "tools", 7_500, "owner", "hosting"), outcome: "applied", expect: { envelopes: { tools: 1_000 } } },
+		],
+	},
+	{
+		name: "payments and settlements must be positive whole cents",
+		source: "docs/spec/05-treasury.md, units and reservation lifecycle; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-amt", "tools", 1_000, "gm"),
+			owe("bill-amt", 2_000),
+			{ ...settle("r-amt", -500, "bank-txn-40"), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ ...settle("r-amt", 999.5, "bank-txn-41"), outcome: "invalid_amount" },
+			{ ...settle("r-amt", 0, "bank-txn-42"), outcome: "invalid_amount" },
+			{ ...settle("r-none", -1, "bank-txn-43"), outcome: "invalid_amount" },
+			{ ...pay("bill-amt", -2_000), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ ...pay("bill-amt", 1_999.5), outcome: "invalid_amount" },
+			{ ...pay("bill-amt", 0), outcome: "invalid_amount" },
+			{ ...pay("bill-none", 0), outcome: "invalid_amount" },
+			{ ...deposit(0), outcome: "invalid_amount" },
+			{ ...deposit(2 ** 53), outcome: "invalid_amount", expect: { cleared: 50_000 } },
+			{ ...settle("r-amt", 1_000, "bank-txn-44"), expect: { cleared: 49_000, obligations: 2_000 } },
+			{ ...pay("bill-amt", 2_000), expect: { cleared: 47_000, obligations: 0 } },
+		],
+	},
+	{
+		name: "a request that names a ceiling twice is rejected",
+		source: "docs/spec/05-treasury.md, ceilings; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			cap("vendor-cap", 1_000),
+			{
+				...reserve("r-twice", "research", 600, "director", "vendor-d", 1, ["vendor-cap", "vendor-cap"]),
+				outcome: "duplicate_ceiling",
+				expect: { envelopes: { research: 8_000 }, ceilings: { "vendor-cap": { limit: 1_000, used: 0 } } },
+			},
+			{ ...reserve("r-once-c", "research", 600, "director", "vendor-d", 1, ["vendor-cap"]), expect: { envelopes: { research: 7_400 }, ceilings: { "vendor-cap": { limit: 1_000, used: 600 } } } },
+			{ ...reserve("r-again-c", "research", 600, "director", "vendor-e", 1, ["vendor-cap"]), outcome: "ceiling_exhausted" },
 		],
 	},
 ];
