@@ -42,6 +42,10 @@ test("Unit: a request at the hop cap becomes an owner exception", () => {
 	assert.deepEqual(escalate(3, "ceo", "worker", all), { route: "owner_exception", reason: "hop_cap" });
 	assert.deepEqual(escalate(1, "ceo", "worker", all), { route: "owner_exception", reason: "reached_owner" });
 	assert.deepEqual(escalate(1, "gm", "worker", ["gm", "ceo"]), { route: "approvers", titles: ["ceo"] }, "an inactive director collapses upward");
+	// The owner answers. Nothing escalates past the owner or the cap, so no hop goes past 4.
+	assert.deepEqual(escalate(HOP_CAP, "owner", "worker", all), { route: "refused", reason: "owner_must_answer" });
+	assert.deepEqual(escalate(1, "owner", "worker", all), { route: "refused", reason: "owner_must_answer" }, "a request routed to the owner");
+	assert.deepEqual(escalate(HOP_CAP, "ceo", "worker", all), { route: "refused", reason: "owner_must_answer" });
 });
 
 test("SOD-08: a connector author cannot grant its own production scopes: a scope grant never routes to its requester", () => {
