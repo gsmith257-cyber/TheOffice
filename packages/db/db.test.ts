@@ -347,6 +347,18 @@ test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privile
 	assert.notEqual(sql("select count(*) from event;").stdout.trim(), "0");
 });
 
+test("G-21: no role can update a signed record, or an action request's digest or action", () => {
+	const statements = [
+		"update policy_version set document = '{}', signature = 'x'",
+		"update delegation set limits = '{}', signature = 'x'",
+		"update standing_authorization set caps = '{}', expires_at = now(), signature = 'x'",
+		"update decision set outcome = 'rejected'",
+		`update action_request set digest = '${"b".repeat(64)}'`,
+		"update action_request set action = '{}'",
+	];
+	for (const role of matrix.roles) for (const s of statements) refused(sql(`${s} where false;`, as(role)), "42501", /permission denied for table/);
+});
+
 test("as office_runner, inserting into reservation fails, and office_control succeeds", () => {
 	seed();
 	const insert = (n: number) => `insert into reservation (id, action_request, amount_cents) values ('${id("res", n)}', '${n === 1 ? REQ : id("req", 2)}', 4500);`;

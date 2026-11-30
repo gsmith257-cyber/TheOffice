@@ -1,42 +1,43 @@
 {
 	"rules": [
-		{
-			"role": "office_control",
-			"doc": "docs/spec/02-architecture.md",
-			"quote": "| `control` | `packages/control` | `office_control` | lifecycle rows, decisions, capabilities, envelopes, ceilings, reservations, ledger |",
-			"writes": {
-				"entity": ["INSERT", "UPDATE"], "business": ["INSERT", "UPDATE"], "environment": ["INSERT", "UPDATE"], "policy_version": ["INSERT"], "role": ["INSERT", "UPDATE"],
-				"delegation": ["INSERT", "UPDATE"], "task_type": ["INSERT", "UPDATE"], "task": ["INSERT", "UPDATE"], "action_request": ["INSERT", "UPDATE"], "standing_authorization": ["INSERT", "UPDATE"],
-				"decision": ["INSERT"], "capability": ["INSERT"], "ceiling": ["INSERT", "UPDATE"], "reservation": ["INSERT", "UPDATE"], "obligation": ["INSERT", "UPDATE"],
-				"compliance_case": ["INSERT", "UPDATE"], "hold": ["INSERT", "UPDATE"], "connector": ["INSERT", "UPDATE"], "experiment": ["INSERT", "UPDATE"], "evaluation": ["INSERT", "UPDATE"],
-				"owner_exception": ["INSERT", "UPDATE"], "cycle_run": ["INSERT", "UPDATE"], "improvement_item": ["INSERT", "UPDATE"], "staffing_request": ["INSERT", "UPDATE"], "objective": ["INSERT", "UPDATE"],
-				"key_result": ["INSERT", "UPDATE"], "ticket": ["INSERT", "UPDATE"], "change_plan": ["INSERT", "UPDATE"], "followup": ["INSERT", "UPDATE"], "library_item": ["INSERT", "UPDATE"],
-				"provisioning_plan": ["INSERT", "UPDATE"], "subscription": ["INSERT", "UPDATE"], "journal_entry": ["INSERT"], "posting": ["INSERT"]
-			}
-		},
-		{
-			"role": "office_executor",
-			"doc": "docs/spec/02-architecture.md",
-			"quote": "| `executor` | `packages/executor` | `office_executor` | receipts, sync cursors, inbound provider events |",
-			"writes": {"receipt": ["INSERT"], "external_transaction": ["INSERT"]}
-		},
-		{
-			"role": "office_executor",
-			"doc": "docs/spec/17-audit-and-transcripts.md",
-			"quote": "The executor calls a provider only after its `provider.called` row commits, in the same transaction that claims the capability's nonce.",
-			"writes": {"capability": ["UPDATE (claimed_at)"]}
-		},
-		{
-			"role": "office_runner",
-			"doc": "docs/spec/17-audit-and-transcripts.md",
-			"quote": "`agent_run.finished`: usage, outcome, and the transcript's SHA-256 and size. | `runner` |",
-			"writes": {"agent_run": ["INSERT (id, task, role)", "UPDATE (finished_at, transcript_sha256)"]}
-		},
-		{
-			"role": "office_audit",
-			"doc": "docs/spec/17-audit-and-transcripts.md",
-			"quote": "Only `office_audit` may call it, and only while writes are frozen. Verification must pass before any write resumes.",
-			"writes": {"write_freeze": ["UPDATE (frozen)"]}
-		}
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `entity` | `control`, on the owner's command | nobody |", "writes": {"entity": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `business` | `control`, when the CEO signs a funded pitch | `control`, only `state`, through the business lifecycle |", "writes": {"business": ["INSERT", "UPDATE (state)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `environment` | `control`, when a business is incubated | nobody |", "writes": {"environment": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |", "writes": {"policy_version": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `role` | `control` | nobody. A role is a stable identity. |", "writes": {"role": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `delegation` | `control`, with its signature | nobody. A change is a new version. |", "writes": {"delegation": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `task_type` | `control` | `control`, only `automation_level`, on `task_type.promoted` and `task_type.demoted` |", "writes": {"task_type": ["INSERT", "UPDATE (automation_level)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `task` | `control` | `control`, only `state`, through the task lifecycle |", "writes": {"task": ["INSERT", "UPDATE (state)"]}},
+		{"role": "office_runner", "doc": "docs/spec/07-security.md", "quote": "| `agent_run` | `runner`, only `id`, `task` and `role`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |", "writes": {"agent_run": ["INSERT (id, task, role)", "UPDATE (finished_at, transcript_sha256)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |", "writes": {"action_request": ["INSERT", "UPDATE (state)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |", "writes": {"standing_authorization": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `decision` | `control`, with the approver's signature | nobody |", "writes": {"decision": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |", "writes": {"capability": ["INSERT"]}},
+		{"role": "office_executor", "doc": "docs/spec/07-security.md", "quote": "| `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |", "writes": {"capability": ["UPDATE (claimed_at)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents`, as reservations draw on it and release it. A new tranche or cap is a new row. |", "writes": {"ceiling": ["INSERT", "UPDATE (used_cents)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `reservation` | `control` | `control`, only `state` and `settled_cents`, when it settles or releases |", "writes": {"reservation": ["INSERT", "UPDATE (state, settled_cents)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `obligation` | `control` | `control`, only `closed_at` |", "writes": {"obligation": ["INSERT", "UPDATE (closed_at)"]}},
+		{"role": "office_executor", "doc": "docs/spec/07-security.md", "quote": "| `external_transaction` | `executor`, from a provider's feed | nobody |", "writes": {"external_transaction": ["INSERT"]}},
+		{"role": "office_executor", "doc": "docs/spec/07-security.md", "quote": "| `receipt` | `executor`, after each provider call | nobody |", "writes": {"receipt": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `compliance_case` | `control` | `control`, only `state` and `review_on` |", "writes": {"compliance_case": ["INSERT", "UPDATE (state, review_on)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `hold` | `control` | `control`, only `released_at` |", "writes": {"hold": ["INSERT", "UPDATE (released_at)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `connector` | `control` | `control`, only `state`, through the connector lifecycle |", "writes": {"connector": ["INSERT", "UPDATE (state)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `experiment` | `control`, when the test is registered | nobody. Its hypothesis and thresholds are fixed. |", "writes": {"experiment": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `evaluation` | `control` | nobody |", "writes": {"evaluation": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `owner_exception` | `control` | `control`, only `cleared_at` |", "writes": {"owner_exception": ["INSERT", "UPDATE (cleared_at)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `cycle_run` | `control` | nobody |", "writes": {"cycle_run": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `improvement_item` | `control` | nobody |", "writes": {"improvement_item": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `staffing_request` | `control` | nobody |", "writes": {"staffing_request": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `objective` | `control` | nobody |", "writes": {"objective": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `key_result` | `control` | nobody. Its target is registered. |", "writes": {"key_result": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `ticket` | `control` | nobody |", "writes": {"ticket": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `change_plan` | `control` | nobody |", "writes": {"change_plan": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `followup` | `control` | nobody |", "writes": {"followup": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `library_item` | `control` | nobody |", "writes": {"library_item": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `provisioning_plan` | `control` | nobody |", "writes": {"provisioning_plan": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `subscription` | `control` | `control`, only `renews_on`, when it renews |", "writes": {"subscription": ["INSERT", "UPDATE (renews_on)"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `journal_entry` | `control` | nobody. A correction is a reversal and a new entry. |", "writes": {"journal_entry": ["INSERT"]}},
+		{"role": "office_control", "doc": "docs/spec/07-security.md", "quote": "| `posting` | `control`, with its journal entry | nobody |", "writes": {"posting": ["INSERT"]}},
+		{"role": "office_audit", "doc": "docs/spec/07-security.md", "quote": "| `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |", "writes": {"write_freeze": ["UPDATE (frozen)"]}}
 	]
 }
