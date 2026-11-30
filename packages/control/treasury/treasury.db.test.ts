@@ -155,6 +155,16 @@ test("Unit: a rejected input goes on the accounting chain once, as treasury.reje
 	assert.deepEqual(await chained(w, "elsewhere"), ["accounting treasury.rejected"]);
 });
 
+test("Unit: a rejected request naming another entity's business goes on the chain with no business", async () => {
+	const { w } = await funded();
+	const other = await world(s);
+	const business = await other.business();
+	const request = { key: "foreign", reservation: newId("reservation") as ReservationId, actionRequest: await other.actionRequest(business), business, vendor: vendor("x"), category: "tools" as const, ceilings: [], terms: once(1_000), approver: "owner" as const, at: T1 };
+	assert.equal(label(await w.t.reserve(request)), "action_request_mismatch");
+	const rows = await s.admin.query("select entity, business, payload -> 'fields' ->> 'business' as claimed from event where payload ->> 'id' = 'foreign'");
+	assert.deepEqual(rows.rows, [{ entity: w.entity, business: null, claimed: business }]);
+});
+
 test("Unit: a replayed bank-feed input returns duplicate and stays one accounting event", async () => {
 	const { w } = await funded();
 	const sync = () => w.t.post({ type: "feed.synced", id: "feed-replayed" as never, at: T1 });
@@ -230,6 +240,36 @@ test("Lock order: in 30 runs, two subscribe() calls racing a reserve() on one en
 	for (let run = 1; run <= 30; run++) {
 		const racers = [(await subscription(`race-sub-a-${run}`, 100)).go, async () => (await (await prepare({ amount: 100, approver: "owner" }))()).outcome, (await subscription(`race-sub-b-${run}`, 100)).go];
 		assert.deepEqual(await Promise.all(racers.map((go) => go())), ["applied", "applied", "applied"], `run ${run}`);
+	}
+});
+
+test("Lock order: lock_chain_heads() queued behind a held general head, then an append_event(), get no 40P01", async () => {
+	const { w } = await funded();
+	const [holder, heads, appender] = [await s.admin.connect(), await s.control.connect(), await s.control.connect()];
+	// Resolve once the backend waits for a lock.
+	const queued = async (c: typeof heads) => {
+		const pid = (await c.query("select pg_backend_pid() as pid")).rows[0].pid;
+		return async () => {
+			for (let i = 0; i < 500 && !(await s.admin.query("select from pg_locks where pid = $1 and not granted", [pid])).rowCount; i++) await sleep(10);
+		};
+	};
+	try {
+		const [headsQueued, appenderQueued] = [await queued(heads), await queued(appender)];
+		await holder.query("begin");
+		await holder.query("select from chain_head where chain = 'general' for update");
+		await heads.query("begin");
+		const locked = heads.query("select lock_chain_heads()").then(() => heads.query("commit"));
+		await headsQueued();
+		await appender.query("begin");
+		const appended = appender.query("select append_event($1, 'treasury.reviewed', $2, null, $3, '{}')", [newId("event"), w.entity, w.policyId]).then(() => appender.query("commit"));
+		await appenderQueued();
+		await holder.query("commit");
+		await Promise.all([locked, appended]);
+	} finally {
+		for (const c of [holder, heads, appender]) {
+			await c.query("rollback").catch(() => {});
+			c.release();
+		}
 	}
 });
 

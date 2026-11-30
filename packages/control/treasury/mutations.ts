@@ -1,5 +1,6 @@
-// Plant one defect at a time in a copy of this package and check that its database tests, or tsc, fail.
-//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/treasury/mutations.ts
+// Plant one defect at a time in a copy of this package and check that its database tests, or tsc, fail. Arguments,
+// if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/treasury/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,7 +11,9 @@ const run = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
 const tsc = join(here, "../../../node_modules/typescript/bin/tsc");
 type Edit = [from: string, to: string];
-// A mutation is caught by the database tests, or by tsc for a rule the types enforce.
+// A mutation is caught by the database tests, or by tsc for a rule the types enforce. A file under ../../db/ is
+// planted in the copy's own copy of packages/db, which its fixture migrates from.
+const db = "../../db/";
 type Mutation = { name: string; file: string; edits: Edit[]; by?: "tsc" };
 
 const heads = 'await c.query("select lock_chain_heads()");';
@@ -20,7 +23,7 @@ const ownEvent = "event = await this.append(input);";
 const offChain = (type: string): Edit => [ownEvent, `event = input[0].type === "${type}" ? (null as never) : await this.append(input);`];
 const reserved = "exists (select from reservation where action_request = $1) as reserved";
 
-const mutations: Mutation[] = [
+const all: Mutation[] = [
 	{ name: "the chain heads are locked after the treasury row", file: "treasury.ts", edits: [headsFirst] },
 	{ name: "the chain heads are not locked first", file: "treasury.ts", edits: [[heads, ""]] },
 	{
@@ -60,6 +63,7 @@ const mutations: Mutation[] = [
 	{ name: "an action request with a subscription reserves again", file: "treasury.ts", edits: [[reserved, reserved.replace("= $1", "= $1 and subscription is null")]] },
 	{ name: "an action request of another business is not checked", file: "treasury.ts", edits: [['if (!q.rows[0].owned) return { kind: "rejected", reason: "action_request_mismatch" };', ""]] },
 	{ name: "a suspense item needs no owner or deadline", file: "treasury.ts", by: "tsc", edits: [['| (Of<"suspense.opened"> & { owner: RoleId; deadline: Instant });', '| Of<"suspense.opened">;']] },
+	{ name: "lock_chain_heads() takes the general head first", file: `${db}migrations/0004_treasury.sql`, edits: [['order by chain collate "C" for update', 'order by chain collate "C" desc for update']] },
 	{ name: "the scratch database is dropped before its connections close", file: "fixture.ts", edits: [["await Promise.all([close(admin), close(control)]);", "await Promise.all([admin.end(), control.end()]);"]] },
 	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["where b.entity = $1 and r.state = 'open' and r.subscription is null", "where b.entity = $1 and r.state = 'released' and r.subscription is null"]] },
 	{ name: "a restart releases a subscription's months", file: "treasury.ts", edits: [[" and r.subscription is null", ""]] },
@@ -104,7 +108,14 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 	const dir = copy();
 	try {
-		writeFileSync(join(dir, m.file), source);
+		let target = join(dir, m.file);
+		if (m.file.startsWith(db)) {
+			cpSync(join(here, db), join(dir, "db"), { recursive: true });
+			const fixture = join(dir, "fixture.ts");
+			writeFileSync(fixture, readFileSync(fixture, "utf8").replace(`"${db}migrate.ts"`, '"./db/migrate.ts"'));
+			target = join(dir, "db", m.file.slice(db.length));
+		}
+		writeFileSync(target, source);
 		const failed = await (m.by === "tsc" ? typecheck : suite)(dir);
 		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
@@ -112,6 +123,12 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 }
 
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
 const started = performance.now();
 const baseline = copy();
 const broken = await typecheck(baseline)
