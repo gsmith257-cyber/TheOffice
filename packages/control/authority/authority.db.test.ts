@@ -216,6 +216,7 @@ test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {
 		assert.equal(reason(await w.a.releaseHold({ hold, by: w.role.worker, at: T1 })), "blocked_requester");
 		await assert.rejects(s.control.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, w.role.worker]), { code: "23514", constraint: "hold_releaser" });
 		assert.equal(reason(await w.a.releaseHold({ hold, by: w.role.controller, at: T1 })), "not_a_releaser", "a treasury releaser cannot release a compliance hold");
+		await assert.rejects(s.control.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, w.role.controller]), { code: "23514", constraint: "hold_releaser" }, "the database refuses it too");
 		ok(await w.a.releaseHold({ hold, by: w.role.compliance, at: T1 }));
 	} finally {
 		await s.admin.query("update role set name = 'worker' where id = $1", [w.role.worker]);
@@ -339,6 +340,8 @@ test("G-20: a hold or stop of every scope, an expired approval and a revoked del
 	assert.deepEqual(await w.a.issue({ request, at: WEEK }), { ok: false, reason: "blocked", blockers: [{ blocker: "action_expired" }, { blocker: "approval_expired", decision: dec }] });
 	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 2, true)));
 	assert.deepEqual(await w.a.issue({ request, at: T1 }), { ok: false, reason: "blocked", blockers: [{ blocker: "delegation_revoked", role: w.role.gm }] });
+	const pending = ok(await w.submit("worker", w.purchase()));
+	assert.equal(reason(await w.a.decide({ request: pending.request, approver: w.role.gm, outcome: approve(), at: T1 })), "no_delegation", "a revoked approver cannot decide either");
 	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 3)));
 	await assert.rejects(
 		s.control.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, 'n', $3, $4, '{}', 'x')", [newId("capability"), request, T1, new Date(Date.parse(T1) + 10 * 60_000 + 1).toISOString()]),
