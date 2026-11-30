@@ -228,7 +228,35 @@ async function selfTest(plan: Plan, markdown: string): Promise<string[]> {
 	broken.prs[0].depends_on.push("PR-02");
 	const errors = validatePlan(broken);
 	for (const want of [/duplicate id/, /unknown PR-77/, /malformed path \.\.\/outside\//, /dependency cycle/]) expect(`a broken plan is refused for ${want}`, errors, want);
+	failures.push(...(await landedSelfTest()));
 	return failures;
+}
+
+// githubLanded against a stub GitHub that filters merged PRs by base branch, as the API does. This PR is stacked on
+// another branch, and only what merged into main has landed.
+async function landedSelfTest(): Promise<string[]> {
+	const merged = [
+		{ base: "main", merged_at: "2026-11-01T00:00:00Z", body: "Why\nPlan: PR-05, PR-00" },
+		{ base: "stacked", merged_at: "2026-11-02T00:00:00Z", body: "Plan: PR-07" },
+		{ base: "main", merged_at: null, body: "Plan: PR-08" },
+	];
+	const stub = { GITHUB_TOKEN: "self-test", GITHUB_REPOSITORY: "owner/repo", GITHUB_BASE_REF: "stacked" };
+	const saved = { fetch: globalThis.fetch, env: Object.keys(stub).map((k) => [k, process.env[k]] as const) };
+	Object.assign(process.env, stub);
+	globalThis.fetch = (async (url: string) => {
+		const base = new URL(url).searchParams.get("base");
+		return Response.json(merged.filter((pr) => base === null || pr.base === base));
+	}) as typeof fetch;
+	try {
+		const landed = githubLanded();
+		const want: [string, boolean][] = [["PR-05", true], ["PR-00", true], ["PR-07", false], ["PR-08", false]];
+		const wrong: string[] = [];
+		for (const [id, is] of want) if ((await landed(id)) !== is) wrong.push(`landed lookup says ${id} has ${is ? "not " : ""}landed: only a PR merged into main lands`);
+		return wrong;
+	} finally {
+		globalThis.fetch = saved.fetch;
+		for (const [k, v] of saved.env) v === undefined ? delete process.env[k] : (process.env[k] = v);
+	}
 }
 
 const plan: Plan = JSON.parse(read(PLAN));
