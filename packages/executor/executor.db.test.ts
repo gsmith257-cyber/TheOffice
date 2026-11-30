@@ -492,6 +492,53 @@ test("Live: the TLA+ counterexample no-inflight-wait.cfg replays against the exe
 	assert.equal(vendor.chargesFor(third.reservation), 1);
 });
 
+test("Live: a claim between the reaper's claim check and its release waits for the release, and the purchase never leaves", async () => {
+	const w = await world();
+	const { reservation, cap } = await w.ready();
+	// The reaper pauses right after it checks the claim, wherever that check runs.
+	let checked!: () => void;
+	const atCheck = new Promise<void>((r) => (checked = r));
+	let go!: () => void;
+	const resume = new Promise<void>((r) => (go = r));
+	const pausing = (q: (...a: unknown[]) => Promise<unknown>, self: unknown) => async (...args: unknown[]) => {
+		const out = await q.apply(self, args);
+		if (/k\.claimed_at is not null/.test(String(args[0])) && /r\.id = \$1/.test(String(args[0]))) {
+			checked();
+			await resume;
+		}
+		return out;
+	};
+	const bound = (o: object, k: string | symbol) => {
+		const v = Reflect.get(o, k, o);
+		return typeof v === "function" ? v.bind(o) : v;
+	};
+	const paused = new Proxy(s.control, {
+		get: (p, k) =>
+			k === "query"
+				? pausing(p.query as never, p)
+				: k === "connect"
+					? async () => new Proxy(await p.connect(), { get: (c, kk) => (kk === "query" ? pausing(c.query as never, c) : bound(c, kk)) })
+					: bound(p, k),
+	}) as pg.Pool;
+	const reaping = treasury(paused, w.entity).recover(T1);
+	await atCheck;
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const fake = new FakeVendor(clock, (r) => (r.method === "POST" ? { land: { late: BOUND - SECOND }, response: "lost" } : reliable(r)));
+	const { ex } = await w.start({ clock, fake });
+	let done = false;
+	const executing = ex.execute(cap).finally(() => (done = true));
+	// The claim either finishes, or waits on a lock the paused reaper holds.
+	const waiting = async () => (await s.admin.query("select from pg_stat_activity where usename = 'office_executor' and datname = current_database() and wait_event_type = 'Lock'")).rowCount;
+	while (!done && !(await waiting())) await new Promise((r) => setTimeout(r, 10));
+	assert.equal(done, false, "the claim waits for the reaper's release instead of claiming past it");
+	assert.equal(fake.received.length, 0);
+	go();
+	assert.deepEqual((await reaping).map((x) => x.as), ["released"]);
+	assert.deepEqual(await executing, { ok: false, reason: "recheck_failed", recheck: "unknown_reservation" });
+	assert.equal(fake.received.length, 0, "NoChargeWithoutReservation: nothing leaves for a released reservation");
+	assert.equal((await w.reservationOf(reservation)).state, "released");
+});
+
 test("Unit: an owner stop halts the lookups of an ambiguous call, and a provider that stops answering leaves it ambiguous", async () => {
 	const w = await world();
 	const halted = await w.ready();
