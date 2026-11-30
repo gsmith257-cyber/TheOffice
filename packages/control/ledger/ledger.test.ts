@@ -283,6 +283,9 @@ test("Unit: importing the same statement twice posts once, also when the two imp
 	const other = await postEntry(db, b.ctx, draft("2026-11-05", "5400", 4200));
 	const again = db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry) select entity, key, posted_on, amount_cents, description, $2 from statement_line where entity = $1 and reservation is not null", [b.entity, other]);
 	await assert.rejects(again, { code: "23505", constraint: "statement_line_pkey" });
+	// And the reservation's own key stops a second line for it, whatever that line's key.
+	const twice = db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry, reservation) select entity, $3, posted_on, amount_cents, description, $2, reservation from statement_line where entity = $1 and reservation is not null", [b.entity, other, "f".repeat(64)]);
+	await assert.rejects(twice, { code: "23505", constraint: "statement_line_reservation_key" });
 
 	// Unmatched lines only, so the line key and the treasury keys stop the second import.
 	const c = await books();
