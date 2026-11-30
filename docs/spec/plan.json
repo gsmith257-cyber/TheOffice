@@ -165,7 +165,8 @@
 			],
 			"may_touch": [
 				"packages/executor/",
-				"packages/core/connector/"
+				"packages/core/connector/",
+				"packages/control/treasury/"
 			],
 			"review_gated": true
 		},

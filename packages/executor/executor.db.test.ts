@@ -405,6 +405,50 @@ test("Live: the TLA+ counterexample no-inflight-wait.cfg replays against the exe
 	ok(await w.a.finish({ request: second.request, at: T1 }));
 	assert.equal((await w.reservationOf(second.reservation)).state, "released");
 	assert.equal(fake.chargesFor(second.reservation), 0);
+
+	// The reaper reads the reservation while no executor has claimed it, and releases only after the purchase left.
+	// Its release checks the claim again under the chain heads, which the claim took first, and leaves it alone.
+	const third = await w.ready();
+	let readDone!: () => void;
+	const read = new Promise<void>((r) => (readDone = r));
+	let sendDone!: () => void;
+	const sent = new Promise<void>((r) => (sendDone = r));
+	const paused = new Proxy(s.control, {
+		get(p, k) {
+			const v = Reflect.get(p, k, p);
+			if (k !== "query") return typeof v === "function" ? v.bind(p) : v;
+			return async (...args: unknown[]) => {
+				const rows = await v.apply(p, args);
+				if (String(args[0]).includes("left join external_transaction")) {
+					readDone();
+					await sent;
+				}
+				return rows;
+			};
+		},
+	}) as pg.Pool;
+	const reaping = treasury(paused, w.entity).recover(T1);
+	await read;
+	const now = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const vendor = new FakeVendor(now, (r) => (r.method === "POST" ? { land: { late: BOUND - SECOND }, response: "lost" } : reliable(r)));
+	let reaped: unknown;
+	const reapAfterSend: Transport = {
+		async send(r) {
+			try {
+				return await vendor.send(r);
+			} finally {
+				if (r.method === "POST") {
+					sendDone();
+					reaped = await reaping;
+				}
+			}
+		},
+	};
+	const e = await w.start({ clock: now, fake: vendor, transport: reapAfterSend });
+	assert.equal(ok(await e.ex.execute(third.cap)).state, "succeeded");
+	assert.deepEqual(reaped, [], "the reaper leaves a reservation whose request may still land");
+	assert.equal((await w.reservationOf(third.reservation)).state, "open", "NoChargeWithoutReservation");
+	assert.equal(vendor.chargesFor(third.reservation), 1);
 });
 
 test("Unit: an owner stop halts the lookups of an ambiguous call, and a provider that stops answering leaves it ambiguous", async () => {
