@@ -196,10 +196,11 @@ test("G-13: a $28 a month plan with a 12-month term reserves 33,600 cents and ro
 		const o = await w.t.subscribe({ key, subscription, owner: w.role, actionRequest: await w.actionRequest(biz), business: biz, vendor: vendor("plan"), category: "pilot", ceilings: [], terms, approver, at: T1 });
 		return { outcome: label(o), subscription };
 	};
-	// Under an agent approval the fourth month passes the $100 velocity cap, so no month is reserved.
+	// The CEO's limit is checked against the whole 33,600 cents, not one $28 month, so nothing is reserved.
 	const ceo = await request("plan-by-ceo", "ceo");
-	assert.equal(ceo.outcome, "velocity_cap");
+	assert.equal(ceo.outcome, "exceeds_approver_limit");
 	assert.deepEqual(await months(ceo.subscription), []);
+	assert.equal((await s.admin.query("select from reservation where business = $1 and vendor = 'plan'", [biz])).rowCount, 0);
 	const owner = await request("plan-by-owner", "owner");
 	assert.equal(owner.outcome, "applied");
 	const rows = await months(owner.subscription);

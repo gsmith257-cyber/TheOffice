@@ -100,13 +100,6 @@ class Tx {
 		return r.outcome;
 	}
 
-	// Drop every step applied so far, and answer with outcome.
-	discard(outcome: CoreOutcome): CoreOutcome {
-		this.state = this.before;
-		this.applied.length = 0;
-		return outcome;
-	}
-
 	async finish(id: string, outcome: Outcome): Promise<void> {
 		await persist(this);
 		await this.c.query("insert into treasury_key (entity, id, outcome, event) values ($1, $2, $3, $4)", [this.entity, id, outcome.kind === "rejected" ? outcome.reason : outcome.kind, this.events[0] ?? null]);
@@ -316,17 +309,21 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	}
 
 	// G-14: a monthly service reserves one row per month of max(horizon, minimum term), all or none.
+	// G-13: the core first decides the whole commitment as one request, so the approver limit covers all of it, not
+	// one month. The month rows sum to that request, so once it passes every month passes.
 	async function subscribe(r: Subscribe): Promise<Outcome> {
 		const head: Head = { type: "subscription.started", id: r.key, subscription: r.subscription, monthly_cents: monthlyCents(r.terms), at: r.at };
 		return transact(head, r.business, {}, async (tx) => {
 			if (await missingCeiling(tx, r, r.ceilings)) return { kind: "rejected", reason: "missing_ceiling" };
+			const whole = apply(tx.state, tx.policy, requested(r, newId("reservation"), commitmentCents(r.terms, tx.policy.forecast_horizon_months), r.key)).outcome;
+			if (whole.kind !== "applied") return whole;
 			const months = Array.from({ length: termMonths(r.terms, tx.policy.forecast_horizon_months) }, (_, i) => ({
 				event: requested(r, newId("reservation"), monthlyCents(r.terms) + (i === 0 ? r.terms.fees_cents : 0), `${r.key}/${i + 1}`),
 				meta: { actionRequest: r.actionRequest, subscription: r.subscription, month: i + 1 },
 			}));
 			for (const m of months) {
 				const o = tx.step(m);
-				if (o.kind !== "applied") return tx.discard(o);
+				if (o.kind !== "applied") throw new Error(`subscription ${r.subscription} month ${m.meta.month} was ${JSON.stringify(o)} after its whole commitment passed`);
 			}
 			await tx.c.query("insert into subscription (id, business, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5)", [r.subscription, r.business, r.owner, monthlyCents(r.terms), r.terms.min_term_months]);
 			for (const m of months) await tx.append(m.event, r.business, { action_request: r.actionRequest });

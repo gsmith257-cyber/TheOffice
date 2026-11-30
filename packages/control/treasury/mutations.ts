@@ -30,7 +30,7 @@ const mutations: Mutation[] = [
 	{ name: "a closed obligation still counts", file: "treasury.ts", edits: [["where entity = $1 and closed_at is null", "where entity = $1"]] },
 	{ name: "a charge does not reserve the next month", file: "treasury.ts", edits: [["Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months)", "month.month"]] },
 	{ name: "the commitment ignores the minimum term", file: "treasury.ts", edits: [["Math.max(horizon, t.min_term_months)", "horizon"]] },
-	{ name: "a rejected month keeps the months before it", file: "treasury.ts", edits: [["return tx.discard(o);", "return o;"]] },
+	{ name: "the approver limit is checked on the month amount", file: "treasury.ts", edits: [["commitmentCents(r.terms, tx.policy.forecast_horizon_months), r.key)", "monthlyCents(r.terms), r.key)"]] },
 	{ name: "required ceilings are not derived", file: "treasury.ts", edits: [["return !capped || required.rows.some((r) => !named.includes(r.id));", "return false;"]] },
 	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["where b.entity = $1 and r.state = 'open' and r.subscription is null", "where b.entity = $1 and r.state = 'released' and r.subscription is null"]] },
 	{ name: "a restart releases a reservation the bank charged", file: "treasury.ts", edits: [["o.txn\n\t\t\t\t\t\t?", "false\n\t\t\t\t\t\t?"]] },
