@@ -156,6 +156,26 @@ test("Unit: a GM's own request routes to the next approver, and an approver is n
 	ok(await w.a.decide({ request: sub.request, approver: w.role.director, outcome: approve(), at: T1 }));
 });
 
+test("Unit: another business's GM neither decides nor escalates a request, and the database refuses its decision", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	const gm2 = newId("role") as RoleId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm2, other]);
+	ok(await w.a.delegate(w.delegation(gm2, "spend")));
+	const sub = ok(await w.submit("worker", w.purchase()));
+	assert.deepEqual(sub.approvers, ["gm"]);
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: gm2, outcome: approve(), at: T1 })), "not_routed");
+	assert.equal(reason(await w.a.escalate({ request: sub.request, by: gm2, at: T1 })), "not_routed");
+	const row = (await s.admin.query("select digest from action_request where id = $1", [sub.request])).rows[0];
+	const pol = (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	await assert.rejects(
+		s.control.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ($1, $2, $3, $4, $5, 'approved', now() + interval '1 day', $6)", [newId("decision"), sub.request, w.role.worker, row.digest, gm2, pol]),
+		{ code: "23514", message: /belongs to business/ },
+	);
+	ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 }));
+});
+
 test("G-13: a $28 a month plan with a 12-month term reserves 33,600 cents, routes to the owner, and is checked against the vendor registry's dated quote", async () => {
 	const w = await world();
 	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "billing page" }));

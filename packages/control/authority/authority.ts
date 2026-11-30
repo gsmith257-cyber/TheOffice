@@ -269,6 +269,13 @@ export function authority(cfg: Config) {
 		return h ? { hop: Number(h.hop), approvers: h.approvers as RoleTitle[] } : refuse("not_routed");
 	}
 
+	// The role's title, when the latest hop routed the request to it and the role is not another business's.
+	async function routedTitle(c: Db, q: Request, role: RoleId): Promise<RoleTitle> {
+		const { title, business } = await titleOf(c, role);
+		if (business !== null && business !== q.business) return refuse("not_routed");
+		return (await latestHop(c, q)).approvers.includes(title) ? title : refuse("not_routed");
+	}
+
 	async function delegationActive(c: Db | pg.Pool, role: RoleId, title: RoleTitle, kind: ActionKind): Promise<boolean> {
 		if (title === "owner") return true;
 		const r = await one(c, "select revoked from delegation where role = $1 and kind = $2 order by version desc limit 1", [role, ACTION_KINDS[kind].permission]);
@@ -313,9 +320,7 @@ export function authority(cfg: Config) {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
-			const { title } = await titleOf(c, r.approver);
-			const { approvers } = await latestHop(c, q);
-			if (!approvers.includes(title)) return refuse("not_routed");
+			const title = await routedTitle(c, q, r.approver);
 			if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
 			if (r.outcome.outcome === "returned") {
 				const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
@@ -354,9 +359,7 @@ export function authority(cfg: Config) {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
-			const { title } = await titleOf(c, r.by);
-			if (!(await latestHop(c, q)).approvers.includes(title)) return refuse("not_routed");
-			return escalateIn(c, q, title, "escalated", r.at);
+			return escalateIn(c, q, await routedTitle(c, q, r.by), "escalated", r.at);
 		});
 	}
 
