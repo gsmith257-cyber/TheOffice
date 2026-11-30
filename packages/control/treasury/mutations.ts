@@ -69,7 +69,7 @@ const all: Mutation[] = [
 	{ name: "the scratch database is dropped before its connections close", file: "fixture.ts", edits: [["await Promise.all([close(admin), close(control)]);", "await Promise.all([admin.end(), control.end()]);"]] },
 	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["where b.entity = $1 and r.state = 'open' and r.subscription is null", "where b.entity = $1 and r.state = 'released' and r.subscription is null"]] },
 	{ name: "a restart releases a subscription's months", file: "treasury.ts", edits: [[" and r.subscription is null", ""]] },
-	{ name: "a restart releases a reservation the bank charged", file: "treasury.ts", edits: [["o.txn\n\t\t\t\t\t\t?", "false\n\t\t\t\t\t\t?"]] },
+	{ name: "a restart releases a reservation the bank charged", file: "treasury.ts", edits: [["if (o.txn) {", "if (false) {"]] },
 ];
 
 // A copy of the package beside it, so its relative imports and node_modules resolve as they do here.
