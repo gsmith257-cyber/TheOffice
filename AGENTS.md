@@ -1,0 +1,94 @@
+# Builder instructions for TheOffice
+
+TheOffice is the control plane for an agent-run portfolio of small businesses. Read [`docs/spec/README.md`](docs/spec/README.md) before changing anything. The spec is the source of truth. When code and spec disagree, change one of them in the same pull request.
+
+## Set up pstack once per builder environment
+
+pstack is a third-party plugin from the `cursor/plugins` repository. This spec was written against pstack 0.15.49, at upstream commit `4d5593ed7f5d978ab643800443aad3d8c131d289`, by reading its skills. No fresh session has yet installed it from these instructions and passed the first-run check below. The first builder to do so records the result here.
+
+| Client | Install | Then |
+|---|---|---|
+| Claude Code | `.claude/settings.json` declares the marketplace and enables the plugin for this project. After you trust the folder, run `claude plugin install pstack@cursor-plugins --scope project` once per clone. Without the settings file, run `/plugin marketplace add cursor/plugins`, then `/plugin install pstack@cursor-plugins`. | `/pstack:setup-pstack` |
+| Cursor | `/add-plugin pstack` | `/setup-pstack` |
+
+Notes:
+
+- The Claude Code settings docs say a cloud session does not add marketplaces from project settings. In a cloud session, run the install commands yourself.
+- `.claude/settings.json` pins the marketplace to the commit above with `sha`. The Claude Code docs say the field needs Claude Code 2.1.324 or later. No client has loaded this file yet, so if your client rejects the field, report it and remove the pin.
+- Claude Code leaves auto-update off for third-party marketplaces, so an install stays on the version it got. Test an upgrade with the first-run check below and a representative build before you move to it. Record the new version here.
+- `setup-pstack` asks for a reasoning budget and writes your model choices outside the repository. Never put its role lines in this file.
+
+## Microsoft and Azure documentation
+
+`.mcp.json` (Claude Code) and `.cursor/mcp.json` (Cursor) add the official Microsoft Learn MCP server at `https://learn.microsoft.com/api/mcp`. Its `microsoft_docs_search` tool searches Microsoft and Azure documentation. Use it before you cite an Azure limit, price page or API behavior in the spec or in code. The server needs no key. A cloud session can reach it only when its network allows `learn.microsoft.com`. The TheOffice cloud environment allows it.
+
+For Azure prices, query the Azure Retail Prices API at `https://prices.azure.com/api/retail/prices`. It needs no key either. Record each price with the date you read it.
+
+## Start every substantive task with poteto-mode
+
+`poteto-mode` cannot start itself. Its skill file sets `disable-model-invocation: true`, so this file cannot load it for you. Type it as the first token of the task:
+
+- Claude Code: `/pstack:poteto-mode <task>`
+- Cursor: `/poteto-mode <task>`
+
+A coordinator that sends work to a builder puts the same prefix at the start of every task it sends.
+
+Give the task four things:
+
+1. the intended outcome
+2. the relevant files or evidence
+3. the verification condition
+4. the budget: a pstack reasoning level, plus a turn or usage cap that you enforce yourself. pstack has no cost cap. In headless Claude Code, `--max-turns` sets one.
+
+Record the playbook pstack chose and the verification result in the pull request's `Verification` section.
+
+Runtime development agents work the same way: the runner opens every development session with `/pstack:poteto-mode`, as [development work](docs/spec/16-objectives-and-delivery.md#development-work-runs-in-poteto-mode) says.
+
+## Design work uses impeccable
+
+UI work in this repository, such as the console, the office view and the venture board, uses the [impeccable](https://github.com/pbakaus/impeccable) skill at the commit pinned in `roles/third-party.json`. Install it from that commit, with live mode and telemetry off, as [design work](docs/spec/16-objectives-and-delivery.md#design-work-uses-impeccable) describes. Venture design work at runtime uses the same pin.
+
+`poteto-mode` asks for `/deslop` from the `cursor-team-kit` plugin before each commit. The Claude Code marketplace does not list that plugin. In Claude Code, write `Skipped in Claude Code: /deslop. cursor-team-kit is not in the marketplace.` in the PR, and run `/simplify` on the diff instead.
+
+## First-run check
+
+Run this in a fresh builder session to prove the environment works:
+
+```text
+/pstack:poteto-mode Read docs/spec/05-treasury.md. Right after a treasury review, the entity has $300 of cleared cash and a $40 bill outstanding. How much can it commit? Cite the rule and make no edits.
+```
+
+The check passes when all of these hold:
+
+- The reply says $160, and cites the free-cash definition in `docs/spec/05-treasury.md`.
+- The session transcript shows that the session read pstack's `playbooks/investigation.md`. Check the transcript, not the reply.
+- `git status --porcelain` prints nothing afterwards.
+
+In headless mode, pass the plugin's install folder with `--add-dir`, or the session cannot read the plugin's own files. Attach the pstack version and the result to the pull request that sets up the environment.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `node spec/treasury/vectors.ts` | checks the treasury reference model against every golden scenario |
+| `node spec/treasury/vectors.ts --write` | regenerates `spec/treasury/vectors.json` after an intended rule change |
+| `node spec/treasury/mutations.ts` | breaks one rule at a time in a temporary copy and checks that the vectors fail |
+| `spec/treasury/tla/check.sh` | model-checks the reservation protocol with TLC. Needs Java. |
+| `node spec/research/power.ts --example` | prints the experiment error-rate table |
+| `node spec/policy/check.ts` | checks the operating policy, and that the spec's credit-split table matches it |
+| `node spec/loop/check.ts` | checks the accountability chain's cases |
+| `node spec/research/simulate.ts --check` | checks the pilot simulation against exact answers |
+| `node spec/roles/lint.ts` | checks every runtime role skill in `roles/` against `roles/README.md` |
+| `node spec/audit/check.ts` | checks the audit chain model against tampering cases, golden hashes and the transcript retention rule |
+| `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
+| `node spec/library/check.ts` | checks the company library rules: item checks, reuse before create, and update tasks |
+| `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 28 broken copies |
+
+## Rules
+
+- A change to a money rule updates `docs/spec/05-treasury.md`, `spec/treasury/model.ts` and the vectors in one pull request. Regenerate `vectors.json` with `--write`, never by hand, and explain each changed step in the PR.
+- A change to a spec rule updates every role skill in `roles/` that states it, in the same pull request. `grep -rl` the section's anchor in `roles/` to find them, and run `node spec/roles/lint.ts`.
+- No secrets, tokens or customer data in the repository, in tests or in logs.
+- No model identifiers in committed files. Roles name a tier, and the deploy-time registry binds tiers to models.
+- Builder agents never hold production credentials.
+- Pull request title: `type(scope): subject`. Body headings, in this order, with empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.

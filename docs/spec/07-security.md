@@ -1,0 +1,95 @@
+# Security, containment and owner control
+
+The security model rests on one rule. Untrusted content can inform an agent, but it can never choose a destination, a payee, a recipient or a scope. The rest of this document applies that rule to each boundary.
+
+## Trust boundaries
+
+| Process | Network egress | Credentials | Can change |
+|---|---|---|---|
+| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, action requests and transcripts |
+| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions |
+| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
+| `console` | `control` only | the owner's session | nothing directly |
+| `brain` | none | none | its own index directory |
+| GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
+| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`, and when general segments expire, `purge_general_events()`. | segments, its own events, legal holds, transcript purges, general-chain purges, and rows rebuilt from segments |
+
+Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
+
+## Untrusted input
+
+Inbound mail, web pages, attachments, vendor documents, reviews and marketplace data enter as evidence with a source and the label `untrusted`. Agents can read them and cite them. They cannot turn them into authority.
+
+- An action request names registry ids, not raw values. A mail action names a customer id or a lead id. A purchase names a vendor id. A refund names a charge id.
+- `control` resolves each id from a registry that no agent can write: the customer registry, the vendor registry, the processor's charges. The digest covers the resolved values. See [authority](04-authority.md).
+- A vendor enters the vendor registry when the owner creates its account through an owner exception and `control` verifies the account at the provider. A role that finds a new vendor opens that exception. The vendor's dated quote is a registry field that `control` records from the vendor's own price API or billing page, through the executor, or from the owner when the account is created. G-13 checks purchases against it. Terms and reliability notes are claims in the venture's `vendors/` directory in the brain.
+- The one free-text recipient is the sender of an inbound lead. A reply to a lead may carry only public or business-internal data.
+- A message that asks to change a payee, a contact or a scope opens a compliance case. It never changes the registry.
+- An agent's tools are typed requests and records submitted to `control`, decisions on items `control` routed to the agent's role, read-only queries, consults and reports. No tool executes anything.
+
+## Capabilities
+
+A capability is a signed permission to execute one approved digest.
+
+- `control` signs it with Ed25519. It names the digest, the reservation, the business, a nonce and an expiry of at most 10 minutes.
+- The executor recomputes the digest from the request and rejects a mismatch.
+- The executor records the nonce in a unique column before the call, so a capability runs once.
+- The executor checks holds and the owner stop again immediately before the provider call.
+
+## Secrets and payment data
+
+- Machine credentials and OAuth refresh tokens live in Azure Key Vault, one scope per business. Only the executor's identity for that business can read the scope.
+- Access tokens stay in executor memory. They are never written to the database, the vault or a log.
+- Card numbers never enter the system. The executor uses the processor's hosted or tokenized checkout.
+- Traces and logs redact secrets, card fields and customer personal data before storage. Agent transcripts redact secrets and card fields, and keep customer personal data for their 30 days under the access rules in [audit](17-audit-and-transcripts.md).
+
+## Provider accounts belong to the owner
+
+Every provider account is created by the owner. This rule closes the path where an agent's mailbox receives a provider's password reset. Two exceptions apply. Agents may choose and buy a virtual mailbox under O-11, and the owner completes its identity steps. The bank token is held by the CEO and the Controller under O-12, as [treasury](05-treasury.md#payment-rails) describes.
+
+- The account's login and recovery email is an owner-held address outside every agent's mailbox scope.
+- The owner enrolls MFA with a passkey or hardware key, and keeps recovery codes in an owner-controlled password manager with offline recovery.
+- Agents get API tokens or OAuth app grants, scoped to one business, and nothing else.
+- The account directory records, for each account: provider, business, the owner login, the machine identity, the recovery email, the renewal date, the vault reference and `owner_recoverable_verified_at`. An account without that date cannot back a live connector.
+- If a later milestone automates vendor signup, the signup ends by moving the login and recovery email to an owner address and enrolling owner MFA. Until both are verified, the account is flagged not owner-recoverable.
+
+## Microsoft 365 isolation
+
+- Owner and recovery mailboxes live outside the tenant that agents' apps can reach. There is no fallback: Microsoft's application RBAC documentation says "Exclusive management scopes don't restrict app access."
+- The owner creates shared mailboxes by hand at launch. There is no automated Exchange provisioner, because a provisioner with organization-wide write can tag any mailbox into a business's scope.
+- Each business gets its own Entra app registration. Exchange RBAC for Applications grants it `Mail.Read`, `Mail.ReadWrite` or `Mail.Send` only over a management scope keyed to a custom attribute. Only the owner can write that attribute.
+- No app holds tenant-wide `Mail.*` Graph application permissions. Those grants add to Exchange RBAC grants and would defeat the scope.
+- The isolation test runs at bootstrap, after every scope change and weekly. Business A's app reads A's mailbox and is denied B's mailbox, the owner mailbox and the recovery mailbox.
+- App permission changes take between 30 minutes and 2 hours to apply, per the same page. The isolation test runs at least 2 hours after a scope change, or uses `Test-ServicePrincipalAuthorization`.
+
+## Browser automation
+
+- The executor uses provider APIs first.
+- A browser job runs only where the provider's terms allow automated access. The connector manifest records that permission with a link to the clause.
+- Each job gets a disposable profile, a destination allowlist, no route to internal networks, sandboxed attachments and redacted traces.
+
+## The owner stop
+
+The owner can stop one action class, one business, one entity or the whole portfolio. The control is in the console, and a second path exists that works without the console: a CLI command against `control` that the owner runs from their own machine.
+
+The stop runs these steps in order:
+
+1. `control` records `owner.stop` and refuses every new capability in scope.
+2. The executor switches to stop mode. It accepts only capabilities for the stop runbook: pause customer billing and void its open invoices, pause ad campaigns, cancel scheduled sends. A paused subscription still retries invoices created before the pause unless they are voided. The owner chooses per business whether billing pauses or delivery continues to honor what customers paid for.
+3. The executor checks the stop flag before each provider call and between the steps of a long call. An in-flight call that cannot be stopped is recorded as residual exposure.
+4. For a portfolio or entity stop, `control` disables the executor's service principals, removes their role assignments, scales the executor apps to zero, and revokes provider grants that the provider lets it revoke. Disabling a principal stops new tokens. Tokens already issued stay valid until they expire: 60 to 90 minutes for app tokens, and managed-identity tokens can stay cached for about 24 hours. Scaling to zero removes the processes that hold them.
+5. `control` opens an owner exception for each step only a person can do, such as freezing the card at the issuer, with a deep link.
+
+The stop's exit test fails on any provider charge or authenticated call after the stop timestamp other than stop-runbook actions. It reads executor receipts and, where available, the provider's own logs. Reporting residual exposure does not pass the test.
+
+`owner.resume` reverses the stop scope by scope. Writes resume only after reconciliation shows no unexplained difference.
+
+## Backups, restore and replay
+
+- Postgres runs with point-in-time restore. A restore drill runs before the first live pilot and quarterly after it. The drill restores the brain repository from its nightly bundle at the same time, then replays the git log against the event table.
+- After a restore, the audit job first rebuilds any events the restore lost from the audit segments, inserting the anchored rows exactly as they were through `restore_events()`, and the chain must verify. Every external write stays frozen until that and reconciliation against the providers pass. The event log replays into the projections. A replay never re-executes an action, because receipts are keyed by capability nonce.
+
+## Dependencies and connector code
+
+- Dependencies are pinned and reviewed. Upgrades go through pull requests with the treasury vectors and the isolation tests green.
+- Connector code written by an agent runs in the executor only after review, tests and a signed release. Builder agents never hold production credentials.

@@ -1,0 +1,155 @@
+# Agents, models and inference budgets
+
+This document covers how runtime agents run, which models they use, and how inference is paid for. Builder agents, the ones that write this repository's code, are covered in the [build plan](13-build-plan.md) and in `AGENTS.md`.
+
+## Runtime contract
+
+An agent run is one task executed under one role identity, with the one role skill its task type names. The skills are in [`roles/`](../../roles/README.md), and every run also loads [`roles/COMMON.md`](../../roles/COMMON.md), the rules all roles share. `control` records every tool call before it answers, and the `runner` stores each run's whole transcript for 30 days. See [audit](17-audit-and-transcripts.md).
+
+```ts
+interface AgentRun {
+	role: RoleId;
+	skill: SkillId; // roles/<skill>/SKILL.md, named by the task type; the role must be in its runs_as
+	task: TaskId;
+	tier: ModelTier; // "frontier" | "strong" | "fast" | "small"
+	route: ProviderRoute; // which plan account runs it
+	budget: { maxCalls: number; maxInputTokens: number; maxOutputTokens: number; maxUsageBps: number }; // usage as a share of the route's weekly limit
+	tools: ToolName[]; // drawn from the fixed set below
+}
+```
+
+Runtime agents have these tools and no others:
+
+| Tool | Does |
+|---|---|
+| `query` | Read-only views: the ledger, the venture's metrics, launch-gate passes, live hosting resources with their change plans, the brain directories the role may read, by browsing or by search, and the task's evidence. A research task can also search and fetch public pages through the web fetch connector in [connectors](08-connectors.md#launch-connectors). Fetched pages come back labeled `untrusted`. |
+| `submit` | Create a typed internal record in `control`: a task, ticket, compliance case, hold, objective, stage move, experiment registration, simulation run, legal hold on a transcript, library item, provisioning plan, change plan, staffing request, standing-authorization proposal, connector proposal, ledger correction, archived forecast or owner exception. `control` checks its schema and the role's delegation. |
+| `decide` | Sign a decision of one of two kinds. A decision on an item `control` routed to this role: an approval of an action request's digest, a staffing request, an objective, a case's decision, referral or reopening, a hold release, a claim verification, a suspense item's owner, deadline or clearing, a ticket's triage, verification or reopening, a release check's pass or fail, a readiness-plan review, a follow-up action, a pipeline stage or venture lifecycle transition, a library item's review, a subscription's renewal, or a change-plan vote. Or an allocation inside the role's own delegated authority, which has no separate requester: a hire within the role's staffing allowance, a tranche ceiling, a director pool, a staffing allowance, `envelope.moved`, or an `infra` grant of an approved change plan. `control` refuses a routed decision by the item's requester, and any decision outside the role's delegation. |
+| `request_action` | Submit a typed `ActionRequest` to `control`, for an external effect |
+| `consult` | Ask a specialist role a question, or add a question to an open compliance case. A new case is opened with `submit`. |
+| `propose_claim` | Propose a memory claim with its source |
+| `propose_improvement` | File an item in the improvement backlog, with its evidence |
+| `report` | Attach an artifact or a result to the task |
+
+No tool executes an external effect. See [authority](04-authority.md) and [security](07-security.md).
+
+## Scheduling
+
+Agents wake on events and on the cycles in the [operating loop](14-operating-loop.md#cycles). They do not run continuously. Each run starts from a computed briefing, not from raw history, and runs a registered task type.
+
+Deterministic code does arithmetic, reconciliation, schema checks, routing and scheduling. A model call is for judgment and language only. Recurring work moves down the automation ladder in the operating loop until code does it.
+
+## Model tiers
+
+Role definitions name a tier, not a model. The model registry binds each tier to a concrete model per provider at deploy time. The registry stores the model id, the provider route, the published per-token prices with their check date, the context and latency limits, and the data-handling terms.
+
+- A task type uses the least expensive tier that passes that task type's evaluation on held-out inputs, within its latency and data-handling limits.
+- One retry on the next tier up is allowed when it fits the budget. The evaluation tracks whether retries raised acceptance enough to pay for themselves.
+- A change of model, prompt, tool or playbook ships through an evaluation: replay against past successes, failures and a held-out set, then shadow, then a canary on a small permitted slice. Promotion needs quality, risk and cost per accepted result inside thresholds. Rules and models version and roll back independently.
+
+## Runtime runs on plan usage
+
+The owner decided on 29 November 2026 that runtime agents use the usage included in the owner's plans, through the Claude Code and Codex command-line tools, and not API credits. [ADR 0004](adr/0004-runtime-on-plan-usage.md) records the decision and the terms risk the owner accepted.
+
+| Route | Account | Runs through |
+|---|---|---|
+| Claude account 1 | Claude Max plan 1 | headless Claude Code |
+| Claude account 2 | Claude Max plan 2 | headless Claude Code |
+| ChatGPT account | top-tier ChatGPT plan | Codex |
+
+- A route's budget is its account's usage limits: the weekly limit and any shorter window. The `runner` records each run's usage from what the tool reports.
+- New work moves to the next account with room when the current account passes `plan_usage.switch_at_bps`, 80% of its weekly limit at launch. When every account has passed it, P2 and P3 work queues, and P0 and P1 work continues until `plan_usage.p0_p1_only_at_bps`, 95%. A limit-reached signal pauses the account until its reset. Work never pushes an account past its limit.
+- `plan_usage.builder_reserve_bps`, 30% of each account's weekly limit at launch, is held back for builder sessions the owner starts.
+- No API keys and no API credits are used, and paid overage stays at $0. The API-key route stays in the gateway, switched off.
+- Agents never create, share or sign in to accounts. The owner signs each tool in once on the `runner`, and the session tokens live in the `runner`'s vault scope.
+- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer, designer and QA workers are the exception: they run with file and shell tools inside a sandbox that holds only their venture's repository, recorded by managed hooks as [audit](17-audit-and-transcripts.md#what-the-trail-records) describes, and with the third-party skills their role skill names, pinned in [`roles/third-party.json`](../../roles/third-party.json). A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
+
+## Inference budget
+
+Each route's weekly usage, after the builder share, splits by use. The split is `inference_split_bps` in `spec/policy/operating.launch.json`, which the owner signs under O-14. `node spec/policy/check.ts` fails when this table and the file disagree:
+
+| Use | Share of the route |
+|---|---|
+| GM daily reviews and customer cases | 35% |
+| Workers | 25% |
+| Research | 15% |
+| CEO, independent challenge and evaluation | 15% |
+| Controller and Compliance | 5% |
+| Nightly rehearsal | 5% |
+
+- The `runner` estimates each run's usage before dispatch from its task type's history, reserves it against the route, and reconciles it with the usage the tool reports.
+- Caps apply per task, per role per day, per business and per route.
+- The priority classes and fan-out caps are in the [operating loop](14-operating-loop.md#scheduling-and-usage).
+
+## Hiring workers
+
+A worker is a role identity that a GM hires to run named task types. A department lead hires workers for its department the same way: the Research lead for the research team, the Controller for finance. Each hire names one skill from [`roles/`](../../roles/README.md), and every task type in the hire must name that skill. A hire costs plan usage, not cash. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
+
+### Staffing allowances
+
+Each route's weekly `Workers` share from the table above flows down in layers:
+
+| Holder | Allowance | Set by |
+|---|---|---|
+| CEO staffing pool | the route's `Workers` share, minus what is assigned below it | the policy split |
+| Director pool | a slice of the CEO pool, for the ventures that director supervises | the CEO, at the weekly capital review |
+| Venture staffing allowance | a slice for one venture's workers | the CEO, or a director within its pool |
+| Department staffing allowance | a slice for one department's workers: research, finance, compliance or platform | the CEO |
+| Worker allowance | one worker's weekly usage | the venture's GM, or the department lead |
+
+- An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
+- At launch no director exists, so the CEO assigns venture allowances directly.
+- Allowances reset with the route's weekly limit. Paid overage stays off, so no staffing decision can spend cash.
+- A worker that needs a paid tool goes through a normal spend request in [treasury](05-treasury.md).
+
+### Who decides a hire
+
+| The request | Decider | Condition |
+|---|---|---|
+| hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold |
+| the same, within a department's unassigned staffing allowance | the department lead | `staffing.max_active_workers_per_department` and the tier cap hold |
+| more staffing allowance for a venture, within the director's unassigned pool | the director | none |
+| more allowance than the director's pool holds, a request from a venture with no director, or more allowance for a department | the CEO | the decision must cite the Controller's input |
+| more usage than every route holds this week | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
+
+A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
+
+### The Controller's input
+
+Every staffing request the CEO decides carries the Controller's input. The Controller answers the request as a consult within one business day, with:
+
+- each route's usage this week and its forecast to the weekly reset
+- each venture's and department's assigned and used staffing allowance
+- the accepted results per unit of usage of the requesting venture's current workers
+- the cash cost, which is zero while paid overage is off
+- a recommendation
+
+The input informs the decision. The CEO decides. `control` refuses to record a CEO staffing decision without the Controller's input attached. A late input leaves the request waiting, and the watchdog flags it.
+
+### Limits and retirement
+
+The limits are the `staffing` section of `spec/policy/operating.launch.json`.
+
+| Limit | Launch default |
+|---|---|
+| active workers per venture | 5 |
+| active workers per department | 8, so the research launch team of 6 fits |
+| highest tier a GM may hire | strong. A frontier-tier worker needs the CEO. |
+| automatic retirement | after 14 days with no task |
+
+- Each hire names its task types. A worker runs only those task types, and a task type that touches money or customer data still starts at L1 on the [automation ladder](14-operating-loop.md#the-automation-ladder).
+- When a worker's allowance is spent, its tasks wait. The GM can raise the allowance within the venture's staffing allowance.
+- After 10 tasks, a worker whose acceptance rate is 10 points below its task types' average is flagged in its hiring manager's daily review: the GM's, or the department lead's. That manager retires it or narrows its task types.
+- A retired worker's unspent allowance returns to the staffing allowance it came from: the venture's or the department's.
+
+A staffing request (`stf_`) names the business or department, the requester, the skill, the task types, the tier, the allowance, the route, and the justification: the accepted results expected per month and the queued tasks the worker would take.
+
+## Costs in the books
+
+Report three numbers separately:
+
+- cash paid by the entity
+- plan usage by route
+- economic profit after the allocated cost of the supplied subscriptions
+
+An included call is never charged both as an API expense and as an allocated subscription cost.

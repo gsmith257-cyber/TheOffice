@@ -1,0 +1,227 @@
+
+=== M0: control: every section 3/6/7 table number reproduces (not a finding)
+$ python3 -I scripts/m0_tables.py
+Bank scenario table
+  PASS  B=$500.00 O=$0.00 reserve: got 10000, plan says 10000
+  PASS  B=$500.00 O=$0.00 free cash: got 40000, plan says 40000
+  PASS  B=$500.00 O=$0.00 gm/director/ceo: got (2000, 6000, 10000), plan says (2000, 6000, 10000)
+  PASS  B=$300.00 O=$40.00 reserve: got 10000, plan says 10000
+  PASS  B=$300.00 O=$40.00 free cash: got 16000, plan says 16000
+  PASS  B=$300.00 O=$40.00 gm/director/ceo: got (800, 2400, 4000), plan says (800, 2400, 4000)
+  PASS  B=$800.00 O=$0.00 reserve: got 16000, plan says 16000
+  PASS  B=$800.00 O=$0.00 free cash: got 64000, plan says 64000
+  PASS  B=$800.00 O=$0.00 gm/director/ceo: got (3200, 9600, 16000), plan says (3200, 9600, 16000)
+  PASS  B=$120.00 O=$30.00 reserve: got 10000, plan says 10000
+  PASS  B=$120.00 O=$30.00 free cash: got 0, plan says 0
+  PASS  B=$120.00 O=$30.00 gm/director/ceo: got (0, 0, 0), plan says (0, 0, 0)
+Category table at $500
+  PASS  split of $400: got {'tools': 6000, 'research': 8000, 'pilot': 20000, 'unallocated': 6000}, plan says {'tools': 6000, 'research': 8000, 'pilot': 20000, 'unallocated': 6000}
+Purchasing example at opening (F=$400)
+  PASS  $15.00 first authorized approver: got gm, plan says gm
+  PASS  $45.00 first authorized approver: got director, plan says director
+  PASS  $85.00 first authorized approver: got ceo, plan says ceo
+  PASS  $340.00 first authorized approver: got owner, plan says owner
+Section 6 first-run check: $300 cleared, $40 outstanding
+  PASS  free cash: got 16000, plan says 16000
+Section 3 pilot arithmetic
+  PASS  $49 - $9: got 40, plan says 40
+  PASS  $60 CAC payback months: got 1.5, plan says 1.5
+  PASS  $90 CAC payback months: got 2.25, plan says 2.25
+ALL TABLE NUMBERS REPRODUCE
+Section 11 exit test, run against the rules with an atomic reserve: two purchases race for the last $15 of a category
+  first commits $10: True; second commits $10: False  (the rules pass this test when the reserve is atomic)
+
+=== M1: 20%-of-cash reserve: one debit moves free cash twice; spending mints authority
+$ python3 -I scripts/m1_settlement.py
+A. One $20 purchase at the plan's own $800 scenario (B=$800, O=$0)
+  before                                   B=$800.00 O=$0.00 reserve=$160.00 F=$640.00
+  reserved $20 (pending)                   B=$800.00 O=$20.00 reserve=$160.00 F=$620.00
+  settled (debit replaces reservation)     B=$780.00 O=$0.00 reserve=$156.00 F=$624.00
+  free cash changed 2 times for one debit (exit test requires 1)
+B. Same purchase at opening (B=$500): reserve is on the $100 floor
+  free cash changed 1 time(s)  -> the test passes at $500 and fails above $500
+C. Paying an existing bill raises free cash (B=$800, O=$100 bill)
+  before paying: F=$540.00   after paying: F=$560.00
+D. Total agents can commit from $800 with no new receipts
+  table says free cash at $800 is $640.00; sequential commits total $700.00 in 2 rounds, ending B=$100.00
+  the 20% share protected $160.00 at the start and $100.00 at the end
+
+=== M2: '15% of F' category split: readings disagree; one lets tools spend all of F
+$ python3 -I scripts/m2_category_split.py
+Reading A: cap = 15% of current F. Tools spends its full cap, settles, repeats (B=$500).
+  round  1: tools cap $60.00, tools spent so far $60.00, F now $340.00
+  round  2: tools cap $51.00, tools spent so far $111.00, F now $289.00
+  round  3: tools cap $43.35, tools spent so far $154.35, F now $245.65
+  round  4: tools cap $36.84, tools spent so far $191.19, F now $208.81
+  round 10: tools cap $13.89, tools spent so far $321.23, F now $78.77
+  round 20: tools cap $2.74, tools spent so far $384.47, F now $15.53
+  round 30: tools cap $0.54, tools spent so far $396.92, F now $3.08
+  round 40: tools cap $0.11, tools spent so far $399.37, F now $0.63
+  after 40 rounds tools has spent $399.37 of a $60.00 allocation; pilot's share of what is left: $0.31 (table: $200.00)
+Reading A': cap = share of current F minus the category's own spend. Tools spends $60 once.
+  caps: {'tools': '$0.00', 'research': '$68.00', 'pilot': '$170.00', 'unallocated': '$51.00'} sum $289.00 vs F $340.00
+  pilot lost $30.00 because tools spent its own $60; $51.00 of free cash belongs to no category
+Reading B: stateful envelopes. Tools spends $60 once.
+  after tools $60 settled                        B=$440.00 O=$0.00 reserve=$100.00 F=$340.00 | unused: tools=$0.00 research=$80.00 pilot=$200.00 unallocated=$60.00 (sum $340.00)
+
+=== M3: shrink/regrant is undefined and path-dependent; refunds a consumed pilot
+$ python3 -I scripts/m3_shrink_path.py
+A. Pilot has consumed its $200. A $50 refund obligation appears. Three readings of 'shrinks unused authority first':
+  prorata            F=$150.00 tools=$45.00 research=$60.00 unallocated=$45.00 sum=$150.00
+  weights            F=$150.00 tools=$52.50 research=$70.00 unallocated=$52.50 sum=$175.00  <-- authority exceeds free cash
+  unallocated_first  F=$150.00 tools=$60.00 research=$80.00 unallocated=$10.00 sum=$150.00
+B. Round trip: a $50 card hold appears, then drops without posting. Bank state is identical before and after.
+  before hold                                    B=$300.00 O=$0.00 reserve=$100.00 F=$200.00 | unused: tools=$60.00 research=$80.00 pilot=$0.00 unallocated=$60.00 (sum $200.00)
+  hold posted                                    B=$300.00 O=$50.00 reserve=$100.00 F=$150.00 | unused: tools=$45.00 research=$60.00 pilot=$0.00 unallocated=$45.00 (sum $150.00)
+  hold released (no cash moved)                  B=$300.00 O=$0.00 reserve=$100.00 F=$200.00 | unused: tools=$52.50 research=$70.00 pilot=$25.00 unallocated=$52.50 (sum $200.00)
+  research lost $10.00; the pilot, whose $200.00 is consumed, now holds $25.00 of fresh authority
+  plan: "Recalculating a target never restarts a pilot's loss allowance."
+C. Ten such transient holds in a row (still zero cash moved):
+  after 10 hold/release cycles                   B=$300.00 O=$0.00 reserve=$100.00 F=$200.00 | unused: tools=$31.71 research=$42.27 pilot=$94.38 unallocated=$31.64 (sum $200.00)
+
+=== M4: single-action limits as a share of current F: examples hold only once
+$ python3 -I scripts/m4_role_limits.py
+A. Section 3: "the director can approve a $60 acquisition experiment at launch."
+   Section 7: "Treasury reserves $15 before activation" (the SMS trial, GM-approved).
+  order experiment then sms: experiment $60.00 -> director (director limit $60.00); sms $15.00 -> gm (director limit $51.00)
+  order sms then experiment: sms $15.00 -> gm (director limit $60.00); experiment $60.00 -> ceo (director limit $57.75)
+  after reserving one cent, director limit is $59.99: the $60 example is true only for the first commitment
+B. "First paid pilot 50% of F = $200", "Release only the pilot tranche" (CEO). CEO single-action limit at opening:
+  pilot envelope $200.00, CEO limit $100.00 -> a $200.00 tranche needs OWNER
+  unallocated $60.00 'released by the CEO': largest single release once the pilot is committed:
+    F=$200.00, CEO limit $50.00, so releasing the $60.00 in one decision needs OWNER
+C. Deploy the plan's own opening budget in order and watch the limits (each line: after the commitment)
+  tools: SMS trial                       $15.00 -> gm       now F= $385.00 gm/dir/ceo = $19.25 / $57.75 / $96.25
+  research: acquisition experiment       $60.00 -> ceo      now F= $325.00 gm/dir/ceo = $16.25 / $48.75 / $81.25
+  pilot: milestone 1                    $100.00 -> OWNER    now F= $225.00 gm/dir/ceo = $11.25 / $33.75 / $56.25
+  pilot: milestone 2                    $100.00 -> OWNER    now F= $125.00 gm/dir/ceo = $6.25 / $18.75 / $31.25
+  tools: hosting + accounting month      $45.00 -> OWNER    now F=  $80.00 gm/dir/ceo = $4.00 / $12.00 / $20.00
+  unallocated: CEO release               $60.00 -> OWNER    now F=  $20.00 gm/dir/ceo = $1.00 / $3.00 / $5.00
+  research: second test                  $20.00 -> OWNER    now F=   $0.00 gm/dir/ceo = $0.00 / $0.00 / $0.00
+  5 of 7 in-budget, in-category commitments had to go to the owner
+D. Section 6 first-run check: 'how much can be committed from $300 of cleared cash with $40 outstanding'
+  free cash $160.00 (the expected answer); largest single action any agent can commit $40.00; largest category $80.00
+
+=== M5: recheck-before-execution contradicts three other rules
+$ python3 -I scripts/m5_recheck.py
+A. Two valid approvals, both reserved. Does the first still pass its own recheck?
+  A: GM approves $20.00 (limit $20.00) -> reserved=True;  B: director approves $57.00 (limit $57.00) -> reserved=True
+  recheck A with its own reservation credited back: F=$343.00, GM limit $17.15 -> passes=False
+  reading 1 (recheck = full effective-approval rule): A is blocked, $0.00 spent, although $20.00 is reserved for it
+  reading 2 (recheck = funds still there): A executes, $20.00 spent
+B. Owner lowers the GM cap from $50 to $10 while a GM-approved $20 purchase is reserved, not yet executed
+  "Recheck authority immediately before execution": GM limit now $10.00 -> passes=False -> $0.00 spent
+  "Apply new settings to the next discretionary decision. Flag outstanding commitments that exceed a newly lowered limit." -> flagged, $20.00 spent
+C. Owner raises the reserve floor from $100 to $450 with $150 reserved, not yet executed
+  F=$0.00; recheck with own reservation credited: $50.00 available vs $150.00 needed -> passes=False
+  "Preserve signed commitments": execute -> B=$350.00, which is $100.00 under the reserve the owner just set
+  recheck reading: block -> a signed commitment is not honored
+
+=== M6: refundable receipts: spendable or owed? readings differ by all receipts
+$ python3 -I scripts/m6_refund_exposure.py
+  reading 'known': receipts $245.00, treated as free and spent $200.00; after 2 refund requests B=$145.00 O=$125.00 -> reserve breached by $80.00
+  reading 'refundable': receipts $245.00, treated as free and spent $0.00; after 2 refund requests B=$345.00 O=$245.00 -> reserve intact, headroom $0.00
+  spendable receipts differ by $200.00 between the readings; section 4 makes 'reserve breach' a Hold trigger
+
+=== M7: section 3 pilot does not fit the section 7 envelopes
+$ python3 -I scripts/m7_pilot_budget.py
+A. 'Five independent sales across the funded cohorts' at the 'measured $60 acquisition cost'
+  CAC $60.00: five sales cost $300.00; research+pilot = $280.00 buys 4 sales; adding all unallocated = $340.00 buys 5
+  CAC $90.00: five sales cost $450.00; research+pilot = $280.00 buys 3 sales; adding all unallocated = $340.00 buys 3
+  break-even CAC for five sales with every non-tools dollar: $68.00
+  'the director can approve a $60 acquisition experiment': at $60 CAC that experiment's expected yield is 1 customer
+  envelope arithmetic: research $80 = one $60 sale + $20 left; pilot $200 = three $60 sales + $20 left; the two $20 remainders sit in different envelopes
+B. Reinvestment gate: 'five unrelated paying customers and two consecutive 30-day periods of positive contribution after direct costs'
+   contribution 'includes acquisition' (section 10). Five customers acquired in period 1 at $60, $40 contribution each, 100% retention:
+  period 1: contribution -100 (cumulative -100)
+  period 2: contribution +200 (cumulative +100)
+  period 3: contribution +200 (cumulative +300)
+  period 1 is negative by construction, so the earliest request is day 90, and only if no acquisition is bought in periods 2-3 above $200 a period
+C. Do recycled receipts fund the fifth sale? Stateful envelopes, instant payout, zero refunds, zero fees (all generous):
+  after 4 sales bought ($240)                    B=$260.00 O=$0.00 reserve=$100.00 F=$160.00 | unused: tools=$60.00 research=$20.00 pilot=$20.00 unallocated=$60.00 (sum $160.00)
+  after 4 x $40 contribution lands               B=$420.00 O=$0.00 reserve=$100.00 F=$320.00 | unused: tools=$84.00 research=$52.00 pilot=$100.00 unallocated=$84.00 (sum $320.00)
+  research has $52.00 (< $60.00). The only envelope that can buy sale five is the pilot's $100.00,
+  of which $80.00 is a regrant after $180.00 of its $200.00 was consumed: 'Recalculating a target never restarts a pilot's loss allowance.'
+
+=== M8: the initial policy YAML fails the plan's own validation sentence
+$ python3 -I scripts/m8_policy_validation.py /tmp/claude-0/-home-user-TheOffice/c4709e42-e840-5e62-ae59-74cf08eb1b4e/scratchpad/interrogate/adv-money/../../upload/Agent_Company_Architecture.md
+  weights total: 10000 | role ceilings: [5000, 15000, 25000]
+  INVALID: rolling_30d_discretionary_cap_cents = None is not a nonnegative integer
+  INVALID: no per-entity scope field in the block ('Budget settings apply separately to each legal entity')
+  the plan's initial policy FAILS the plan's own validation rule
+
+=== M9: section 6 stack: monthly burn against a one-time $60 tools allocation
+$ python3 -I scripts/m9_stack_cost.py
+    $12.00/mo  Azure PostgreSQL Flexible B1ms (compute only)  [SEARCH third-party cost table; azure.microsoft.com and prices.azure.com not reachable]
+    $13.14/mo  Azure App Service B1 Linux                     [SEARCH a Microsoft Q&A post from Nov 2025; azure.microsoft.com not reachable]
+    $38.00/mo  QuickBooks Online Simple Start (list)          [SEARCH Intuit pricing snippet, $19 for the first 3 months; quickbooks.intuit.com not reachable]
+   $100.00/mo  Metabase Cloud Starter                         [SEARCH metabase.com snippet; open-source self-host is $0 plus its own compute]
+     $0.00/mo  Temporal Cloud (low)                           [SEARCH reports a no-minimum pay-as-you-go plan since Sep 2026; temporal.io not reachable]
+   $100.00/mo  Temporal Cloud (high)                          [SEARCH older $100 Essentials minimum; sources conflict]
+     $7.00/mo  Microsoft 365 Business Basic, 1 seat           [SEARCH $7 since 1 Jul 2026; microsoft.com returned a block page]
+     $0.00/mo  OPA                                            [open source, no licence fee; runs on the compute above. Not priced]
+     $0.00/mo  Azure Key Vault                                [NOT FETCHED: no price obtained; left at $0]
+     $0.00/mo  Exchange shared mailbox / Exchange Online P1   [NOT FETCHED: no price obtained; left at $0]
+
+  tools allocation $60.00 is 15% of opening free cash, granted once; free cash $400.00; cash $500.00
+  scenario                                                burn/mo  tools lasts  all F lasts   new free cash/mo to refill tools at 15%  = subscribers at $40
+  S1 one modest Azure deployment (Postgres + app host)     $25.14       2.4 mo      15.9 mo                                   $167.60                   4.2
+  S2 S1 + QuickBooks Online                                $63.14       1.0 mo       6.3 mo                                   $420.93                  10.5
+  S3 section 6 table as hosted services, low              $170.14       0.4 mo       2.4 mo                                  $1134.26                  28.4
+  S4 section 6 table as hosted services, high             $270.14       0.2 mo       1.5 mo                                  $1800.93                  45.0
+
+  Subscriptions (owner-paid by default). Claude Max $100/mo and Ultra $200/mo are PRIMARY (support.claude.com, claude.com/pricing).
+  ChatGPT Pro 500 at $500/mo is SEARCH (help.openai.com not reachable).
+  one Pro 500 + two Max = $700.00/mo = 1.4x the opening cash every month
+  'Switching a renewal to company-paid immediately reserves its actual upcoming charge': F=$0.00, shortfall $300.00
+  'economic profit after the allocated cost of the supplied subscriptions' breaks even at 17.5 subscribers of the section 3 offer ($40 contribution); the budget buys 4 to 5 (M7)
+
+=== M10: section 10 subscription claims against provider pages
+$ bash scripts/m10_terms.sh
+A. Amounts and mechanics the plan states, checked on the cited Claude pages (they exist and agree):
+  FOUND   [claude_api_credits.txt] "Max, Ultra, and Team plans include monthly credits for the Claude Platform."
+  FOUND   [claude_api_credits.txt] "Seven days on the plan. New subscribers can claim once they've been on an eligible plan for seven days."
+  FOUND   [claude_api_credits.txt] "You can link only one Console organization, and each Console organization can receive credits from only one plan."
+  FOUND   [claude_api_credits.txt] "Doesn't roll over. Unused credits expire at the end of each billing cycle."
+  FOUND   [claude_api_credits.txt] "If the organization has no other credits, API requests stop until your next monthly credits arrive."
+  FOUND   [claude_max_plan.txt] "The Max plan is available for $100 per month."
+  FOUND   [claude_pricing.txt] "$200 a month in API credits, up from $100 on Max"
+B. What the credits do not cover:
+  FOUND   [claude_api_credits.txt] "Interactive Claude Code in the terminal, IDE, desktop, or web"
+  FOUND   [claude_api_credits.txt] "Extra usage in Claude, Claude Code, or Claude Cowork"
+C. Running role agents on the subscription's included usage (plan: 'The authorized account's included usage in supported clients or the Claude Agent SDK'):
+  FOUND   [claude_agent_sdk.txt] "when you’re signed in with your Claude plan, the Claude Agent SDK and claude -p still draw from your subscription limits."
+  FOUND   [claude_code_legal.txt] "Advertised usage limits for Pro, Max, and Ultra plans assume ordinary, individual usage of Claude Code and the Agent SDK."
+  FOUND   [claude_code_legal.txt] "OAuth authentication is intended exclusively for purchasers of Claude Free, Pro, Max, Ultra, Team, and Enterprise subscription plans and is designed to support ordinary use of Claude Code and other native Anthropic applications."
+  FOUND   [claude_code_legal.txt] "Developers building products or services that interact with Claude’s capabilities, including those using the Agent SDK, should use API key authentication through Claude Console or a supported cloud provider."
+  FOUND   [claude_max_plan.txt] "This article is about paid Max plans for individual consumers. If you're part of an organization looking to use Claude with your team, refer to Team and Enterprise plans."
+  FOUND   [anthropic_consumer_terms.txt] "Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, to access the Services through automated or non-human means, whether through a bot, script, or otherwise."
+  FOUND   [anthropic_consumer_terms.txt] "You may not share your Account login information, Anthropic API key, or Account credentials with anyone else. You also may not make your Account available to anyone else."
+  FOUND   [anthropic_consumer_terms.txt] "Our Commercial Terms of Service govern your use of any Anthropic API key, the Anthropic Console, or any other Anthropic offerings that reference the Commercial Terms of Service."
+  FOUND   [anthropic_credit_terms.txt] "Customer may not transfer or sell Credits, whether paid for or provided as part of a promotion, to any other person or entity, and Credits may only be used by the holder of the Anthropic account to which the Credits are associated."
+D. Customer-facing agents (plan section 8: agents send mail from support@ and billing@ inboxes):
+  FOUND   [anthropic_aup.txt] "All consumer-facing chatbots or AI agents that communicate directly with external users must disclose to users that they are interacting with AI rather than a human."
+E. OpenAI pages cited by the plan: not reachable from this session (proxy answered 403 to CONNECT). Saved probe output:
+  curl: (56) CONNECT tunnel failed, response 403 000 https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers
+  curl: (56) CONNECT tunnel failed, response 403 000 https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions
+  curl: (56) CONNECT tunnel failed, response 403 000 https://developers.openai.com/api/docs/models/[model]
+  curl: (56) CONNECT tunnel failed, response 403 000 https://openai.com/policies/terms-of-use/
+  curl: (56) CONNECT tunnel failed, response 403 000 https://prices.azure.com/api/retail/prices
+  curl: (56) CONNECT tunnel failed, response 403 000 https://azure.microsoft.com/en-us/pricing/details/postgresql/flexible-server/
+  curl: (56) CONNECT tunnel failed, response 403 000 https://temporal.io/pricing
+  curl: (56) CONNECT tunnel failed, response 403 000 https://www.metabase.com/pricing/
+  curl: (56) CONNECT tunnel failed, response 403 000 https://quickbooks.intuit.com/pricing/
+  curl: (56) CONNECT tunnel failed, response 403 000 https://stripe.com/pricing
+  curl: (56) CONNECT tunnel failed, response 403 000 https://mercury.com/pricing
+  curl: (56) CONNECT tunnel failed, response 403 000 https://learn.microsoft.com/en-us/exchange/collaboration-exo/shared-mailboxes
+  200 https://www.microsoft.com/en-us/microsoft-365/business/microsoft-365-business-basic -> body is 'Your request has been blocked.'
+
+=== M11: control: section 10 inference illustration recomputed from the live price page
+$ python3 -I scripts/m11_inference.py fetched/claude_api_pricing.txt
+  [model]   $8.0/MTok in, $40.0/MTok out -> 10k in + 2k out = $0.16  plan says $0.16  MATCH
+  [model]    $4.0/MTok in, $20.0/MTok out -> 10k in + 2k out = $0.08  plan says $0.08  MATCH
+  [model]  $2.0/MTok in, $10.0/MTok out -> 10k in + 2k out = $0.04  plan says $0.04  MATCH
+  [model]: developers.openai.com not reachable. Web-search summaries of third-party pages say $8 / $40, which also gives $0.16. Unverified.
+  plan: 'One worker doing 40 such [model] calls costs $1.60' -> recomputed $1.60
+  consequence the plan does not state: a $100 Max grant buys 62.5 such worker tasks a month (2.1 a day) per Console organization;
+  the two Max grants cannot be pooled ('each Console organization can receive credits from only one plan'), and at $0 cash overage 'API requests stop until your next monthly credits arrive'

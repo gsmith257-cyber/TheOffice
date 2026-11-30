@@ -1,0 +1,67 @@
+# Connectors
+
+A connector is one provider adapter in `packages/connectors/<provider>`, plus one instance per business with its own credential. Only the executor runs connector code.
+
+## Manifest
+
+Every connector has a `manifest.json` that `control` validates on load. A connector without a valid manifest cannot go live.
+
+| Field | Meaning |
+|---|---|
+| `owner` | the role accountable for it |
+| `vendor`, `endpoints`, `sdk_version` | the official API hosts and the pinned SDK |
+| `operations` | the allowed operations, each with input and output schemas |
+| `data_classes` | the data classes it may send and receive, from the data-flow table in [authority](04-authority.md) |
+| `auth` | the authentication method, the vault secret references and the scopes |
+| `automated_access` | whether the provider's terms allow automated access, with a link to the clause and the check date |
+| `price`, `rate_limits` | the dated quote and the provider's limits |
+| `retry` | idempotency support, the lookup-by-reference operation and the retry rules |
+| `approvals` | the action classes that need approval |
+| `audit_fields` | the fields each receipt records |
+| `usage_feed` | the provider operation that reports usage, used to find idle subscriptions, or the reason there is none. See [venture infrastructure](18-venture-infrastructure.md). |
+| `effects_feed` | the provider operation that lists the provider's own record of effects, for daily reconciliation against the trail, or the reason there is none. See [audit](17-audit-and-transcripts.md). |
+| `account` | the account directory entry. It needs `owner_recoverable_verified_at`. |
+| `bootstrap_steps` | the manual steps the owner did, and the interventions expected later |
+| `expiry`, `revocation`, `recovery` | when the grant ends, how to revoke it, how the owner recovers the account |
+
+The lifecycle is in the [domain model](03-domain-model.md). A connector author can never grant its own production scopes.
+
+## Finding and reusing connectors
+
+Agents look for missing capabilities. A GM proposes a connector with the hours or dollars it saves, the projected use and the minimum scopes. The registry answers whether another business already vetted the provider. A second business reuses the adapter with its own credential and its own contract.
+
+## Launch connectors
+
+| Connector | Process | Operations at launch | Owner bootstrap |
+|---|---|---|---|
+| Model providers | `runner` | inference on the registered routes | create the Console organizations, link plan credits if O-7 allows, issue API keys |
+| Bank read feed | `executor` | import cleared transactions. A CSV the owner uploads is acceptable. | open the account, designate the operating account |
+| Card on vendor accounts | `executor` | buy or change plans through the vendor's API or billing page | create each vendor account with the owner's login, attach the capped card |
+| Merchant processor: Stripe, under O-3 | `executor` | hosted checkout, webhooks, refunds to the original charge, payouts, billing pause | create the account and pass KYC, connect the payout account |
+| Shopify, for a venture that chooses it | `executor` | the store's products, orders, refunds, payouts and webhooks, through Shopify's Admin API. Before it goes live, its manifest must show what the Stripe connector shows: refunds only to the original payment, payouts readable for reconciliation, an `effects_feed`, and terms that allow automated access. | create the store account and complete Shopify's payment onboarding, through an onboarding packet |
+| Microsoft Graph mail | `executor` | read approved folders, draft and reply for one business mailbox, for inbound and support mail | create the shared mailbox in Outlook, register the app, assign the RBAC scope |
+| SendGrid | `executor` | send transactional and marketing email, and manage suppressions and unsubscribe groups | create the account with the owner's login, authenticate the sending domain, and issue a key with only the sending and suppression permissions, never Full Access or Billing Access |
+| Virtual mailbox | `executor` | receive and scan mail at the postal address commercial email carries | agents choose and buy it under O-11. The owner completes the identity steps. |
+| Internal GitLab | `executor` and developer, designer and QA sandboxes | one private project per venture that ships software, merge requests, CI results, project access tokens, registration of each venture's ephemeral runners, and starting and stopping the VM | builders deploy it from `infra/gitlab/` through a change plan. The owner adds the VM's break-glass SSH key and confirms it with a console command, which sets `owner_recoverable_verified_at`. |
+| Azure resources | `executor` | apply change plans the review board approved, including runner jobs, App Service domains and DNS zones | create the subscription, billed to the company, and grant the executor's identity a role scoped to the company's resource group |
+| Web fetch | `executor` | search and fetch public pages and marketplace listings for a research task, from the task type's allowlist and within its fetch budget. A request carries only public data, and results return to `query` as `untrusted` evidence. Browser jobs follow [security](07-security.md#browser-automation). | none |
+| Object storage | all | store artifacts and evidence under the business prefix | create the storage account |
+| Ledger export | `control` | CSV export for the accountant | none |
+
+The card stays inside vendor accounts that the owner set up. The executor never handles a card number.
+
+Deferred until a venture needs them: a storefront platform, fulfillment partners such as print-on-demand, dropshipping or third-party logistics, SMS, calendar. A partner joins through the connector lifecycle like any other provider, and the agent-operability test in [research](10-research-and-ventures.md#the-agent-operability-test) checks that it can be driven by API before a venture depends on it.
+
+## Microsoft 365 mail
+
+[Security](07-security.md) holds the isolation rules. The connector-specific parts:
+
+- Change notifications are verified with the subscription secret and renewed before expiry. The connector consumes lifecycle events.
+- Missed notifications are recovered with delta queries, from cursors stored per mailbox and folder.
+- Inbound mail enters as untrusted evidence. It can open a task or a case. It cannot change a registry.
+- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out.
+- Outbound mail goes through SendGrid. SendGrid's Mail Send API can bypass every suppression list, per its documentation, so the connector never sets a bypass flag, and gate G-50 tests it. See [legal and compliance](11-legal-compliance.md).
+
+## SMS is deferred
+
+The source plan's SMS example assumed a $15 all-in trial. A search-derived estimate of 10DLC brand and campaign registration was $19.50 before any messages. The review session could not reach the provider's pricing page. SMS waits until a venture shows customers need it. When it comes, the connector proposal prices registration from the provider's page and routes to the director at opening limits.

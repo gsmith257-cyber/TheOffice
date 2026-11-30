@@ -1,0 +1,452 @@
+# Build plan
+
+This plan takes the repository from a spec to a first live pilot. It is a checklist: an owner runs it box by box, and a reviewer audits each box from its evidence. Execution of each pull request starts on the operator's go.
+
+## What changes
+
+The source plan built the whole back office before any money could move, and its exit tests could pass against a control plane that did nothing. This plan changes four things:
+
+- Money paths come first. The treasury vectors prove the sequential rules now. The TLA+ model must pass in PR-01 before any provider is connected.
+- Every exit test asserts a positive result as well as a negative one. "Exactly one of two racing purchases commits" replaces "both cannot commit".
+- Each component lands no later than the first test that needs it. Build-phase costs are the owner's: builders use the owner's plans, and development, CI and the rehearsal run in Docker. No milestone waits on treasury funds that do not exist yet. Hosting becomes a company cost at PR-18, under owner decision O-8.
+- The company runs as a loop. Plain code checks its liveness, and a nightly rehearsal gates every deploy. See the [operating loop](14-operating-loop.md).
+- Rules are gates, not reminders. The [gate register](15-gates.md) assigns each gate to a PR, and a PR is not done until the tests of the gates it owns pass.
+
+## Pull requests in landing order
+
+| PR | Change | Depends on | May touch | Review-gated |
+|---|---|---|---|---|
+| PR-00 | Spec, reference model, vectors, TLA+ model, `AGENTS.md`, pstack selection | none | `docs/`, `spec/`, `AGENTS.md`, `.claude/`, `.audit/` | yes |
+| R-01 | Research memo template, then owner-run screening | PR-00 | `research/` | no |
+| PR-01 | CI: vectors, mutations, TLC, link check, model-id lint | PR-00 | `.github/`, `tools/`, `spec/treasury/tla/` | no |
+| PR-02 | Workspace setup and `packages/core` ids and money | PR-01 | `package.json`, `pnpm-workspace.yaml`, `tsconfig*.json`, `packages/core/` | no |
+| PR-03 | Treasury functions in `packages/core`, tested against the vectors | PR-02 | `packages/core/treasury/` | yes |
+| PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml` | yes |
+| PR-05 | Treasury on Postgres: atomic reservations, race and replay tests | PR-03, PR-04 | `packages/control/treasury/`, `packages/db/` | yes |
+| PR-06 | Ledger, bank CSV import, reconciliation matcher | PR-04 | `packages/control/ledger/`, `packages/db/` | yes |
+| PR-07 | Authority: action requests, digests, decisions, holds, owner stop flag, capabilities | PR-05 | `packages/core/authority/`, `packages/control/authority/` | yes |
+| PR-07a | Standing authorizations | PR-07 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/` | yes |
+| PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/` | yes |
+| PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/` | yes |
+| PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
+| PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
+| PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14 | `packages/audit/`, `infra/audit/`, `packages/db/`, `packages/console/audit/` | yes |
+| PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/` | yes |
+| PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/` | yes |
+| PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner | PR-07 | `packages/runner/`, `packages/control/tools/`, `roles/`, `evals/` | no |
+| PR-12a | Task-type registry and the automation ladder | PR-12 | `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/` | no |
+| PR-12b | Scheduler: priority classes, briefings, off-peak work, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
+| PR-12c | Staffing: worker hires, staffing allowances, routing with the Controller's input | PR-12a | `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/` | yes |
+| PR-12d | Objectives, tickets and the venture board | PR-12a, PR-09 | `packages/core/objectives/`, `packages/core/tickets/`, `packages/control/delivery/`, `packages/console/board/` | no |
+| PR-12f | Accountability: detection, follow-ups and escalation | PR-09a, PR-12c, PR-12d | `packages/core/accountability/`, `packages/control/accountability/` | no |
+| PR-12h | Internal GitLab: the instance, the company network, on-demand start and stop, backups, patching, runners | PR-09b, PR-08 | `infra/gitlab/`, `packages/connectors/gitlab/`, `packages/executor/infra/` | yes |
+| PR-12g | Provisioning plans, onboarding packets and the subscription register | PR-09b, PR-12d, PR-06 | `packages/core/provisioning/`, `packages/control/provisioning/`, `packages/db/` | yes |
+| PR-12e | Venture delivery: repositories, developer sandboxes, CI, runners, releases, synthetic checks | PR-12d, PR-08, PR-12h | `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/` | yes |
+| PR-13 | The brain: claim files, the publisher, the `brain` worker with Faiss and keyword search | PR-07, PR-12 | `packages/control/brain/`, `packages/brain/`, `infra/brain/` | yes |
+| PR-13a | Company library: item cards, reuse before create, versions and update tasks | PR-13, PR-12a, PR-12h, PR-14 | `packages/control/library/`, `packages/core/library/`, `packages/core/tasks/`, `packages/executor/`, `packages/connectors/gitlab/` | yes |
+| PR-14 | Compliance: cases, playbooks, the launch gate | PR-10, PR-11 | `packages/control/compliance/`, `playbooks/` | yes |
+| PR-15 | Research pipeline: experiment registration, memo import, the capital review memo | PR-12a, PR-06 | `packages/control/research/` | no |
+| PR-15b | Venture lifecycle: transition guards, the automatic `watch` trigger, close checks, the metric registry | PR-15, PR-10, PR-09a | `packages/core/ventures/`, `packages/control/ventures/`, `packages/core/metrics/`, `spec/ventures/` | yes |
+| PR-15c | Research team: specialty task types, idea and pattern cards, model records, the simulation runner | PR-15, PR-12a, PR-12c | `packages/control/research/`, `task-types/research/`, `packages/runner/simulation/` | no |
+| PR-15a | Improvement backlog and the weekly improvement review | PR-12a, PR-09a | `packages/control/improvement/`, `packages/db/` | no |
+| PR-16 | Office view and timeline | PR-09 | `packages/console/office/` | yes |
+| PR-17 | Nightly rehearsal in test systems, with stop and restore drills and a deploy gate | every PR above except R-01 | `rehearsal/`, `.github/workflows/`, `docs/runbooks/` | yes |
+| PR-18 | First live pilot runbook | PR-17, after seven passing nights in a row | `docs/runbooks/` | yes |
+
+PRs in the same wave can run in parallel. Each touches its own directories.
+
+| Wave | PRs |
+|---|---|
+| 1 | PR-01. R-01 starts here and runs alongside every later wave. |
+| 2 | PR-02 |
+| 3 | PR-03, PR-04 |
+| 4 | PR-05, PR-06 |
+| 5 | PR-07 |
+| 6 | PR-07a, PR-08, PR-12 |
+| 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
+| 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
+| 9 | PR-09c, PR-12f, PR-12g, PR-12h, PR-15a, PR-15b, PR-15c |
+| 10 | PR-12e, PR-13a |
+| 11 | PR-17 |
+| 12 | PR-18 |
+
+Database migrations land in wave order. Within a wave, the second PR to merge rebases its migration onto the first.
+
+The review-gated PRs change money, authority, security or an owner interaction. Each waits for the operator's review before merge.
+
+## Milestones
+
+| Milestone | PRs | Exit test |
+|---|---|---|
+| 0. Builder environment | PR-00, PR-01 | A fresh builder session passes the first-run check in `AGENTS.md`. CI is green on the vectors, the mutations and the TLA+ model. |
+| 1. Control plane kernel | PR-02 to PR-09a | Exactly one of two racing purchases commits. A replayed debit changes free cash once. No role can raise its own limit. Killing a job releases or settles its reservation. The owner stop blocks every new capability. A standing authorization approves a covered request and refuses one outside its caps. A missed cycle raises an alert, and stopping the control plane makes the dead-man's switch email the owner. |
+| 2. Back office | PR-10, PR-11 | A test-mode sale, fee, payout and refund reconcile end to end. Business A reads its own mailbox and is denied B's, the owner's and the recovery mailbox. A duplicated webhook posts once. |
+| 3. Rehearsal | PR-09c, PR-12 to PR-17 | The nightly rehearsal passes seven nights in a row: the whole venture, from research memo to financial close, with every cycle on time. The owner stop drill shows zero provider calls after the stop. A restore drill reconciles before writes resume. |
+| 4. First live pilot | PR-18 | An unrelated customer pays, gets the service, and appears in reconciled books. The GM reports all-in contribution and explains the cash difference. |
+
+## R-01: Research track
+
+- [ ] Depends on: PR-00.
+- [ ] Files: `research/README.md` for the memo template, then one `research/<idea>.md` per idea.
+- [ ] Change: the memo template from the [operating loop](14-operating-loop.md#research-starts-before-the-platform). The owner then runs screening in sessions the owner starts and directs.
+- [ ] Result: by the time PR-17 passes, at least 10 screened ideas and 3 modeled ideas with registered tests.
+- [ ] Unit: each memo has every template field. Each proposed test cites its `spec/research/power.ts` error rates, and both are at most 20%.
+- [ ] Live: none. Screening spends no cash.
+- [ ] Perf: none.
+
+## PR-00: Spec and reference model
+
+- [ ] Depends on: nothing.
+- [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `spec/library/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
+- [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
+- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 28 scenarios, 200 steps, invariants held`.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 19 mutations caught.
+- [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
+- [ ] Perf: none. Nothing here runs in production.
+- [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
+
+## PR-01: Continuous integration
+
+- [ ] Depends on: PR-00.
+- [ ] Files: `.github/workflows/ci.yml`, `tools/check-links.ts`, `tools/lint-model-ids.ts`, `spec/treasury/tla/`.
+- [ ] Change: CI runs the vectors, `node spec/treasury/mutations.ts`, `node spec/policy/check.ts`, `node spec/loop/check.ts`, `node spec/research/simulate.ts --check`, `node spec/roles/lint.ts`, `node spec/audit/check.ts`, `node spec/audit/mutations.ts`, `node spec/provisioning/check.ts`, `node spec/library/check.ts`, `spec/treasury/tla/check.sh` with a cached TLC jar, a relative-link check over `docs/`, and gates G-01 to G-06 from the [gate register](15-gates.md): the path-based review gate, the spec-and-code check, the PR lint, the secret scan, the first-run check script and the model-id lint.
+- [ ] Result: a pull request shows one check per gate above.
+- [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
+- [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
+- [ ] Perf: CI wall time under 5 minutes, baseline recorded on the first run.
+
+## PR-02: Workspace setup
+
+- [ ] Depends on: PR-01.
+- [ ] Files: `package.json`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `packages/core/`.
+- [ ] Change: a pnpm workspace with strict TypeScript. `packages/core` gets branded ids with the prefixes in the [domain model](03-domain-model.md), `Cents`, and parse functions at each boundary.
+- [ ] Result: `pnpm test` runs and passes on an empty suite plus the id tests.
+- [ ] Unit: a `BusinessId` passed where a `TaskId` is expected fails to compile, and a compile-time test checks it.
+- [ ] Live: CI runs `pnpm test`.
+- [ ] Perf: none.
+
+## PR-03: Treasury functions in core
+
+- [ ] Depends on: PR-02.
+- [ ] Files: `packages/core/treasury/`.
+- [ ] Change: port `spec/treasury/model.ts` into typed production code. The policy is parsed from signed JSON at the boundary.
+- [ ] Result: the core test suite replays every trace in `spec/treasury/vectors.json`.
+- [ ] Unit: all 200 steps match outcome and derived values. The 33 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
+- [ ] Live: none. This is pure code.
+- [ ] Perf: none.
+
+## PR-04: Database schema v1
+
+- [ ] Depends on: PR-02.
+- [ ] Files: `packages/db/`, `compose.yaml`.
+- [ ] Change: tables for the records in the [domain model](03-domain-model.md). Five database roles with grants: `office_runner`, `office_control`, `office_executor`, `office_console` and `office_audit`. `event` is written only through `append_event()`, which picks the event's chain, accounting or general, and assigns its `seq`, `prev_hash` and `hash` in that chain, as [audit](17-audit-and-transcripts.md) describes. No role has `UPDATE`, `DELETE` or `TRUNCATE` on it, a trigger refuses them, and its owner is a role no process logs in as. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
+- [ ] Result: `docker compose up db` and `pnpm db:migrate` give an empty schema.
+- [ ] Unit: as `office_runner`, an insert into `reservation` fails. As any role, `UPDATE event`, `DELETE FROM event` and `TRUNCATE event` fail. The database's hash function, applied to the fixture rows of `spec/audit/check.ts` stored with every envelope field, reproduces its two golden hashes. `append_event()` assigns `at` and `actor` itself, so the golden test hashes stored rows. `restore_events()` refuses every caller but `office_audit`, and refuses while writes are open. An unbalanced journal entry fails at commit. A decision whose approver is its requester fails.
+- [ ] Live: the migration runs on a fresh database and on one restored from a dump of the previous migration.
+- [ ] Perf: none.
+
+## PR-05: Treasury on Postgres
+
+- [ ] Depends on: PR-03, PR-04.
+- [ ] Files: `packages/control/treasury/`, `packages/db/migrations/`.
+- [ ] Change: `reserve`, `settle`, `release` and `review` as transactions. A reservation is one conditional `UPDATE ... WHERE remaining >= $amount` per envelope and ceiling. Event ids are unique keys, so a replay is a no-op.
+- [ ] Result: the vectors replay against the database and match the core results.
+- [ ] Unit: 50 runs of two concurrent connections racing for the last $15 with $10 each. Every run commits exactly one. A replayed settlement leaves free cash unchanged and returns `duplicate`. A $25 monthly service reserves `forecast_horizon_months` times $25, and posting a month's charge settles one month and reserves the next. The reference model does not cover this rule, so these tests are its first check.
+- [ ] Live: a script kills the control process between reserve and settle, then restarts it. The reservation is then released or settled, never left open with no task.
+- [ ] Perf: reservation latency at 20 concurrent requests on the dev database. Record p50 and p95 as the baseline. A later PR that raises p95 by 50% fails.
+
+## PR-06: Ledger and reconciliation
+
+- [ ] Depends on: PR-04.
+- [ ] Files: `packages/control/ledger/`, `packages/db/migrations/`.
+- [ ] Change: journal posting, reversal, period lock, the launch chart of accounts, a bank CSV import as the first feed, and the two match chains in [treasury](05-treasury.md).
+- [ ] Result: importing a fixture statement posts the opening deposit as owner financing, matches a settled reservation, and leaves an unknown debit in suspense with an owner and a deadline.
+- [ ] Unit: importing the same statement twice posts once. A posting into a closed period fails. A correction is a reversal plus a new entry.
+- [ ] Live: a statement exported from the real bank, with its numbers redacted, parses.
+- [ ] Perf: none.
+
+## PR-07: Authority
+
+- [ ] Depends on: PR-05.
+- [ ] Files: `packages/core/authority/`, `packages/control/authority/`.
+- [ ] Change: typed action requests with registry-resolved destinations, canonical digests, decisions, routing, holds, the owner stop flag and Ed25519 capabilities.
+- [ ] Result: a request moves through `pending_approval`, `approved`, `ready` and `executing` in a test, with an event at each step.
+- [ ] Unit: changing any field of an approved request changes its digest, and the old approval does not cover it. A GM's own request routes to the next approver. A role cannot change a delegation or policy. The triggering role cannot release a hold. A request bounced twice for the same field escalates. A request at the hop cap becomes an owner exception.
+- [ ] Live: none until PR-08.
+- [ ] Perf: none.
+
+## PR-07a: Standing authorizations
+
+- [ ] Depends on: PR-07.
+- [ ] Files: `packages/core/authority/`, `packages/control/authority/`, `packages/db/migrations/`.
+- [ ] Change: owner-signed `sta_` records, routing that approves a covered owner-level request under one, expiry of at most 90 days, and the excluded acts from the [operating loop](14-operating-loop.md#standing-authorizations).
+- [ ] Result: a renewal above the CEO's limit, covered by a standing authorization, is approved without an owner exception, and its decision cites the `sta_` id.
+- [ ] Unit: a request above the per-action or period cap routes to the owner. An expired authorization covers nothing. Signing an authorization for an excluded act, such as account creation, a policy change or a hold release, fails. Treasury still rejects a covered request when its envelope is empty.
+- [ ] Live: none until PR-09.
+- [ ] Perf: none.
+
+## PR-08: Executor
+
+- [ ] Depends on: PR-07.
+- [ ] Files: `packages/executor/`.
+- [ ] Change: capability verification, the nonce check, `recheck`, the stop flag check, receipts, and `ambiguous` handling with lookup by idempotency key. A fake provider loses responses and charges late on purpose.
+- [ ] Result: a purchase against the fake provider settles, and its receipt links to the capability.
+- [ ] Unit: a timed-out purchase executes exactly once across 100 runs with random lost responses. A capability runs once. A tampered request fails the digest check. A purchase under an owner stop never reaches the fake provider. Every call to the fake provider, read or write, has a `provider.called` row committed before it, and with the database unreachable the executor makes no call.
+- [ ] Live: replay each TLA+ counterexample path from PR-01 against the executor with the fake provider. The safe design blocks each one.
+- [ ] Perf: none.
+
+## PR-09: Console v0
+
+- [ ] Depends on: PR-07a.
+- [ ] Files: `packages/console/`.
+- [ ] Change: Entra sign-in for the owner, the portfolio cash view, the approvals inbox, the owner's weekly batch sorted by blocked value with an owner-minute timer, the standing authorization editor, stop and resume, and the policy editor with side-by-side preview and a passkey signature.
+- [ ] Result: the owner signs in, sees free cash and the envelopes, approves a request, and stops and resumes a business.
+- [ ] Unit: a policy version with shares that do not sum to 10,000 is refused. Each preview number matches `derive` for the same state.
+- [ ] Live: drive the console with Playwright through approve, stop and policy change, with screenshots in the PR.
+- [ ] Perf: the approvals inbox loads in under 1 second with 500 open requests.
+
+## PR-09b: Infrastructure change plans
+
+- [ ] Depends on: PR-07, PR-09.
+- [ ] Files: `packages/core/infra/`, `packages/control/infra/`.
+- [ ] Change: typed change plans, the review board's two-of-three approval, the treasury reservation for each plan's cost, the delegation scoped to the plan's resources, and the S1 path where the CEO approves alone. This is gate G-55.
+- [ ] Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result.
+- [ ] Unit: a plan its requester approved is refused. A worker without a delegation cannot change a resource. A delegated worker cannot touch a resource the plan does not list. A CEO-only S1 change opens a board review due in one business day.
+- [ ] Live: apply and remove one small resource in a test resource group.
+- [ ] Perf: none.
+
+## PR-09a: Loop cycles, watchdog and dead-man's switch
+
+- [ ] Depends on: PR-06, PR-09.
+- [ ] Files: `packages/control/loop/`, `packages/db/migrations/`, `infra/deadman/`.
+- [ ] Change: `cycle_run` rows and the schedule from the [operating loop](14-operating-loop.md#cycles), the watchdog checks, the heartbeats, the external dead-man's switch, and the daily money invariant check.
+- [ ] Result: the console shows each cycle's last run and the open alerts.
+- [ ] Unit: a cycle past its deadline records `cycle.missed` and alerts the cycle owner's supervisor. A second miss in a week alerts the owner. A planted invariant break places a treasury hold. Each watchdog check fires on a fixture that trips it and stays silent on one that does not.
+- [ ] Live: stop the control plane in `dev`. The dead-man's switch emails the owner within 2 hours and 15 minutes. Record the email's timestamp. Price the chosen Azure service from its pricing page and record it in the `price` field of the Azure resources connector manifest.
+- [ ] Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks.
+
+## PR-09c: Audit job and transcript store
+
+- [ ] Depends on: PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14.
+- [ ] Files: `packages/audit/`, `infra/audit/`, `packages/db/migrations/`, `packages/console/audit/`.
+- [ ] Change: the audit job from [audit](17-audit-and-transcripts.md): a segment every `audit.segment_minutes`, verification every `audit.verify_interval_hours`, provider reconciliation through each connector's `effects_feed` every `audit.reconcile_interval_hours`, the transcript store with version-level retention, legal holds, the daily purge, the general chain's purge through `purge_general_events()` with its checkpoint written to the accounting container, the archive of each monthly close package, and the console's audit and transcript views. The job has its own identity and its own Azure Monitor action group.
+- [ ] Result: the console shows the chain head, the last segment, the last verification and every open `effect.unexplained`.
+- [ ] Unit: each tampering case in `spec/audit/check.ts` run against the database is caught with the same reason and sequence number. A purge of the general chain cuts only at a segment boundary, and the chain then verifies from its checkpoint. A money event lands in the accounting chain. A rewrite after the last segment passes verification, as the model says, and the next segment anchors it. A held transcript survives its retention, and a released one past retention is purged. Reading a transcript records `transcript.viewed`.
+- [ ] Live: in `dev`, under a test policy locked at one day, the Azure minimum: deleting a segment fails, overwriting one fails, and deleting the storage account fails. A transcript under a legal hold cannot be deleted. Record each refusal and the error Azure returns.
+- [ ] Perf: verifying one million events takes under 5 minutes.
+
+## PR-10: Merchant processor connector
+
+- [ ] Depends on: PR-08, PR-06.
+- [ ] Files: `packages/connectors/processor/`.
+- [ ] Change: hosted checkout, webhook verification and deduplication, refunds to the original charge only, payouts, billing pause, and holdback obligations on each sale.
+- [ ] Result: in test mode, a sale, a payout and a refund appear in the ledger and reconcile.
+- [ ] Unit: a duplicated webhook posts once. A refund request naming any destination other than the original charge is rejected before the provider call. A sale opens a refund holdback at `holdbacks.refund_window_share_bps` and a dispute holdback at `holdbacks.dispute_share_bps`, and each releases on its date. The reference model takes holdbacks as given obligations, so these tests are the first check of their amounts.
+- [ ] Live: run the full test-mode flow against the provider's sandbox.
+- [ ] Perf: none.
+
+## PR-11: Microsoft 365 mail connector
+
+- [ ] Depends on: PR-08.
+- [ ] Files: `packages/connectors/m365-mail/`, `docs/runbooks/m365-bootstrap.md`.
+- [ ] Change: a per-business app with an Exchange RBAC for Applications scope, change notifications with delta recovery, and outbound footers.
+- [ ] Result: mail to the business's shared mailbox opens a task, and an approved reply sends.
+- [ ] Unit: a reply to a recipient outside the data-flow table is rejected before the provider call.
+- [ ] Live: in the real tenant, business A's app reads A's mailbox, and is denied B's mailbox, the owner mailbox and the recovery mailbox. Record the commands and outputs. Run it at least 2 hours after the last scope change, because app permission changes take up to 2 hours to apply.
+- [ ] Perf: none.
+
+## PR-12: Runner and model gateway
+
+- [ ] Depends on: PR-07.
+- [ ] Files: `packages/runner/`, `packages/control/tools/`, `roles/`, `evals/`.
+- [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, the role skills from [`roles/`](../../roles/README.md), the pinned third-party skills from `roles/third-party.json`, and an evaluation runner. The runner copies only the task type's skill and the third-party skills it uses into each session, opens development sessions with `/pstack:poteto-mode`, and writes pstack's model settings from the registry. Each session runs with only the MCP tools on.
+- [ ] Result: a GM daily review runs on a fixture venture and files a report.
+- [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. Outside a developer, designer or QA sandbox, a session started with a built-in shell tool on fails to start. In a sandbox, every file and shell call and every subagent start has its `agent.tool_called` row before it runs, and a call is denied when `control` cannot record it. The stream carries subagent text. pstack loads through `--plugin-dir`, and a development session's first prompt is `/pstack:poteto-mode`. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
+- [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run.
+- [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
+
+## PR-12a: Task-type registry and the automation ladder
+
+- [ ] Depends on: PR-12.
+- [ ] Files: `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/migrations/`.
+- [ ] Change: task-type files with schemas, acceptance checks, evaluation sets and playbooks, the `adhoc` rules, the per-type stats, and the ladder's promotion and demotion rules from the [operating loop](14-operating-loop.md#task-types).
+- [ ] Result: the GM daily review runs as a registered task type, and its acceptance rate shows in the console.
+- [ ] Unit: a result that fails its output schema is rejected without a reviewer call. Registry load rejects a task type that names no skill, or a skill missing from `roles/`, and a developer task type whose `opens_with` is not `/pstack:poteto-mode`. A hire whose task types name different skills is refused. A task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level. A third repeat of the same `adhoc` work files an improvement item. A task type that touches money starts at L1.
+- [ ] Live: none until PR-17.
+- [ ] Perf: none.
+
+## PR-12b: Scheduler and cost levers
+
+- [ ] Depends on: PR-12a.
+- [ ] Files: `packages/runner/scheduler/`, `packages/control/briefings/`.
+- [ ] Change: the priority classes, computed briefings capped at 8,000 tokens, off-peak placement of P3 work, and the fan-out and work-in-progress caps.
+- [ ] Result: a fixture week of work runs with P0 first and its P3 work late in the week.
+- [ ] Unit: P0 work runs while every account is past its switch threshold. A task's sixth child task is refused and goes to its supervisor. A briefing over the cap drops its lowest-priority sections first, never part of a section.
+- [ ] Live: none until PR-17.
+- [ ] Perf: usage per accepted result for the GM daily review on the same fixture week, with and without the briefing cap. Keep the cap only if it lowers the number by more than the run-to-run spread.
+
+## PR-12c: Staffing
+
+- [ ] Depends on: PR-12a.
+- [ ] Files: `packages/core/staffing/`, `packages/control/staffing/`, `packages/db/migrations/`.
+- [ ] Change: the layered staffing allowances per route, worker records and their lifecycle, staffing requests and their routing, the required Controller input for CEO decisions, the caps, automatic retirement, and the console's staffing view, all from [hiring workers](06-agents-and-models.md#hiring-workers).
+- [ ] Result: a GM hires a worker for a task type within its allowance. A request beyond it reaches the CEO with the Controller's input attached.
+- [ ] Unit: a GM hire that would push the venture's worker allowances past its staffing allowance is refused. With no director, a GM's request beyond its allowance routes to the CEO. A CEO staffing decision without the Controller's input is refused. A sixth worker in one venture is refused, and so is a GM's frontier-tier hire. A worker with no task for 14 days is retired, and its allowance returns to the venture. A request for more credit than the route holds routes to the owner as a policy change.
+- [ ] Live: none until PR-17.
+- [ ] Perf: none.
+
+## PR-12d: Objectives and tickets
+
+- [ ] Depends on: PR-12a, PR-09.
+- [ ] Files: `packages/core/objectives/`, `packages/core/tickets/`, `packages/control/delivery/`, `packages/console/board/`.
+- [ ] Change: objectives and key results with their lifecycle, tickets with severity, due times and their lifecycle, and the venture board in the console. These are gates G-53 and G-54.
+- [ ] Result: the owner opens a fixture venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight.
+- [ ] Unit: a key result without a registered metric, a numeric target or a deadline is refused. An objective cannot be marked `achieved` by hand. A developer's verification of its own fix is refused. An S1 opens a P0 task and holds checkout.
+- [ ] Live: screenshots of the board and the portfolio view on a fixture, and a keyboard-only walkthrough.
+- [ ] Perf: the board loads in under 1 second with 500 open tickets.
+
+## PR-12h: Internal GitLab
+
+- [ ] Depends on: PR-09b, PR-08.
+- [ ] Files: `infra/gitlab/`, `packages/connectors/gitlab/`, `packages/executor/infra/`.
+- [ ] Change: the company virtual network and private DNS zone, GitLab Community Edition on one VM with no public address, the executor's GitLab connector, on-demand start, idle deallocation, nightly backups of data and configuration with the secrets file in Key Vault, the version check against GitLab's releases, and GitLab Runner as Container Apps jobs per venture. This follows the plan in `spec/provisioning/company-gitlab.json` and [the internal GitLab](18-venture-infrastructure.md#the-internal-gitlab).
+- [ ] Result: a fixture venture's developer sandbox clones its project, opens a merge request, and its pipeline runs on its own runner.
+- [ ] Unit: a sandbox token for one project cannot read another project. Creating a public project, or changing a project's visibility, is refused by the executor. A runner job refuses to start for another venture's project. A start request while the VM is deallocated starts it, and the waiting work resumes.
+- [ ] Live: in `dev`, the VM deallocates after `provisioning.self_hosted_idle_minutes_before_stop` idle minutes, and the next merge request starts it. Record the start time, and clone, merge request and pipeline times on the D2as_v5. A restore from the latest backup and the Key Vault secrets file gives a working instance. A port scan from outside the company network finds nothing. Record the trigger the runner jobs use.
+- [ ] Perf: from a deallocated VM, the first pipeline starts within 10 minutes.
+
+## PR-12g: Provisioning plans and the subscription register
+
+- [ ] Depends on: PR-09b, PR-12d, PR-06.
+- [ ] Files: `packages/core/provisioning/`, `packages/control/provisioning/`, `packages/db/migrations/`.
+- [ ] Change: the bill of materials, provisioning plans (`prv_`) checked as `spec/provisioning/plan.ts` checks them, onboarding packets on owner exceptions, the subscription register (`sub_`) with its lifecycle, the daily subscription review, and the teardown run at wind-down, per [venture infrastructure](18-venture-infrastructure.md).
+- [ ] Result: the example plan in `spec/provisioning/example.json` runs in `dev`: its change plans reach the review board, its two owner exceptions reach the owner in one batch, and its subscriptions appear in the register.
+- [ ] Unit: each broken plan in `spec/provisioning/check.ts` is refused with the same code. A card charge that matches no active subscription opens a suspense item. A renewal review left undecided becomes a follow-up, and at the notice deadline the subscription follows its `on_no_decision`. A subscription idle for `provisioning.idle_days_before_cancel` opens a cancel task.
+- [ ] Live: none until PR-18.
+- [ ] Perf: none.
+
+## PR-12e: Venture delivery
+
+- [ ] Depends on: PR-12d, PR-08, PR-12h.
+- [ ] Files: `packages/runner/sandbox/`, `packages/executor/deploy/`, `packages/control/delivery/`, `rehearsal/checks/`.
+- [ ] Change: developer sandboxes that hold one venture's repository, CI on every pull request with the dependency license check, ephemeral self-hosted runners as Container Apps jobs per [venture infrastructure](18-venture-infrastructure.md), designer sandboxes with the pinned impeccable skill and its engine baked in, `npx impeccable detect` in CI and in QA's release check, the `deploy.release` action kind with its checks, automatic rollback, and the hourly synthetic checks that file tickets. This is gate G-60.
+- [ ] Result: a fixture bug found by a synthetic check becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships.
+- [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A dependency under a license outside `provisioning.open_source_allowed` fails CI until a compliance case allows it. A runner job refuses a public repository, holds no production secret, and exits after one CI job. Only the executor's identity can start or change it. A failed synthetic check after a release rolls it back and opens an S1.
+- [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback.
+- [ ] Perf: none.
+
+## PR-12f: Accountability
+
+- [ ] Depends on: PR-09a, PR-12c, PR-12d.
+- [ ] Files: `packages/core/accountability/`, `packages/control/accountability/`.
+- [ ] Change: port `spec/loop/followups.ts` to `packages/core`, run detection in every watchdog pass, add the typed actions and the manager record, and show follow-ups on the venture board. These are gates G-61 to G-63.
+- [ ] Result: a fixture GM ignores a stalled task, and the follow-up reaches the CEO with no director active, then the owner's batch.
+- [ ] Unit: every case in `spec/loop/check.ts` passes against the port. A comment does not close a follow-up. A `hire` action keeps it open until the worker claims the work.
+- [ ] Live: none until PR-17.
+- [ ] Perf: a detection pass finishes in under 10 seconds with 10,000 open tasks.
+
+## PR-13: The brain
+
+- [ ] Depends on: PR-07, PR-12.
+- [ ] Files: `packages/control/brain/`, `packages/brain/`, `infra/brain/`.
+- [ ] Change: the brain layout and claim files from [the brain](09-memory.md), the publisher in `control` with its pre-commit scan, generated `README.md` indexes, and the Python `brain` worker with a flat Faiss index and an SQLite FTS5 index per scope, merged by reciprocal rank fusion. Pin the Faiss version, at 1.16.0 or later.
+- [ ] Result: a GM browses its venture's `README.md`, and a search returns a verified lesson published in `portfolio/`.
+- [ ] Unit: current retrieval returns the verified claim and omits the proposed, contested, expired and withdrawn ones. Business B's GM cannot retrieve business A's claims, even with an exact text match, and the worker never opens A's index for B's search. The publisher refuses a file that holds an email address or a key-like string. Killing `control` between a commit and its event is found and finished by the replay.
+- [ ] Live: none until PR-17.
+- [ ] Perf: search p95 under 200 milliseconds at 10,000 chunks with a flat index. A benchmark script builds an IVF index on a synthetic 200,000-chunk scope twice, once with e-means centroids and once with standard k-means, and reports recall at 10 against the flat index and training time for each. The move-to-IVF rule cites its results.
+
+## PR-13a: Company library
+
+- [ ] Depends on: PR-13, PR-12a, PR-12h, PR-14.
+- [ ] Files: `packages/core/library/`, `packages/control/library/`, `packages/core/tasks/`, `packages/executor/`, `packages/connectors/gitlab/`.
+- [ ] Change: item cards in the brain's `library/` directory, the publisher's item checks, search records on results of `reusable_kind` task types, instances, update tasks, and protected tags in the internal GitLab's `library` group, per the [company library](19-company-library.md). The first items are PR-14's legal templates and the company brand.
+- [ ] Result: a second fixture venture launches with the first one's legal templates, brand structure and site starter, and its tasks record each reuse.
+- [ ] Unit: each case in `spec/library/check.ts` gives the same result against the database. Moving or deleting a published tag is refused.
+- [ ] Live: none until PR-18.
+- [ ] Perf: a library search returns within 500 milliseconds for 1,000 items.
+
+## PR-14: Compliance and the launch gate
+
+- [ ] Depends on: PR-10, PR-11.
+- [ ] Files: `packages/control/compliance/`, `playbooks/`.
+- [ ] Change: cases, playbooks with tests, and the launch gate from [legal and compliance](11-legal-compliance.md). Each legal document is a template with named variables, which counsel confirms once. PR-13a publishes the templates as library items.
+- [ ] Result: checkout stays blocked until every launch gate check passes.
+- [ ] Unit: each gate check fails on a fixture that breaks it, such as a checkout without renewal consent or an email without a postal address.
+- [ ] Live: counsel confirms each cited source and its current text. Record who confirmed it and when.
+- [ ] Perf: none.
+
+## PR-15: Research pipeline
+
+- [ ] Depends on: PR-12a, PR-06.
+- [ ] Files: `packages/control/research/`.
+- [ ] Change: idea and experiment records, the import of the R-01 memos from `research/`, the registration check using the power calculation, the forecast archive owned by the Controller, and the capital review memo.
+- [ ] Result: the research lead registers the example experiment, and the CEO receives a ranked memo that includes holding cash.
+- [ ] Unit: an experiment with a false-pass or false-fail rate above 20% is refused. Research cannot edit an archived forecast.
+- [ ] Live: none until PR-17.
+- [ ] Perf: none.
+
+## PR-15a: Improvement backlog
+
+- [ ] Depends on: PR-12a, PR-09a.
+- [ ] Files: `packages/control/improvement/`, `packages/db/migrations/`.
+- [ ] Change: `imp_` items from the sources in the [operating loop](14-operating-loop.md#improvement-loop), the `propose_improvement` tool, the weekly ranking, and assignment to builders as `/pstack:poteto-mode` tasks that cite the item id.
+- [ ] Result: a watchdog alert in a fixture becomes a ranked item, and the weekly review assigns it.
+- [ ] Unit: a runtime role cannot write a prompt, playbook, policy, task type or code path. Its only write is the item. An item closes only with a linked pull request and its metric's value before and after.
+- [ ] Live: none until PR-17.
+- [ ] Perf: none.
+
+## PR-15b: Venture lifecycle
+
+- [ ] Depends on: PR-15, PR-10, PR-09a.
+- [ ] Files: `packages/core/ventures/`, `packages/control/ventures/`, `packages/core/metrics/`, `spec/ventures/`.
+- [ ] Change: the venture lifecycle as a transition table with guards, the pure `evaluateVentureTriggers` function with golden vectors, the computed close checks, and the metric registry. These are gates G-42 to G-44.
+- [ ] Result: a fixture venture moves to `watch` only from a trigger event, and cannot close while a dispute window is open.
+- [ ] Unit: a stale feed with a low window gives `data_incident` and no transition. Closing with a 119-day-old sale is refused with `dispute_window_open`. The API and the console return the same value for every registered metric.
+- [ ] Live: none until PR-17.
+- [ ] Perf: none.
+
+## PR-15c: Research team
+
+- [ ] Depends on: PR-15, PR-12a, PR-12c.
+- [ ] Files: `packages/control/research/`, `task-types/research/`, `packages/runner/simulation/`.
+- [ ] Change: task types for the five research specialties with their output schemas, idea and pattern cards, model records, the Simulate stage, and a simulation runner that executes `simulate.ts`-style code in a sandbox with the CPU cap. These are gates G-64 to G-66.
+- [ ] Result: two creatives and a pattern analyst file ideas, duplicates merge, and one idea reaches Pitch with its evidence pack, model and simulation report.
+- [ ] Unit: a pattern card without its "not copied" list is refused. An idea's author cannot advance it. A simulation rerun with its recorded seed reproduces its report. A simulation past the CPU cap is stopped and recorded as failed.
+- [ ] Live: none until PR-17.
+- [ ] Perf: 20,000 simulation runs finish in under 5 seconds in the sandbox.
+
+## PR-16: Office view
+
+- [ ] Depends on: PR-09.
+- [ ] Files: `packages/console/office/`.
+- [ ] Change: event projections, the room map, the timeline table and keyboard navigation.
+- [ ] Result: replaying a fixture event stream shows the handoffs in order.
+- [ ] Unit: a handoff animates only when its event exists. The map and the table show the same tasks.
+- [ ] Live: screenshots of the map and the table during a replay, plus a keyboard-only walkthrough.
+- [ ] Perf: projection lag under 2 seconds from event commit to screen at 10 events per second.
+
+## PR-17: Nightly rehearsal
+
+- [ ] Depends on: every PR above except R-01.
+- [ ] Files: `rehearsal/`, `.github/workflows/nightly.yml`, `docs/runbooks/`. The rehearsal runs in CI with Postgres in Docker.
+- [ ] Change: a scheduled nightly run of a synthetic venture on a compressed clock, as the [operating loop](14-operating-loop.md#nightly-rehearsal) describes, with a deploy gate on its result. The script covers a research memo with a competing recommendation, a pilot, signup, a charge, a refund, a dispute, a turnaround, a wind-down, the close, a memory review and an office replay.
+- [ ] Result: each night's report shows every step with its evidence.
+- [ ] Unit: none beyond the PRs it uses.
+- [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume, and the events lost to the restore are rebuilt from the audit segments first. A tamper drill edits an anchored event as the table's owner, and the next verification records `audit.chain_broken` and places an entity hold. A charge created directly in the processor's test dashboard is reported as `effect.unexplained` within a day. The rehearsal uses a local write-once store with the same interface. PR-09c tests Azure's own immutability. A wind-down keeps refunds and records. A failed night blocks deploys. Plan usage stays under 5% of each route's week.
+- [ ] Perf: rehearsal wall time, with the first passing night as the baseline.
+
+## PR-18: First live pilot
+
+- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-21 recorded.
+- [ ] Files: `docs/runbooks/first-pilot.md`.
+- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `accounting`, `general`, `activity` and transcript `runs` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
+- [ ] Result: the first milestone in the [charter](01-charter.md).
+- [ ] Live: an unrelated customer pays, receives the service and appears in reconciled books.
+
+## What stays unproven
+
+- The TLA+ model has not been run. PR-01 runs it.
+- Infrastructure prices were read on 29 November 2026 and change. Re-read them from the Azure Retail Prices API at PR-18. The OpenAI plan's usage limits are unverified. Measure them in PR-12.
+- The legal citations in the launch gate came from search summaries. PR-14 has counsel confirm them.
+- e-means' gains for IVF training come from secondary coverage of its paper. PR-13's benchmark measures them on this workload before any scope moves to IVF.
+- The loop's numbers are launch defaults, untested: the cycle deadlines, the work-in-progress limits, the ladder thresholds, the alert timings and the 8,000-token briefing cap. The nightly rehearsal and the monthly scoring cycle test them.

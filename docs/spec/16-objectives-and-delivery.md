@@ -1,0 +1,139 @@
+# Objectives, delivery and QA
+
+The company sets its own objectives and deadlines, builds and fixes its own websites and software, and shows the owner all of it on one board per venture. This document covers how.
+
+## Objectives
+
+An objective (`obj_`) is a statement of what a scope will achieve by a deadline. Each one has one to three key results (`kr_`), and each key result is a measurable target.
+
+| Level | Set by | Approved by | Cadence |
+|---|---|---|---|
+| Company | CEO | owner, in the weekly batch | quarterly |
+| Venture | GM | the director, or the CEO while no director exists | monthly |
+| Department: research, finance, compliance, platform | department lead | CEO | monthly |
+
+A key result names a metric from the [metric registry](12-metrics-and-office.md#data-dictionary-entry), its baseline, its target and its deadline. The rules below are gate G-53 in the [gate register](15-gates.md):
+
+- A key result that names no registered metric, or has no numeric target or no deadline, is refused.
+- An objective's deadline is no later than its parent's.
+- Each planned task cites the key result it serves. P0 work and maintenance are the only exceptions.
+
+| From | Trigger | To |
+|---|---|---|
+| none | proposed | `draft` |
+| `draft` | approved by the level above | `active` |
+| `active` | at the deadline, the metric meets the target | `achieved` |
+| `active` | at the deadline, the metric misses the target | `missed` |
+| `active` | dropped by a decision with a reason | `dropped` |
+
+`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand. An objective that falls behind its pace line before the deadline opens a follow-up, as [accountability](14-operating-loop.md#accountability) describes. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
+
+## Development
+
+A venture that ships software, such as a website, an app or an API, has its own private project on the company's internal GitLab, under O-18 in the [charter](01-charter.md#owner-decisions). This spec says pull request for what GitLab calls a merge request. How a venture gets its repository, runners and the rest of its stack is in [venture infrastructure](18-venture-infrastructure.md).
+
+- The GM hires developer workers and at least one QA worker for the venture, under [hiring workers](06-agents-and-models.md#hiring-workers).
+- A developer or designer worker runs in a sandbox that holds only its venture's repository. It has file and shell tools there, and no credentials beyond a token scoped to that repository. It opens pull requests and never merges its own.
+- CI runs the tests and the dependency license check on every pull request. A merge needs green CI and a review by a role other than the author. CI never deploys, and its runners follow the rules in [venture infrastructure](18-venture-infrastructure.md).
+- Each fix links its ticket and adds a regression test that fails before the fix and passes after it.
+
+### Development work runs in poteto-mode
+
+Every development task runs in pstack's poteto-mode, at the version pinned in [`roles/third-party.json`](../../roles/third-party.json). Builders of this repository work the same way, as `AGENTS.md` says.
+
+- The runner loads the pinned pstack plugin whole with `--plugin-dir`, so its playbooks are on disk and its skills answer to `/pstack:`, as Claude Code's [plugins reference](https://code.claude.com/docs/en/plugins-reference.md) describes.
+- poteto-mode cannot start itself, because its skill sets `disable-model-invocation`. So the runner opens each development session with `/pstack:poteto-mode`, followed by the four things it needs: the intended outcome, the relevant files and evidence, the verification condition, and the budget. Claude Code's [headless docs](https://code.claude.com/docs/en/headless.md) say a skill named at the start of a headless prompt runs. PR-12 confirms it for this one.
+- Managed `PreToolUse` and `SubagentStart` hooks record every file and shell call and every subagent in the [audit trail](17-audit-and-transcripts.md#what-the-trail-records), and the transcript includes subagent text.
+- The runner writes pstack's model settings from the model registry when the session starts, so no model id enters a repository.
+- poteto-mode starts subagents. Their usage counts against the task's budget, and their number against `loop.fan_out.children_per_task`.
+- poteto-mode asks for `/deslop` before each commit. That needs the `cursor-team-kit` plugin, which the Claude Code marketplace does not list, so sessions run `/simplify` on the diff instead.
+- Development tasks run on the Claude Code routes, where pstack installs. PR-12 checks whether Codex can load it.
+- The pull request's `Verification` section records the playbook poteto-mode chose and its result.
+
+### Design work uses impeccable
+
+Design work for a venture is done by a designer worker with the impeccable skill, pinned in [`roles/third-party.json`](../../roles/third-party.json). That covers a brand, a site, app screens, and a design review. A developer whose task changes UI loads it too.
+
+- The project keeps the context files impeccable writes, `PRODUCT.md` and `DESIGN.md`, and the shared files it says belong in the repository.
+- CI runs `npx impeccable detect --json` on the changed UI files, at the pinned version. QA runs the detector against the preview environment, for the rules that need a rendered page, and `/impeccable audit` in its release check. Findings become tickets by severity.
+- Live mode is off, because its Apply step can start an agent CLI with approvals and sandboxing bypassed. Telemetry is off. The design hook runs only from the pinned copy, with the engine baked into the sandbox image, so nothing downloads at run time. The sandbox cannot reach impeccable.style, and PR-12e records how the skill behaves without it.
+- An image is generated only where the route supports image generation and the image's license allows commercial use.
+- Designers search the [company library](19-company-library.md#reuse-before-you-create) before they design, and publish brand kits and reusable components to it.
+
+## Releases
+
+A release is the action kind `deploy.release`. The GM approves it within the venture. `control` refuses the release unless all of these hold:
+
+- CI is green on the release commit.
+- QA has passed the release on a preview environment.
+- No S1 or S2 ticket is open against the release's scope.
+- The release names its rollback.
+
+The executor deploys. When a synthetic check fails within an hour after a release, the executor rolls back automatically and opens an S1 ticket.
+
+## QA and tickets
+
+QA finds problems, files them as tickets and verifies the fixes. Tickets come from five sources:
+
+- **Synthetic checks.** Scheduled browser journeys run against each live site every hour: page loads, signup, checkout in the processor's test mode, and the venture's key flows.
+- **Error monitoring.** The site's error logs.
+- **Support cases.** The GM's support work classifies a customer report as a bug.
+- **Release checks.** QA explores each release candidate before it ships.
+- **The nightly rehearsal.** A failure in the rehearsal files a ticket.
+
+A ticket (`tkt_`) records the venture, its kind (bug, feature or chore), its severity, its source with evidence such as a screenshot, a log line or the failing check, its owner, the key result it serves if it is a feature, and its due date.
+
+| Severity | Means | Due | Also |
+|---|---|---|---|
+| S1 | checkout, customer data or security is broken | 4 hours | opens a P0 task and alerts the GM. If checkout or customer data is affected, `control` holds checkout for the venture until the fix ships. |
+| S2 | a major function is broken | 2 days | |
+| S3 | a minor function is broken | 2 weeks | |
+| S4 | cosmetic | the next planned release | |
+
+The due times are the `tickets` section of `spec/policy/operating.launch.json`.
+
+| From | Trigger | To |
+|---|---|---|
+| none | filed by QA, a check, a support case or the rehearsal | `new` |
+| `new` | QA or the GM sets severity and owner | `triaged` |
+| `new`, `triaged` | the same problem is already filed | `duplicate`, linked to it |
+| `triaged` | a developer claims it | `in_progress` |
+| `in_progress` | the fix's pull request is open | `in_review` |
+| `in_review` | the fix is merged and released | `verifying` |
+| `verifying` | QA confirms the fix and the check that found it passes | `closed` |
+| `verifying`, `closed` | the check fails again | `triaged`, reopened |
+| `new`, `triaged` | the GM decides not to fix it, with a reason | `wont_fix` |
+
+The ticket rules are gate G-54:
+
+- The QA worker verifies a fix. The developer who wrote the fix never does.
+- A bug closes only when the check or report that found it passes on the released code.
+- The watchdog alerts the GM at a ticket's due time, and the CEO when an S1 passes its due time.
+
+## Infrastructure changes
+
+The company runs and pays for its own hosting, from the company's account. Agents create, resize and remove hosting resources only through approved change plans:
+
+1. A role writes a change plan: the resources, the provider and region, the size, the monthly cost, how long the resources live, the data classes they hold, their network access, the rollback, and how the change is tested.
+2. The review board approves the plan. The board has three members: the Platform lead, the Controller and the independent reviewer. A plan needs two approvals, and the requester can never be one of them.
+3. Treasury reserves the plan's cost under the [recurring cost rule](05-treasury.md#recurring-costs).
+4. A GM or director delegates the plan to a named worker. For company hosting, which belongs to no venture, the CEO delegates it. The delegation is a capability scoped to exactly the resources in the plan, with an expiry.
+5. The executor applies the change, and the board's record links to the result.
+
+A worker gets no infrastructure permission except through such a delegation. Removing resources follows the same path. In an S1 incident the CEO may approve a change alone, and the board reviews it within one business day. These rules are gate G-55.
+
+## The venture board
+
+The console shows one board per venture, so the owner can see what each venture is doing:
+
+- objectives and key results, with progress toward each target and the deadline
+- tickets as columns by status, colored by severity, with their age and due time
+- tasks in flight, and which role or worker holds each one
+- releases, with their QA results and any rollbacks
+- staffing and plan usage against the venture's allowance
+- the provisioning plan's steps, and the venture's subscriptions with their renewal dates and last use
+- spend against the envelopes and the venture's tranche
+- open holds and owner exceptions
+- open follow-ups, who holds each one and how long until it escalates, and each objective at risk with its recovery plan
+
+A portfolio view lists every venture with its objectives' status and its open S1 and S2 count. The boards are read-only projections of the event log, like the office map. A table view and keyboard navigation give the same information.

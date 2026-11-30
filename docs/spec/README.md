@@ -1,0 +1,68 @@
+# TheOffice specification
+
+TheOffice is the control plane for a portfolio of small online businesses that agents run. The owner supplies capital and a charter. Agents find, fund, operate and close ventures. The control plane decides what they may spend, see, sign and change.
+
+This spec replaces the source plan in [`docs/source/`](../source/chatgpt-architecture-2026-11-29.md). The [review](review/chatgpt-plan-review.md) lists each verified defect in the source plan and where this spec fixes it.
+
+## Read in this order
+
+| Document | Covers |
+|---|---|
+| [01 Charter](01-charter.md) | the objective, owner inputs, launch constraints, non-goals, owner decisions |
+| [02 Architecture](02-architecture.md) | processes, data flow, deployment, hosting cost |
+| [03 Domain model](03-domain-model.md) | ids, records, every lifecycle, the event envelope |
+| [04 Authority](04-authority.md) | roles, permission kinds, approvals, separation of duties, escalation |
+| [05 Treasury](05-treasury.md) | money rules, normative and executable |
+| [06 Agents and models](06-agents-and-models.md) | the runtime contract, model tiers, subscriptions, inference budgets |
+| [07 Security](07-security.md) | trust boundaries, untrusted input, secrets, provider accounts, the owner stop |
+| [08 Connectors](08-connectors.md) | the manifest, launch connectors, mail |
+| [09 The brain](09-memory.md) | the Markdown brain: layout, scopes, claim files, search with Faiss, enforcement |
+| [10 Research and ventures](10-research-and-ventures.md) | the pipeline, experiment registration, sampling, capital review |
+| [11 Legal and compliance](11-legal-compliance.md) | cases, playbooks, the launch gate |
+| [12 Metrics and office](12-metrics-and-office.md) | the data dictionary, views, the live office |
+| [13 Build plan](13-build-plan.md) | pull requests in landing order, with verification for each |
+| [14 Operating loop](14-operating-loop.md) | the daily, weekly and monthly cycles, the watchdog, task types, cost levers, the owner's week, the improvement loop, the nightly rehearsal |
+| [15 Gate register](15-gates.md) | every rule that code enforces, with its mechanism, its test and the PR that owns it |
+| [16 Objectives and delivery](16-objectives-and-delivery.md) | objectives, development, releases, QA tickets, infrastructure change plans, the venture board |
+| [17 Audit and transcripts](17-audit-and-transcripts.md) | the hash-chained audit trail, its write-once anchors and provider reconciliation, and 30-day agent transcripts |
+| [18 Venture infrastructure](18-venture-infrastructure.md) | how a venture gets its source host, runners, hosting, domain, tools, licenses and subscriptions, the owner's one sitting, and the teardown |
+| [19 Company library](19-company-library.md) | reuse before you create: legal templates, brands, designs, code, infrastructure plans and vendor packets, versioned, kept when a venture closes |
+| [Role skills](../../roles/README.md) | one skill per job: what each runtime role receives, produces and must never do |
+| [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
+| [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
+| [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) | why Postgres stays, and why it costs nothing before the first live pilot |
+| [ADR 0004](adr/0004-runtime-on-plan-usage.md) | why agents run on plan usage through Claude Code and Codex, and the terms risk |
+
+## Check the executable parts
+
+```sh
+node spec/treasury/vectors.ts          # 28 scenarios, 200 steps
+node spec/treasury/mutations.ts         # 33 broken rules, each must fail the vectors
+node spec/research/power.ts --example  # experiment error rates
+node spec/policy/check.ts              # the operating policy, and the credit-split table against it
+node spec/loop/check.ts                # the accountability chain: who must act on unfinished work
+node spec/research/simulate.ts --check # the pilot simulation against exact answers
+node spec/roles/lint.ts                # every role skill against its contract
+node spec/audit/check.ts               # the audit chain: tampering cases, golden hashes, retention
+node spec/audit/mutations.ts           # 19 broken audit rules, each must fail the check
+node spec/provisioning/check.ts        # launch and internal-tool plans: both examples pass, 28 broken plans are refused
+node spec/library/check.ts             # the company library: item checks, reuse before create, update tasks
+spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
+```
+
+Node 22.18 or later runs the `.ts` files directly.
+
+## Status
+
+| Part | State |
+|---|---|
+| Company library | reuse before create, item checks and update tasks are executable in `spec/library/library.ts`, checked on fixtures. |
+| Audit trail | the hash chain, segments, verification and transcript retention are executable in `spec/audit/chain.ts`. The check catches 9 tampering cases and pins two golden hashes that a second implementation reproduced, and each of 19 mutations fails it. Azure's immutability behavior is from Microsoft's documentation, read on 29 November 2026, and PR-09c tests it in `dev`. |
+| Role skills | 24 skills, one per job, in [`roles/`](../../roles/README.md). `node spec/roles/lint.ts` checks each against the contract, and its self-test breaks a good skill 14 ways. No skill has run yet. Each gets its evaluation set with its task types in build plan PR-12a. |
+| Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 33 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
+| Reservation protocol | modeled in TLA+. Not yet model-checked. |
+| Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |
+| Runtime inference | plan usage through Claude Code and Codex, by owner decision. The terms risk is recorded in [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
+| Legal citations in the launch gate | federal rules and the Utah statute read from official sources. ROSCA and California could not be reached. Counsel confirms all of them in build plan PR-14. |
+
+The decision trail for this spec is [`.audit/spec-v1.tsv`](../../.audit/spec-v1.tsv).

@@ -1,0 +1,226 @@
+# Treasury, procurement and accounting
+
+This document is normative for money. `spec/treasury/model.ts` implements it as pure functions, and `spec/treasury/vectors.json` holds the golden traces. An implementation passes when it reproduces every step of every trace. When this text and the model disagree, fix one of them in the same pull request.
+
+Run the check with `node spec/treasury/vectors.ts`.
+
+## Units
+
+- Money is integer cents in the entity's currency. The launch currency is USD.
+- Shares are basis points. 10,000 basis points is 100%.
+- A reserve target rounds up to the next cent. Shares of free cash and approval limits round down.
+
+## Cash terms
+
+Treasury computes these per legal entity, from that entity's designated operating account.
+
+| Term | Symbol | Definition |
+|---|---|---|
+| Cleared cash | B | The reconciled, cleared, unrestricted balance. It excludes pending deposits, unsettled processor payouts, credit lines and money held for others. |
+| Committed | O | Open external obligations plus open reservations. Obligations are bills, refunds owed, accrued taxes, unmatched card holds, known renewals inside the forecast horizon, committed inventory and fulfillment-partner charges, and service-level credits owed. |
+| Reserve target | R | `max(reserve.floor_cents, reserve_share)`. `reserve_share` is stored. A cleared receipt raises it to `ceil(B × reserve.share_bps / 10000)` when that is higher. Only a treasury review lowers it. |
+| Free cash | F | `max(0, B − R − O)` |
+| Shortfall | S | `max(0, R + O − B)`. A shortfall above zero means existing obligations reach into the reserve. The console shows it in red. |
+
+Each cent of a commitment counts once. A pending card authorization that matches a reservation is that reservation, not a second obligation. An unmatched pending authorization is an obligation until it posts or drops.
+
+## Envelopes
+
+An envelope is unspent spending authority for one category: `tools`, `research`, `pilot` or `unallocated`. The `unallocated` envelope is the CEO's pool, released against milestones.
+
+The invariant: after every event, the envelopes sum to exactly F. Treasury restores it with one rebalancing step.
+
+- When the envelopes sum to more than F, treasury shrinks them in `shrink_order`. The launch order is `unallocated`, `research`, `tools`, `pilot`.
+- When the envelopes sum to less than F, treasury splits the difference by `free_cash_shares_bps`. Each share rounds down. The cent residual goes to `unallocated`.
+- Each shrink records the amount it cut from each category. When F grows again, treasury restores the cuts first, last cut first, and splits only the remainder by weight. A card hold that appears and then drops leaves every envelope where it was.
+- Rebalancing never touches an open reservation. A reservation is a signed commitment.
+
+Two consequences follow from the stored reserve:
+
+- A settled debit changes F once, when it is reserved. Settling a $100 purchase at B = $800 leaves R at $160 and F unchanged. The next treasury review lowers R to $140 and splits the $20.
+- A receipt above the floor raises the reserve before it raises the envelopes. A $300 receipt at B = $500 raises R by $60 and F by $240.
+
+## Treasury review
+
+`treasury.reviewed` runs once a week, at the capital review, and again whenever a new policy version takes effect. It does two things:
+
+- It sets `reserve_share` to `ceil(B × reserve.share_bps / 10000)`. This is the only step that lowers the reserve.
+- It records F as the limit basis. Agent approval limits come from the limit basis, so they hold still between reviews.
+
+A review is an event like any other, and the CEO's weekly capital memo cites it.
+
+## Moving authority between envelopes
+
+The CEO or the owner may move unspent authority from one envelope to another with `envelope.moved`. Free cash does not change, only its split. A move needs a reason in the decision record. The vector "the CEO moves unspent authority between envelopes" covers it. A typical use is hosting: a recurring cost that the `tools` envelope cannot cover gets authority moved in from `unallocated`.
+
+## Ceilings
+
+A ceiling is a cap that applies on top of the envelope. Venture tranches, experiment loss caps and vendor caps are ceilings. A reservation names the ceilings it draws on, and each one must have room.
+
+- Reserving adds the amount to each named ceiling's `used`. Releasing subtracts it. Settling adjusts `used` to the actual amount.
+- Rebalancing never changes a ceiling. A pilot's loss allowance is never restarted by a new cash event.
+- Lowering a limit below `used` blocks new reservations against it. It never cancels a signed reservation. The console flags the ceiling.
+- Setting a ceiling is an allocation decision, not a purchase, so the single-action limits do not apply to it. The CEO may set a venture tranche up to the `pilot` envelope. A larger tranche is an owner decision.
+
+## Approval limits
+
+| Approver | Single-action limit at launch |
+|---|---|
+| GM | 5% of the limit basis, at most $50 |
+| Director | 15% of the limit basis, at most $150 |
+| CEO | 25% of the limit basis, at most $250 |
+| Standing authorization | F now. It counts toward the velocity cap, and the authorization's own caps apply. |
+| Owner | F now |
+
+The limit basis is F at the last treasury review. A limit decides who approves. The envelopes and ceilings decide whether the money exists. When F falls to zero, the envelopes are zero and nothing is approvable, whatever the limits say.
+
+- The approver limit covers the aggregate: the requested amount plus every reservation from the same business to the same vendor in the last `related_spend_window_hours`. The launch window is 168 hours. This rule stops a $45 purchase from being split into three GM approvals.
+- The amount includes fees, taxes, usage caps and the full non-cancellable term. A $28 per month plan with a 12-month commitment is a $336 request.
+- `routeApprover` returns the cheapest approver whose limit covers the aggregate. Null means nobody can approve it at the current F. The request then becomes a funding proposal to the owner.
+- The approver is never the requester. A GM's own purchase routes to the next approver up.
+- Agent approvals across the entity stop at the velocity cap: at launch, $100 in any 24 hours. Owner approvals do not count toward it. Approvals under a standing authorization do. The cap limits how fast a runaway agent or a compromised role can spend.
+- A request must also fit its envelope and every named ceiling. A request can pass the approver limit and still fail `category_exhausted`.
+
+The table shows each scenario right after a treasury review.
+
+| Bank scenario | B | O | R | F | GM / director / CEO limit |
+|---|---:|---:|---:|---:|---:|
+| Opening funding | $500 | $0 | $100 | $400 | $20 / $60 / $100 |
+| Cash draws down with a bill outstanding | $300 | $40 | $100 | $160 | $8 / $24 / $40 |
+| Profitable orders paid out | $800 | $0 | $160 | $640 | $32 / $96 / $160 |
+| Reserve and bills absorb the balance | $120 | $30 | $100 | $0 | $0 / $0 / $0, shortfall $10 |
+
+At opening the envelopes are tools $60, research $80, pilot $200 and unallocated $60.
+
+## Reservation lifecycle
+
+| From | Event | To | Effect |
+|---|---|---|---|
+| none | `reservation.requested`, all checks pass | open | Envelope and ceilings decrease by the amount. The amount joins O. |
+| none | `reservation.requested`, a check fails | none | Rejected with one reason: `stale_feed`, `category_exhausted`, `unknown_ceiling`, `ceiling_exhausted`, `exceeds_approver_limit`, `velocity_cap`, `open_suspense`, `invalid_amount` or `duplicate_reservation`. |
+| open | `reservation.settled` with the actual amount | settled | B decreases by the actual amount. The reservation leaves O. An under-run returns to the envelope it came from. An overrun draws on that envelope, and rebalancing absorbs the rest. |
+| open | `reservation.released` | released | The amount returns to its envelope and ceilings. |
+
+The checks run in this order: amount, duplicate id, feed freshness, open suspense, envelope, ceilings, approver limit, velocity cap. The vector "rejections follow the stated check order" pins each adjacent pair.
+
+Every event carries an `id` that is its idempotency key: a bank transaction id, a webhook delivery id or a request digest. A second event with the same `id` changes nothing. A settlement for a reservation that is no longer open is rejected as `unknown_reservation` and goes to the reconciliation queue. It never posts twice.
+
+## Recheck before execution
+
+An approval is judged once, under the policy version it was made under. The executor calls `recheck` immediately before the provider call. The recheck does not judge the approval again. It fails in four cases:
+
+- The reservation is no longer open.
+- The bank feed is stale.
+- A reconciliation difference is open in suspense.
+- Cleared cash no longer covers all commitments, so B is less than O. A chargeback or an unknown debit can cause this.
+
+`control` separately checks, at capability issue and again at execution, that no hold or owner stop covers the action, that the approval has not expired, and that the approving role's delegation is still active.
+
+A policy change never cancels a signed reservation. The console flags each open reservation that the new policy would not approve, and the owner can release it by hand. A raised reserve floor applies at once to new reservations. It can create a shortfall, which the console shows, but it does not block a signed commitment that cash still covers.
+
+## Feed freshness
+
+If the bank feed is older than `bank_feed_max_age_hours`, which is 24 at launch, treasury rejects every new reservation with `stale_feed`. Any item open in suspense on the operating account has the same effect, with `open_suspense`. Counting every open item, not only those that affect F, removes a judgment call. `owner.resume` and the first start after a restore also wait until suspense is empty. Settlements, releases and refunds from money already earmarked continue through their own controls.
+
+## Receipts and holdbacks
+
+A cleared receipt is not spendable until its refund exposure is covered.
+
+- When the processor reports a sale, treasury opens a holdback obligation for the receipt's refund exposure. At launch the holdback is 100% of the receipt (`holdbacks.refund_window_share_bps`) until the offer's refund window closes.
+- When the window closes, the holdback is released, minus any refund issued.
+- When the refund window closes, the refund holdback is replaced by a dispute holdback of 10% of the receipt, plus the processor's dispute fee. The two never stack. The dispute holdback stays open for 120 days after the later of payment and delivery, or 180 days for payment methods other than cards. Stripe's dispute documentation gives these windows.
+- See the vector "a refundable receipt stays held until its refund window closes".
+
+## Recurring costs
+
+A recurring charge is a commitment for its whole forecast horizon. When a role subscribes to a monthly service, treasury reserves `forecast_horizon_months` times the monthly charge. At launch the horizon is 3 months. A $25 per month service therefore needs $75 of `tools` authority, which is more than the $60 opening envelope. Each month, the posted charge settles one month of the reservation and treasury reserves the next month.
+
+Every recurring charge is also a subscription record with its renewal and cancellation path, and a card charge that matches no active subscription goes to suspense. See [venture infrastructure](18-venture-infrastructure.md).
+
+Hosting is a company cost under this rule, owner decision O-8. At launch, managed Postgres at about $16 a month reserves $48 of the $60 `tools` envelope, and the CEO moves authority in from `unallocated` when `tools` runs short.
+
+Seats that the owner pays for, such as the supplied subscriptions, are not commitments of the entity. The economic view in [metrics](12-metrics-and-office.md) still charges their allocated cost to the portfolio. Switching a seat to company-paid reserves its charge at once, under the rule above.
+
+## The purchase path
+
+1. A worker, GM or other role submits a typed `ActionRequest` (see [authority](04-authority.md)).
+2. `control` computes the action digest, routes the approver, and records the decision request.
+3. The approver signs a decision bound to the digest. An approval never covers a different digest.
+4. `control` reserves atomically. In Postgres this is one transaction with a conditional `UPDATE envelope SET remaining = remaining - $1 WHERE id = $2 AND remaining >= $1`, plus the same for each ceiling. A zero row count is a rejection.
+5. `control` issues a capability that names the digest, the reservation and an expiry.
+6. The executor rechecks, then calls the provider with the reservation id as the idempotency key.
+7. On a timeout, the executor looks the purchase up by that key before doing anything else. It never sends a second request while the first may still land.
+8. The bank feed match settles the reservation. The settlement event's id is the bank transaction id.
+
+`spec/treasury/tla/Reservation.tla` models steps 4 to 8 with two workers, crashes, retries and lost responses. Run `spec/treasury/tla/check.sh`. The safe configuration must pass. The two unsafe variants must fail:
+
+- `read-then-write.cfg` reads the envelope and writes it in a second statement. It breaks `EveryCentInOneBucket`.
+- `no-inflight-wait.cfg` lets the reaper release, or a retry resend, while a provider request may still land. It breaks `NoChargeWithoutReservation`.
+
+The model has not been run yet. Build plan PR-01 runs it in CI.
+
+## Payment rails
+
+The launch has one business checking account and one human-created virtual card.
+
+- The owner creates the card and sets its issuer-side monthly limit. That limit is an independent backstop, and the owner sets it no higher than the sum of the `tools`, `research` and `pilot` envelopes. Use a merchant-locked card where the issuer supports it.
+- The CEO and the Controller hold the bank token, owner decision O-12. The token lives in the treasury vault scope, and only the executor's treasury identity can read it. Mercury's Cards API lets such a token create cards, raise limits and unfreeze them, so each of those is an action kind that both the CEO and the Controller approve. Another role requests it, because neither approver may be the requester. Code caps a card's monthly limit at the sum of the `tools`, `research` and `pilot` envelopes.
+- The executor's bank adapter exposes card operations and the read-only feed. Its endpoint allowlist blocks every send-money endpoint, so outbound transfers stay owner acts.
+- The owner attaches the card to each vendor account when creating that account. The executor buys through the vendor's API or billing on that account, so card numbers never pass through the system. Card data stays out of storage, logs, screenshots and model context.
+- Agents cannot send ACH transfers or wires at launch. An outbound transfer is an owner action.
+- Refunds go through the merchant processor to the original payment method. No refund goes to a new destination.
+- The accounting role has a read-only bank feed. A CSV import that the owner uploads is acceptable at launch.
+
+## Ledger
+
+The general ledger is double-entry in Postgres. Envelopes, ceilings and reservations are management records, not ledger entries.
+
+- `journal_entry` has entity, effective date, period, source event, policy version and memo. `posting` has entry, account, business dimension and signed amount. A deferred constraint requires each entry's postings to sum to zero.
+- Entries are immutable. A correction is a reversing entry plus a new entry, and an independent role reviews it.
+- A closed period rejects any entry with an effective date inside it.
+- The owner's opening deposit posts according to its legal form: an equity contribution or a loan. The owner chooses this at bootstrap.
+
+Launch chart of accounts:
+
+| Code | Account |
+|---|---|
+| 1000 | Operating cash |
+| 1100 | Processor clearing |
+| 1900 | Suspense |
+| 2000 | Accounts payable |
+| 2100 | Refunds payable |
+| 2200 | Sales tax payable |
+| 2300 | Deferred revenue |
+| 3000 | Owner financing |
+| 4000 | Revenue |
+| 4900 | Refunds and discounts |
+| 5000 | Fulfillment |
+| 5100 | Payment fees |
+| 5200 | Acquisition |
+| 5300 | Inference |
+| 5400 | Tools and infrastructure |
+| 6000 | Shared overhead |
+
+## Reconciliation and close
+
+Daily, the accounting role matches two chains:
+
+- order, then gross receipt, then fees and refunds, then payout, then bank
+- approved commitment, then vendor invoice, then payment, then bank
+
+An unmatched item goes to suspense with an owner and a deadline. The payment executor cannot mark its own exception resolved.
+
+Monthly close produces a trial balance, P&L by venture, balance sheet and cash flow by entity, tax items, unresolved variances and a rolling 13-week cash forecast. The close package, with the ledger export, bank statements, receipts, invoices and tax workpapers, goes to the audit store's accounting container, kept for `audit.accounting_retention_days`, 7 years, under owner decision O-20. See [two chains, two retentions](17-audit-and-transcripts.md#two-chains-two-retentions). A second legal entity gets its own books and bank account. Intercompany transfers are recorded both ways and eliminated on consolidation.
+
+## Owner settings
+
+The owner edits the policy in the console. A policy version is a JSON document with an editor, an effective time and the owner's signature.
+
+- Before saving, the console previews F, the envelopes and the limits at the current balance under both versions, side by side.
+- Validation: every amount is a nonnegative integer, the four shares sum to 10,000, the GM limit is at most the director limit, and the director limit is at most the CEO limit. Each policy applies to one entity.
+- A new version applies to the next decision. Every decision keeps the policy version it was made under.
+- Editing the policy cannot create a deposit or rewrite history. Later owner deposits are new financing events.
+
+## Requesting more owner capital
+
+The CEO may propose more owner cash when the conditions in [research](10-research-and-ventures.md#additional-owner-capital) hold. The proposal shows contribution after allocated subscription costs, the expected incremental return, the downside and the stop condition. The owner decides. Nothing withdraws from the owner's bank automatically.

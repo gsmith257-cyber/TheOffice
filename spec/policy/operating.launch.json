@@ -1,0 +1,137 @@
+{
+	"entity": "ent_launch",
+	"inference_split_bps": {
+		"gm_reviews_and_cases": 3500,
+		"workers": 2500,
+		"research": 1500,
+		"ceo_challenge_and_evaluation": 1500,
+		"controller_and_compliance": 500,
+		"nightly_rehearsal": 500
+	},
+	"p0_reserved_bps": 1000,
+	"plan_usage": {
+		"switch_at_bps": 8000,
+		"p0_p1_only_at_bps": 9500,
+		"builder_reserve_bps": 3000
+	},
+	"staffing": {
+		"max_active_workers_per_venture": 5,
+		"max_active_workers_per_department": 8,
+		"max_gm_hire_tier": "strong",
+		"idle_days_before_retirement": 14,
+		"flag_after_tasks": 10,
+		"flag_below_average_points": 10
+	},
+	"loop": {
+		"wip": {
+			"screen": 10,
+			"model": 5,
+			"test": 3,
+			"live_pilots": 1,
+			"open_tasks_per_role": 10
+		},
+		"fan_out": {
+			"children_per_task": 5,
+			"tree_depth": 3,
+			"tasks_per_role_per_day": 40
+		},
+		"briefing_max_tokens": 8000,
+		"ladder": {
+			"l2_min_runs": 20,
+			"l2_min_accepted_bps": 9500,
+			"l2_sample_bps": 1000,
+			"l3_replay_runs": 50
+		},
+		"owner_minutes_per_idea_per_month": 60,
+		"watchdog_interval_minutes": 15,
+		"deadman_heartbeat_hours": 2
+	},
+	"challenge": {
+		"funding_share_of_limit_basis_bps": 2500,
+		"wind_down": true,
+		"connector_data_class_change": true
+	},
+	"auto_approve_action_kinds": [],
+	"tickets": {
+		"s1_due_hours": 4,
+		"s2_due_days": 2,
+		"s3_due_days": 14
+	},
+	"review_board": {
+		"members": [
+			"platform_lead",
+			"controller",
+			"independent_reviewer"
+		],
+		"approvals_required": 2
+	},
+	"accountability": {
+		"unclaimed_minutes": {
+			"P0": 15,
+			"P1": 240,
+			"P2": 1440,
+			"P3": 4320
+		},
+		"stalled_lease_multiple": 2,
+		"kr_grace_bps": 2500,
+		"kr_pace_tolerance_bps": 2000,
+		"kr_data_max_age_days": 7,
+		"capacity_unclaimed_tasks": 5,
+		"followup_due_hours": {
+			"P0": 1,
+			"P1": 24,
+			"P2": 48,
+			"P3": 96
+		},
+		"repeat_window_days": 7,
+		"repeat_limit": 2,
+		"manager_review_lapses_per_month": 3
+	},
+	"audit": {
+		"segment_minutes": 15,
+		"verify_interval_hours": 24,
+		"reconcile_interval_hours": 24,
+		"accounting_retention_days": 2557,
+		"general_retention_days": 365,
+		"accounting_event_types": ["treasury.reviewed", "reservation.requested", "reservation.settled", "reservation.released", "suspense.opened", "suspense.cleared", "envelope.moved", "action.settled", "subscription.started", "subscription.renewed", "subscription.cancelled", "subscription.ended"],
+		"transcript_retention_days": 30
+	},
+	"provisioning": {
+		"max_owner_minutes_per_launch": 60,
+		"renewal_review_days": 14,
+		"idle_days_before_cancel": 30,
+		"self_hosted_idle_minutes_before_stop": 30,
+		"self_hosted_security_patch_days": 7,
+		"self_hosted_max_minor_releases_behind": 2,
+		"open_source_allowed": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "CC0-1.0"]
+	},
+	"library": {
+		"legal_update_days": 7,
+		"update_days": 30
+	},
+	"experiments": {
+		"max_false_fail_bps": 2000,
+		"max_false_pass_bps": 2000
+	},
+	"research_team": {
+		"launch_size": {
+			"creative": 2,
+			"market_researcher": 1,
+			"pattern_analyst": 1,
+			"quant_analyst": 1,
+			"simulation_analyst": 1
+		},
+		"usage_split_bps": {
+			"creative": 2000,
+			"market_researcher": 3000,
+			"pattern_analyst": 2000,
+			"quant_analyst": 1500,
+			"simulation_analyst": 1500
+		},
+		"simulation": {
+			"runs": 20000,
+			"cpu_seconds_max": 60,
+			"min_signal_chance_bps": 5000
+		}
+	}
+}

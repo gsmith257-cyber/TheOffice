@@ -1,0 +1,96 @@
+# Company library
+
+The company builds things once. When one venture makes something another could use, the library keeps it, so the next venture starts from it instead of from nothing. That covers legal documents, brands, designs, code, infrastructure plans, vendor onboarding packets and verified support answers. This document says:
+
+- what the library holds
+- how agents find and reuse it
+- how a change reaches every venture that uses an item
+- what is kept when a venture closes
+
+`spec/library/library.ts` is the reference model for these rules. `node spec/library/check.ts` checks them on fixtures: valid items, 9 broken items, 12 reuse decisions and the update tasks a new or withdrawn version opens.
+
+## What the library holds
+
+| Kind | Examples | Reviewed by | Stored as |
+|---|---|---|---|
+| `legal` | terms of service, privacy notice, refund policy, AI disclosure text, the commercial email footer, automatic-renewal terms, shipping policy, service terms | the independent reviewer, with counsel's confirmation before launch-gate use. Compliance writes legal items, so it never approves them. | a template with named variables |
+| `brand` | the company brand, and one kit per venture: name, logo files, colors, type, voice, and its trademark case | the venture's GM. The CEO for the company brand. | a card, with files in object storage |
+| `design` | design systems with their `DESIGN.md`, page templates, components | a designer other than the author | a tag of a project in the internal GitLab's `library` group |
+| `code` | starter projects, modules, CI templates | the Platform lead, or the independent reviewer when the Platform lead wrote it | a tag of a project in the `library` group |
+| `infra` | change plan templates for a runner job, an app, a database, DNS, and the company GitLab | the Controller or the independent reviewer, the review board members other than the Platform lead | a JSON template |
+| `vendor` | onboarding packets and evaluations of vendors the company has used | the Controller. Procurement writes vendor items. | a card |
+| `support` | verified answers and message templates | the GM of the venture that wrote it, and Compliance when it states a policy | a card |
+
+Idea cards, pattern cards and model records already live in the brain's research directories. The library links to them and does not copy them.
+
+The library never holds customer data or secrets. It holds a third-party asset, such as a licensed font, only with its license and a decided terms case, and the license's scope says whether other ventures may use it.
+
+## Item cards
+
+The library is the `library/` directory of the [brain](09-memory.md#layout), one directory per item: `library/<kind>/<slug>/`. An item scoped to one business, such as a live venture's unpublished brand kit, sits in `ventures/biz_<id>/library/<kind>/<slug>/` instead, so only that business and its supervisors can read it. Each holds an `ITEM.md` whose frontmatter has:
+
+- the id (`lib_`), kind, title and version, numbered as semver
+- the status: `draft`, `approved`, `deprecated` or `withdrawn`
+- the owner role and the scope: the company, or one business
+- the license, `company-owned`, an SPDX id, or a third-party license with its decided terms case, and the license's scope
+- provenance: the task that made it and the items it came from
+- the variables of a template, and what it fits: offer kinds, jurisdictions and business shapes
+- approvals: the reviewer, the case id, and counsel's confirmation for a legal item
+- each file with its SHA-256, or a GitLab project and tag
+
+Binary files sit in object storage under `library/<id>/<version>/`. The brain's publisher writes items the way it writes claims: the author never approves its own item, and the redactor in gate G-25 scans every item for customer data and secrets.
+
+| From | Trigger | To |
+|---|---|---|
+| none | submitted with `submit` | `draft` |
+| `draft` | a reviewer of its kind, never its author, approves it. A legal item also needs counsel's confirmation. | `approved` |
+| `approved` | a newer version is approved | `deprecated` |
+| `approved`, `deprecated` | it is found wrong: a law changed, a license fails, or it misstates a fact | `withdrawn` |
+
+## Reuse before you create
+
+- Every task type whose output is a kind the library holds is marked `reusable_kind`. Its result must carry a library search record: the query, the items considered, and one decision.
+- The decision is one of three: reuse an approved item at a named version; adapt an approved or deprecated version into a new version; or create something new, with the reason no item fits.
+- `control` refuses the result without the record. It also refuses the result when the decision names an item the search did not consider, a draft, a withdrawn version, or, for a plain reuse, a deprecated one. That is `acceptResult` in the model.
+- Agents search with the brain's search over the library cards, filtered by kind and fit. An `approved` item is current, and a search for adapting also returns `deprecated` ones. Library cards are parsed as items, not claims, so the claim rules in [the brain](09-memory.md#search) do not apply to them.
+- When a task makes something another venture could use, its role submits it to the library as the task closes. The publisher shows the reviewer the three nearest existing items, and the reviewer decides whether it is a new item or a new version of one of them.
+- The bill of materials in a model record names the library items it reuses, so a reused item costs no set-up time. See [venture infrastructure](18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
+
+## Versions and instances
+
+- A venture that uses an item records an instance: the item, the version, and the variables it filled. A launched offer's digest covers the versions of its legal documents, under gate G-49.
+- When a new version is approved, every instance on an older version gets an update task for its venture's GM. It is due in `library.legal_update_days` for a legal item, 7 at launch, and in `library.update_days` otherwise, 30 at launch.
+- An instance of a withdrawn version is due at once. For a legal document, `control` also holds checkout and campaigns for the offer until the instance moves. That is `updatesFor` in the model.
+- Changing a document that customers already agreed to, such as the terms of service, opens a compliance case. The case decides what notice they get.
+
+## Legal documents
+
+- Compliance writes each legal template once, against the playbook and launch-gate check it satisfies. Counsel confirms each template once, under O-6, instead of once for each venture.
+- A venture fills in the variables, such as the business name, the contact, the refund window and the renewal terms. It never rewrites the text.
+- An offer that needs different words opens a case. The case produces a new version or a new template, never a one-off edit.
+- When a law changes, the cases that cite it reopen, as the [monitoring rules](11-legal-compliance.md#monitoring) say. The template's owner then publishes a corrected version, and every venture on an older version gets its update task.
+
+## Brands
+
+- The company brand, for Agentic First LLC, is an item the CEO owns.
+- Each venture's brand kit is made by its designer and reviewed by its GM. A trademark search, as a case for U.S. law, comes before approval.
+- Brand kits, designs and reusable code are company property, and they are kept when a venture closes. The wind-down archives them in the library. They are never deleted.
+- Giving a closed venture's brand to a new venture needs the CEO's decision and a fresh trademark case.
+- At wind-down the CEO decides whether to keep the venture's domain with its brand. A domain that is kept is a subscription like any other, under [subscriptions and licenses](18-venture-infrastructure.md#subscriptions-and-licenses).
+
+## Design and code
+
+- A design system, a component or a code module is published as a tag of a project in the internal GitLab's `library` group, and its card points at that tag. The executor refuses to move or delete a published tag.
+- A code item lists its dependencies' licenses. Each is in `provisioning.open_source_allowed`, or a compliance case allows it.
+- A venture that reuses a component keeps the item's id in its provenance, so a fix to the item reaches it as an update task.
+
+## Policy
+
+The `library` section of `spec/policy/operating.launch.json`:
+
+| Key | Launch value | Means |
+|---|---|---|
+| `legal_update_days` | 7 | how long a venture has to adopt a new version of a legal template |
+| `update_days` | 30 | how long a venture has to adopt a new version of any other item |
+
+The rules in this document are gates G-81 to G-83 in the [gate register](15-gates.md).
