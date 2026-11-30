@@ -17,6 +17,7 @@ import { type IsoDay, OWNER_DECISION_IDS } from "../../core/authority/owner-deci
 import { signDocument } from "../../core/authority/signed.ts";
 import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
+import { derive } from "../../core/treasury/treasury.ts";
 import { canonical } from "../../core/treasury/signed-policy.ts";
 import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
@@ -152,6 +153,26 @@ test("G-20: a draft names its task's business, so control and the executor judge
 	assert.equal((await s.admin.query("select count(*)::int as n from action_request q join task t on t.id = q.task where t.business = $1 or t.id = $2", [w.business, w.entityTask])).rows[0].n, 0);
 });
 
+test("Unit: another business's role requests nothing on a business's task, nor another entity's task, and the database refuses it", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	for (const title of ["gm", "worker"]) {
+		const r = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, $2, $3)", [r, other, title]);
+		ok(await w.a.delegate(w.delegation(r, "spend")));
+		assert.equal(reason(await w.a.submit({ requester: r, task: w.task, draft: w.purchase(), at: T1 })), "requester_in_other_business", title);
+	}
+	const f = await world();
+	for (const r of [w.role.worker, w.role.director])
+		assert.equal(reason(await w.a.submit({ requester: r, task: f.task, draft: w.purchase({ business: f.business }), at: T1 })), "wrong_entity", "a task of another entity");
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request where task = any($1)", [[w.task, f.task]])).rows[0].n, 0);
+	await assert.rejects(
+		s.control.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, '{}')", [newId("action_request"), w.task, f.role.gm, "0".repeat(64)]),
+		{ code: "23514", constraint: "requester_in_business" },
+	);
+});
+
 test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit("gm", w.purchase()));
@@ -264,6 +285,7 @@ test("Unit: a request bounced twice for the same field escalates", async () => {
 	const first = ok(await w.submit("worker", w.purchase()));
 	const ret: DecisionOutcome = { outcome: "returned", fields: ["terms"] };
 	assert.equal(reason(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["memo" as never] }, at: T1 })), "free_text_return");
+	assert.equal(reason(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["business" as never] }, at: T1 })), "free_text_return", "the task fixes the business");
 	assert.equal(ok(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: ret, at: T1 })).state, "returned");
 	const again = ok(await w.submit("worker", w.purchase({ account: "5000" }), { resubmits: first.request }));
 	const second = ok(await w.a.decide({ request: again.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["account", "terms"] }, at: T1 }));
@@ -375,7 +397,42 @@ test("G-20: a hold or stop of every scope, an expired approval and a revoked del
 	);
 	const cap = ok(await w.a.issue({ request, at: T1 }));
 	assert.equal(Date.parse(cap.payload.expires_at) - Date.parse(T1), 10 * 60_000);
-	assert.equal(reason(await w.a.issue({ request, at: cap.payload.expires_at })), "already_issued", "an expired capability is not handed out again");
+	assert.equal(reason(await w.a.issue({ request, at: cap.payload.expires_at })), "capability_expired", "an expired capability is not handed out again");
+});
+
+test("Lifecycle: a capability that expires unclaimed moves its request to expired and releases its money, once", async () => {
+	const w = await world();
+	const t = treasury(s.control, w.entity);
+	const free = async (at: Instant) => {
+		const { state, policy } = await t.snapshot(at);
+		return derive(state, policy).freeCash;
+	};
+	const released = async (req: ActionRequestId) =>
+		(await s.admin.query("select r.state, count(e.id)::int as events from reservation r left join event e on e.type = 'reservation.released' and e.payload ->> 'reservation' = r.id where r.action_request = $1 group by r.id, r.state", [req])).rows;
+	const before = await free(T1);
+	const once = await readyPurchase(w);
+	const crashed = await readyPurchase(w);
+	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "billing page" }));
+	const plan = ok(await w.submit("gm", w.purchase({ terms: { period: "month", unit_cents: 2800, min_term_months: 12, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } })));
+	ok(await w.a.decide({ request: plan.request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: plan.request, at: T1 }));
+	assert.equal(before - (await free(T1)), 2 * 2000 + 33_600);
+	for (const request of [once, plan.request]) {
+		const cap = ok(await w.a.issue({ request, at: T1 }));
+		const at = cap.payload.expires_at;
+		assert.deepEqual(await w.a.issue({ request, at }), { ok: false, reason: "capability_expired" });
+		assert.deepEqual(await w.a.issue({ request, at }), { ok: false, reason: "capability_expired" }, "a retry changes nothing");
+		assert.equal(await w.stateOf(request), "expired");
+		assert.deepEqual((await w.events(request)).slice(-2), ["capability.issued", "action.transitioned"]);
+		assert.ok((await released(request)).every((r) => r.state === "released" && r.events === 1), "each reservation released once, with its event");
+		assert.equal(reason(await w.a.claimed({ request })), "not_claimed");
+	}
+	// A crash after the transition and before treasury's release: the retry releases what is left.
+	const cap = ok(await w.a.issue({ request: crashed, at: T1 }));
+	await s.admin.query("update action_request set state = 'expired' where id = $1", [crashed]);
+	assert.deepEqual(await w.a.issue({ request: crashed, at: cap.payload.expires_at }), { ok: false, reason: "capability_expired" });
+	assert.deepEqual(await released(crashed), [{ state: "released", events: 1 }]);
+	assert.equal(await free(hoursAfter(T1, 1)), before, "the money is free again");
 });
 
 test("G-28: a wind-down with no challenge, or one the proposer challenged, is refused (SOD-01)", async () => {

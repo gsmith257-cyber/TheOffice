@@ -12,11 +12,11 @@
 
 | Command | State after | Event |
 |---|---|---|
-| `submit` | `pending_approval`, or `approved` for an auto-approved kind | `action.requested`, then `approval.requested` for hop 1 |
+| `submit` | `pending_approval`, or `approved` for an auto-approved kind. A task of another entity is `wrong_entity`, and a GM or worker of another business is `requester_in_other_business` | `action.requested`, then `approval.requested` for hop 1 |
 | `decide` | `approved` once every routed title approved this digest; `rejected`; `returned` | `approval.decided` |
 | `escalate`, or a second return for the same field | unchanged, at the next hop | `approval.requested`, or `owner.exception_opened` at the hop cap |
 | `reserve` | `ready`, or `rejected` when treasury rejects, refused as `treasury_rejected` with treasury's reason | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
-| `issue` | `ready`. A retry returns the same capability until it is claimed or expires, then `already_issued`. | `capability.issued`, once |
+| `issue` | `ready`. A retry returns the same capability until it is claimed (`already_issued`). Once it expires unclaimed, `expired`, refused as `capability_expired`, and treasury releases the reservations | `capability.issued`, once; then `action.transitioned` and treasury's `reservation.released` |
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
 | `finish` | `ambiguous`, `succeeded` or `failed`, applying the executor's triggers in order. A failed purchase's reservation is released then. | `action.transitioned` for each step, after the executor's `action.ambiguous` or `action.executed` |
 
@@ -30,5 +30,5 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 - Standing authorizations, which approve an owner-routed request under an `sta_` record: PR-07a.
 - The executor's claim, recheck, stop mode and receipts, and its own call to `blockedBy()` before each provider call, are in [`packages/executor`](../../executor/README.md), PR-08.
-- The decision deadline, a capability that expires unclaimed, and the 14-day owner-decision review job: PR-09a's loop.
+- The decision deadline, a sweep of capabilities that expired unclaimed and nobody retried, and the 14-day owner-decision review job: PR-09a's loop.
 - The brain's claims behind `ClaimSource`: PR-13.

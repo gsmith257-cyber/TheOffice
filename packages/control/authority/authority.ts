@@ -28,6 +28,7 @@ export type Refusal =
 	| "invalid_draft"
 	| "wrong_entity"
 	| "wrong_business"
+	| "requester_in_other_business"
 	| "unknown_role"
 	| "unknown_vendor"
 	| "no_quote"
@@ -48,6 +49,7 @@ export type Refusal =
 	| "same_route"
 	| "approval_expired"
 	| "already_issued"
+	| "capability_expired"
 	| "treasury_rejected"
 	| "internal_kind"
 	| "blocked"
@@ -221,16 +223,22 @@ export function authority(cfg: Config) {
 		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
 		const d = parsed.value;
 		if (d.entity !== entity) return { ok: false, reason: "wrong_entity" };
-		// The digest covers action.business, and routing, holds and the capability judge by it, so it is the task's.
-		const task = await one(pool, "select business from task where id = $1", [r.task]);
+		// The digest covers action.business, and routing, holds and the capability judge by it, so it is the task's, and
+		// the task's business is this entity's.
+		const task = await one(pool, "select t.business, b.entity from task t left join business b on b.id = t.business where t.id = $1", [r.task]);
 		if (!task || task.business !== d.business) return { ok: false, reason: "wrong_business" };
+		if (task.entity !== null && task.entity !== entity) return { ok: false, reason: "wrong_entity" };
 		let action: Action;
 		let requester: RoleTitle;
 		let active: RoleTitle[];
 		let spend: Approver | null = null;
 		try {
+			// A GM or worker acts for its own business alone (docs/spec/04-authority.md), so routing by title never takes
+			// another business's GM for this one's.
+			const who = await titleOf(pool, r.requester);
+			if (who.business !== null && d.business !== null && who.business !== d.business) return { ok: false, reason: "requester_in_other_business" };
+			requester = who.title;
 			action = await resolve(d, r.at);
-			requester = (await titleOf(pool, r.requester)).title;
 			active = await activeTitles(pool);
 			if (action.kind === "purchase")
 				spend = await t.route({
@@ -462,12 +470,27 @@ export function authority(cfg: Config) {
 		return { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
 	}
 
+	type Issued = { capability: CapabilityId; payload: CapabilityPayload; signature: string };
+
 	// ready: control signs a capability for at most 10 minutes, after blockedBy() and the citations pass (G-20, G-29).
-	async function issue(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ capability: CapabilityId; payload: CapabilityPayload; signature: string }>> {
-		return run(async (c) => {
+	// A request has one capability, and a retry gets it back while it is unclaimed and unexpired. Once it expires
+	// unclaimed, the request moves to expired, then treasury releases each reservation in its own transaction under its
+	// own key, so a retry after a crash releases what is left (docs/spec/03-domain-model.md).
+	async function issue(r: { request: ActionRequestId; at: Instant }): Promise<Result<Issued>> {
+		const out = await run(async (c): Promise<Issued | "expired"> => {
 			const q = await load(c, r.request);
-			if (q.state !== "ready") return refuse("wrong_state");
+			if (q.state !== "ready" && q.state !== "expired") return refuse("wrong_state");
 			if (ACTION_KINDS[q.action.kind].effect === "internal") return refuse("internal_kind");
+			const prior = await one(c, "select payload, signature, claimed_at, expires_at from capability where action_request = $1", [q.id]);
+			if (prior && prior.claimed_at !== null) return refuse("already_issued");
+			if (prior && (prior.expires_at as Date).getTime() <= Date.parse(r.at)) {
+				if (q.state === "ready") {
+					await setState(c, q.id, "ready", "expired");
+					await append(c, "action.transitioned", q.business, { action_request: q.id, from: "ready", to: "expired", trigger: "capability_expired" });
+				}
+				return "expired";
+			}
+			if (q.state !== "ready") return refuse("wrong_state");
 			const approvals = await approvalsOf(c, q);
 			const subject = {
 				...subjectOf(q.action),
@@ -477,10 +500,7 @@ export function authority(cfg: Config) {
 			const blockers = blockedBy(subject, await guards(c, approvals, q.action.kind), r.at);
 			if (blockers.length) return refuse("blocked", blockers);
 			await checkCitations([...new Set(approvals.flatMap((d) => d.citations))], r.at);
-			// A request has one capability. A retry gets the one already signed while it is unclaimed and unexpired.
-			const prior = await one(c, "select payload, signature, claimed_at, expires_at from capability where action_request = $1", [q.id]);
 			if (prior) {
-				if (prior.claimed_at !== null || (prior.expires_at as Date).getTime() <= Date.parse(r.at)) return refuse("already_issued");
 				const payload = prior.payload as CapabilityPayload;
 				return { capability: payload.capability, payload, signature: String(prior.signature) };
 			}
@@ -504,6 +524,13 @@ export function authority(cfg: Config) {
 			await append(c, "capability.issued", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });
 			return { capability: payload.capability, ...signed };
 		});
+		if (!out.ok || out.value !== "expired") return out as Result<Issued>;
+		const open = (await pool.query("select id from reservation where action_request = $1 and state = 'open'", [r.request])).rows;
+		for (const { id } of open) {
+			const o = await t.release({ key: `${r.request}/expired/${id}`, reservation: id, at: r.at });
+			if (o.kind === "rejected") return { ok: false, reason: "treasury_rejected", treasury: o.reason };
+		}
+		return { ok: false, reason: "capability_expired" };
 	}
 
 	// ready -> executing, once the executor has claimed the capability in the transaction that recorded provider.called.
