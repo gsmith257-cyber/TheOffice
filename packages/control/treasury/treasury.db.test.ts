@@ -6,7 +6,7 @@ import { newId, type BusinessId, type CeilingId, type ExperimentId, type Reserva
 import type { Parsed } from "../../core/parse.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { parsePolicy, type Approver, type Category } from "../../core/treasury/policy.ts";
-import { apply, checkInvariants, derive, parseEvent, parseRouteRequest, type Event } from "../../core/treasury/treasury.ts";
+import { apply, checkInvariants, derive, EVENT_TYPES, parseEvent, parseRouteRequest, type Event } from "../../core/treasury/treasury.ts";
 import { at, fund, hoursAfter, scratch, vectors, world, type Scratch, type World } from "./fixture.ts";
 import { live } from "./live.ts";
 import { commitmentCents, persist, type CeilingLinks, type Input, type Outcome, type Terms } from "./treasury.ts";
@@ -61,13 +61,14 @@ async function funded(cents = 50_000) {
 	return { w, biz, prepare, buy, ceiling, freeCash };
 }
 
-// The core's bank-feed, obligation and ceiling inputs go on the accounting chain once, unless the core refuses the amount
-// before it reads any state.
-const FEED_INPUTS: ReadonlySet<string> = new Set(["feed.synced", "deposit.cleared", "debit.unmatched", "obligation.opened", "obligation.paid", "obligation.cancelled", "ceiling.set"]);
-const chained = async (w: World, id: string) => (await s.admin.query("select chain from event where entity = $1 and payload ->> 'id' = $2", [w.entity, id])).rows.map((r) => r.chain);
+// The events on the chain under an input's id, as "chain type".
+type Chained = { chain: string; type: string; payload: Record<string, unknown> };
+const events = async (w: World, id: string) => (await s.admin.query("select chain, type, payload from event where entity = $1 and payload ->> 'id' = $2 order by seq", [w.entity, id])).rows as Chained[];
+const chained = async (w: World, id: string) => (await events(w, id)).map((r) => `${r.chain} ${r.type}`);
 
 test("Result: the vectors replay against the database and match the core on every step", async () => {
 	let steps = 0;
+	const applied = new Set<string>();
 	for (const sc of scenarios) {
 		const w: World = await world(s);
 		const biz = await w.business();
@@ -78,6 +79,7 @@ test("Result: the vectors replay against the database and match the core on ever
 			const where = `${sc.scenario} step ${i + 1}`;
 			if ("event" in step) {
 				const e = ok(parseEvent(step.event)) as Event;
+				const earlier = await chained(w, e.id);
 				let outcome: Outcome;
 				if (e.type === "reservation.requested") {
 					outcome = await w.t.reserve({
@@ -104,7 +106,13 @@ test("Result: the vectors replay against the database and match the core on ever
 				else if (e.type === "suspense.opened") outcome = await w.t.post(e as Input);
 				else outcome = await w.t.post(e);
 				assert.equal(label(outcome), step.outcome, where);
-				if (FEED_INPUTS.has(e.type)) assert.deepEqual(await chained(w, e.id), step.outcome === "invalid_amount" ? [] : ["accounting"], `${where}: chain events`);
+				// Each input adds exactly one accounting event: its own type when applied, treasury.rejected naming its type
+				// and the reason when rejected, and none when it is a duplicate, whose id is already on the chain.
+				const added = (await events(w, e.id)).slice(earlier.length);
+				const expected = step.outcome === "duplicate" ? [] : [`accounting ${step.outcome === "applied" ? e.type : "treasury.rejected"}`];
+				assert.deepEqual(added.map((r) => `${r.chain} ${r.type}`), expected, `${where}: chain events`);
+				if (added[0]?.type === "treasury.rejected") assert.deepEqual([added[0].payload.input, added[0].payload.reason], [e.type, step.outcome], `${where}: rejection`);
+				if (step.outcome === "applied") applied.add(e.type);
 				const { state } = await w.t.snapshot(e.at);
 				const d = derive(state, policy);
 				assert.deepEqual({ ...d, ceilings: Object.fromEntries(Object.entries(d.ceilings).map(([k, v]) => [back(k), v])) }, step.derived, where);
@@ -119,6 +127,31 @@ test("Result: the vectors replay against the database and match the core on ever
 		}
 	}
 	assert.equal(steps, 304);
+	assert.deepEqual([...applied].sort(), [...EVENT_TYPES].sort(), "every input type the core accepts is applied at least once");
+});
+
+test("Unit: a rejected input goes on the accounting chain once, as treasury.rejected, and never as its own type", async () => {
+	const { w, biz } = await funded(500_000);
+	const actionRequest = await w.actionRequest(biz);
+	const subscription = newId("subscription") as SubscriptionId;
+	const plan = { key: "plan-by-ceo", subscription, owner: w.role, actionRequest, business: biz, vendor: vendor("plan"), category: "pilot" as const, ceilings: [], terms: monthly(2_800, 12), approver: "ceo" as const, at: T1 };
+	assert.equal(label(await w.t.subscribe(plan)), "exceeds_approver_limit");
+	const fields = { subscription, owner: w.role, monthly_cents: 2_800, min_term_months: 12, commitment_cents: 33_600, at: T1, action_request: actionRequest };
+	assert.deepEqual(await events(w, "plan-by-ceo"), [{ chain: "accounting", type: "treasury.rejected", payload: { id: "plan-by-ceo", input: "subscription.started", reason: "exceeds_approver_limit", fields } }]);
+	const started = await s.admin.query("select from event where type = 'subscription.started' and payload ->> 'subscription' = $1", [subscription]);
+	assert.equal(started.rowCount, 0);
+	// A settlement for no open reservation, then one whose amount canonical JSON cannot hold as a number.
+	const reservation = newId("reservation") as ReservationId;
+	assert.equal(label(await w.t.settle({ key: "settle-unknown", reservation, amount: 1_000, at: T1 })), "unknown_reservation");
+	assert.equal(label(await w.t.settle({ key: "settle-huge", reservation, amount: 2 ** 60, at: T1 })), "invalid_amount");
+	const rejected = (id: string, reason: string, amount: number | string) => [{ chain: "accounting", type: "treasury.rejected", payload: { id, input: "reservation.settled", reason, fields: { reservation, amount, at: T1 } } }];
+	assert.deepEqual(await events(w, "settle-unknown"), rejected("settle-unknown", "unknown_reservation", 1_000));
+	assert.deepEqual(await events(w, "settle-huge"), rejected("settle-huge", "invalid_amount", "1152921504606846976"));
+	assert.equal((await s.admin.query("select from event where entity = $1 and type = 'reservation.settled'", [w.entity])).rowCount, 0);
+	// A request whose action request belongs to another business.
+	const elsewhere = { key: "elsewhere", reservation: newId("reservation") as ReservationId, actionRequest: await w.actionRequest(await w.business()), business: biz, vendor: vendor("x"), category: "tools" as const, ceilings: [], terms: once(1_000), approver: "owner" as const, at: T1 };
+	assert.equal(label(await w.t.reserve(elsewhere)), "action_request_mismatch");
+	assert.deepEqual(await chained(w, "elsewhere"), ["accounting treasury.rejected"]);
 });
 
 test("Unit: a replayed bank-feed input returns duplicate and stays one accounting event", async () => {
@@ -126,7 +159,7 @@ test("Unit: a replayed bank-feed input returns duplicate and stays one accountin
 	const sync = () => w.t.post({ type: "feed.synced", id: "feed-replayed" as never, at: T1 });
 	assert.equal(label(await sync()), "applied");
 	assert.equal(label(await sync()), "duplicate");
-	assert.deepEqual(await chained(w, "feed-replayed"), ["accounting"]);
+	assert.deepEqual(await chained(w, "feed-replayed"), ["accounting feed.synced"]);
 });
 
 test("Unit: in 50 runs of two connections racing $10 each for the last $15, exactly one commits", async () => {
@@ -202,13 +235,20 @@ test("Lock order: in 30 runs, two subscribe() calls racing a reserve() on one en
 test("Unit: a second reservation under one action request is rejected as duplicate_reservation and spends its key", async () => {
 	const { w, biz } = await funded();
 	const actionRequest = await w.actionRequest(biz);
-	const buy = async (key: string) => label(await w.t.reserve({ key, reservation: newId("reservation") as ReservationId, actionRequest, business: biz, vendor: vendor("once"), category: "tools", ceilings: [], terms: once(1_000), approver: "owner", at: T1 }));
+	const buy = async (key: string, ar = actionRequest) => label(await w.t.reserve({ key, reservation: newId("reservation") as ReservationId, actionRequest: ar, business: biz, vendor: vendor("once"), category: "tools", ceilings: [], terms: once(1_000), approver: "owner", at: T1 }));
 	assert.equal(await buy("once-1"), "applied");
 	assert.equal(await buy("once-2"), "duplicate_reservation");
 	assert.equal(await buy("once-2"), "duplicate");
 	const sub = { key: "once-sub", subscription: newId("subscription") as SubscriptionId, owner: w.role, actionRequest, business: biz, vendor: vendor("once"), category: "tools" as const, ceilings: [], terms: monthly(1_000), approver: "owner" as const, at: T1 };
 	assert.equal(label(await w.t.subscribe(sub)), "duplicate_reservation");
 	assert.equal((await s.admin.query("select from reservation where action_request = $1", [actionRequest])).rowCount, 1);
+	// A subscription's months are that action request's reservation too.
+	const shared = await w.actionRequest(biz);
+	const subscribe = async (key: string) => label(await w.t.subscribe({ ...sub, key, subscription: newId("subscription") as SubscriptionId, actionRequest: shared }));
+	assert.equal(await subscribe("twice-1"), "applied");
+	assert.equal(await subscribe("twice-2"), "duplicate_reservation");
+	assert.equal(await buy("twice-3", shared), "duplicate_reservation");
+	assert.equal((await s.admin.query("select distinct subscription from reservation where action_request = $1", [shared])).rowCount, 1);
 });
 
 test("Guard: a write from a state another writer made stale cannot overdraw an envelope or a ceiling", async () => {
@@ -250,6 +290,8 @@ test("G-14: a $25 monthly service reserves the horizon, and a posted charge sett
 	const subscribe = { key: "sub-hosting", subscription: sub, owner: w.role, actionRequest: await w.actionRequest(biz), business: biz, vendor: vendor("hosting"), category: "tools" as const, ceilings: [], terms: monthly(2_500), approver: "director" as const, at: T1 };
 	assert.equal(label(await w.t.subscribe(subscribe)), "applied");
 	assert.deepEqual(await months(sub), Array.from({ length: horizon }, (_, i) => `${i + 1}:2500:open`));
+	const started = await s.admin.query("select payload ->> 'action_request' as ar from event where type = 'subscription.started' and payload ->> 'subscription' = $1", [sub]);
+	assert.deepEqual(started.rows, [{ ar: subscribe.actionRequest }]);
 	assert.equal(derive((await w.t.snapshot(T1)).state, policy).obligations, horizon * 2_500);
 	const T30 = hoursAfter(T0, 30 * 24);
 	assert.equal(label(await w.t.post({ type: "feed.synced", id: "feed-day-30" as never, at: T30 })), "applied");
