@@ -263,7 +263,7 @@ export function authority(cfg: Config) {
 	// the owner who signed it and cites its sta_ id. The chain-head lock run() holds serializes the period cap's sum.
 	async function approveUnderStanding(c: Db, q: Request, at: Instant): Promise<StandingAuthorizationId | null> {
 		if (!isCoverable(q.action.kind)) return null;
-		const rows = (await c.query(`select * from standing_authorization where entity = $1 and kind = $2 and business = $3 and signed_at <= $4 and expires_at > $4 order by expires_at, id collate "C"`, [entity, q.action.kind, q.business, at])).rows;
+		const rows = (await c.query(`select * from standing_authorization where entity = $1 and kind = $2 and business = $3 order by expires_at, id collate "C"`, [entity, q.action.kind, q.business])).rows;
 		for (const s of rows.map(standingOf)) {
 			const used = await one(c, "select coalesce(sum((q.action ->> 'amount_cents')::bigint), 0)::bigint as cents from decision d join action_request q on q.id = d.action_request where d.standing_authorization = $1 and d.decided_at >= $2", [s.id, periodStart(s, at)]);
 			if (coverMiss(s, q.action, at, Number(used?.cents)) !== null) continue;
