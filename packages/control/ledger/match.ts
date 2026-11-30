@@ -24,20 +24,19 @@ export type Link = {
 
 // A side of the entry: a fixed account, or the account that a matched step's record names.
 type Side = AccountCode | { from: Step };
-// window: the days a bank line may post before and after the record just before the bank, or null
-// for any day.
-export type Chain = { name: string; direction: "credit" | "debit"; steps: readonly Step[]; debit: Side; credit: Side; window: { before: number; after: number } | null };
+// window: the days a bank line may post before and after the record just before the bank.
+export type Chain = { name: string; direction: "credit" | "debit"; steps: readonly Step[]; debit: Side; credit: Side; window: { before: number; after: number } };
 
 // Each chain ends at the bank line. The matcher finds the record just before the bank with the
 // line's amount, reference and window, then follows prev back to the chain's first step, and every
 // step must be there. A day before allows for the bank's time zone. A card charge reaches the bank
-// within a week of the payment, and a payout within five days.
+// within a week of the payment, and a payout or the owner's transfer within five days.
 export const CHAINS: readonly Chain[] = [
 	{ name: "sales", direction: "credit", steps: ["order", "gross_receipt", "fees_and_refunds", "payout", "bank"], debit: CASH, credit: "1100", window: { before: 1, after: 5 } },
 	{ name: "purchases", direction: "debit", steps: ["commitment", "vendor_invoice", "payment", "bank"], debit: { from: "commitment" }, credit: CASH, window: { before: 1, after: 7 } },
-	// The owner's opening deposit and later financing, posted in the legal form the owner recorded.
-	// The opening deposit can come before the record, so only the reference ties them.
-	{ name: "financing", direction: "credit", steps: ["financing", "bank"], debit: CASH, credit: OWNER_FINANCING, window: null },
+	// The owner's opening deposit and later financing, posted in the legal form the owner recorded,
+	// within the window of the day the owner recorded for the transfer.
+	{ name: "financing", direction: "credit", steps: ["financing", "bank"], debit: CASH, credit: OWNER_FINANCING, window: { before: 1, after: 5 } },
 ];
 
 export type Match =
@@ -59,16 +58,25 @@ function walk(chain: Chain, last: Link, byKey: ReadonlyMap<string, Link>): Found
 	return { kind: "matched", chain: chain.name, links, debit, credit, business: links.find((l) => l.business)?.business ?? null };
 }
 
-// Letters and digits only, in upper case: banks print the same name with other spacing and punctuation.
-const squash = (text: string) => text.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
+// Words of letters and digits, in upper case: banks print the same name with other spacing and punctuation.
+const words = (text: string) => text.toUpperCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+// Fewer than three letters and digits, such as "Jo" or "HP", identify nothing: bank descriptions are
+// full of short words. A record with such a reference matches no line, and its line goes to suspense.
+export const identifies = (reference: string) => words(reference).join("").length >= 3;
+
+// A run of the description's whole words spells the reference: `Example Tools` is in
+// `EXAMPLETOOLS INC` and `PAY*EXAMPLE-TOOLS`, and `AWS` is not in `PAWS GROOMING`.
+function carries(description: string, reference: string): boolean {
+	if (!identifies(reference)) return false;
+	const spelled = [...words(reference).join("")].join(" ?");
+	return new RegExp(`(?:^| )${spelled}(?: |$)`, "u").test(words(description).join(" "));
+}
+
 const DAY_MS = 86_400_000;
 
 // The line carries the record's reference and posts within the chain's window of it.
 function fits(chain: Chain, record: Link, line: StatementLine): boolean {
-	const reference = squash(record.reference ?? "");
-	if (!reference || !squash(line.description).includes(reference)) return false;
-	if (!chain.window) return true;
-	if (!record.on) return false;
+	if (!carries(line.description, record.reference ?? "") || !record.on) return false;
 	const days = (Date.parse(line.postedOn) - Date.parse(record.on)) / DAY_MS;
 	return days >= -chain.window.before && days <= chain.window.after;
 }

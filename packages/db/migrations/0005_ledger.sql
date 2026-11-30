@@ -57,11 +57,14 @@ create table statement_line (
 -- Entries are immutable, and a closed period takes no entry. A posting may join only an entry that
 -- its own transaction created, savepoints included, and only while the entry's period is open.
 --
--- The entry's xmin is the 32-bit id of the transaction or subtransaction that inserted it, or 2 once
--- frozen. This transaction's subtransactions have ids at or after its top-level id, so the trigger
--- widens xmin to the xid8 at or after that id and asks whether it is still in progress. Another
--- transaction's uncommitted entry is invisible here, so a visible entry still in progress is this
--- transaction's own. Nothing a session sets changes the answer.
+-- The entry's xmin is the 32-bit id of the transaction or subtransaction that inserted it. On
+-- Postgres 16 VACUUM FREEZE only flags the row frozen, and xmin still shows that id; ids below 3
+-- appear only on rows frozen before 9.4. This transaction's subtransactions have ids at or after its
+-- top-level id, so the trigger widens xmin to the xid8 at or after that id and asks whether it is
+-- still in progress. An older entry's id falls behind that id and is refused; one over 2^31 ids old
+-- reads as ahead, and pg_xact_status refuses an id in the future. Another transaction's uncommitted
+-- entry is invisible here, so a visible entry still in progress is this transaction's own. Nothing
+-- a session sets changes the answer.
 create function posting_is_allowed() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	j record;

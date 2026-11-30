@@ -25,13 +25,15 @@
 
 ## How a line posts
 
-Each line is keyed by the bank's transaction id when the mapping names one, and otherwise by its content plus its position among identical lines in the file. A second import of a key changes nothing. Each line posts in its own transaction, so one line that cannot post leaves the others alone.
+Each line is keyed by the bank's transaction id when the mapping names one, and otherwise by its content plus its position among identical lines in the file. A second import of a key changes nothing. Each line posts in its own transaction, so one line that cannot post leaves the others alone. A line that loses three races in a row to other imports stops the import with the error. Run it again: the lines already imported change nothing.
 
-A line matches a record only when the amount is equal, the description carries the record's reference, and the date is inside the chain's window. The reference is compared in upper case with only letters and digits kept, so `Example Tools` matches `EXAMPLE TOOLS INC`. `CHAINS` in `match.ts` holds each window.
+A line matches a record only when the amount is equal, the description carries the record's reference, and the date is inside the chain's window. The description carries the reference when a run of its whole words, in upper case with only letters and digits kept, spells it. `Example Tools` matches `EXAMPLE TOOLS INC` and `EXAMPLETOOLS`, and `AWS` does not match `PAWS GROOMING`. A reference of fewer than three letters and digits, such as `HP`, matches nothing, so that purchase goes to suspense, and `recordFinancing` refuses one. `CHAINS` in `match.ts` holds each window.
+
+A line matches only its own entity's records. A reservation belongs to the entity of its task's business. A task may name no business, and then the schema cannot say whose the reservation is, so it matches no line and the line goes to suspense.
 
 | The line | Matches | Posts |
 |---|---|---|
-| a credit | the owner's `financing.recorded` of that amount, whose `reference` the description carries, on any date | Dr 1000 Operating cash, Cr 3000 Owner financing |
+| a credit | the owner's `financing.recorded` of that amount, whose `reference` the description carries, from 1 day before to 5 days after its `on`, the day the owner sends the transfer | Dr 1000 Operating cash, Cr 3000 Owner financing |
 | a debit | a settled reservation of that amount, with its receipt, and a request that names a chart account in `action.account` and the merchant's name in `action.merchant`. The description carries the merchant, from 1 day before to 7 days after the receipt's UTC date. | Dr that account, Cr 1000 |
 | a credit | a processor payout whose sales chain is complete, from 1 day before to 5 days after it. The processor's records arrive with PR-10, so until then a payout goes to suspense. | Dr 1000, Cr 1100 Processor clearing |
 | anything else, or a line with two candidates | nothing | Dr or Cr 1900 Suspense against 1000, and `suspense.opened` with the item, amount, owner and deadline |

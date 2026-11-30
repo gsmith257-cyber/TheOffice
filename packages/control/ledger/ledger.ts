@@ -9,7 +9,7 @@ import { type BusinessId, type DecisionId, type EventId, type JournalEntryId, ty
 import type { Instant, SuspenseKey } from "@theoffice/core/treasury/keys.ts";
 import type pg from "pg";
 import { type AccountCode, CASH, isAccountCode, SUSPENSE } from "./chart.ts";
-import { type Link, type Match, matchLine } from "./match.ts";
+import { identifies, type Link, type Match, matchLine } from "./match.ts";
 import type { IsoDate, StatementLine } from "./statement.ts";
 
 export type Db = pg.ClientBase;
@@ -117,26 +117,31 @@ export const closePeriod = (db: Db, ctx: Ctx, period: string) =>
 
 // The owner's financing decision, recorded at bootstrap and for each later deposit. The financing
 // chain matches the deposit whose description carries the reference, such as the sender's name as
-// the bank prints it, and the deposit posts to owner financing in this legal form.
-export const recordFinancing = (db: Db, ctx: Ctx, form: "equity" | "loan", amount: Cents, reference: string) =>
-	transaction(db, () => appendEvent(db, ctx, "financing.recorded", { form, amount, reference }));
+// the bank prints it, within its window of the day the owner sends the transfer, and the deposit
+// posts to owner financing in this legal form.
+export async function recordFinancing(db: Db, ctx: Ctx, form: "equity" | "loan", amount: Cents, reference: string, on: IsoDate) {
+	if (!identifies(reference)) throw new Refused(`financing reference "${reference}" has fewer than three letters and digits, so no bank line can carry it`);
+	return transaction(db, () => appendEvent(db, ctx, "financing.recorded", { form, amount, reference, on }));
+}
 
 // The records each chain can match, read without locks.
 async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 	// A payment's day is its receipt's, in UTC, and its reference is the merchant its request names.
+	// A reservation is the entity's when its task's business is. A task may name no business, and then
+	// nothing in the schema says whose the reservation is, so it matches no entity's line.
 	const purchases = await db.query<{ res: string; settled: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId | null }>(
 		`select r.id as res, r.settled_cents::text as settled, c.id as rcp, to_char(c.recorded_at at time zone 'UTC', 'YYYY-MM-DD') as paid_on,
 			q.id as req, q.action ->> 'account' as account, q.action ->> 'merchant' as merchant, t.business
 		from reservation r
 		join action_request q on q.id = r.action_request
 		join task t on t.id = q.task
-		left join business b on b.id = t.business
+		join business b on b.id = t.business
 		left join lateral (select c.id, c.recorded_at from receipt c where c.action_request = q.id order by c.recorded_at, c.id collate "C" limit 1) c on true
-		where r.state = 'settled' and coalesce(b.entity, $1) = $1 and not exists (select from statement_line s where s.reservation = r.id)`,
+		where r.state = 'settled' and b.entity = $1 and not exists (select from statement_line s where s.reservation = r.id)`,
 		[entity],
 	);
-	const financing = await db.query<{ id: string; amount: string; reference: string | null }>(
-		`select e.id, e.payload ->> 'amount' as amount, e.payload ->> 'reference' as reference from event e
+	const financing = await db.query<{ id: string; amount: string; reference: string | null; day: IsoDate | null }>(
+		`select e.id, e.payload ->> 'amount' as amount, e.payload ->> 'reference' as reference, e.payload ->> 'on' as day from event e
 		where e.entity = $1 and e.type = 'financing.recorded' and not exists (select from statement_line s where s.financing = e.id)`,
 		[entity],
 	);
@@ -150,7 +155,7 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 				{ ...record, step: "commitment", key: r.req, amount, prev: null, account: isAccountCode(r.account) ? r.account : null, business },
 			];
 		}),
-		...financing.rows.map((r): Link => ({ ...record, step: "financing", key: r.id, amount: cents(Number(r.amount)), prev: null, business: null, reference: r.reference })),
+		...financing.rows.map((r): Link => ({ ...record, step: "financing", key: r.id, amount: cents(Number(r.amount)), prev: null, business: null, on: r.day, reference: r.reference })),
 	];
 }
 
