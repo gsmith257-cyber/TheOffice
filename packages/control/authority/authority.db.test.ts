@@ -353,6 +353,13 @@ test("G-20: a hold or stop of every scope, an expired approval and a revoked del
 	assert.deepEqual(await w.a.issue({ request, at: WEEK }), { ok: false, reason: "blocked", blockers: [{ blocker: "action_expired" }, { blocker: "approval_expired", decision: dec }] });
 	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 2, true)));
 	assert.deepEqual(await w.a.issue({ request, at: T1 }), { ok: false, reason: "blocked", blockers: [{ blocker: "delegation_revoked", role: w.role.gm }] });
+	// The executor reads the same guards before its provider call: open holds, the approvals and their roles' latest delegations.
+	const guards = await executor.query(
+		`select d.approver, r.name, (select g.revoked from delegation g where g.role = d.approver and g.kind = 'spend' order by g.version desc limit 1) as revoked,
+		(select count(*)::int from hold where released_at is null) as holds from decision d join role r on r.id = d.approver where d.action_request = $1`,
+		[request],
+	);
+	assert.deepEqual(guards.rows, [{ approver: w.role.gm, name: "gm", revoked: true, holds: 0 }]);
 	const pending = ok(await w.submit("worker", w.purchase()));
 	assert.equal(reason(await w.a.decide({ request: pending.request, approver: w.role.gm, outcome: approve(), at: T1 })), "no_delegation", "a revoked approver cannot decide either");
 	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 3)));
