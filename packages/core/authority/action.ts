@@ -1,0 +1,158 @@
+// Typed action requests (docs/spec/04-authority.md#approval-binds-the-whole-action). An agent submits a Draft, which
+// names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
+// covers the Action. The executor uses only the Action's fields.
+import { type Cents, parseCents } from "../cents.ts";
+import { type BusinessId, type CeilingId, type ConnectorId, type ExperimentId, type JournalEntryId, type LegalEntityId, parseId } from "../ids.ts";
+import type { Parsed } from "../parse.ts";
+import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey, type VendorKey } from "../treasury/keys.ts";
+import { CATEGORIES, type Category } from "../treasury/policy.ts";
+import { type ActionKind, DATA_CLASSES, type DataClass, isActionKind } from "./kinds.ts";
+
+declare const accountBrand: unique symbol;
+// A ledger account code from the chart in docs/spec/05-treasury.md#ledger.
+export type LedgerAccount = string & { readonly [accountBrand]: true };
+
+// G-13: a purchase carries its terms, and its amount is computed from them, never typed in.
+export interface Terms {
+	period: "once" | "month";
+	unit_cents: Cents;
+	min_term_months: number;
+	fees_cents: Cents;
+	tax_cents: Cents;
+	usage_cap_cents: Cents;
+}
+
+type Base<K extends ActionKind> = { kind: K; entity: LegalEntityId; expires_at: Instant };
+type InBusiness<K extends ActionKind> = Base<K> & { business: BusinessId };
+type EntityWide<K extends ActionKind> = Base<K> & { business: null };
+
+export type LedgerDraftLeg = { account: LedgerAccount; business: BusinessId | null; amount: Cents };
+
+export type Drafts = {
+	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms };
+	refund: InBusiness<"refund"> & { charge: string; amount_cents: Cents };
+	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[] };
+	"connector.grant_scope": InBusiness<"connector.grant_scope"> & { connector: ConnectorId; scopes: readonly string[] };
+	"connector.set_data_classes": InBusiness<"connector.set_data_classes"> & { connector: ConnectorId; data: readonly DataClass[] };
+	"vendor.update_payment_details": EntityWide<"vendor.update_payment_details"> & { vendor: VendorKey; checkout_domain: string; payment_ref: string; confirmed_via: string };
+	"card.create": EntityWide<"card.create"> & { monthly_limit_cents: Cents };
+	"card.raise_limit": EntityWide<"card.raise_limit"> & { card: string; monthly_limit_cents: Cents };
+	"card.unfreeze": EntityWide<"card.unfreeze"> & { card: string };
+	"billing.pause": InBusiness<"billing.pause"> & { connector: ConnectorId; void_open_invoices: boolean };
+	"ads.pause": InBusiness<"ads.pause"> & { connector: ConnectorId };
+	"mail.cancel_scheduled": InBusiness<"mail.cancel_scheduled"> & { connector: ConnectorId };
+	"ledger.correction": Base<"ledger.correction"> & { business: BusinessId | null; entry: JournalEntryId; replacement: { effectiveOn: string; memo: string; legs: readonly LedgerDraftLeg[] } };
+	"venture.wind_down": InBusiness<"venture.wind_down"> & { reason: string };
+};
+
+// What control adds when it resolves a draft. Every value comes from a registry no agent can write.
+export type Resolved = {
+	// action.merchant and action.account are what the ledger matches a bank line on (docs/spec/05-treasury.md).
+	purchase: { merchant: string; checkout_domain: string; payment_details: string; quoted_at: Instant; amount_cents: Cents; currency: "USD" };
+	refund: { original_charge: string; currency: "USD" };
+	"mail.send": { recipients: readonly string[]; in_pattern: boolean };
+	"connector.grant_scope": { provider: string; in_pattern: boolean };
+	"connector.set_data_classes": { provider: string; in_pattern: boolean };
+	"vendor.update_payment_details": { merchant: string; usable_after_hours: 72 };
+	"card.create": Record<never, never>;
+	"card.raise_limit": Record<never, never>;
+	"card.unfreeze": Record<never, never>;
+	"billing.pause": { provider: string };
+	"ads.pause": { provider: string };
+	"mail.cancel_scheduled": { provider: string };
+	"ledger.correction": Record<never, never>;
+	"venture.wind_down": Record<never, never>;
+};
+
+export type DraftOf<K extends ActionKind> = Drafts[K];
+export type ActionOf<K extends ActionKind> = Drafts[K] & Resolved[K];
+export type Draft = { [K in ActionKind]: DraftOf<K> }[ActionKind];
+export type Action = { [K in ActionKind]: ActionOf<K> }[ActionKind];
+
+// G-23: a new payee's details are usable this long after the owner approves them.
+export const PAYMENT_DETAILS_DELAY_HOURS = 72;
+
+// A return names fields of the request schema, never free text (docs/spec/04-authority.md#escalating-a-question).
+export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Drafts[K], "kind" | "entity">[] } = {
+	purchase: ["business", "vendor", "account", "category", "ceilings", "experiment", "terms", "expires_at"],
+	refund: ["business", "charge", "amount_cents", "expires_at"],
+	"mail.send": ["business", "to", "body_sha256", "data", "expires_at"],
+	"connector.grant_scope": ["business", "connector", "scopes", "expires_at"],
+	"connector.set_data_classes": ["business", "connector", "data", "expires_at"],
+	"vendor.update_payment_details": ["vendor", "checkout_domain", "payment_ref", "confirmed_via", "expires_at"],
+	"card.create": ["monthly_limit_cents", "expires_at"],
+	"card.raise_limit": ["card", "monthly_limit_cents", "expires_at"],
+	"card.unfreeze": ["card", "expires_at"],
+	"billing.pause": ["business", "connector", "void_open_invoices", "expires_at"],
+	"ads.pause": ["business", "connector", "expires_at"],
+	"mail.cancel_scheduled": ["business", "connector", "expires_at"],
+	"ledger.correction": ["business", "entry", "replacement", "expires_at"],
+	"venture.wind_down": ["business", "reason", "expires_at"],
+};
+export type ReturnableField = (typeof RETURNABLE_FIELDS)[ActionKind][number];
+
+// Parsing at the boundary: each kind's fields and their parsers.
+type Spec = Record<string, Parser<unknown>>;
+const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
+const fail = (path: string, what: string): Parsed<never> => ({ ok: false, errors: [`${path} must be ${what}`] });
+const id = <K extends Parameters<typeof parseId>[0]>(k: K): Parser<unknown> => (raw, path) => parseId(k, raw, path);
+const nullable = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === null ? ok(null) : p(raw, path));
+const text: Parser<unknown> = (raw, path) => parseKey(raw, path);
+const bool: Parser<unknown> = (raw, path) => (typeof raw === "boolean" ? ok(raw) : fail(path, "true or false"));
+const nat: Parser<unknown> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw) : fail(path, "a nonnegative integer"));
+const cents: Parser<unknown> = (raw, path) => {
+	const c = parseCents(raw, path);
+	return c.ok && c.value < 0 ? fail(path, "nonnegative") : c;
+};
+const sha256: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? ok(raw) : fail(path, "a SHA-256 in lowercase hex"));
+const account: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9]{4}$/.test(raw) ? ok(raw) : fail(path, "a four-digit ledger account"));
+const domain: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(raw) ? ok(raw) : fail(path, "a lowercase domain name"));
+const object = (spec: Spec): Parser<unknown> => (raw, path) => {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fail(path, "an object");
+	const r = raw as Record<string, unknown>;
+	const errors = Object.keys(r).filter((k) => !Object.hasOwn(spec, k)).map((k) => `${path}.${k} is not a field`);
+	const out: Record<string, unknown> = {};
+	for (const [k, p] of Object.entries(spec)) {
+		const v = p(r[k], `${path}.${k}`);
+		if (v.ok) out[k] = v.value;
+		else errors.push(...v.errors);
+	}
+	return errors.length ? { ok: false, errors } : ok(out);
+};
+const either = (a: Parser<unknown>, b: Parser<unknown>): Parser<unknown> => (raw, path) => {
+	const x = a(raw, path);
+	return x.ok ? x : b(raw, path);
+};
+const terms = object({ period: oneOf(["once", "month"]), unit_cents: cents, min_term_months: nat, fees_cents: cents, tax_cents: cents, usage_cap_cents: cents });
+const leg = object({ account, business: nullable(id("business")), amount: (raw, path) => parseCents(raw, path) });
+const dataClasses = listOf(oneOf(DATA_CLASSES));
+
+const COMMON: Spec = { kind: text, entity: id("legal_entity"), expires_at: parseInstant };
+const business = { business: id("business") };
+const entityWide = { business: (raw: unknown, path: string) => (raw === null ? ok(null) : fail(path, "null for an entity-wide action")) };
+const DRAFT_SPECS: Record<ActionKind, Spec> = {
+	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms },
+	refund: { ...business, charge: text, amount_cents: cents },
+	"mail.send": { ...business, to: either(object({ customer: text }), object({ lead: text })), body_sha256: sha256, data: dataClasses },
+	"connector.grant_scope": { ...business, connector: id("connector"), scopes: listOf(text) },
+	"connector.set_data_classes": { ...business, connector: id("connector"), data: dataClasses },
+	"vendor.update_payment_details": { ...entityWide, vendor: text, checkout_domain: domain, payment_ref: text, confirmed_via: text },
+	"card.create": { ...entityWide, monthly_limit_cents: cents },
+	"card.raise_limit": { ...entityWide, card: text, monthly_limit_cents: cents },
+	"card.unfreeze": { ...entityWide, card: text },
+	"billing.pause": { ...business, connector: id("connector"), void_open_invoices: bool },
+	"ads.pause": { ...business, connector: id("connector") },
+	"mail.cancel_scheduled": { ...business, connector: id("connector") },
+	"ledger.correction": { business: nullable(id("business")), entry: id("journal_entry"), replacement: object({ effectiveOn: text, memo: text, legs: listOf(leg) }) },
+	"venture.wind_down": { ...business, reason: text },
+};
+
+export function parseDraft(raw: unknown): Parsed<Draft> {
+	const k = typeof raw === "object" && raw !== null ? (raw as { kind?: unknown }).kind : undefined;
+	if (!isActionKind(k)) return fail("kind", "a registered action kind");
+	const parsed = object({ ...COMMON, ...DRAFT_SPECS[k] })(raw, "action");
+	if (!parsed.ok) return parsed;
+	const d = parsed.value as Draft;
+	if (d.kind === "purchase" && d.terms.period === "once" && d.terms.min_term_months !== 0) return fail("action.terms.min_term_months", "0 for a one-off purchase");
+	return ok(d);
+}

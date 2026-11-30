@@ -1,0 +1,118 @@
+// Gate G-19: one registry of action kinds, and the rules that read it. docs/spec/04-authority.md.
+// Migration 0007 writes the same rows to the action_kind table, and kinds.test.ts compares the two.
+
+export const ROLE_TITLES = ["owner", "ceo", "director", "research_lead", "gm", "worker", "controller", "compliance", "independent_reviewer", "platform_lead", "qa"] as const;
+export type RoleTitle = (typeof ROLE_TITLES)[number];
+
+export const PERMISSION_KINDS = ["spend", "data", "scope", "hold.release", "policy", "consult", "infra", "staff"] as const;
+export type PermissionKind = (typeof PERMISSION_KINDS)[number];
+
+// The data-flow table's classes.
+export const DATA_CLASSES = ["public", "business_internal", "customer_personal", "payment_reference", "secrets", "owner_private", "agent_transcript"] as const;
+export type DataClass = (typeof DATA_CLASSES)[number];
+
+// How money moves. A bank transfer is an owner-only act, so no action kind may name it (checkRegistry).
+export const RAILS = ["card", "processor_refund", "bank_transfer"] as const;
+export type Rail = (typeof RAILS)[number];
+
+// Who approves. `routed`: the routing rules in route.ts pick one approver. `all`: every title signs, and none may
+// request it. `first`: the first title on the list that is not the requester's signs.
+export type Approval = { mode: "routed" } | { mode: "all"; titles: readonly [RoleTitle, ...RoleTitle[]] } | { mode: "first"; titles: readonly [RoleTitle, ...RoleTitle[]] };
+
+// Which materiality rule of the `challenge` policy section applies (G-28).
+export type ChallengeRule = "funding" | "wind_down" | "connector_data_class_change";
+
+export interface KindRule {
+	permission: PermissionKind;
+	data: readonly DataClass[];
+	// An internal kind records a decision and has no external effect, so it gets no capability.
+	effect: "external" | "internal";
+	standingCover: boolean;
+	approval: Approval;
+	stopRunbook: boolean;
+	rail: Rail | null;
+	challenge: ChallengeRule | null;
+}
+
+const kind = (k: Partial<KindRule> & Pick<KindRule, "permission">): KindRule => ({
+	data: [],
+	effect: "external",
+	standingCover: false,
+	approval: { mode: "routed" },
+	stopRunbook: false,
+	rail: null,
+	challenge: null,
+	...k,
+});
+
+const CARD = { mode: "all", titles: ["ceo", "controller"] } as const;
+const OWNER = { mode: "all", titles: ["owner"] } as const;
+
+export const ACTION_KINDS = {
+	purchase: kind({ permission: "spend", data: ["business_internal"], standingCover: true, rail: "card" }),
+	refund: kind({ permission: "spend", data: ["payment_reference"], standingCover: true, rail: "processor_refund" }),
+	"mail.send": kind({ permission: "data", data: ["customer_personal", "business_internal"], standingCover: true }),
+	"connector.grant_scope": kind({ permission: "scope", data: ["business_internal"] }),
+	"connector.set_data_classes": kind({ permission: "scope", data: ["customer_personal"], challenge: "connector_data_class_change" }),
+	// G-23: a payee change is the owner's alone, and no standing authorization covers it.
+	"vendor.update_payment_details": kind({ permission: "spend", approval: OWNER }),
+	// G-57: a card action needs both the CEO and the Controller.
+	"card.create": kind({ permission: "spend", approval: CARD }),
+	"card.raise_limit": kind({ permission: "spend", approval: CARD }),
+	"card.unfreeze": kind({ permission: "spend", approval: CARD }),
+	// The stop runbook: the only capabilities the executor accepts under an owner stop.
+	"billing.pause": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, stopRunbook: true }),
+	"ads.pause": kind({ permission: "spend", approval: OWNER, stopRunbook: true }),
+	"mail.cancel_scheduled": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, stopRunbook: true }),
+	// docs/spec/05-treasury.md#ledger: an independent role reviews a correction.
+	"ledger.correction": kind({ permission: "spend", effect: "internal", approval: { mode: "first", titles: ["controller", "independent_reviewer", "owner"] } }),
+	// A wind-down is the CEO's, after an independent challenge.
+	"venture.wind_down": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "wind_down" }),
+} as const satisfies Record<string, KindRule>;
+
+export type ActionKind = keyof typeof ACTION_KINDS;
+export const KINDS = Object.keys(ACTION_KINDS) as ActionKind[];
+export const isActionKind = (k: unknown): k is ActionKind => typeof k === "string" && Object.hasOwn(ACTION_KINDS, k);
+
+// The titles a kind's decision may name. Null for a routed kind, whose approver routing picks.
+export function fixedApprovers(k: ActionKind): readonly RoleTitle[] | null {
+	const a: Approval = ACTION_KINDS[k].approval;
+	return a.mode === "routed" ? null : a.titles;
+}
+
+// The money rail decides the request's audit chain (docs/spec/17-audit-and-transcripts.md#two-chains-two-retentions).
+export const hasMoneyRail = (k: ActionKind) => ACTION_KINDS[k].rail !== null;
+
+// The permissions an auto-approved kind may not have.
+export const NEVER_AUTO: readonly PermissionKind[] = ["spend", "data", "scope", "policy", "hold.release", "staff"];
+const CUSTOMER_DATA: readonly DataClass[] = ["customer_personal", "payment_reference", "agent_transcript", "owner_private", "secrets"];
+
+export type RegistryProblem = { kind: string; problem: "bank_transfer_rail" | "empty_approvers" };
+
+// Owner-only acts are owner exceptions, never action kinds, so no kind moves money by bank transfer.
+export function checkRegistry(registry: Record<string, KindRule> = ACTION_KINDS): RegistryProblem[] {
+	const out: RegistryProblem[] = [];
+	for (const [k, r] of Object.entries(registry)) {
+		if (r.rail === "bank_transfer") out.push({ kind: k, problem: "bank_transfer_rail" });
+		if (r.approval.mode !== "routed" && r.approval.titles.length === 0) out.push({ kind: k, problem: "empty_approvers" });
+	}
+	return out;
+}
+
+export type AutoApproveProblem = { kind: string; problem: "unknown_kind" | "restricted_permission" | "customer_data" | "bank_transfer_rail" };
+
+// G-19: the auto-approve list of the operating policy names only kinds that may skip approval.
+export function checkAutoApprove(list: readonly unknown[], registry: Record<string, KindRule> = ACTION_KINDS): AutoApproveProblem[] {
+	const out: AutoApproveProblem[] = [];
+	for (const k of list) {
+		const r = typeof k === "string" && Object.hasOwn(registry, k) ? registry[k] : undefined;
+		if (!r) {
+			out.push({ kind: String(k), problem: "unknown_kind" });
+			continue;
+		}
+		if (NEVER_AUTO.includes(r.permission)) out.push({ kind: k as string, problem: "restricted_permission" });
+		if (r.data.some((d) => CUSTOMER_DATA.includes(d))) out.push({ kind: k as string, problem: "customer_data" });
+		if (r.rail === "bank_transfer") out.push({ kind: k as string, problem: "bank_transfer_rail" });
+	}
+	return out;
+}

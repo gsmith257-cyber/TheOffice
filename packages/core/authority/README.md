@@ -1,0 +1,69 @@
+# Authority core
+
+Pure types and rules for who may do what, from [authority](../../../docs/spec/04-authority.md), the [holds](../../../docs/spec/03-domain-model.md#holds) and [the owner stop](../../../docs/spec/07-security.md#the-owner-stop). Nothing here touches the database. [`packages/control/authority`](../../control/authority/README.md) runs these rules in Postgres transactions.
+
+## Contract
+
+PR-07a and PR-08 build on these exports. A change to any of them is a change to this section in the same pull request.
+
+### Action requests: `action.ts`, `kinds.ts`
+
+| Export | Shape | What a stacked PR may rely on |
+|---|---|---|
+| `ACTION_KINDS` | `Record<ActionKind, KindRule>`: `permission`, `data`, `effect` (`external` or `internal`), `standingCover`, `approval` (`routed`, `all` titles, or the `first` title that is not the requester), `stopRunbook`, `rail`, `challenge` | The one registry of kinds (G-19). Migration 0007 writes the same rows to `action_kind`, and a database test compares them. A new kind is a row here and a migration. |
+| `ActionKind`, `isActionKind(k)` | the registry's keys | |
+| `fixedApprovers(kind)` | `readonly RoleTitle[] \| null` | The titles a decision on the kind may name. Null for a routed kind. |
+| `checkRegistry()`, `checkAutoApprove(list)` | problem lists | G-19's lints. No kind has a `bank_transfer` rail. |
+| `Draft`, `DraftOf<K>` | a union by `kind` | What an agent submits. It names registry ids (`vendor`, `charge`, `connector`, `customer`), never a destination. Every draft has `kind`, `entity`, `business` (null for an entity-wide kind) and `expires_at`. |
+| `Action`, `ActionOf<K>` | `DraftOf<K> & Resolved[K]` | What control stores in `action_request.action` and digests. A purchase adds `merchant`, `checkout_domain`, `payment_details`, `quoted_at`, `amount_cents` and `currency`. `action.merchant` and `action.account` are what the ledger matches bank lines on. |
+| `Terms` | `period`, `unit_cents`, `min_term_months`, `fees_cents`, `tax_cents`, `usage_cap_cents` | G-13. Treasury's `commitmentCents(terms, horizon)` derives `amount_cents`. |
+| `parseDraft(raw)` | `Parsed<Draft>` | The boundary parser. It rejects unknown kinds, unknown fields and resolved fields. |
+| `RETURNABLE_FIELDS`, `ReturnableField` | per kind | The only fields a return may name. |
+| `PAYMENT_DETAILS_DELAY_HOURS` | `72` | G-23. |
+
+### Digests: `digest.ts`
+
+| Export | Shape | What a stacked PR may rely on |
+|---|---|---|
+| `digestOf(action)` | `(Action) => Digest` | SHA-256, lowercase hex, of the action's canonical JSON. Postgres reproduces it as `encode(sha256(convert_to(canonical_json(action), 'UTF8')), 'hex')`. The executor recomputes it from `action_request.action` and refuses a mismatch. |
+| `Digest`, `isDigest(v)` | branded string | |
+| `canonical(v)` | `(unknown) => string` | Keys sorted by code point, no whitespace, safe integers only. |
+
+### Decisions and routing: `decision.ts`
+
+| Export | Shape | What a stacked PR may rely on |
+|---|---|---|
+| `Decision` | `DecisionOutcome & { id, request, requester, digest, by, policy_version, decided_at, challenger, citations }` | A decision covers exactly its `digest`. |
+| `DecisionOutcome` | `approved` with `expires_at`, `rejected` with `reason`, or `returned` with a nonempty `fields` list | |
+| `DecidedBy` | `{ via: "role", role, title }` or `{ via: "standing", role, standing }` | PR-07a fills the `standing` variant: `role` is the owner's role, which signed the `sta_` record, and `standing` its id. The database row stores it as `approver` and `standing_authorization`. |
+| `treasuryApprover(by)` | `Approver \| null` | What the reservation's `approver` column records. `standing` for PR-07a's approvals. |
+| `route(input)` | `Route` | `approvers` (every title signs), `owner_exception`, or `refused`. A spend kind takes treasury's `routeApprover` result in `spend`. A route that comes back as `standing` is PR-07a's to cover. |
+| `approvalState(titles, digest, decisions)` | `pending`, `approved` with the earliest expiry, `rejected` or `returned` | |
+| `returnOrEscalate(earlier, fields)`, `escalate(hops, from, requester, active)`, `nextUp(...)`, `HOP_CAP` | | A repeated return escalates. At hop 4, or on reaching the owner, the request becomes an owner exception. |
+
+### Holds, stops and capabilities: `hold.ts`, `capability.ts`
+
+| Export | Shape | What a stacked PR may rely on |
+|---|---|---|
+| `Hold`, `OwnerStop`, `Scope`, `HoldClass` | a union by `scope` | The `hold` table stores both. A stop has class `stop`. |
+| `blockedBy(subject, guards, now)` | `Blocker[]` | G-20's one check. Empty means the action may run. The executor calls it before every provider call with the guards it reads. Stop-runbook kinds pass an owner stop and no hold. |
+| `RELEASERS`, `releaseRefusal(hold, by, blocked)` | | Who may release each class, and never the requester a hold blocks. |
+| `CapabilityPayload` | `capability`, `request`, `digest`, `kind`, `entity`, `business`, `reservation`, `nonce`, `idempotency_key`, `issued_at`, `expires_at` | What control signs. `capability.payload` stores it and `capability.signature` the base64 Ed25519 signature over its canonical JSON. |
+| `signCapability(payload, privateKey)`, `verifyCapability(signed, publicKey, now)` | | `verifyCapability` refuses `bad_signature`, `bad_lifetime` or `expired`. |
+| `CAPABILITY_MAX_MINUTES` | `10` | A database check holds the same cap. |
+
+### Evidence and records: `challenge.ts`, `citation.ts`, `owner-decisions.ts`, `signed.ts`, `sod.ts`
+
+| Export | What a stacked PR may rely on |
+|---|---|
+| `requiresChallenge(subject, policy)`, `challengeRefusal(challenge, proposer, approver)` | G-28. The policy is the `challenge` section of the operating policy. |
+| `isCurrentClaim(claim, at)`, `Claim` | G-29. Verified and before its review date. PR-13 supplies the claims. |
+| `OWNER_DECISION_IDS`, `OwnerDecisions`, `verifyOwnerDecisions(text, ownerKey)`, `startRefusals(decisions, today)`, `undefinedOwnerDecisionIds(text)` | G-31. |
+| `signDocument(body, key)`, `verifyDocument(text, key, keys)` | Owner-signed canonical documents. Delegations and owner decisions use them. |
+| `SOD`, `SodId` | G-22. A test whose name carries an id tests that rule. |
+
+## What is not here yet
+
+- `standing` routing and coverage: PR-07a.
+- The executor's nonce record, recheck and stop mode: PR-08.
+- The refund, mail and connector resolvers: their registries arrive with PR-10 and PR-11.
