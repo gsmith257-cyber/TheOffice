@@ -793,6 +793,25 @@ test("a clearing is refused, and records nothing, when it names a reservation fo
 	assert.deepEqual([await events(b.entity), await cleared(b.entity), (await openSuspense(db, b.entity)).length], [...before, 2]);
 });
 
+test("G-10: a treasury review waits until suspense is empty, so an unexplained debit never sets the limit basis", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const t = treasury(control, b.entity);
+	const [line] = statement("2026-11-05,UNKNOWN WIRE OUT,-300.00,Posted\n");
+	assert.ok(line);
+	await importStatement(db, b.ctx, [line], AS_OF, b.owner);
+	const at = "2026-11-10T12:30:00.000Z" as Instant;
+	assert.deepEqual(await t.review({ key: `${b.entity}/review-open`, at }), { kind: "rejected", reason: "open_suspense" });
+	await clearSuspense(db, b.ctx, line.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.deepEqual(await t.review({ key: `${b.entity}/review-cleared`, at }), { kind: "applied" });
+	// B is $200 and R its $100 floor, so the basis is $100, and a GM approves at most $5 of a $15 purchase.
+	const req = newId("action_request") as ActionRequestId;
+	await su.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, '{}', 'approved')", [req, b.task, b.gm, randomBytes(32).toString("hex")]);
+	const gm = await t.reserve({ key: `${b.entity}/gm`, reservation: newId("reservation") as ReservationId, actionRequest: req, business: b.business, vendor: "example-vendor" as VendorKey, category: "pilot", ceilings: [], approver: "gm", at, terms: { ...terms(1500), period: "once" } });
+	assert.deepEqual([gm, (await t.snapshot(at)).state.limitBasis], [{ kind: "rejected", reason: "exceeds_approver_limit" }, 10000]);
+});
+
 test("G-10: every event the import and the clearing record names the Controller as its actor", async () => {
 	const b = await books();
 	const db = await connect();
