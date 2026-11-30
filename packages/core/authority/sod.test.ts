@@ -19,7 +19,8 @@ function* tests(dir: string): Generator<string> {
 // The ids that test names carry: test("... SOD-03 ...", ...).
 function testedIds(files: Iterable<string>): Set<string> {
 	const ids = new Set<string>();
-	for (const f of files) for (const m of readFileSync(f, "utf8").matchAll(/\btest\(\s*["'`]([^"'`]*)["'`]/g)) for (const id of m[1]?.match(/\bSOD-\d\d\b/g) ?? []) ids.add(id);
+	for (const f of files)
+		for (const m of readFileSync(f, "utf8").matchAll(/\btest\(\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g)) for (const id of (m[1] ?? m[2] ?? m[3] ?? "").match(/\bSOD-\d\d\b/g) ?? []) ids.add(id);
 	return ids;
 }
 

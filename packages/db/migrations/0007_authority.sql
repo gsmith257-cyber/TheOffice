@@ -17,7 +17,7 @@ insert into action_kind (kind, money_rail, permission, effect, standing_cover, a
 	('mail.send', false, 'data', 'external', true, 'routed', null, false, null),
 	('connector.grant_scope', false, 'scope', 'external', false, 'routed', null, false, null),
 	('connector.set_data_classes', false, 'scope', 'external', false, 'routed', null, false, null),
-	('vendor.update_payment_details', false, 'spend', 'external', false, 'all', '{owner}', false, null),
+	('vendor.update_payment_details', false, 'spend', 'internal', false, 'all', '{owner}', false, null),
 	('card.create', false, 'spend', 'external', false, 'all', '{ceo,controller}', false, null),
 	('card.raise_limit', false, 'spend', 'external', false, 'all', '{ceo,controller}', false, null),
 	('card.unfreeze', false, 'spend', 'external', false, 'all', '{ceo,controller}', false, null),

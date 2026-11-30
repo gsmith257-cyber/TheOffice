@@ -43,3 +43,11 @@ test("Unit: a request at the hop cap becomes an owner exception", () => {
 	assert.deepEqual(escalate(1, "ceo", "worker", all), { route: "owner_exception", reason: "reached_owner" });
 	assert.deepEqual(escalate(1, "gm", "worker", ["gm", "ceo"]), { route: "approvers", titles: ["ceo"] }, "an inactive director collapses upward");
 });
+
+test("SOD-08: a connector author cannot grant its own production scopes: a scope grant never routes to its requester", () => {
+	for (const kind of ["connector.grant_scope", "connector.set_data_classes"] as const)
+		for (const requester of ["gm", "director", "ceo", "platform_lead", "worker"] as const) {
+			const r = route({ ...base, kind, requester });
+			assert.ok(r.route === "approvers" && !r.titles.includes(requester), `${kind} by ${requester}: ${JSON.stringify(r)}`);
+		}
+});

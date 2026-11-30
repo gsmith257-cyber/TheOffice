@@ -199,9 +199,9 @@ grant execute on function lock_chain_heads to office_control;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),
-	('action.ready', 'office_control', false, true),
 	('action.requested', 'office_control', false, true),
 	('action.settled', 'office_control', true, false),
+	('action.transitioned', 'office_control', false, true),
 	('agent.tool_called', 'office_control', false, false),
 	('agent_run.finished', 'office_runner', false, false),
 	('agent_run.started', 'office_runner', false, false),

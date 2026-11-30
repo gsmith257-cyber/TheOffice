@@ -1,0 +1,33 @@
+# Authority on Postgres
+
+`@theoffice/control-authority` runs the rules of [`packages/core/authority`](../../core/authority/README.md) as `office_control`, one transaction per command, each with its event. It implements build plan [PR-07](../../../docs/spec/13-build-plan.md#pr-07-authority).
+
+| File | Holds |
+|---|---|
+| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `placeHold`, `releaseHold`, `stop`, `delegate`, `publishPolicy`, `signOwnerDecisions`, `startRefusals`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
+| `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
+
+## The path of one request
+
+| Command | State after | Event |
+|---|---|---|
+| `submit` | `pending_approval`, or `approved` for an auto-approved kind | `action.requested`, then `approval.requested` for hop 1 |
+| `decide` | `approved` once every routed title approved this digest; `rejected`; `returned` | `approval.decided` |
+| `escalate`, or a second return for the same field | unchanged, at the next hop | `approval.requested`, or `owner.exception_opened` at the hop cap |
+| `reserve` | `ready`, or `rejected` when treasury rejects | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
+| `issue` | `ready` | `capability.issued` |
+| `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
+
+Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
+
+## Registries
+
+`resolve` turns a draft's registry ids into the destination the digest covers. The vendor registry is here: `vendor`, its dated `vendor_quote` (G-13), and `payment_details`, which the resolver reads only once `usable_from` has passed (G-23). The customer, charge and connector registries arrive with PR-10 and PR-11. Until then a `refund`, `mail.send` or connector draft is refused with `registry_unavailable`.
+
+## Left to later pull requests
+
+- Standing authorizations, which approve an owner-routed request under an `sta_` record: PR-07a.
+- The executor's claim, recheck, stop mode and receipts, and its own call to `blockedBy()` before each provider call: PR-08.
+- The decision deadline, a capability that expires unclaimed, and the 14-day owner-decision review job: PR-09a's loop.
+- The brain's claims behind `ClaimSource`: PR-13.

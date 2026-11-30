@@ -55,7 +55,7 @@ export const ACTION_KINDS = {
 	"connector.grant_scope": kind({ permission: "scope", data: ["business_internal"] }),
 	"connector.set_data_classes": kind({ permission: "scope", data: ["customer_personal"], challenge: "connector_data_class_change" }),
 	// G-23: a payee change is the owner's alone, and no standing authorization covers it.
-	"vendor.update_payment_details": kind({ permission: "spend", approval: OWNER }),
+	"vendor.update_payment_details": kind({ permission: "spend", effect: "internal", approval: OWNER }),
 	// G-57: a card action needs both the CEO and the Controller.
 	"card.create": kind({ permission: "spend", approval: CARD }),
 	"card.raise_limit": kind({ permission: "spend", approval: CARD }),
