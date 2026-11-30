@@ -103,7 +103,10 @@ async function settledPurchase(b: Books, amount: number, { account = "5400", mer
 	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, b.gm, "a".repeat(64), { kind: "purchase", account, merchant }]);
 	await su.query("insert into capability (id, action_request, nonce, expires_at) values ($1, $2, $1, now() + interval '1 day')", [cap, req]);
 	await su.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [rcp, req, cap, `${on}T12:00:00Z`]);
-	await su.query("insert into reservation (id, action_request, amount_cents, state, settled_cents) values ($1, $2, $3, 'settled', $3)", [res, req, amount]);
+	await su.query(
+		"insert into reservation (id, action_request, amount_cents, state, settled_cents, business, vendor, category, approver, ceilings, requested_at) values ($1, $2, $3, 'settled', $3, $4, $5, 'tools', 'gm', '{}', $6)",
+		[res, req, amount, b.business, merchant, `${on}T12:00:00Z`],
+	);
 	return res;
 }
 

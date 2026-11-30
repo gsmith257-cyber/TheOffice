@@ -65,7 +65,7 @@ const all: Mutation[] = [
 	{ name: "an action request with a subscription reserves again", file: "treasury.ts", edits: [[reserved, reserved.replace("= $1", "= $1 and subscription is null")]] },
 	{ name: "an action request of another business is not checked", file: "treasury.ts", edits: [['if (!q.rows[0].owned) return { kind: "rejected", reason: "action_request_mismatch" };', ""]] },
 	{ name: "a suspense item needs no owner or deadline", file: "treasury.ts", by: "tsc", edits: [['| (Of<"suspense.opened"> & { owner: RoleId; deadline: Instant });', '| Of<"suspense.opened">;']] },
-	{ name: "lock_chain_heads() takes the general head first", file: `${db}migrations/0004_treasury.sql`, edits: [['order by chain collate "C" for update', 'order by chain collate "C" desc for update']] },
+	{ name: "lock_chain_heads() takes the general head first", file: `${db}migrations/0006_treasury.sql`, edits: [['order by chain collate "C" for update', 'order by chain collate "C" desc for update']] },
 	{ name: "the scratch database is dropped before its connections close", file: "fixture.ts", edits: [["await Promise.all([close(admin), close(control)]);", "await Promise.all([admin.end(), control.end()]);"]] },
 	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["where b.entity = $1 and r.state = 'open' and r.subscription is null", "where b.entity = $1 and r.state = 'released' and r.subscription is null"]] },
 	{ name: "a restart releases a subscription's months", file: "treasury.ts", edits: [[" and r.subscription is null", ""]] },
