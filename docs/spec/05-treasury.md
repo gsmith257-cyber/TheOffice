@@ -9,7 +9,8 @@ Run the check with `node spec/treasury/vectors.ts`.
 - Money is integer cents in the entity's currency. The launch currency is USD.
 - Shares are basis points. 10,000 basis points is 100%.
 - A reserve target rounds up to the next cent. Shares of free cash and approval limits round down.
-- Every amount in an event is a safe integer, at most 2^53 − 1 cents, so every sum stays exact. A ceiling limit may be zero. Every other amount must be positive: a deposit, an unmatched debit, an obligation, a payment, a suspense item, a move between envelopes, a request and a settlement. Treasury rejects any other amount as `invalid_amount` and changes nothing.
+- Every amount in an event is a safe integer, at most 2^53 − 1 cents. A ceiling limit may be zero, and a ceiling at zero blocks every request that names it. Every other amount must be positive: a deposit, an unmatched debit, an obligation, a payment, a suspense item, a move between envelopes, a request and a settlement. Treasury rejects any other amount as `invalid_amount`. The rejection changes no money, and it still spends its `id`.
+- Arithmetic stays exact while cleared cash and the total of open obligations each stay within 9 × 10^11 cents, about $9 billion. At that size the largest basis-point product, 9 × 10^11 × 10,000, plus the 9,999 that rounding up adds, is still below 2^53. Beyond that bound the model does not guarantee exact totals, shares or invariants. Treasury accepts two deposits that together pass 2^53, and the envelopes can then differ from free cash by a few cents.
 
 ## Cash terms
 
@@ -52,7 +53,7 @@ A review is an event like any other, and the CEO's weekly capital memo cites it.
 
 ## Moving authority between envelopes
 
-The CEO or the owner may move unspent authority from one envelope to another with `envelope.moved`. Free cash does not change, only its split. A move needs a reason in the decision record. The vector "the CEO moves unspent authority between envelopes" covers it. A typical use is hosting: a recurring cost that the `tools` envelope cannot cover gets authority moved in from `unallocated`.
+The CEO or the owner may move unspent authority from one envelope to another with `envelope.moved`. Free cash does not change, only its split. A move needs a positive amount and two different envelopes. A move of zero, or from an envelope to itself, is rejected as `invalid_amount`. A move needs a reason in the decision record. The vector "the CEO moves unspent authority between envelopes" covers it. A typical use is hosting: a recurring cost that the `tools` envelope cannot cover gets authority moved in from `unallocated`.
 
 ## Ceilings
 

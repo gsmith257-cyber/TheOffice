@@ -36,8 +36,8 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 ## Check the executable parts
 
 ```sh
-node spec/treasury/vectors.ts          # 37 scenarios, 285 steps
-node spec/treasury/mutations.ts         # 54 broken rules, each must fail the vectors
+node spec/treasury/vectors.ts          # 39 scenarios, 304 steps
+node spec/treasury/mutations.ts         # 63 broken rules, each must fail the vectors
 node spec/research/power.ts --example  # experiment error rates
 node spec/policy/check.ts              # the operating policy, and the credit-split table against it
 node spec/loop/check.ts                # the accountability chain: who must act on unfinished work
@@ -59,7 +59,7 @@ Node 22.18 or later runs the `.ts` files directly.
 | Company library | reuse before create, item checks and update tasks are executable in `spec/library/library.ts`, checked on fixtures. |
 | Audit trail | the hash chain, segments, verification and transcript retention are executable in `spec/audit/chain.ts`. The check catches 9 tampering cases and pins two golden hashes that a second implementation reproduced, and each of 19 mutations fails it. Azure's immutability behavior is from Microsoft's documentation, read on 29 November 2026, and PR-09c tests it in `dev`. |
 | Role skills | 24 skills, one per job, in [`roles/`](../../roles/README.md). `node spec/roles/lint.ts` checks each against the contract, and its self-test breaks a good skill 14 ways. No skill has run yet. Each gets its evaluation set with its task types in build plan PR-12a. |
-| Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 54 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
+| Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 63 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
 | Reservation protocol | modeled in TLA+. Not yet model-checked. |
 | Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |
 | Runtime inference | plan usage through Claude Code and Codex, by owner decision. The terms risk is recorded in [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
