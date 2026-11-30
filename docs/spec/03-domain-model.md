@@ -54,7 +54,7 @@ legal entity 1 ── n business 1 ── n environment
 legal entity 1 ── n policy version
 business 1 ── n role, task, connector, experiment, ceiling
 task 1 ── n action request 1 ── n decision
-action request 1 ── 0..1 reservation, 0..1 capability, 0..n receipt
+action request 1 ── 0..1 reservation, or 1..n for a subscription, one per month; 0..1 capability, 0..n receipt
 ```
 
 ## Worker lifecycle

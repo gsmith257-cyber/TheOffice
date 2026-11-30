@@ -18,6 +18,15 @@ const urlFor = (base: string, db: string, user?: string) => {
 
 export type Scratch = { url: string; admin: pg.Pool; control: pg.Pool; drop(): Promise<void> };
 
+// pool.end() resolves once it has asked each idle client to close, before the server has closed them. Wait for
+// each client's "remove", or the forced drop terminates a backend that is still open and its client throws 57P01.
+async function close(pool: pg.Pool): Promise<void> {
+	let open = pool.totalCount;
+	const closed = new Promise<void>((resolve) => (open ? pool.on("remove", () => --open || resolve()) : resolve()));
+	await pool.end();
+	await closed;
+}
+
 // A new database migrated from packages/db/migrations, and pools for the superuser and for office_control.
 export async function scratch(tag: string): Promise<Scratch> {
 	const name = `office_treasury_${tag}_${process.pid}`;
@@ -35,7 +44,7 @@ export async function scratch(tag: string): Promise<Scratch> {
 		admin,
 		control,
 		async drop() {
-			await Promise.all([admin.end(), control.end()]);
+			await Promise.all([close(admin), close(control)]);
 			const r = new pg.Client({ connectionString: ADMIN });
 			await r.connect();
 			await r.query(`drop database if exists ${name} with (force)`);

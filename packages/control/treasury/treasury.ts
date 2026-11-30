@@ -1,14 +1,14 @@
 // Treasury on Postgres. packages/core/treasury decides every outcome. This module loads its State from the
 // database, runs its apply(), and writes the difference back in the same transaction.
 //
-// Lock order (docs/spec/17-audit-and-transcripts.md): a transaction that appends an event calls append_event()
-// first, which locks both chain heads, and only then locks the entity's treasury row and writes envelopes,
-// ceilings and reservations. So it never waits for a chain head while it holds one of those rows.
+// Lock order (docs/spec/17-audit-and-transcripts.md): every transaction appends its head event first, which locks
+// both chain heads, and only then locks the entity's treasury row and writes envelopes, ceilings and reservations.
+// So it never waits for a chain head while it holds one of those rows.
 import type pg from "pg";
 import { newId, type ActionRequestId, type BusinessId, type CeilingId, type ExperimentId, type LegalEntityId, type ReservationId, type RoleId, type SubscriptionId } from "../../core/ids.ts";
 import type { CeilingKey, Instant, ObligationKey, ReservationKey, SuspenseKey, VendorKey } from "../../core/treasury/keys.ts";
 import { CATEGORIES, parsePolicy, type Approver, type Category, type Policy } from "../../core/treasury/policy.ts";
-import { apply, emptyState, EVENT_TYPES, recheck as recheckState, routeApprover, type Ceiling, type Event, type Outcome as CoreOutcome, type RecheckResult, type Rejection, type Reservation, type RouteRequest, type State } from "../../core/treasury/treasury.ts";
+import { apply, emptyState, recheck as recheckState, routeApprover, type Ceiling, type Event, type Outcome as CoreOutcome, type RecheckResult, type Rejection, type Reservation, type RouteRequest, type State } from "../../core/treasury/treasury.ts";
 
 export type Outcome = CoreOutcome | { kind: "rejected"; reason: "missing_ceiling" };
 
@@ -28,19 +28,17 @@ export type Subscribe = Request & { subscription: SubscriptionId; owner: RoleId;
 export type Charge = { key: string; subscription: SubscriptionId; amount: number; at: Instant };
 
 // Every other treasury input. A reservation is requested only through reserve() or subscribe(), so its amount is
-// always computed. Opening an obligation names its kind, and a ceiling.set that creates a ceiling names its links.
+// always computed. Opening an obligation names its kind, a ceiling.set that creates a ceiling names its links, and
+// an unmatched item goes to suspense with an owner and a deadline (docs/spec/05-treasury.md).
 type Of<T extends Event["type"]> = Extract<Event, { type: T }>;
 export type Input =
-	| Exclude<Event, { type: "reservation.requested" | "obligation.opened" | "ceiling.set" }>
+	| Exclude<Event, { type: "reservation.requested" | "obligation.opened" | "ceiling.set" | "suspense.opened" }>
 	| (Of<"obligation.opened"> & { kind: string })
-	| (Of<"ceiling.set"> & { links?: CeilingLinks });
-
-// Every core event goes on the accounting chain, the bank feed's inputs included, at the operator's decision.
-// subscription.started is the one head that stays off it, because its month reservations go on instead.
-const CHAIN_TYPES: ReadonlySet<string> = new Set(EVENT_TYPES);
+	| (Of<"ceiling.set"> & { links?: CeilingLinks })
+	| (Of<"suspense.opened"> & { owner: RoleId; deadline: Instant });
 
 type Meta = { actionRequest: ActionRequestId; subscription?: SubscriptionId; month?: number };
-type Step = { event: Event | Input; meta?: Meta };
+export type Step = { event: Event | Input; meta?: Meta };
 type Head = { type: string; id: string; at: Instant } & Record<string, unknown>;
 
 class Refused extends Error {
@@ -57,7 +55,7 @@ const iso = (d: Date) => d.toISOString() as Instant;
 const key = <K>(id: string) => id as unknown as K;
 
 // The core's answer from an empty state, which no state can change: invalid_amount and duplicate_ceiling.
-function staticRejection(p: Policy, e: Head): Rejection | null {
+function staticRejection(p: Policy, e: Head | Event): Rejection | null {
 	const o = apply(emptyState(), p, e as unknown as Event).outcome;
 	return o.kind === "rejected" && (o.reason === "invalid_amount" || o.reason === "duplicate_ceiling") ? o.reason : null;
 }
@@ -102,7 +100,7 @@ class Tx {
 	}
 
 	async finish(id: string, outcome: Outcome): Promise<void> {
-		await persist(this);
+		await persist(this.c, this.entity, this.before, this.state, this.applied);
 		await this.c.query("insert into treasury_key (entity, id, outcome, event) values ($1, $2, $3, $4)", [this.entity, id, outcome.kind === "rejected" ? outcome.reason : outcome.kind, this.events[0] ?? null]);
 	}
 }
@@ -159,10 +157,10 @@ function toReservation(r: Record<string, unknown>): Reservation {
 	};
 }
 
-// Write the difference between tx.before and tx.state. Envelopes and ceilings move by deltas, each in one
-// conditional UPDATE that must affect exactly one row, so even a writer that skipped the entity lock cannot overdraw them.
-async function persist(tx: Tx): Promise<void> {
-	const { c, entity, before: b, state: s } = tx;
+// Write the difference between b and s, the state before and after the applied steps. Envelopes and ceilings move
+// by deltas, each in one conditional UPDATE that must affect exactly one row, so a state that another writer made
+// stale cannot overdraw them. Exported so a test can write from a stale state, which the chain lock otherwise prevents.
+export async function persist(c: pg.PoolClient, entity: LegalEntityId, b: State, s: State, applied: readonly Step[]): Promise<void> {
 	if (b.cleared !== s.cleared || b.reserveShare !== s.reserveShare || b.limitBasis !== s.limitBasis || b.feedAsOf !== s.feedAsOf)
 		await c.query("update treasury set cleared_cents = $2, reserve_share_cents = $3, limit_basis_cents = $4, feed_as_of = $5 where entity = $1", [entity, s.cleared, s.reserveShare, s.limitBasis, s.feedAsOf]);
 	for (const k of CATEGORIES) {
@@ -172,7 +170,7 @@ async function persist(tx: Tx): Promise<void> {
 		const r = await c.query("update envelope set remaining_cents = remaining_cents + $3, cut_cents = cut_cents + $4 where entity = $1 and category = $2 and remaining_cents + $3 >= 0", [entity, k, d, cut]);
 		if (r.rowCount !== 1) throw new Refused("category_exhausted");
 	}
-	for (const { event: e } of tx.applied) {
+	for (const { event: e } of applied) {
 		if (e.type !== "ceiling.set") continue;
 		if (b.ceilings.has(e.ceiling)) {
 			await c.query("update ceiling set limit_cents = $2 where id = $1", [e.ceiling, e.limit]);
@@ -190,14 +188,14 @@ async function persist(tx: Tx): Promise<void> {
 		]);
 	}
 	// A reservation draws on a ceiling only while it has room. A settlement adjusts used_cents to the actual amount.
-	const draws = tx.applied.some((x) => x.event.type === "reservation.requested");
+	const draws = applied.some((x) => x.event.type === "reservation.requested");
 	for (const [id, x] of s.ceilings) {
 		const d = x.used - (b.ceilings.get(id)?.used ?? 0);
 		if (!d) continue;
 		const r = await c.query(`update ceiling set used_cents = used_cents + $2 where id = $1${draws && d > 0 ? " and used_cents + $2 <= limit_cents" : ""}`, [id, d]);
 		if (r.rowCount !== 1) throw new Refused("ceiling_exhausted");
 	}
-	for (const { event: e, meta } of tx.applied) {
+	for (const { event: e, meta } of applied) {
 		if (e.type === "reservation.requested") {
 			const m = meta as Meta;
 			await c.query(
@@ -237,21 +235,22 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 
 	// One transaction: the head event goes on the chain first, then the entity lock, the key check and the body.
 	// An input the core rejects as invalid_amount without looking at state stays off the chain, whose canonical
-	// JSON cannot hold an amount past 2^53.
+	// JSON cannot hold an amount past 2^53. A head the core does not know names the core event that decides that.
 	async function transact(
 		head: Head,
 		business: string | null,
 		extra: Record<string, unknown>,
 		body: (tx: Tx, rejected: Rejection | null) => Promise<Outcome>,
 		loaded?: { policy: Policy; policyId: string },
+		decides: Head | Event = head,
 	): Promise<Outcome> {
 		const p = loaded ?? (await policy());
-		const rejected = staticRejection(p.policy, head);
+		const rejected = staticRejection(p.policy, decides);
 		const c = await pool.connect();
 		try {
 			await c.query("begin");
 			const tx = new Tx(c, entity, p.policy, p.policyId);
-			if (CHAIN_TYPES.has(head.type) && rejected !== "invalid_amount") await tx.append(head, business, extra);
+			if (rejected !== "invalid_amount") await tx.append(head, business, extra);
 			await tx.lock(head.id, head.at);
 			const outcome = await body(tx, rejected);
 			await tx.finish(head.id, outcome);
@@ -279,6 +278,15 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		return !capped || required.rows.some((r) => !named.includes(r.id));
 	}
 
+	// The checks a request passes before the core's: after the core's static ones, an action request reserves once
+	// (docs/spec/03-domain-model.md), and the request names every ceiling it must (G-12).
+	async function precheck(tx: Tx, r: Request, rejected: Rejection | null): Promise<Outcome | null> {
+		if (rejected) return null;
+		if ((await tx.c.query("select from reservation where action_request = $1", [r.actionRequest])).rowCount) return { kind: "rejected", reason: "duplicate_reservation" };
+		if (await missingCeiling(tx, r, r.ceilings)) return { kind: "rejected", reason: "missing_ceiling" };
+		return null;
+	}
+
 	const requested = (r: Pick<Request, "category" | "ceilings" | "approver" | "business" | "vendor" | "at">, reservation: string, amount: number, id: string): Of<"reservation.requested"> => ({
 		type: "reservation.requested",
 		id: key(id),
@@ -293,6 +301,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	});
 	const settled = (id: string, reservation: string, amount: number, at: Instant): Of<"reservation.settled"> => ({ type: "reservation.settled", id: key(id), reservation: key(reservation), amount, at });
 	const businessOf = async (reservation: string): Promise<string | null> => (await pool.query("select business from reservation where id = $1", [reservation])).rows[0]?.business ?? null;
+	const openMonth = async (c: pg.PoolClient, subscription: string) => (await c.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [subscription])).rows[0];
 
 	async function reserve(r: Purchase): Promise<Outcome> {
 		const p = await policy();
@@ -301,10 +310,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 			e,
 			r.business,
 			{ action_request: r.actionRequest },
-			async (tx, rejected) => {
-				if (!rejected && (await missingCeiling(tx, r, r.ceilings))) return { kind: "rejected", reason: "missing_ceiling" };
-				return tx.step({ event: e, meta: { actionRequest: r.actionRequest } });
-			},
+			async (tx, rejected) => (await precheck(tx, r, rejected)) ?? tx.step({ event: e, meta: { actionRequest: r.actionRequest } }),
 			p,
 		);
 	}
@@ -313,52 +319,70 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	// G-13: the core first decides the whole commitment as one request, so the approver limit covers all of it, not
 	// one month. The month rows sum to that request, so once it passes every month passes.
 	async function subscribe(r: Subscribe): Promise<Outcome> {
+		const p = await policy();
 		const monthly = monthlyCents(r.terms);
-		const head: Head = { type: "subscription.started", id: r.key, subscription: r.subscription, monthly_cents: monthly, at: r.at };
-		return transact(head, r.business, {}, async (tx) => {
-			if (await missingCeiling(tx, r, r.ceilings)) return { kind: "rejected", reason: "missing_ceiling" };
-			const whole = apply(tx.state, tx.policy, requested(r, newId("reservation"), commitmentCents(r.terms, tx.policy.forecast_horizon_months), r.key)).outcome;
-			if (whole.kind !== "applied") return whole;
-			const months = Array.from({ length: termMonths(r.terms, tx.policy.forecast_horizon_months) }, (_, i) => ({
-				event: requested(r, newId("reservation"), monthly + (i === 0 ? r.terms.fees_cents : 0), `${r.key}/${i + 1}`),
-				meta: { actionRequest: r.actionRequest, subscription: r.subscription, month: i + 1 },
-			}));
-			for (const m of months) {
-				const o = tx.step(m);
-				if (o.kind !== "applied") throw new Error(`subscription ${r.subscription} month ${m.meta.month} was ${JSON.stringify(o)} after its whole commitment passed`);
-			}
-			await tx.c.query("insert into subscription (id, business, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5)", [r.subscription, r.business, r.owner, monthly, r.terms.min_term_months]);
-			for (const m of months) await tx.append(m.event, r.business, { action_request: r.actionRequest });
-			return { kind: "applied" };
-		});
+		const horizon = p.policy.forecast_horizon_months;
+		const whole = requested(r, newId("reservation"), commitmentCents(r.terms, horizon), r.key);
+		const head: Head = { type: "subscription.started", id: r.key, subscription: r.subscription, owner: r.owner, monthly_cents: monthly, min_term_months: r.terms.min_term_months, commitment_cents: whole.amount, at: r.at };
+		return transact(
+			head,
+			r.business,
+			{ action_request: r.actionRequest },
+			async (tx, rejected) => {
+				const o = (await precheck(tx, r, rejected)) ?? apply(tx.state, tx.policy, whole).outcome;
+				if (o.kind !== "applied") return o;
+				const months = Array.from({ length: termMonths(r.terms, horizon) }, (_, i) => ({
+					event: requested(r, newId("reservation"), monthly + (i === 0 ? r.terms.fees_cents : 0), `${r.key}/${i + 1}`),
+					meta: { actionRequest: r.actionRequest, subscription: r.subscription, month: i + 1 },
+				}));
+				for (const m of months) {
+					const mo = tx.step(m);
+					if (mo.kind !== "applied") throw new Error(`subscription ${r.subscription} month ${m.meta.month} was ${JSON.stringify(mo)} after its whole commitment passed`);
+				}
+				await tx.c.query("insert into subscription (id, business, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5)", [r.subscription, r.business, r.owner, monthly, r.terms.min_term_months]);
+				for (const m of months) await tx.append(m.event, r.business, { action_request: r.actionRequest, subscription: r.subscription, month: m.meta.month });
+				return { kind: "applied" };
+			},
+			p,
+			whole,
+		);
 	}
 
-	// Posting a month's charge settles that month and reserves forward, so max(horizon, term) months stay reserved.
-	// A renewal the core rejects leaves the settlement in place and comes back as `renewal`.
+	// A posted charge settles the subscription's first open month and reserves forward, so max(horizon, term) months
+	// stay reserved. Its head, subscription.renewed, names the subscription and not a month, so the month is picked
+	// under the lock and two charges posted together settle two months. A renewal the core rejects leaves the
+	// settlement in place and comes back as `renewal`.
 	async function charge(r: Charge): Promise<{ outcome: Outcome; renewal: Outcome | null }> {
-		const [sub, month] = await Promise.all([
-			pool.query("select * from subscription where id = $1", [r.subscription]).then((x) => x.rows[0]),
-			pool.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [r.subscription]).then((x) => x.rows[0]),
-		]);
-		// A subscription id is never an open reservation, so the core rejects a charge with no open month. Under the
-		// lock the core also rejects a month that a concurrent charge settled first.
-		const e = settled(r.key, month?.id ?? r.subscription, r.amount, r.at);
+		const sub = (await pool.query("select * from subscription where id = $1", [r.subscription])).rows[0];
+		const head: Head = { type: "subscription.renewed", id: r.key, subscription: r.subscription, amount: r.amount, at: r.at };
 		let renewal: Outcome | null = null;
-		const outcome = await transact(e, sub?.business ?? null, {}, async (tx) => {
-			const o = tx.step({ event: e });
-			if (o.kind !== "applied" || !month) return o;
-			const last = n((await tx.c.query("select max(month) from reservation where subscription = $1", [r.subscription])).rows[0].max);
-			const through = Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months);
-			const base = { ...toReservation(month), business: month.business, ceilings: month.ceilings, at: r.at };
-			for (let m = last + 1; m <= through && !renewal; m++) {
-				const next = { event: requested(base, newId("reservation"), n(sub.monthly_cents), `${r.key}/${m}`), meta: { actionRequest: month.action_request, subscription: r.subscription, month: m } };
-				const ro = tx.step(next);
-				if (ro.kind === "applied") await tx.append(next.event, month.business, { action_request: month.action_request });
-				else renewal = ro;
-			}
-			renewal ??= { kind: "applied" };
-			return o;
-		});
+		const outcome = await transact(
+			head,
+			sub?.business ?? null,
+			{},
+			async (tx) => {
+				const month = await openMonth(tx.c, r.subscription);
+				// A subscription id is never an open reservation, so the core rejects a charge with no open month.
+				const e = settled(`${r.key}/settled`, month?.id ?? r.subscription, r.amount, r.at);
+				const o = tx.step({ event: e });
+				if (o.kind !== "applied" || !month) return o;
+				const tags = (m: number) => ({ action_request: month.action_request, subscription: r.subscription, month: m });
+				await tx.append(e, month.business, tags(month.month));
+				const last = n((await tx.c.query("select max(month) from reservation where subscription = $1", [r.subscription])).rows[0].max);
+				const through = Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months);
+				const base = { ...toReservation(month), business: month.business, ceilings: month.ceilings, at: r.at };
+				for (let m = last + 1; m <= through && !renewal; m++) {
+					const next = { event: requested(base, newId("reservation"), n(sub.monthly_cents), `${r.key}/${m}`), meta: { actionRequest: month.action_request, subscription: r.subscription, month: m } };
+					const ro = tx.step(next);
+					if (ro.kind === "applied") await tx.append(next.event, month.business, tags(m));
+					else renewal = ro;
+				}
+				renewal ??= { kind: "applied" };
+				return o;
+			},
+			undefined,
+			settled(r.key, r.subscription, r.amount, r.at),
+		);
 		return { outcome, renewal };
 	}
 
