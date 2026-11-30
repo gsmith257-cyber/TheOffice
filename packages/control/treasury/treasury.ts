@@ -75,11 +75,11 @@ class Tx {
 	readonly then: Chained[] = [];
 	before: State = emptyState();
 	state: State = emptyState();
-	readonly c: pg.PoolClient;
+	readonly c: pg.ClientBase;
 	readonly entity: LegalEntityId;
 	readonly policy: Policy;
 	readonly policyId: string;
-	constructor(c: pg.PoolClient, entity: LegalEntityId, policy: Policy, policyId: string) {
+	constructor(c: pg.ClientBase, entity: LegalEntityId, policy: Policy, policyId: string) {
 		this.c = c;
 		this.entity = entity;
 		this.policy = policy;
@@ -110,7 +110,7 @@ class Tx {
 
 	// Write the outcome: the input's own event and the events it brings when applied, one treasury.rejected when
 	// rejected, then the spent key.
-	async finish(input: Chained, outcome: Outcome): Promise<void> {
+	async finish(input: Chained, outcome: Outcome): Promise<string> {
 		if (outcome.kind === "duplicate") throw new Duplicate();
 		let event: string;
 		if (outcome.kind === "applied") {
@@ -124,10 +124,53 @@ class Tx {
 			event = await this.append([rejection(head as Head, own ? extra : { ...extra, business }, outcome.reason), own ? business : null, {}]);
 		}
 		await this.c.query("insert into treasury_key (entity, id, event) values ($1, $2, $3)", [this.entity, input[0].id, event]);
+		return event;
 	}
 }
 
-async function loadState(c: pg.PoolClient, entity: string, p: Policy, at: Instant, t: Record<string, unknown>): Promise<State> {
+type Loaded = { policy: Policy; policyId: string };
+
+async function loadPolicy(q: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<Loaded> {
+	const r = await q.query("select id, document from policy_version where entity = $1 order by version desc limit 1", [entity]);
+	if (!r.rowCount) throw new Error(`entity ${entity} has no policy version`);
+	const p = parsePolicy(r.rows[0].document);
+	if (!p.ok) throw new Error(`policy version ${r.rows[0].id} is invalid: ${p.errors.join("; ")}`);
+	return { policy: p.value, policyId: r.rows[0].id };
+}
+
+// One treasury input on c: the chain heads, the entity lock and the key check, then the body decides, and then the
+// outcome goes on the chain. The input is the event it appends when applied, with its business and extra fields.
+// The scope is a transaction of its own or a savepoint in the caller's. event records the outcome, null for a duplicate.
+type Scope = readonly [open: string, close: string, undo: string];
+const OWN: Scope = ["begin", "commit", "rollback"];
+const NESTED: Scope = ["savepoint treasury", "release savepoint treasury", "rollback to savepoint treasury"];
+type Recorded = { outcome: Outcome; event: string | null };
+async function transact(c: pg.ClientBase, [open, close, undo]: Scope, entity: LegalEntityId, p: Loaded, input: Head | Event, business: string | null, extra: Record<string, unknown>, body: (tx: Tx) => Promise<Outcome>): Promise<Recorded> {
+	try {
+		await c.query(open);
+		await c.query("select lock_chain_heads()");
+		const tx = new Tx(c, entity, p.policy, p.policyId);
+		await tx.lock(input.id, input.at);
+		const outcome = await body(tx);
+		const event = await tx.finish([input, business, extra], outcome);
+		await c.query(close);
+		return { outcome, event };
+	} catch (err) {
+		await c.query(undo);
+		if (err instanceof Duplicate) return { outcome: { kind: "duplicate" }, event: null };
+		if (err instanceof Refused) return { outcome: { kind: "rejected", reason: err.reason }, event: null };
+		throw err;
+	}
+}
+
+// A bank-feed or suspense input inside the caller's open transaction on c, so it commits or rolls back with the
+// caller's own writes. It takes the chain heads first, as every treasury transaction does, so the caller must not
+// hold a row it locked before the heads.
+export async function postWithin(c: pg.ClientBase, entity: LegalEntityId, e: Input): Promise<Recorded> {
+	return transact(c, NESTED, entity, await loadPolicy(c, entity), e as Event, null, {}, async (tx) => tx.step({ event: e }));
+}
+
+async function loadState(c: pg.ClientBase, entity: string, p: Policy, at: Instant, t: Record<string, unknown>): Promise<State> {
 	const hours = Math.max(p.related_spend_window_hours, p.velocity_cap.window_hours);
 	const q = (text: string, values: unknown[] = [entity]) => c.query(text, values).then((r) => r.rows);
 	const env = await q("select category, remaining_cents, cut_cents from envelope where entity = $1");
@@ -180,7 +223,7 @@ function toReservation(r: Record<string, unknown>): Reservation {
 // Write the difference between b and s, the state before and after the applied steps. Envelopes and ceilings move
 // by deltas, each in one conditional UPDATE that must affect exactly one row, so a state that another writer made
 // stale cannot overdraw them. Exported so a test can write from a stale state, which the chain lock otherwise prevents.
-export async function persist(c: pg.PoolClient, entity: LegalEntityId, b: State, s: State, applied: readonly Step[]): Promise<void> {
+export async function persist(c: pg.ClientBase, entity: LegalEntityId, b: State, s: State, applied: readonly Step[]): Promise<void> {
 	if (b.cleared !== s.cleared || b.reserveShare !== s.reserveShare || b.limitBasis !== s.limitBasis || b.feedAsOf !== s.feedAsOf)
 		await c.query("update treasury set cleared_cents = $2, reserve_share_cents = $3, limit_basis_cents = $4, feed_as_of = $5 where entity = $1", [entity, s.cleared, s.reserveShare, s.limitBasis, s.feedAsOf]);
 	for (const k of CATEGORIES) {
@@ -245,33 +288,14 @@ export async function openTreasury(pool: pg.Pool, entity: LegalEntityId): Promis
 export type Treasury = ReturnType<typeof treasury>;
 
 export function treasury(pool: pg.Pool, entity: LegalEntityId) {
-	async function policy(): Promise<{ policy: Policy; policyId: string }> {
-		const r = await pool.query("select id, document from policy_version where entity = $1 order by version desc limit 1", [entity]);
-		if (!r.rowCount) throw new Error(`entity ${entity} has no policy version`);
-		const p = parsePolicy(r.rows[0].document);
-		if (!p.ok) throw new Error(`policy version ${r.rows[0].id} is invalid: ${p.errors.join("; ")}`);
-		return { policy: p.value, policyId: r.rows[0].id };
-	}
+	const policy = () => loadPolicy(pool, entity);
 
-	// One transaction: the chain heads, the entity lock and the key check, then the body decides, and then the
-	// outcome goes on the chain. The input is the event it appends when applied, with its business and extra fields.
-	async function transact(input: Head | Event, business: string | null, extra: Record<string, unknown>, body: (tx: Tx) => Promise<Outcome>, loaded?: { policy: Policy; policyId: string }): Promise<Outcome> {
+	// One input in a transaction of its own.
+	async function own(input: Head | Event, business: string | null, extra: Record<string, unknown>, body: (tx: Tx) => Promise<Outcome>, loaded?: Loaded): Promise<Outcome> {
 		const p = loaded ?? (await policy());
 		const c = await pool.connect();
 		try {
-			await c.query("begin");
-			await c.query("select lock_chain_heads()");
-			const tx = new Tx(c, entity, p.policy, p.policyId);
-			await tx.lock(input.id, input.at);
-			const outcome = await body(tx);
-			await tx.finish([input, business, extra], outcome);
-			await c.query("commit");
-			return outcome;
-		} catch (err) {
-			await c.query("rollback");
-			if (err instanceof Duplicate) return { kind: "duplicate" };
-			if (err instanceof Refused) return { kind: "rejected", reason: err.reason };
-			throw err;
+			return (await transact(c, OWN, entity, p, input, business, extra, body)).outcome;
 		} finally {
 			c.release();
 		}
@@ -318,12 +342,12 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	});
 	const settled = (id: string, reservation: string, amount: number, at: Instant): Of<"reservation.settled"> => ({ type: "reservation.settled", id: key(id), reservation: key(reservation), amount, at });
 	const businessOf = async (reservation: string): Promise<string | null> => (await pool.query("select business from reservation where id = $1", [reservation])).rows[0]?.business ?? null;
-	const openMonth = async (c: pg.PoolClient, subscription: string) => (await c.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [subscription])).rows[0];
+	const openMonth = async (c: pg.ClientBase, subscription: string) => (await c.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [subscription])).rows[0];
 
 	async function reserve(r: Purchase): Promise<Outcome> {
 		const p = await policy();
 		const e = requested(r, r.reservation, commitmentCents(r.terms, p.policy.forecast_horizon_months), r.key);
-		return transact(e, r.business, { action_request: r.actionRequest }, async (tx) => (await precheck(tx, r)) ?? tx.step({ event: e, meta: { actionRequest: r.actionRequest } }), p);
+		return own(e, r.business, { action_request: r.actionRequest }, async (tx) => (await precheck(tx, r)) ?? tx.step({ event: e, meta: { actionRequest: r.actionRequest } }), p);
 	}
 
 	// G-14: a monthly service reserves one row per month of max(horizon, minimum term), all or none.
@@ -335,7 +359,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		const horizon = p.policy.forecast_horizon_months;
 		const whole = requested(r, newId("reservation"), commitmentCents(r.terms, horizon), r.key);
 		const head: Head = { type: "subscription.started", id: r.key, subscription: r.subscription, owner: r.owner, monthly_cents: monthly, min_term_months: r.terms.min_term_months, commitment_cents: whole.amount, at: r.at };
-		return transact(
+		return own(
 			head,
 			r.business,
 			{ action_request: r.actionRequest },
@@ -366,7 +390,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		const sub = (await pool.query("select * from subscription where id = $1", [r.subscription])).rows[0];
 		const head: Head = { type: "subscription.renewed", id: r.key, subscription: r.subscription, amount: r.amount, at: r.at };
 		let renewal: Outcome | null = null;
-		const outcome = await transact(
+		const outcome = await own(
 			head,
 			sub?.business ?? null,
 			{},
@@ -396,17 +420,17 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 
 	async function settle(r: { key: string; reservation: ReservationId; amount: number; at: Instant }): Promise<Outcome> {
 		const e = settled(r.key, r.reservation, r.amount, r.at);
-		return transact(e, await businessOf(r.reservation), {}, async (tx) => tx.step({ event: e }));
+		return own(e, await businessOf(r.reservation), {}, async (tx) => tx.step({ event: e }));
 	}
 
 	async function release(r: { key: string; reservation: ReservationId; at: Instant }): Promise<Outcome> {
 		const e: Of<"reservation.released"> = { type: "reservation.released", id: key(r.key), reservation: key(r.reservation), at: r.at };
-		return transact(e, await businessOf(r.reservation), {}, async (tx) => tx.step({ event: e }));
+		return own(e, await businessOf(r.reservation), {}, async (tx) => tx.step({ event: e }));
 	}
 
 	// Any other treasury input: the bank feed's deposits, debits and obligations, suspense, moves and ceilings.
 	async function post(e: Input): Promise<Outcome> {
-		return transact(e as Event, null, {}, async (tx) => tx.step({ event: e }));
+		return own(e as Event, null, {}, async (tx) => tx.step({ event: e }));
 	}
 
 	async function snapshot(at: Instant): Promise<{ state: State; policy: Policy }> {
