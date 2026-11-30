@@ -71,7 +71,6 @@ export const ACTION_KINDS = {
 } as const satisfies Record<string, KindRule>;
 
 export type ActionKind = keyof typeof ACTION_KINDS;
-export const KINDS = Object.keys(ACTION_KINDS) as ActionKind[];
 export const isActionKind = (k: unknown): k is ActionKind => typeof k === "string" && Object.hasOwn(ACTION_KINDS, k);
 
 // The titles a kind's decision may name. Null for a routed kind, whose approver routing picks.
@@ -79,9 +78,6 @@ export function fixedApprovers(k: ActionKind): readonly RoleTitle[] | null {
 	const a: Approval = ACTION_KINDS[k].approval;
 	return a.mode === "routed" ? null : a.titles;
 }
-
-// The money rail decides the request's audit chain (docs/spec/17-audit-and-transcripts.md#two-chains-two-retentions).
-export const hasMoneyRail = (k: ActionKind) => ACTION_KINDS[k].rail !== null;
 
 // The permissions an auto-approved kind may not have.
 export const NEVER_AUTO: readonly PermissionKind[] = ["spend", "data", "scope", "policy", "hold.release", "staff"];

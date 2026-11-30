@@ -192,7 +192,8 @@ export function authority(cfg: Config) {
 		};
 	}
 
-	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" ? a.amount_cents : a.kind === "refund" ? a.amount_cents : null);
+	// The amount routing and materiality judge. A refund joins with its charge registry in PR-10.
+	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" ? a.amount_cents : null);
 
 	async function openException(c: Db, q: Request, act: string, at: Instant): Promise<OwnerExceptionId> {
 		const ox = newId("owner_exception");
@@ -222,12 +223,11 @@ export function authority(cfg: Config) {
 			action = await resolve(d, r.at);
 			requester = (await titleOf(pool, r.requester)).title;
 			active = await activeTitles(pool);
-			const amount = spendOf(action);
-			if (amount !== null && ACTION_KINDS[action.kind].approval.mode === "routed")
+			if (action.kind === "purchase")
 				spend = await t.route({
-					amount,
+					amount: action.amount_cents,
 					business: action.business as never,
-					vendor: (action.kind === "purchase" ? action.vendor : action.business) as VendorKey,
+					vendor: action.vendor,
 					at: r.at,
 					...(LADDER.includes(requester as Approver) ? { requester: requester as Approver } : {}),
 					active: APPROVERS.filter((a) => active.includes(a as RoleTitle)),

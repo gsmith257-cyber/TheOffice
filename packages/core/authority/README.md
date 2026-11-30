@@ -26,7 +26,7 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 | Export | Shape | What a stacked PR may rely on |
 |---|---|---|
 | `digestOf(action)` | `(Action) => Digest` | SHA-256, lowercase hex, of the action's canonical JSON. Postgres reproduces it as `encode(sha256(convert_to(canonical_json(action), 'UTF8')), 'hex')`. The executor recomputes it from `action_request.action` and refuses a mismatch. |
-| `Digest`, `isDigest(v)` | branded string | |
+| `Digest` | branded string | |
 | `canonical(v)` | `(unknown) => string` | Keys sorted by code point, no whitespace, safe integers only. |
 
 ### Decisions and routing: `decision.ts`
@@ -60,7 +60,7 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 | `isCurrentClaim(claim, at)`, `Claim` | G-29. Verified and before its review date. PR-13 supplies the claims. |
 | `OWNER_DECISION_IDS`, `OwnerDecisions`, `verifyOwnerDecisions(text, ownerKey)`, `startRefusals(decisions, today)`, `undefinedOwnerDecisionIds(text)` | G-31. |
 | `signDocument(body, key)`, `verifyDocument(text, key, keys)` | Owner-signed canonical documents. Delegations and owner decisions use them. |
-| `SOD`, `SodId` | G-22. A test whose name carries an id tests that rule. |
+| `SOD` | G-22. A test whose name carries an id tests that rule. |
 
 ## What is not here yet
 

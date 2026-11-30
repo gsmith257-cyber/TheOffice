@@ -8,8 +8,6 @@ import type { Action } from "./action.ts";
 declare const digestBrand: unique symbol;
 export type Digest = string & { readonly [digestBrand]: true };
 
-export const isDigest = (v: unknown): v is Digest => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
-
 export function digestOf(action: Action): Digest {
 	return createHash("sha256").update(canonical(action), "utf8").digest("hex") as Digest;
 }

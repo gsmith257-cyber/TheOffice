@@ -16,5 +16,3 @@ export const SOD = {
 	"SOD-12": { rule: "A card action needs both the CEO and the Controller, and neither requests it" },
 	"SOD-13": { rule: "Only an owner signature changes policy" },
 } as const satisfies Record<string, { rule: string; pending?: string }>;
-
-export type SodId = keyof typeof SOD;

@@ -400,6 +400,10 @@ test("only an eligible role approves a correction, and the database refuses a re
 	const wrong = await postEntry(db, b.ctx, draft("2026-11-03", "5300", 1000));
 	const right = draft("2026-11-04", "5400", 1000);
 	await assert.rejects(approve(b, wrong, right, { approver: b.gm }), { code: "23514", constraint: "eligible_approver" });
+	// control refuses an ineligible approval on its own too: seed one with the database's triggers off.
+	await su.query("set session_replication_role = replica");
+	const ineligible = await approve(b, wrong, right, { approver: b.gm }).finally(() => su.query("set session_replication_role = origin"));
+	await assert.rejects(correctEntry(db, b.ctx, wrong, right, ineligible), Refused);
 	const expired = await approve(b, wrong, right);
 	await su.query("update decision set expires_at = now() - interval '1 second' where id = $1", [expired]);
 	await assert.rejects(correctEntry(db, b.ctx, wrong, right, expired), Refused);
@@ -411,8 +415,7 @@ test("only an eligible role approves a correction, and the database refuses a re
 			insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo, reverses) select $6, $2, '2026-11-04', '2026-11', e.id, $3, 'sneaky', $7 from e`,
 			[newId("event"), b.entity, b.policy, b.controller, decision, newId("journal_entry"), wrong],
 		);
-		await assert.rejects(reversal, { code: "23514", constraint: "reviewed_correction" });
-		await db.query("rollback");
+		await assert.rejects(reversal, { code: "23514", constraint: "reviewed_correction" }).finally(() => db.query("rollback"));
 	}
 	assert.equal(await entries(b.entity), 1);
 });

@@ -104,7 +104,7 @@ export function approvalState(titles: readonly RoleTitle[], digest: Digest, deci
 	return expires ? { state: "approved", expires_at: expires } : { state: "pending", missing: titles };
 }
 
-// G-31 and the escalation rules: each request has a hop cap of 4, counting its first routing as hop 1.
+// Each request has a hop cap of 4, counting its first routing as hop 1.
 export const HOP_CAP = 4;
 
 // A return names fields. A second return of one request chain for the same field is not a return: the approver must
