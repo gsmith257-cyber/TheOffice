@@ -325,9 +325,10 @@ test("as office_runner, inserting into reservation fails, and office_control suc
 
 test("restore_events refuses every caller but office_audit, and refuses while writes are open", () => {
 	seed();
+	ok(sql(appendSql("task.created"), as("office_control")));
 	const last = json<Event>(sql(`select event_json(e) from event e where chain = 'general' order by seq desc limit 1;`));
 	const { seq, prev_hash, hash, ...body } = last;
-	const [, restored] = append([last], { ...body, id: evt(), type: "task.done", at: "2026-11-30T09:00:00Z" });
+	const [, restored] = append([last], { ...body, id: evt(), type: "task.done", actor: `${REQUESTER}@office_control` });
 	assert.ok(restored);
 	const restoreOf = (rows: Event[]) => `select restore_events('${JSON.stringify(rows)}');`;
 	const restore = restoreOf([restored]);
@@ -348,6 +349,13 @@ test("restore_events refuses every caller but office_audit, and refuses while wr
 			[{ seq: restored.seq + 1 }, /has seq \d+, and the general chain is at seq \d+/],
 			[{ prev_hash: "b".repeat(64) }, /does not link to the general chain head/],
 			[{ type: "task.unknown" }, /unknown event type task\.unknown/],
+			[{ type: "action.settled" }, /is on the general chain, and its type and payload put it on the other/],
+			[{ payload: { action_request: REQ } }, /is on the general chain, and its type and payload put it on the other/],
+			[{ actor: "forged@office_runner" }, /has actor forged@office_runner, and task\.done is inserted by office_control/],
+			[{ actor: "office_runner" }, /has actor office_runner, and task\.done is inserted by office_control/],
+			[{ actor: `${REQUESTER}@office_control@office_control` }, /has actor/],
+			[{ at: "2099-01-01T00:00:00Z" }, /which is in the future or before the general chain head/],
+			[{ at: "2020-01-01T00:00:00Z" }, /which is in the future or before the general chain head/],
 		];
 		for (const [patch, message] of bad) refused(sql(restoreOf([forged(patch)]), as("office_audit")), "22023", message);
 		const r = sql(restore, as("office_audit"));

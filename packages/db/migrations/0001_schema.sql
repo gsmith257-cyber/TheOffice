@@ -442,8 +442,9 @@ end $$;
 
 create function restore_events(p_events jsonb) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-	r event;
-	head chain_head;
+	r public.event;
+	t public.event_type;
+	head public.chain_head;
 	frozen boolean;
 	n bigint := 0;
 begin
@@ -459,8 +460,18 @@ begin
 		if not found then
 			raise exception 'restore_events: % names no chain', r.id using errcode = '22023';
 		end if;
-		if not exists (select from event_type where type = r.type) then
+		select * into t from public.event_type where type = r.type;
+		if not found then
 			raise exception 'restore_events: % has unknown event type %', r.id, r.type using errcode = '22023';
+		end if;
+		if r.chain is distinct from public.event_chain(r.type, r.entity, r.business, r.payload) then
+			raise exception 'restore_events: % is on the % chain, and its type and payload put it on the other', r.id, r.chain using errcode = '22023';
+		end if;
+		if r.actor is distinct from t.inserter and not (is_id(split_part(r.actor, '@', 1), 'role') and r.actor = split_part(r.actor, '@', 1) || '@' || t.inserter) then
+			raise exception 'restore_events: % has actor %, and % is inserted by %', r.id, r.actor, r.type, t.inserter using errcode = '22023';
+		end if;
+		if r.at > clock_timestamp() or r.at < (select at from public.event where chain = r.chain and seq = head.seq) then
+			raise exception 'restore_events: % has at %, which is in the future or before the % chain head', r.id, r.at, r.chain using errcode = '22023';
 		end if;
 		if r.seq is distinct from head.seq + 1 then
 			raise exception 'restore_events: % has seq %, and the % chain is at seq %', r.id, r.seq, r.chain, head.seq using errcode = '22023';
