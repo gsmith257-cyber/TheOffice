@@ -171,6 +171,7 @@ test("Unit: another business's role requests nothing on a business's task, nor a
 		s.control.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, '{}')", [newId("action_request"), w.task, f.role.gm, "0".repeat(64)]),
 		{ code: "23514", constraint: "requester_in_business" },
 	);
+	for (const title of ["ceo", "director", "controller"] as RoleTitle[]) assert.equal(reason(await w.submit(title, w.purchase())), "ok", `a ${title}, of no business, files on the business's task`);
 });
 
 test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
