@@ -22,6 +22,9 @@ revoke all on all tables in schema public from public, office_audit, office_cons
 revoke all on all functions in schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
 do $$ begin execute format('revoke temporary on database %I from public, office_audit, office_console, office_control, office_executor, office_runner', current_database()); end $$;
 grant execute on function is_id, canonical_json, event_json, event_hash to public;
+grant select on table account to office_audit;
+grant select on table account to office_console;
+grant select on table account to office_control;
 grant select on table action_request to office_audit;
 grant select on table action_request to office_console;
 grant select, insert, update (state) on table action_request to office_control;
@@ -44,6 +47,9 @@ grant select on table ceiling to office_console;
 grant select, insert, update (used_cents, limit_cents) on table ceiling to office_control;
 grant select on table change_plan to office_console;
 grant select, insert on table change_plan to office_control;
+grant select on table closed_period to office_audit;
+grant select on table closed_period to office_console;
+grant select, insert on table closed_period to office_control;
 grant select on table compliance_case to office_console;
 grant select, insert, update (state, review_on) on table compliance_case to office_control;
 grant select on table compliance_case to office_runner;
@@ -138,6 +144,9 @@ grant select on table staffing_request to office_console;
 grant select, insert on table staffing_request to office_control;
 grant select on table standing_authorization to office_console;
 grant select, insert on table standing_authorization to office_control;
+grant select on table statement_line to office_audit;
+grant select on table statement_line to office_console;
+grant select, insert on table statement_line to office_control;
 grant select on table subscription to office_console;
 grant select, insert, update (renews_on) on table subscription to office_control;
 grant select on table task to office_console;
@@ -192,6 +201,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('effect.unexplained', 'office_audit', false, false),
 	('envelope.moved', 'office_control', true, false),
 	('feed.synced', 'office_control', true, false),
+	('financing.recorded', 'office_control', true, false),
 	('followup.acted', 'office_control', false, false),
 	('followup.closed', 'office_control', false, false),
 	('followup.escalated', 'office_control', false, false),
@@ -200,6 +210,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('hold.released', 'office_control', false, false),
 	('improvement.decided', 'office_control', false, false),
 	('improvement.proposed', 'office_control', false, false),
+	('journal.posted', 'office_control', true, false),
 	('lesson.published', 'office_control', false, false),
 	('library.approved', 'office_control', false, false),
 	('library.deprecated', 'office_control', false, false),
@@ -215,6 +226,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('owner.exception_opened', 'office_control', false, false),
 	('owner.resume', 'office_control', false, false),
 	('owner.stop', 'office_control', false, false),
+	('period.closed', 'office_control', true, false),
 	('platform.deployed', 'office_control', false, false),
 	('policy.published', 'office_control', false, false),
 	('provider.called', 'office_executor', false, true),

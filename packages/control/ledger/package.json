@@ -1,0 +1,17 @@
+{
+	"name": "@theoffice/control-ledger",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "tsc -p . && node --test statement.test.ts match.test.ts",
+		"test:db": "node --test ledger.test.ts"
+	},
+	"dependencies": {
+		"@theoffice/core": "workspace:*",
+		"pg": "8.23.1"
+	},
+	"devDependencies": {
+		"@types/pg": "8.23.1"
+	}
+}

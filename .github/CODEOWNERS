@@ -22,6 +22,7 @@
 /docs/spec/17-audit-and-transcripts.md @gsmith257-cyber
 /spec/policy/operating.launch.json @gsmith257-cyber
 /packages/control/ledger/ @gsmith257-cyber
+/docs/spec/05-treasury.md @gsmith257-cyber
 /packages/core/authority/ @gsmith257-cyber
 /packages/control/authority/ @gsmith257-cyber
 /packages/executor/ @gsmith257-cyber

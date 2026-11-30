@@ -114,7 +114,16 @@
 			],
 			"may_touch": [
 				"packages/control/ledger/",
-				"packages/db/"
+				"packages/db/",
+				"pnpm-workspace.yaml",
+				"pnpm-lock.yaml",
+				".github/workflows/ci.yml",
+				".github/CODEOWNERS",
+				"docs/spec/03-domain-model.md",
+				"docs/spec/05-treasury.md",
+				"docs/spec/07-security.md",
+				"docs/spec/17-audit-and-transcripts.md",
+				"spec/policy/operating.launch.json"
 			],
 			"review_gated": true
 		},

@@ -15,6 +15,19 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  packages/control/ledger:
+    dependencies:
+      '@theoffice/core':
+        specifier: workspace:*
+        version: link:../../core
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/control/treasury:
     dependencies:
       pg:

@@ -1,0 +1,145 @@
+// Break one ledger rule at a time in a temporary copy, and fail unless the tests catch each break.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node packages/control/ledger/mutations.ts
+// The URL's user must be a superuser. Each mutant's database tests create and drop their own database.
+import { execFile } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+const LEDGER = "packages/control/ledger";
+const MIGRATION = "packages/db/migrations/0005_ledger.sql";
+
+// name, file, then [from, to] pairs applied in order. Each from must occur exactly once.
+type Mutation = [name: string, file: string, ...edits: [from: string, to: string][]];
+
+const mutations: Mutation[] = [
+	["a credit can match a purchase", `${LEDGER}/match.ts`, ["CHAINS.filter((c) => c.direction === direction)", "CHAINS"]],
+	["an ambiguous line matches its first candidate", `${LEDGER}/match.ts`, ['if (found.length > 1) return { kind: "unmatched", reason: "ambiguous" };', ""]],
+	["a chain with a missing step still matches", `${LEDGER}/match.ts`, ["if (prev?.step !== step) return undefined;\n\t\tlinks.unshift(prev);", "if (prev) links.unshift(prev);"]],
+	["a line matches without carrying the record's reference", `${LEDGER}/match.ts`, ['if (!carries(line.description, record.reference ?? "") || !record.on) return false;', "if (!record.on) return false;"]],
+	["a reference matches inside a word", `${LEDGER}/match.ts`, ["`(?:^| )${spelled}(?: |$)`", "spelled"]],
+	["a reference of one letter identifies a record", `${LEDGER}/match.ts`, ['join("").length >= 3', 'join("").length >= 1']],
+	["financing matches a deposit on any day", `${LEDGER}/match.ts`, ["credit: OWNER_FINANCING, window: { before: 1, after: 5 }", "credit: OWNER_FINANCING, window: { before: 1e9, after: 1e9 }"]],
+	["a financing record without its day still matches", `${LEDGER}/match.ts`, [' || !record.on) return false;\n\tconst days = (Date.parse(line.postedOn) - Date.parse(record.on)) / DAY_MS;', ") return false;\n\tif (!record.on) return true;\n\tconst days = (Date.parse(line.postedOn) - Date.parse(record.on)) / DAY_MS;"]],
+	["a line matches outside the chain's window", `${LEDGER}/match.ts`, ["return days >= -chain.window.before && days <= chain.window.after;", "return true;"]],
+	["a commitment with no ledger account still matches", `${LEDGER}/match.ts`, ["if (!debit || !credit) return undefined;", ""]],
+	["identical lines in one file share a key", `${LEDGER}/statement.ts`, ["seen.set(same, ordinal + 1);", ""]],
+	["a pending line is imported", `${LEDGER}/statement.ts`, ["if (mapping.cleared && !mapping.cleared", "if (false && mapping.cleared && !mapping.cleared"]],
+	["an amount may have three decimals", `${LEDGER}/statement.ts`, ["(?:\\.(\\d{1,2}))?$/", "(?:\\.(\\d{1,3}))?$/"]],
+	["a doubled quote closes a quoted field", `${LEDGER}/statement.ts`, ["else if (src.charAt(i + 1) !== '\"') state = \"closed\";", 'else if (true) state = "closed";']],
+	["a bank reference does not key its line", `${LEDGER}/statement.ts`, ['key: sha256(reference ? [bank, "ref", reference] : [...content, ordinal])', "key: sha256([...content, ordinal])"]],
+	["a matched record can match the next line too", `${LEDGER}/ledger.ts`, [" and not exists (select from statement_line s where s.reservation = r.id)", ""]],
+	["a line matches another entity's reservation", `${LEDGER}/ledger.ts`, ["and b.entity = $1 and", "and $1::text is not null and"]],
+	[
+		"a reservation whose task names no business matches any entity's line",
+		`${LEDGER}/ledger.ts`,
+		["\t\tjoin business b on b.id = t.business", "\t\tleft join business b on b.id = t.business"],
+		["and b.entity = $1 and", "and coalesce(b.entity, $1) = $1 and"],
+	],
+	["recordFinancing takes a reference too short to identify a deposit", `${LEDGER}/ledger.ts`, ["if (!identifies(reference)) throw", "if (false) throw"]],
+	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],
+	[
+		"the import holds the reservation before append_event",
+		`${LEDGER}/ledger.ts`,
+		["\tconst size = Math.abs(line.amount);\n\tlet entry: JournalEntryId;", "\tawait confirmMatch(db, m);\n\tconst size = Math.abs(line.amount);\n\tlet entry: JournalEntryId;"],
+		["\tawait confirmMatch(db, m);\n\tconst linked", "\tconst linked"],
+	],
+	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["\tawait confirmMatch(db, m);\n\tconst linked", "\tconst linked"]],
+	["the import does not retry a lost race", `${LEDGER}/ledger.ts`, ["if (!raced || attempt === 3) throw e;", "throw e;"]],
+	["the import does not retry a period closed under it", `${LEDGER}/ledger.ts`, [' || (code === "55000" && table === "closed_period")', ""]],
+	["a line dated in a closed period posts on its own day", `${LEDGER}/ledger.ts`, ["const on = await firstOpenDay(db, ctx.entity, line.postedOn);", "const on = line.postedOn;"]],
+	[
+		"a line dated in a closed period still matches",
+		`${LEDGER}/ledger.ts`,
+		['on === line.postedOn ? matchLine(line, await loadLinks(db, ctx.entity)) : { kind: "unmatched", reason: "no_match" }', "matchLine(line, await loadLinks(db, ctx.entity))"],
+	],
+	["an unmatched credit posts as a debit", `${LEDGER}/ledger.ts`, ["const legs = line.amount < 0 ? pair(SUSPENSE, CASH, size) : pair(CASH, SUSPENSE, size);", "const legs = pair(SUSPENSE, CASH, size);"]],
+	["journal.posted leaves out the postings", `${LEDGER}/ledger.ts`, ["memo: draft.memo, postings, ...links }", "memo: draft.memo, ...links }"]],
+	[
+		"an unmatched line opens no suspense item",
+		`${LEDGER}/ledger.ts`,
+		['const cause = await appendEvent(db, ctx, "suspense.opened", { item: line.key, amount: size, owner: suspense.owner, deadline: suspense.deadline });', "const cause = undefined;"],
+	],
+	["a suspense item has no deadline field", `${LEDGER}/ledger.ts`, ["owner: suspense.owner, deadline: suspense.deadline }", "owner: suspense.owner, due: suspense.deadline }"]],
+	["any control role clears a suspense item", `${LEDGER}/ledger.ts`, ["if (owner !== ctx.role) throw", "if (false) throw"]],
+	["a suspense item clears twice", `${LEDGER}/ledger.ts`, ["c.payload ->> 'item' = $2) = 1`", "c.payload ->> 'item' = $2) >= 1`"]],
+	["a correction reverses another entity's entry", `${LEDGER}/ledger.ts`, ["where p.entry = $1 and j.entity = $2 order by p.line", "where p.entry = $1 and $2::text is not null order by p.line"]],
+	["a correction needs no approving decision", `${LEDGER}/ledger.ts`, ["if (!reviewer) throw new Refused(", "if (false) throw new Refused("]],
+	["a rejected decision approves a correction", `${LEDGER}/ledger.ts`, ["d.outcome = 'approved' and ", ""]],
+	["an approval of another role's request approves the correction", `${LEDGER}/ledger.ts`, ["and d.requester = $2", "and $2::text is not null"]],
+	["an approval of another replacement approves the correction", `${LEDGER}/ledger.ts`, ["q.action -> 'replacement' = $4::jsonb", "$4::jsonb is not null"]],
+	[
+		"a correction does not record its reviewer",
+		`${LEDGER}/ledger.ts`,
+		["{ reverses: original, reviewer, decision }", "{ reverses: original, decision }"],
+		["writeEntry(db, ctx, replacement, { reviewer, decision })", "writeEntry(db, ctx, replacement, { decision })"],
+	],
+	["a closed period takes postings", MIGRATION, ["if exists (select from public.closed_period c", "if false and exists (select from public.closed_period c"]],
+	["a posted entry takes more postings", MIGRATION, ["if not fresh then", "if false then"]],
+	["an entry written in a savepoint cannot take its postings", MIGRATION, ["fresh := pg_xact_status((top + ahead)::text::xid8) = 'in progress';", "fresh := ahead = 0;"]],
+	["an entry committed after the transaction began takes its postings", MIGRATION, ["fresh := pg_xact_status((top + ahead)::text::xid8) = 'in progress';", "fresh := true;"]],
+	["an entry may name a period other than its date's", MIGRATION, ["alter table journal_entry add constraint period_of_effective_on check (period = to_char(effective_on, 'YYYY-MM'));", ""]],
+	["an entry can be reversed twice", MIGRATION, ["reverses text unique references", "reverses text references"]],
+	["a posting may name any account", MIGRATION, ["alter table posting add foreign key (account) references account;", ""]],
+	["a statement line can be imported twice", MIGRATION, ["\tprimary key (entity, key),\n", ""]],
+	["a reservation can match two lines", MIGRATION, ["reservation text unique references reservation", "reservation text references reservation"]],
+	["a financing record can match two lines", MIGRATION, ["financing text unique references event", "financing text references event"]],
+];
+
+function copy(): string {
+	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));
+	for (const dir of ["packages/core", "packages/db", LEDGER]) cpSync(join(repo, dir), join(tmp, dir), { recursive: true, verbatimSymlinks: true });
+	mkdirSync(join(tmp, "docs/spec"), { recursive: true });
+	cpSync(join(repo, "docs/spec/05-treasury.md"), join(tmp, "docs/spec/05-treasury.md"));
+	symlinkSync(join(repo, "node_modules"), join(tmp, "node_modules"));
+	return tmp;
+}
+
+// The failing tests' names, or "" when every test passes.
+async function suite(tmp: string): Promise<string> {
+	try {
+		await run(process.execPath, ["--test", "--test-reporter=tap", "statement.test.ts", "match.test.ts", "ledger.test.ts"], { cwd: join(tmp, LEDGER), maxBuffer: 1 << 26 });
+		return "";
+	} catch (e) {
+		const out = String((e as { stdout?: string }).stdout ?? e);
+		return [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]).join(" | ") || out.slice(0, 200);
+	}
+}
+
+async function mutant([name, file, ...edits]: Mutation): Promise<string> {
+	let source = readFileSync(join(repo, file), "utf8");
+	for (const [from, to] of edits) {
+		const n = source.split(from).length - 1;
+		if (n !== 1) return `FAIL ${name}: the target text appears ${n} times in ${file}, not once`;
+		source = source.replace(from, () => to);
+	}
+	const tmp = copy();
+	try {
+		writeFileSync(join(tmp, file), source);
+		const failed = await suite(tmp);
+		return failed ? `ok   ${name}: ${failed.slice(0, 160)}` : `FAIL ${name}: the tests still pass`;
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+const started = performance.now();
+const baseline = copy();
+const broken = await suite(baseline);
+rmSync(baseline, { recursive: true, force: true });
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+// One mutant at a time: migrations alter cluster-wide roles, and two at once collide.
+const lines: string[] = [];
+for (const m of mutations) lines.push(await mutant(m));
+console.log(lines.join("\n"));
+const failed = lines.filter((l) => l.startsWith("FAIL")).length;
+const seconds = ((performance.now() - started) / 1000).toFixed(1);
+console.log(failed ? `${failed} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught in ${seconds}s`);
+process.exit(failed ? 1 : 0);
