@@ -45,6 +45,7 @@ const mutations: Mutation[] = [
 	["a settlement amount is not checked", "treasury.ts", 'if (e.type === "reservation.settled" && !isAmount(e.amount)) return reject("invalid_amount");', ""],
 	["amounts need not be safe integers", "treasury.ts", "whole(n) && n > 0", "Number.isInteger(n) && n > 0"],
 	["a zero deposit is accepted", "treasury.ts", 'case "deposit.cleared": {\n\t\t\tif (!isAmount(e.amount))', 'case "deposit.cleared": {\n\t\t\tif (!whole(e.amount) || e.amount < 0)'],
+	["a ceiling limit need not be a safe integer", "treasury.ts", "if (!whole(e.limit)", "if (!Number.isInteger(e.limit)"],
 	["a ceiling named twice is accepted", "treasury.ts", 'if (new Set(e.ceilings).size !== e.ceilings.length) return reject("duplicate_ceiling");', ""],
 	[
 		"the ceiling list is checked after the duplicate id",

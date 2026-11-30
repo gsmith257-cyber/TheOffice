@@ -48,9 +48,9 @@ for (const sc of vectors.scenarios)
 		});
 	});
 
-test("all 284 steps of the 37 scenarios replayed", () => {
+test("all 285 steps of the 37 scenarios replayed", () => {
 	assert.equal(vectors.scenarios.length, 37);
-	assert.equal(replayed, 284);
+	assert.equal(replayed, 285);
 });
 
 test("the vectors cover every event type, rejection and recheck result", () => {

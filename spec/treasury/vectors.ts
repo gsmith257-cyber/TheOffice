@@ -297,6 +297,7 @@ const scenarios: Scenario[] = [
 			{ ...unsuspend("s-none"), outcome: "unknown_suspense" },
 			{ ...reserve("r-once", "tools", 1_000, "gm"), outcome: "applied" },
 			{ ...as(reserve("r-once", "tools", 1_000, "gm"), "req-r-once-again"), outcome: "duplicate_reservation", expect: { envelopes: { tools: 5_000 } } },
+			{ event: { type: "ceiling.set", id: "cap-unsafe-1", ceiling: "cap-unsafe", limit: 2 ** 53 + 2, at: t(1) }, outcome: "invalid_amount" },
 		],
 	},
 	{

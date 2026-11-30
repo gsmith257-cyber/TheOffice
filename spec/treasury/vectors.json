@@ -4528,6 +4528,37 @@
 							"owner": 39000
 						}
 					}
+				},
+				{
+					"event": {
+						"type": "ceiling.set",
+						"id": "cap-unsafe-1",
+						"ceiling": "cap-unsafe",
+						"limit": 9007199254740994,
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "invalid_amount",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 1000,
+						"freeCash": 39000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 5000,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 6000
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 39000,
+							"owner": 39000
+						}
+					}
 				}
 			]
 		},
