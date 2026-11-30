@@ -69,7 +69,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=2,write_freeze=1`);
+	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=3,write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -427,6 +427,17 @@ test("two concurrent appends to one chain commit in order under read committed, 
 	const [c, d] = await pair("repeatable read");
 	ok(c);
 	refused(d, "40001", /could not serialize access/);
+});
+
+test("two transactions that append to both chains in opposite orders both commit, with no deadlock", async () => {
+	seed();
+	const [a, b] = await Promise.all([
+		sqlAsync(`begin; ${appendSql("task.created")} select pg_sleep(0.5); ${appendSql("reservation.settled")} commit;`, as("office_control")),
+		sqlAsync(`begin; ${appendSql("reservation.settled")} select pg_sleep(0.5); ${appendSql("task.created")} commit;`, as("office_control")),
+	]);
+	ok(a);
+	ok(b);
+	assert.deepEqual(`${a.stdout}\n${b.stdout}`.split("\n").filter(Boolean).sort(), ["accounting", "accounting", "general", "general"]);
 });
 
 test("an unbalanced journal entry or one with no postings fails at commit, and a balanced one commits", () => {

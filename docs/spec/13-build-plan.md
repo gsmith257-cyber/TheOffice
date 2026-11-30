@@ -150,6 +150,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: PR-03, PR-04.
 - [ ] Files: `packages/control/treasury/`, `packages/db/migrations/`.
 - [ ] Change: `reserve`, `settle`, `release` and `review` as transactions. A reservation is one conditional `UPDATE ... WHERE remaining >= $amount` per envelope and ceiling. Event ids are unique keys, so a replay is a no-op.
+- [ ] Lock order: `append_event()` locks both chain heads, accounting first, and holds them until commit, as [audit](17-audit-and-transcripts.md#how-the-trail-resists-tampering) says. A transaction calls it before it locks any envelope, ceiling or reservation row, so it never waits for a chain head while it holds one of those rows. A unit test runs two such transactions that take their rows in opposite orders and gets no `40P01`.
 - [ ] Result: the vectors replay against the database and match the core results.
 - [ ] Unit: 50 runs of two concurrent connections racing for the last $15 with $10 each. Every run commits exactly one. A replayed settlement leaves free cash unchanged and returns `duplicate`. A $25 monthly service reserves `forecast_horizon_months` times $25, and posting a month's charge settles one month and reserves the next. The reference model does not cover this rule, so these tests are its first check.
 - [ ] Live: a script kills the control process between reserve and settle, then restarts it. The reservation is then released or settled, never left open with no task.
@@ -160,6 +161,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: PR-04.
 - [ ] Files: `packages/control/ledger/`, `packages/db/migrations/`.
 - [ ] Change: journal posting, reversal, period lock, the launch chart of accounts, a bank CSV import as the first feed, and the two match chains in [treasury](05-treasury.md).
+- [ ] Lock order: as in PR-05, a transaction calls `append_event()`, which locks both chain heads, accounting first, before it locks any journal entry, reservation, obligation or period row. A unit test runs an import and a settlement that take their rows in opposite orders and gets no `40P01`.
 - [ ] Result: importing a fixture statement posts the opening deposit as owner financing, matches a settled reservation, and leaves an unknown debit in suspense with an owner and a deadline.
 - [ ] Unit: importing the same statement twice posts once. A posting into a closed period fails. A correction is a reversal plus a new entry.
 - [ ] Live: a statement exported from the real bank, with its numbers redacted, parses.
