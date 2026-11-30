@@ -137,7 +137,7 @@ test("Result: a purchase against the fake provider settles, and its receipt link
 	assert.equal((await w.t.settle({ key: r[0].txn, reservation, amount: -r[0].amount_cents, at: T1 })).kind, "applied");
 	assert.deepEqual(await w.reservationOf(reservation), { state: "settled", settled_cents: "2000" });
 	assert.equal(w.purchases(fake), 1);
-	assert.deepEqual(await w.events(request), ["action.requested", "approval.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called", "action.executed", "action.transitioned", "reservation.settled"]);
+	assert.deepEqual(await w.events(request), ["action.requested", "approval.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called", "action.executed", "action.transitioned"]);
 	assert.equal(await w.stateOf(request), "succeeded");
 });
 
@@ -182,7 +182,7 @@ test("Unit: a purchase under an owner stop never reaches the fake provider", asy
 });
 
 test("G-20: a hold or stop of every scope, an expired approval and a revoked delegation each keep the action from the fake provider", async () => {
-	const w = await world();
+	const w = await world({ unit: 1 });
 	const scopes: Scope[] = [
 		{ scope: "action_class", business: w.business, kind: "purchase" },
 		{ scope: "connector", connector: w.connector },
@@ -253,19 +253,19 @@ test("G-70: every call to the fake provider has its provider.called row committe
 	const called = (await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n;
 	assert.equal(called, fake.received.length, "one provider.called row per call, reads and writes alike");
 
-	// The database goes away: the executor makes no call at all.
+	// The database goes away after the executor loaded its connectors: it makes no call at all.
+	let up = true;
+	const gate = new Proxy(execPool, { get: (p, k) => ((k === "connect" || k === "query") && !up ? () => Promise.reject(new Error("the database is unreachable")) : Reflect.get(p, k, p)) }) as pg.Pool;
 	const second = await w.ready();
-	const down = new pg.Pool({ connectionString: "postgresql://office_executor@127.0.0.1:1/office", connectionTimeoutMillis: 500 });
-	const cut = await w.start({ pool: down });
-	await assert.rejects(cut.ex.execute(second.cap));
+	const cut = await w.start({ pool: gate, clock });
+	up = false;
+	await assert.rejects(cut.ex.execute(second.cap), /unreachable/);
 	assert.equal(cut.fake.received.length, 0);
-	await down.end();
 
-	// The database goes away after the write's answer was lost: no lookup leaves either.
+	// It goes away after the write's answer was lost: no lookup leaves either.
+	up = true;
 	const third = await w.ready();
 	const flaky = new FakeVendor(clock, () => ({ land: "now", response: "lost" }));
-	let up = true;
-	const gate = new Proxy(execPool, { get: (p, k) => (k === "connect" || k === "query") && !up ? () => Promise.reject(new Error("the database is unreachable")) : Reflect.get(p, k, p) });
 	const late: Transport = {
 		async send(r) {
 			const answer = flaky.send(r);
@@ -273,8 +273,8 @@ test("G-70: every call to the fake provider has its provider.called row committe
 			return answer;
 		},
 	};
-	const mid = await w.start({ pool: gate as pg.Pool, fake: flaky, transport: late, clock });
-	await assert.rejects(mid.ex.execute(third.cap));
+	const mid = await w.start({ pool: gate, fake: flaky, transport: late, clock });
+	await assert.rejects(mid.ex.execute(third.cap), /unreachable/);
 	assert.equal(flaky.received.length, 1, "only the write left, after its provider.called committed");
 });
 
@@ -345,7 +345,7 @@ test("Live: the TLA+ counterexample read-then-write.cfg replays against the exec
 	const subs = await Promise.all(["worker", "gm"].map(async (x) => ok(await w.a.submit({ requester: w.role[x as RoleTitle], task: w.task, draft: { ...(await draft(w)) }, at: T1 }))));
 	for (const sub of subs) ok(await w.a.decide({ request: sub.request, approver: w.role[(sub.approvers[0] ?? "director") as RoleTitle], outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
 	const reserved = await Promise.all(subs.map((sub) => w.a.reserve({ request: sub.request, at: T1 })));
-	assert.deepEqual(reserved.map(reason).sort(), ["ok", "wrong_state"], "one reservation, and the other is rejected");
+	assert.deepEqual(reserved.map(reason).sort(), ["ok", "treasury_rejected"], "one reservation, and the other is rejected");
 	const caps = await Promise.all(subs.map((sub) => w.a.issue({ request: sub.request, at: T1 })));
 	const { ex, fake } = await w.start();
 	for (const c of caps) if (c.ok) ok(await ex.execute(c.value));
@@ -385,6 +385,9 @@ test("Live: the TLA+ counterexample no-inflight-wait.cfg replays against the exe
 	assert.equal(w.purchases(fake), 1);
 	assert.equal(fake.chargesFor(first.reservation), 1, "AtMostOneChargePerReservation");
 	assert.equal((await w.reservationOf(first.reservation)).state, "open", "NoChargeWithoutReservation: the charge is still held until the bank settles it");
+	ok(await w.a.claimed({ request: first.request }));
+	assert.deepEqual(ok(await w.a.finish({ request: first.request, at: T1 })), { state: "succeeded" });
+	assert.equal((await w.reservationOf(first.reservation)).state, "open");
 
 	// The same crash when the request never lands: the recovery fails it only after the bound, and only then is the
 	// reservation released.

@@ -517,21 +517,25 @@ export function authority(cfg: Config) {
 		});
 	}
 
-	// executing or ambiguous -> the state the executor's latest outcome event reports (PR-08). A failed purchase
-	// releases its reservation. The executor reports failed only once its lookup shows the request can no longer land
-	// (G-16), so nothing that may still land is released. A rerun finds the state reached and the release spent.
+	// executing -> the states the executor's outcome events report, in order (PR-08): ambiguous on a lost answer, then
+	// succeeded or failed. A failed purchase releases its reservation. The executor reports failed only once a lookup
+	// shows the request can no longer land (G-16), so nothing that may still land is released. A rerun applies nothing
+	// new and finds the release spent.
 	async function finish(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ state: string }>> {
 		const done = await run(async (c) => {
 			const q = await load(c, r.request);
-			const e = await one(c, "select payload ->> 'trigger' as trigger from event where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1 order by seq desc limit 1", [q.id]);
-			const row = actionRequestLifecycle.rows.find((x) => x.event === e?.trigger && (x.from === q.state || x.to === q.state));
-			if (!row) return refuse("wrong_state");
-			if (row.from === q.state) {
-				await setState(c, q.id, q.state, row.to);
-				await append(c, "action.transitioned", q.business, { action_request: q.id, from: q.state, to: row.to, trigger: row.event });
+			if (!["executing", "ambiguous", "succeeded", "failed"].includes(q.state)) return refuse("wrong_state");
+			const triggers = (await c.query("select payload ->> 'trigger' as trigger from event where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1 order by seq", [q.id])).rows;
+			let state = q.state;
+			for (const { trigger } of triggers) {
+				const row = actionRequestLifecycle.rows.find((x) => x.event === trigger && x.from === state);
+				if (!row) continue;
+				await setState(c, q.id, state, row.to);
+				await append(c, "action.transitioned", q.business, { action_request: q.id, from: state, to: row.to, trigger });
+				state = row.to;
 			}
-			const reservation = row.to === "failed" ? ((await one(c, "select id from reservation where action_request = $1 and state = 'open' and subscription is null", [q.id]))?.id as ReservationId | undefined) : undefined;
-			return { state: row.to, reservation };
+			const reservation = state === "failed" ? ((await one(c, "select id from reservation where action_request = $1 and state = 'open' and subscription is null", [q.id]))?.id as ReservationId | undefined) : undefined;
+			return { state, reservation };
 		});
 		if (!done.ok) return done;
 		if (done.value.reservation) await t.release({ key: `${r.request}/release`, reservation: done.value.reservation, at: r.at });

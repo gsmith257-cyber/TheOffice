@@ -61,7 +61,8 @@ export type Result = { ok: true; value: Outcome } | { ok: false; reason: Refusal
 
 // A receipt's result: which call, what was sent, and what came back. Typed fields only (G-25).
 export type ReceiptResult = {
-	call: string;
+	// The call's provider.called event. Null on the receipt recover() writes for a write whose process died with it.
+	call: string | null;
 	connector: ConnectorId;
 	operation: string;
 	sent_at: Instant;
@@ -364,7 +365,8 @@ export function executor(cfg: Config) {
 	async function recover(): Promise<{ capability: CapabilityId; outcome: Outcome }[]> {
 		const rows = (
 			await pool.query(
-				`select k.payload, q.action from capability k join action_request q on q.id = k.action_request
+				`select k.payload, k.claimed_at, q.action, exists (select from receipt r where r.capability = k.id and r.result ->> 'trigger' = 'result_unknown') as unknown
+				from capability k join action_request q on q.id = k.action_request
 				where k.claimed_at is not null and k.payload ->> 'entity' = $1
 				and not exists (select from receipt r where r.capability = k.id and r.result ->> 'trigger' = any($2))
 				order by k.id`,
@@ -377,7 +379,10 @@ export function executor(cfg: Config) {
 			const a = r.action as Action;
 			const conn = connectorFor(a);
 			if (!conn) continue;
-			out.push({ capability: p.capability, outcome: await resolve({ p, a, conn }, Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000) });
+			const run = { p, a, conn };
+			// The process died with the write in flight: its result is unknown until a lookup finds it.
+			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: conn.adapter.write(a, p.idempotency_key).operation, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
+			out.push({ capability: p.capability, outcome: await resolve(run, Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000) });
 		}
 		return out;
 	}
