@@ -13,11 +13,11 @@
 
 | Command | State after | Event |
 |---|---|---|
-| `submit` | `pending_approval`; `approved` for an auto-approved kind, or for a request routed to the owner that a live standing authorization covers | `action.requested`, then `approval.requested` for hop 1, then `approval.decided` citing the `sta_` id when one covers it |
+| `submit` | `pending_approval`; `approved` for an auto-approved kind, or for a request routed to the owner that a live standing authorization covers. A task of another entity is `wrong_entity`, and a GM or worker of another business is `requester_in_other_business` | `action.requested`, then `approval.requested` for hop 1, then `approval.decided` citing the `sta_` id when one covers it |
 | `decide` | `approved` once every routed title approved this digest; `rejected`; `returned` | `approval.decided` |
 | `escalate`, or a second return for the same field | unchanged, at the next hop | `approval.requested`, or `owner.exception_opened` at the hop cap |
 | `reserve` | `ready`, or `rejected` when treasury rejects, refused as `treasury_rejected` with treasury's reason | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
-| `issue` | `ready`. A retry returns the same capability until it is claimed or expires, then `already_issued`. | `capability.issued`, once |
+| `issue` | `ready`. A retry returns the same capability until it is claimed (`already_issued`). Once it expires unclaimed, `expired`, refused as `capability_expired`, and treasury releases the reservations | `capability.issued`, once; then `action.transitioned` and treasury's `reservation.released` |
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
 
 Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
@@ -36,5 +36,5 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 - The `standing_authorization.expired` event and the owner's editor: PR-09a's loop and PR-09's console.
 - A `mail.send` commits no money, so its caps never bind. Its registry, and any count cap it needs, arrive with PR-11.
 - The executor's claim, recheck, stop mode and receipts, and its own call to `blockedBy()` before each provider call: PR-08.
-- The decision deadline, a capability that expires unclaimed, and the 14-day owner-decision review job: PR-09a's loop.
+- The decision deadline, a sweep of capabilities that expired unclaimed and nobody retried, and the 14-day owner-decision review job: PR-09a's loop.
 - The brain's claims behind `ClaimSource`: PR-13.

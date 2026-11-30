@@ -31,6 +31,22 @@ insert into action_kind (kind, money_rail, permission, effect, standing_cover, a
 -- return for the same field can be found and escalated.
 alter table action_request add column resubmits text references action_request;
 
+-- A GM or worker requests only for its own business: on another business's task its title would route as that
+-- business's own.
+create function action_request_requester_is_allowed() returns trigger language plpgsql set search_path = public, pg_temp as $$
+declare
+	mine text := (select business from public.role where id = new.requester);
+	theirs text := (select business from public.task where id = new.task);
+begin
+	if mine is not null and theirs is not null and mine <> theirs then
+		raise exception 'action request %: requester % belongs to business %, and the task to %', new.id, new.requester, mine, theirs using errcode = '23514', constraint = 'requester_in_business';
+	end if;
+	return new;
+end $$;
+
+create trigger action_request_requester before insert on action_request
+for each row execute function action_request_requester_is_allowed();
+
 -- Each routing of a request is a hop, the first included. A decision names a title of the latest hop. The hop cap is 4.
 create table approval_hop (
 	action_request text not null references action_request,

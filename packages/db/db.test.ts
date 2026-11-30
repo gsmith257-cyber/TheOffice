@@ -57,10 +57,10 @@ function seed() {
 		insert into entity values ('${E}', 'Launch LLC');
 		insert into business (id, entity, name) values ('${B}', '${E}', 'A'), ('${B2}', '${E}', 'B');
 		insert into policy_version values ('${P}', '${E}', 1, '{}', 'sig');
-		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo');
+		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo'), ('${id("role", 3)}', '${B2}', 'gm');
 		insert into task_type values ('${id("tty", 1)}', 'buy', 'manual');
 		insert into task (id, business, task_type, owner_role, deadline) values ('${id("task", 1)}', '${B}', '${id("tty", 1)}', '${REQUESTER}', now()), ('${id("task", 2)}', '${B2}', '${id("tty", 1)}', '${REQUESTER}', now());
-		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}'), ('${OTHER_REQ}', '${id("task", 2)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}');
+		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}'), ('${OTHER_REQ}', '${id("task", 2)}', '${id("role", 3)}', '${DIGEST}', '{"kind": "refund"}');
 		insert into approval_hop values ('${REQ}', 1, '{ceo}', 'routed');
 	`));
 	seeded = true;
