@@ -17,7 +17,7 @@ const db = "../../db/";
 type Mutation = { name: string; file: string; edits: Edit[]; by?: "tsc" };
 
 const heads = 'await c.query("select lock_chain_heads()");';
-const lock = "const tx = new Tx(c, entity, p.policy, p.policyId);\n\t\tawait tx.lock(input.id, input.at);";
+const lock = "const tx = new Tx(c, entity, p.policy, p.policyId, actor);\n\t\tawait tx.lock(input.id, input.at);";
 const headsFirst: Edit = [`${heads}\n\t\t${lock}`, `${lock}\n\t\t${heads}`];
 const ownEvent = "event = await this.append(input);";
 const offChain = (type: string): Edit => [ownEvent, `event = input[0].type === "${type}" ? (null as never) : await this.append(input);`];
