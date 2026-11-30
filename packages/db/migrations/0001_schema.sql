@@ -86,6 +86,14 @@ create table agent_run (
 	transcript_sha256 text check (transcript_sha256 ~ '^[0-9a-f]{64}$')
 );
 
+create function agent_run_is_final() returns trigger language plpgsql as $$
+begin
+	raise exception 'agent_run %: a finished run cannot change', old.id using errcode = '55000';
+end $$;
+
+create trigger agent_run_final before update on agent_run
+for each row when (old.finished_at is not null) execute function agent_run_is_final();
+
 create table action_request (
 	id text primary key check (is_id(id, 'req')),
 	task text not null references task,

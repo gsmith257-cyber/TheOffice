@@ -7,10 +7,11 @@ import { fileURLToPath } from "node:url";
 
 export const PRIVILEGES = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"] as const;
 export type Privilege = (typeof PRIVILEGES)[number];
+export type Grant = { privilege: Privilege; columns: string[] | null };
 export type Matrix = {
 	owner: string;
 	roles: string[];
-	tables: Record<string, Record<string, Privilege[]>>;
+	tables: Record<string, Record<string, string[]>>;
 	functions: Record<string, string[]>;
 	event_types: Record<string, string[]>;
 };
@@ -21,6 +22,13 @@ export const OUTPUT = join(here, "migrations/0002_grants.sql");
 export const matrix: Matrix = JSON.parse(readFileSync(join(here, "grants.json"), "utf8"));
 export const accountingTypes: string[] = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8")).audit.accounting_event_types;
 
+export const writeRules: { role: string; doc: string; quote: string; writes: Record<string, string[]> }[] = JSON.parse(readFileSync(join(here, "writes.json"), "utf8")).rules;
+
+export function parseGrant(g: string): Grant | undefined {
+	const m = /^(SELECT|INSERT|UPDATE|DELETE|TRUNCATE)(?: \(([a-z0-9_]+(?:, [a-z0-9_]+)*)\))?$/.exec(g);
+	return m ? { privilege: m[1] as Privilege, columns: m[2]?.split(", ") ?? null } : undefined;
+}
+
 export const inserterOf = new Map(Object.entries(matrix.event_types).flatMap(([role, types]) => types.map((t) => [t, role] as const)));
 
 export function problems(): string[] {
@@ -28,10 +36,15 @@ export function problems(): string[] {
 	const out: string[] = [];
 	const roles = new Set(m.roles);
 	for (const [table, cells] of Object.entries(m.tables))
-		for (const [role, privs] of Object.entries(cells)) {
+		for (const [role, grants] of Object.entries(cells)) {
 			if (!roles.has(role)) out.push(`${table}: unknown role ${role}`);
-			for (const p of privs) if (!PRIVILEGES.includes(p)) out.push(`${table}.${role}: unknown privilege ${p}`);
+			for (const g of grants) {
+				const p = parseGrant(g);
+				if (!p) out.push(`${table}.${role}: unknown privilege ${g}`);
+				else if (p.privilege !== "SELECT" && !writeRules.some((r) => r.role === role && r.writes[table]?.includes(g))) out.push(`${table}.${role}: ${g} is not allowed by a spec line in packages/db/writes.json`);
+			}
 		}
+	for (const r of writeRules) if (!readFileSync(join(root, r.doc), "utf8").includes(r.quote)) out.push(`packages/db/writes.json: ${r.doc} does not say: ${r.quote}`);
 	for (const role of [...Object.keys(m.event_types), ...Object.values(m.functions).flat()]) if (!roles.has(role)) out.push(`unknown role ${role}`);
 	const listed = Object.values(m.event_types).flat();
 	for (const t of new Set(listed.filter((t, i) => listed.indexOf(t) !== i))) out.push(`${t} maps to more than one role`);
@@ -73,8 +86,10 @@ export function render(): string {
 		"grant execute on function is_id, canonical_json, event_json, event_hash to public;",
 	];
 	for (const [table, cells] of Object.entries(m.tables).sort(([a], [b]) => a.localeCompare(b)))
-		for (const [role, privs] of Object.entries(cells).sort(([a], [b]) => a.localeCompare(b)))
-			lines.push(`grant ${PRIVILEGES.filter((p) => privs.includes(p)).join(", ").toLowerCase()} on table ${table} to ${role};`);
+		for (const [role, grants] of Object.entries(cells).sort(([a], [b]) => a.localeCompare(b))) {
+			const parsed = grants.map(parseGrant).filter((g): g is Grant => g !== undefined).sort((a, b) => PRIVILEGES.indexOf(a.privilege) - PRIVILEGES.indexOf(b.privilege));
+			lines.push(`grant ${parsed.map((g) => g.privilege.toLowerCase() + (g.columns ? ` (${g.columns.join(", ")})` : "")).join(", ")} on table ${table} to ${role};`);
+		}
 	lines.push(`grant execute on function append_event to ${list(Object.keys(m.event_types))};`);
 	for (const [fn, roles] of Object.entries(m.functions)) lines.push(`grant execute on function ${fn} to ${list(roles)};`);
 	lines.push("insert into event_type (type, inserter, accounting) values");

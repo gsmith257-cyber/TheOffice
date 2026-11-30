@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
-import { accountingTypes, inserterOf, matrix, PRIVILEGES } from "./grants.ts";
+import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES } from "./grants.ts";
 import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
@@ -97,40 +97,58 @@ test("migrating a cluster where a process role could reach the owner leaves no l
 });
 
 test("G-21: every cell of the grant matrix is allowed or refused as grants.json says", () => {
-	const cells = json<{ role: string; tbl: string; priv: string; allowed: boolean }[]>(sql(`
-		create temp table cell (role text, tbl text, priv text, allowed boolean);
+	const cells = json<{ role: string; tbl: string; priv: string; col: string | null; allowed: boolean }[]>(sql(`
+		create temp table cell (role text, tbl text, priv text, col text, allowed boolean);
 		do $$
 		declare r text; t text; p text; col text; stmt text; allowed boolean;
 		begin
 			foreach r in array array[${matrix.roles.map((r) => `'${r}'`).join(",")}] loop
 				for t in select tablename from pg_tables where schemaname = 'public' loop
-					select attname into col from pg_attribute where attrelid = t::regclass and attnum = 1;
 					foreach p in array array[${PRIVILEGES.map((p) => `'${p}'`).join(",")}] loop
-						stmt := case p
-							when 'SELECT' then format('select from %I limit 0', t)
-							when 'INSERT' then format('insert into %I default values', t)
-							when 'UPDATE' then format('update %I set %I = null where false', t, col)
-							when 'DELETE' then format('delete from %I where false', t)
-							else format('truncate %I', t) end;
-						begin
-							execute format('set local role %I', r);
-							execute stmt;
-							raise exception 'undo';
-						exception
-							when insufficient_privilege then allowed := false;
-							when others then allowed := true;
-						end;
-						insert into cell values (r, t, p, allowed);
+						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('INSERT', 'UPDATE') or attnum = 1) loop
+							stmt := case p
+								when 'SELECT' then format('select from %I limit 0', t)
+								when 'INSERT' then format('insert into %I (%I) select null where false', t, col)
+								when 'UPDATE' then format('update %I set %I = null where false', t, col)
+								when 'DELETE' then format('delete from %I where false', t)
+								else format('truncate %I', t) end;
+							begin
+								execute format('set local role %I', r);
+								execute stmt;
+								raise exception 'undo';
+							exception
+								when insufficient_privilege then allowed := false;
+								when others then allowed := true;
+							end;
+							insert into cell values (r, t, p, case when p in ('INSERT', 'UPDATE') then col end, allowed);
+						end loop;
 					end loop;
 				end loop;
 			end loop;
 		end $$;
 		select json_agg(cell) from cell;`));
 	assert.deepEqual([...new Set(cells.map((c) => c.tbl))].sort(), Object.keys(matrix.tables).sort(), "every table is in grants.json");
-	const wrong = cells.filter((c) => c.allowed !== (matrix.tables[c.tbl]?.[c.role] ?? []).includes(c.priv as never));
-	assert.deepEqual(wrong, []);
-	assert.equal(cells.length, matrix.roles.length * Object.keys(matrix.tables).length * PRIVILEGES.length);
+	const granted = (c: (typeof cells)[number]) => (matrix.tables[c.tbl]?.[c.role] ?? []).map(parseGrant).some((g) => g?.privilege === c.priv && (!g.columns || g.columns.includes(c.col ?? "")));
+	assert.deepEqual(cells.filter((c) => c.allowed !== granted(c)), []);
 	assert.ok(cells.some((c) => c.allowed) && cells.some((c) => !c.allowed));
+});
+
+test("every SECURITY DEFINER function pins its search_path", () => {
+	const r = json<{ unpinned: string[]; n: number }>(sql(`select json_build_object(
+		'unpinned', coalesce(json_agg(proname) filter (where not coalesce(array_to_string(proconfig, ' ') ~ 'search_path=', false)), '[]'),
+		'n', count(*)) from pg_proc where pronamespace = 'public'::regnamespace and prosecdef;`));
+	assert.deepEqual(r.unpinned, []);
+	assert.ok(r.n >= 3, `${r.n} security definer functions`);
+});
+
+test("as office_runner, a run starts and finishes once, and a finished run cannot change", () => {
+	seed();
+	const RUN = id("run", 1);
+	refused(sql(`insert into agent_run (id, role, started_at) values ('${id("run", 2)}', '${REQUESTER}', now() - interval '1 day');`, as("office_runner")), "42501", /permission denied for table agent_run/);
+	ok(sql(`insert into agent_run (id, task, role) values ('${RUN}', '${id("task", 1)}', '${REQUESTER}');`, as("office_runner")));
+	const finish = (h: string) => `update agent_run set finished_at = now(), transcript_sha256 = '${h.repeat(64)}' where id = '${RUN}';`;
+	ok(sql(finish("a"), as("office_runner")));
+	refused(sql(finish("b"), as("office_runner")), "55000", /a finished run cannot change/);
 });
 
 test("G-21: each event type is inserted by its one role, and refused for every other", () => {
