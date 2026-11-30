@@ -375,7 +375,7 @@ test("G-21: no role can update a signed record, or an action request's digest or
 
 test("as office_runner, inserting into reservation fails, and office_control succeeds", () => {
 	seed();
-	const insert = (n: number) => `insert into reservation (id, action_request, amount_cents) values ('${id("res", n)}', '${n === 1 ? REQ : id("req", 2)}', 4500);`;
+	const insert = (n: number) => `insert into reservation (id, action_request, amount_cents, business, vendor, category, approver, ceilings, requested_at) values ('${id("res", n)}', '${n === 1 ? REQ : id("req", 2)}', 4500, '${B}', 'vendor', 'tools', 'owner', '{}', now());`;
 	refused(sql(insert(1), as("office_runner")), "42501", /permission denied for table reservation/);
 	ok(sql(insert(2), as("office_control")));
 });

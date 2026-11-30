@@ -44,7 +44,7 @@ grant select on table capability to office_console;
 grant select, insert on table capability to office_control;
 grant select, update (claimed_at) on table capability to office_executor;
 grant select on table ceiling to office_console;
-grant select, insert, update (used_cents) on table ceiling to office_control;
+grant select, insert, update (used_cents, limit_cents) on table ceiling to office_control;
 grant select on table change_plan to office_console;
 grant select, insert on table change_plan to office_control;
 grant select on table closed_period to office_audit;
@@ -70,6 +70,8 @@ grant select on table entity to office_console;
 grant select, insert on table entity to office_control;
 grant select on table entity to office_executor;
 grant select on table entity to office_runner;
+grant select on table envelope to office_console;
+grant select, insert, update (remaining_cents, cut_cents) on table envelope to office_control;
 grant select on table environment to office_console;
 grant select, insert on table environment to office_control;
 grant select on table environment to office_executor;
@@ -156,6 +158,10 @@ grant select on table task_type to office_runner;
 grant select on table ticket to office_console;
 grant select, insert on table ticket to office_control;
 grant select on table ticket to office_runner;
+grant select on table treasury to office_console;
+grant select, insert, update (cleared_cents, reserve_share_cents, limit_basis_cents, feed_as_of) on table treasury to office_control;
+grant select on table treasury_key to office_console;
+grant select, insert on table treasury_key to office_control;
 grant select, update (frozen) on table write_freeze to office_audit;
 grant select on table write_freeze to office_console;
 grant select on table write_freeze to office_control;
@@ -163,6 +169,7 @@ grant select on table write_freeze to office_executor;
 grant select on table write_freeze to office_runner;
 grant execute on function append_event to office_audit, office_control, office_executor, office_runner;
 grant execute on function restore_events to office_audit;
+grant execute on function lock_chain_heads to office_control;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),
@@ -181,6 +188,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('case.opened', 'office_control', false, false),
 	('case.referred', 'office_control', false, false),
 	('case.reopened', 'office_control', false, false),
+	('ceiling.set', 'office_control', true, false),
 	('change.applied', 'office_control', false, false),
 	('change.approved', 'office_control', false, false),
 	('connector.activated', 'office_control', false, false),
@@ -188,8 +196,11 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('cycle.completed', 'office_control', false, false),
 	('cycle.missed', 'office_control', false, false),
 	('cycle.started', 'office_control', false, false),
+	('debit.unmatched', 'office_control', true, false),
+	('deposit.cleared', 'office_control', true, false),
 	('effect.unexplained', 'office_audit', false, false),
 	('envelope.moved', 'office_control', true, false),
+	('feed.synced', 'office_control', true, false),
 	('financing.recorded', 'office_control', true, false),
 	('followup.acted', 'office_control', false, false),
 	('followup.closed', 'office_control', false, false),
@@ -208,6 +219,9 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('library.update_opened', 'office_control', false, false),
 	('library.withdrawn', 'office_control', false, false),
 	('objective.transitioned', 'office_control', false, false),
+	('obligation.cancelled', 'office_control', true, false),
+	('obligation.opened', 'office_control', true, false),
+	('obligation.paid', 'office_control', true, false),
 	('owner.exception_cleared', 'office_control', false, false),
 	('owner.exception_opened', 'office_control', false, false),
 	('owner.resume', 'office_control', false, false),
@@ -249,6 +263,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('transcript.purged', 'office_audit', false, false),
 	('transcript.released', 'office_control', false, false),
 	('transcript.viewed', 'office_control', false, false),
+	('treasury.rejected', 'office_control', true, false),
 	('treasury.reviewed', 'office_control', true, false),
 	('venture.transitioned', 'office_control', false, false),
 	('watchdog.alert', 'office_control', false, false),

@@ -35,7 +35,10 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |
 | `decision` | `control`, with the approver's signature | nobody |
 | `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |
-| `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents`, as reservations draw on it and release it. A new tranche or cap is a new row. |
+| `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents` and `limit_cents`, as reservations draw on it and release it, and when its cap is set again. A new tranche or cap is a new row. |
+| `treasury` | `control`, when it opens an entity's treasury | `control`, only `cleared_cents`, `reserve_share_cents`, `limit_basis_cents` and `feed_as_of`, in the transaction that applies a treasury event |
+| `envelope` | `control`, when it opens an entity's treasury | `control`, only `remaining_cents` and `cut_cents`, as reservations draw on it and rebalancing moves it |
+| `treasury_key` | `control`, once per treasury input, with the event that records its outcome | nobody |
 | `reservation` | `control` | `control`, only `state` and `settled_cents`, when it settles or releases |
 | `obligation` | `control` | `control`, only `closed_at` |
 | `external_transaction` | `executor`, from a provider's feed | nobody |
