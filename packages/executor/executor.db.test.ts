@@ -9,13 +9,13 @@ import type { SignedCapability } from "../core/authority/capability.ts";
 import type { Scope } from "../core/authority/hold.ts";
 import type { RoleTitle } from "../core/authority/kinds.ts";
 import { signDocument } from "../core/authority/signed.ts";
-import { type ActionRequestId, type BusinessId, type ConnectorId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId } from "../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId } from "../core/ids.ts";
 import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { authority } from "../control/authority/authority.ts";
 import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { type Clock, type Request, requestDigest, type Transport } from "./connector.ts";
-import { type Executor, executor } from "./executor.ts";
+import { type Config, type Executor, executor } from "./executor.ts";
 import { type Chaos, FakeVendor, LANDING_SECONDS, reliable, vendorManifest, virtualClock } from "./fake.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -96,7 +96,7 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 	}
 
 	// An executor on its own virtual clock, a second after T1, with the fake vendor as its only provider.
-	async function start(o: { clock?: Clock & { advance(ms: number): void }; fake?: FakeVendor; transport?: Transport; pool?: pg.Pool } = {}) {
+	async function start(o: { clock?: Clock & { advance(ms: number): void }; fake?: FakeVendor; transport?: Transport; pool?: pg.Pool; recheck?: Config["recheck"]; vault?: Config["vault"] } = {}) {
 		const clock = o.clock ?? virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
 		const fake = o.fake ?? new FakeVendor(clock, opts.chaos ?? reliable);
 		const ex: Executor = executor({
@@ -105,9 +105,9 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 			environment: "development",
 			controlKey: signing.publicKey,
 			adapters: new Map([[vendor as string, fake]]),
-			vault: async (_c, ref) => ({ ref, environment: "development", secret: TEST_KEY }),
+			vault: o.vault ?? (async (_c, ref) => ({ ref, environment: "development", secret: TEST_KEY })),
 			transport: o.transport ?? fake,
-			recheck: t.recheck,
+			recheck: o.recheck ?? t.recheck,
 			clock,
 		});
 		const loaded = await ex.load();
@@ -410,22 +410,24 @@ test("Unit: an owner stop halts the lookups of an ambiguous call, and a provider
 	const w = await world();
 	const halted = await w.ready();
 	const { ex, fake } = await w.start();
+	let stop = "" as HoldId;
 	fake.chaos = (r) => (r.method === "POST" ? { land: { late: BOUND - SECOND }, response: "lost" } : { land: "now", response: "lost" });
 	const stopAfterWrite: Transport = {
 		async send(r) {
-			if (r.method === "GET") ok(await w.a.stop({ scope: { scope: "portfolio" }, owner: w.role.owner, at: T1 }));
+			if (r.method === "GET") stop = ok(await w.a.stop({ scope: { scope: "portfolio" }, owner: w.role.owner, at: T1 }));
 			return fake.send(r);
 		},
 	};
 	const stopped = await w.start({ fake, transport: stopAfterWrite, clock: virtualClock(new Date(Date.parse(T1) + SECOND).toISOString()) });
 	assert.deepEqual(ok(await stopped.ex.execute(halted.cap)), { state: "ambiguous", why: "owner_stop" });
 	assert.deepEqual(fake.received.map((r) => r.method), ["POST", "GET"], "the stop placed during the first lookup keeps the second from leaving");
-	const stop = (await s.admin.query("select id from hold where class = 'stop' and released_at is null")).rows[0].id;
 	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
 
 	const silent = await w.ready();
 	fake.chaos = (r) => (r.method === "POST" ? { land: "never", response: "lost" } : { land: "now", response: "lost" });
 	assert.deepEqual(ok(await ex.execute(silent.cap)), { state: "ambiguous", why: "no_answer" });
+	ok(await w.a.claimed({ request: silent.request }));
+	assert.deepEqual(ok(await w.a.finish({ request: silent.request, at: T1 })), { state: "ambiguous" });
 	assert.equal((await w.reservationOf(silent.reservation)).state, "open", "an ambiguous call keeps its reservation");
 });
 
@@ -434,22 +436,12 @@ test("Unit: a capability that expires while the executor claims it is never sent
 	const { request, reservation, cap } = await w.ready();
 	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
 	const fake = new FakeVendor(clock);
-	const ex = executor({
-		pool: execPool,
-		entity: w.entity,
-		environment: "development",
-		controlKey: signing.publicKey,
-		adapters: new Map([[w.vendor as string, fake]]),
-		vault: async (_c, ref) => ({ ref, environment: "development", secret: TEST_KEY }),
-		transport: fake,
-		// A slow recheck: the capability expires before the claim commits.
-		recheck: async (res, at) => {
-			clock.advance(10 * 60 * SECOND);
-			return w.t.recheck(res, at);
-		},
-		clock,
-	});
-	await ex.load();
+	// A slow recheck: the capability expires before the claim commits.
+	const recheck: Config["recheck"] = async (res, at) => {
+		clock.advance(10 * 60 * SECOND);
+		return w.t.recheck(res, at);
+	};
+	const { ex } = await w.start({ clock, fake, recheck });
 	assert.equal(ok(await ex.execute(cap)).state, "failed");
 	assert.equal(fake.received.length, 0);
 	ok(await w.a.claimed({ request }));
@@ -475,20 +467,7 @@ test("G-26: the executor refuses a credential tagged for another environment, an
 	const w = await world();
 	const clock = virtualClock(T1);
 	const fake = new FakeVendor(clock);
-	const load = async (environment: "development" | "production", secret: string) =>
-		(
-			await executor({
-				pool: execPool,
-				entity: w.entity,
-				environment: "development",
-				controlKey: signing.publicKey,
-				adapters: new Map([[w.vendor as string, fake]]),
-				vault: async (_c, ref) => ({ ref, environment, secret }),
-				transport: fake,
-				recheck: w.t.recheck,
-				clock,
-			}).load()
-		).refused.flatMap((r) => r.problems);
+	const load = async (environment: "development" | "production", secret: string) => (await w.start({ clock, fake, vault: async (_c, ref) => ({ ref, environment, secret }) })).loaded.refused.flatMap((r) => r.problems);
 	assert.deepEqual(await load("production", TEST_KEY), ["vendor-api-key is tagged for production, and this executor runs in development"]);
 	assert.deepEqual(await load("development", j("sk", "_live_", "fixture0000000000000000")), ["vendor-api-key is a live-mode key, and development uses test modes only"]);
 	assert.deepEqual(await load("development", TEST_KEY), []);

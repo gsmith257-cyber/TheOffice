@@ -74,16 +74,14 @@ export type ReceiptResult = {
 type Live = { id: ConnectorId; business: BusinessId; provider: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
 
 class Refused extends Error {
-	readonly reason: Refusal;
-	readonly blockers: Blocker[] | undefined;
-	constructor(reason: Refusal, blockers?: Blocker[]) {
-		super(reason);
-		this.reason = reason;
-		this.blockers = blockers;
+	readonly result: Result & { ok: false };
+	constructor(result: Result & { ok: false }) {
+		super(result.reason);
+		this.result = result;
 	}
 }
 const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
-	throw new Refused(reason, blockers);
+	throw new Refused(blockers ? { ok: false, reason, blockers } : { ok: false, reason });
 };
 
 const DONE: readonly ActionRequestEvent[] = ["effect_confirmed", "no_effect_confirmed", "effect_found", "no_effect_found"];
@@ -268,7 +266,7 @@ export function executor(cfg: Config) {
 		return { receipt: id, transaction: txn };
 	}
 
-	async function send(conn: Live, req: Request): Promise<{ answer: unknown } | null> {
+	async function send(req: Request): Promise<{ answer: unknown } | null> {
 		try {
 			return { answer: await cfg.transport.send(req) };
 		} catch (e) {
@@ -284,8 +282,7 @@ export function executor(cfg: Config) {
 		try {
 			return { ok: true, value: await run(signed) };
 		} catch (e) {
-			if (e instanceof Refused) return e.blockers ? { ok: false, reason: e.reason, blockers: e.blockers } : { ok: false, reason: e.reason };
-			if (e instanceof RecheckFailed) return { ok: false, reason: "recheck_failed", recheck: e.result };
+			if (e instanceof Refused) return e.result;
 			throw e;
 		}
 	}
@@ -308,7 +305,7 @@ export function executor(cfg: Config) {
 		if (row.state !== "ready") return refuse("not_ready");
 		if (p.reservation) {
 			const r = await cfg.recheck(p.reservation, iso(clock.now()));
-			if (r !== "ok") throw new RecheckFailed(r);
+			if (r !== "ok") throw new Refused({ ok: false, reason: "recheck_failed", recheck: r });
 		}
 		const running = { p, a, conn };
 		const call = conn.adapter.write(a, p.idempotency_key);
@@ -319,7 +316,7 @@ export function executor(cfg: Config) {
 		// A capability that expired while it was claimed is never sent, so a later lookup can bound the landing time by
 		// the capability's expiry.
 		if (sentAt >= Date.parse(p.expires_at)) return finished(await receipt(running, { ...base, answer: "not_sent", effect: null, trigger: "no_effect_confirmed" }), false);
-		const got = await send(conn, req);
+		const got = await send(req);
 		if (got) {
 			const effect = conn.adapter.read(call, got.answer);
 			return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
@@ -341,12 +338,12 @@ export function executor(cfg: Config) {
 			try {
 				callId = await called(run, call, req, false);
 			} catch (e) {
-				if (e instanceof Refused && e.reason === "blocked") return { state: "ambiguous", why: "owner_stop" };
+				if (e instanceof Refused && e.result.reason === "blocked") return { state: "ambiguous", why: "owner_stop" };
 				throw e;
 			}
 			const sentAt = clock.now();
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
-			const got = await send(conn, req);
+			const got = await send(req);
 			if (got) {
 				const effect = conn.adapter.read(call, got.answer);
 				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
@@ -388,14 +385,6 @@ export function executor(cfg: Config) {
 	}
 
 	return { load, execute, recover };
-}
-
-class RecheckFailed extends Error {
-	readonly result: RecheckResult;
-	constructor(result: RecheckResult) {
-		super(result);
-		this.result = result;
-	}
 }
 
 export type Executor = ReturnType<typeof executor>;
