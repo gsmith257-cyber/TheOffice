@@ -137,7 +137,6 @@ jobs:
           --health-retries 15
     env:
       DATABASE_URL: postgresql://postgres@localhost:5432/office
-      PG: docker exec ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -149,6 +148,8 @@ jobs:
       - run: pnpm --filter @theoffice/db test:db
       - run: node packages/db/grants.ts --check
       - name: Dump, restore into a new database, and migrate again
+        env:
+          PG: docker exec ${{ job.services.postgres.id }}
         run: |
           $PG pg_dump -U postgres --format=custom --file=/tmp/office.dump office
           $PG createdb -U postgres office_restored
