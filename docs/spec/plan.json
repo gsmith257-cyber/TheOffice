@@ -94,7 +94,12 @@
 			],
 			"may_touch": [
 				"packages/control/treasury/",
-				"packages/db/"
+				"packages/db/",
+				"pnpm-lock.yaml",
+				"pnpm-workspace.yaml",
+				".github/workflows/ci.yml",
+				".github/CODEOWNERS",
+				"docs/spec/07-security.md"
 			],
 			"review_gated": true
 		},
