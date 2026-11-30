@@ -8,7 +8,7 @@ import type pg from "pg";
 import { newId, type ActionRequestId, type BusinessId, type CeilingId, type ExperimentId, type LegalEntityId, type ReservationId, type RoleId, type SubscriptionId } from "../../core/ids.ts";
 import type { CeilingKey, Instant, ObligationKey, ReservationKey, SuspenseKey, VendorKey } from "../../core/treasury/keys.ts";
 import { CATEGORIES, parsePolicy, type Approver, type Category, type Policy } from "../../core/treasury/policy.ts";
-import { apply, emptyState, recheck as recheckState, routeApprover, type Ceiling, type Event, type Outcome as CoreOutcome, type RecheckResult, type Rejection, type Reservation, type RouteRequest, type State } from "../../core/treasury/treasury.ts";
+import { apply, emptyState, EVENT_TYPES, recheck as recheckState, routeApprover, type Ceiling, type Event, type Outcome as CoreOutcome, type RecheckResult, type Rejection, type Reservation, type RouteRequest, type State } from "../../core/treasury/treasury.ts";
 
 export type Outcome = CoreOutcome | { kind: "rejected"; reason: "missing_ceiling" };
 
@@ -35,24 +35,9 @@ export type Input =
 	| (Of<"obligation.opened"> & { kind: string })
 	| (Of<"ceiling.set"> & { links?: CeilingLinks });
 
-// The treasury inputs that go on the accounting chain: every core event, the bank feed's inputs included, at the
-// operator's decision. subscription.started is the one head that stays off it, because its month reservations go on instead.
-const CHAIN_TYPES: ReadonlySet<string> = new Set([
-	"treasury.reviewed",
-	"feed.synced",
-	"deposit.cleared",
-	"debit.unmatched",
-	"obligation.opened",
-	"obligation.paid",
-	"obligation.cancelled",
-	"ceiling.set",
-	"reservation.requested",
-	"reservation.settled",
-	"reservation.released",
-	"suspense.opened",
-	"suspense.cleared",
-	"envelope.moved",
-]);
+// Every core event goes on the accounting chain, the bank feed's inputs included, at the operator's decision.
+// subscription.started is the one head that stays off it, because its month reservations go on instead.
+const CHAIN_TYPES: ReadonlySet<string> = new Set(EVENT_TYPES);
 
 type Meta = { actionRequest: ActionRequestId; subscription?: SubscriptionId; month?: number };
 type Step = { event: Event | Input; meta?: Meta };
@@ -328,20 +313,21 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	// G-13: the core first decides the whole commitment as one request, so the approver limit covers all of it, not
 	// one month. The month rows sum to that request, so once it passes every month passes.
 	async function subscribe(r: Subscribe): Promise<Outcome> {
-		const head: Head = { type: "subscription.started", id: r.key, subscription: r.subscription, monthly_cents: monthlyCents(r.terms), at: r.at };
+		const monthly = monthlyCents(r.terms);
+		const head: Head = { type: "subscription.started", id: r.key, subscription: r.subscription, monthly_cents: monthly, at: r.at };
 		return transact(head, r.business, {}, async (tx) => {
 			if (await missingCeiling(tx, r, r.ceilings)) return { kind: "rejected", reason: "missing_ceiling" };
 			const whole = apply(tx.state, tx.policy, requested(r, newId("reservation"), commitmentCents(r.terms, tx.policy.forecast_horizon_months), r.key)).outcome;
 			if (whole.kind !== "applied") return whole;
 			const months = Array.from({ length: termMonths(r.terms, tx.policy.forecast_horizon_months) }, (_, i) => ({
-				event: requested(r, newId("reservation"), monthlyCents(r.terms) + (i === 0 ? r.terms.fees_cents : 0), `${r.key}/${i + 1}`),
+				event: requested(r, newId("reservation"), monthly + (i === 0 ? r.terms.fees_cents : 0), `${r.key}/${i + 1}`),
 				meta: { actionRequest: r.actionRequest, subscription: r.subscription, month: i + 1 },
 			}));
 			for (const m of months) {
 				const o = tx.step(m);
 				if (o.kind !== "applied") throw new Error(`subscription ${r.subscription} month ${m.meta.month} was ${JSON.stringify(o)} after its whole commitment passed`);
 			}
-			await tx.c.query("insert into subscription (id, business, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5)", [r.subscription, r.business, r.owner, monthlyCents(r.terms), r.terms.min_term_months]);
+			await tx.c.query("insert into subscription (id, business, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5)", [r.subscription, r.business, r.owner, monthly, r.terms.min_term_months]);
 			for (const m of months) await tx.append(m.event, r.business, { action_request: r.actionRequest });
 			return { kind: "applied" };
 		});
