@@ -4,7 +4,7 @@ TheOffice is the control plane for an agent-run portfolio of small businesses. R
 
 ## Set up pstack once per builder environment
 
-pstack is a third-party plugin from the `cursor/plugins` repository. This spec was written against pstack 0.15.49, at upstream commit `4d5593ed7f5d978ab643800443aad3d8c131d289`, by reading its skills. No fresh session has yet installed it from these instructions and passed the first-run check below. The first builder to do so records the result here.
+pstack is a third-party plugin from the `cursor/plugins` repository. Builders use pstack 0.15.49 at commit 4d5593ed7f5d978ab643800443aad3d8c131d289. On 30 November 2026 a fresh Claude Code 2.1.332 cloud session with that install passed the first-run check below. [`tools/first-run.json`](tools/first-run.json) holds the result, and `tools/first-run-check.sh` reproduces it from the session transcript.
 
 | Client | Install | Then |
 |---|---|---|
@@ -13,8 +13,8 @@ pstack is a third-party plugin from the `cursor/plugins` repository. This spec w
 
 Notes:
 
-- The Claude Code settings docs say a cloud session does not add marketplaces from project settings. In a cloud session, run the install commands yourself.
-- `.claude/settings.json` pins the marketplace to the commit above with `sha`. The Claude Code docs say the field needs Claude Code 2.1.324 or later. No client has loaded this file yet, so if your client rejects the field, report it and remove the pin.
+- In a cloud session, the TheOffice cloud environment's setup script installs pstack at that commit before each session starts. Each cloud session runs `/pstack:setup-pstack` first, because the model rule it writes lives in the container's home folder and a new container starts without it.
+- `.claude/settings.json` pins the marketplace to the commit above with `sha`. The Claude Code docs say the field needs Claude Code 2.1.324 or later. Claude Code 2.1.332 loaded this file without an error on 30 November 2026. That cloud session added the marketplace from the setup script, not from this file, so the pin itself has not been exercised yet. If your client rejects the field, report it and remove the pin.
 - Claude Code leaves auto-update off for third-party marketplaces, so an install stays on the version it got. Test an upgrade with the first-run check below and a representative build before you move to it. Record the new version here.
 - `setup-pstack` asks for a reasoning budget and writes your model choices outside the repository. Never put its role lines in this file.
 
