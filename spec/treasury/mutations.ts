@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const model = readFileSync(join(here, "model.ts"), "utf8");
 
+const loose = "!(Number.isInteger(e.amount) && e.amount > 0)";
+
 const mutations: [name: string, from: string, to: string][] = [
 	["cent residuals go to pilot", "env.unallocated += gap - given;", "env.pilot += gap - given;"],
 	["the reserve share rounds down", "ceilDiv(Math.max(cleared, 0)", "Math.floor(Math.max(cleared, 0)"],
@@ -38,6 +40,15 @@ const mutations: [name: string, from: string, to: string][] = [
 	["amounts need not be safe integers", "Number.isSafeInteger(n) && n > 0", "Number.isInteger(n) && n > 0"],
 	["a zero deposit is accepted", 'case "deposit.cleared": {\n\t\t\tif (!isAmount(e.amount))', 'case "deposit.cleared": {\n\t\t\tif (!Number.isSafeInteger(e.amount) || e.amount < 0)'],
 	["a ceiling limit need not be a safe integer", "!Number.isSafeInteger(e.limit)", "!Number.isInteger(e.limit)"],
+	["a request amount need not be a safe integer", 'if (!isAmount(e.amount)) return reject("invalid_amount");\n\t\t\tif (new Set', `if (${loose}) return reject("invalid_amount");\n\t\t\tif (new Set`],
+	["a settlement amount need not be a safe integer", 'e.type === "reservation.settled" && !isAmount(e.amount)', `e.type === "reservation.settled" && ${loose}`],
+	["a payment amount need not be a safe integer", 'e.type === "obligation.paid" && !isAmount(e.amount)', `e.type === "obligation.paid" && ${loose}`],
+	["an unmatched debit need not be a safe integer", 'case "debit.unmatched":\n\t\t\tif (!isAmount(e.amount))', `case "debit.unmatched":\n\t\t\tif (${loose})`],
+	["an obligation need not be a safe integer", 'case "obligation.opened":\n\t\t\tif (!isAmount(e.amount))', `case "obligation.opened":\n\t\t\tif (${loose})`],
+	["a suspense item need not be a safe integer", 'case "suspense.opened":\n\t\t\tif (!isAmount(e.amount))', `case "suspense.opened":\n\t\t\tif (${loose})`],
+	["a move need not be a safe integer", "if (!isAmount(e.amount) || e.from === e.to)", `if (${loose} || e.from === e.to)`],
+	["a zero ceiling limit is refused", "e.limit < 0) return reject", "e.limit <= 0) return reject"],
+	["a zero move between envelopes is accepted", "if (!isAmount(e.amount) || e.from === e.to)", "if (!(Number.isSafeInteger(e.amount) && e.amount >= 0) || e.from === e.to)"],
 	["a ceiling named twice is accepted", 'if (new Set(e.ceilings).size !== e.ceilings.length) return reject("duplicate_ceiling");', ""],
 	[
 		"the ceiling list is checked after the duplicate id",
