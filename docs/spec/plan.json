@@ -54,6 +54,8 @@
 				"package.json",
 				"pnpm-workspace.yaml",
 				"tsconfig*.json",
+				"pnpm-lock.yaml",
+				".gitignore",
 				"packages/core/"
 			],
 			"review_gated": false

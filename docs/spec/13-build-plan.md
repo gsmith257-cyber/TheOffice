@@ -19,7 +19,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-00 | Spec, reference model, vectors, TLA+ model, `AGENTS.md`, pstack selection | none | `docs/`, `spec/`, `AGENTS.md`, `.claude/`, `.audit/` | yes |
 | R-01 | Research memo template, then owner-run screening | PR-00 | `research/` | no |
 | PR-01 | CI: vectors, mutations, TLC, link check, model-id lint | PR-00 | `.github/`, `tools/`, `spec/treasury/tla/` | no |
-| PR-02 | Workspace setup and `packages/core` ids and money | PR-01 | `package.json`, `pnpm-workspace.yaml`, `tsconfig*.json`, `packages/core/` | no |
+| PR-02 | Workspace setup and `packages/core` ids and money | PR-01 | `package.json`, `pnpm-workspace.yaml`, `tsconfig*.json`, `pnpm-lock.yaml`, `.gitignore`, `packages/core/` | no |
 | PR-03 | Treasury functions in `packages/core`, tested against the vectors | PR-02 | `packages/core/treasury/` | yes |
 | PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml` | yes |
 | PR-05 | Treasury on Postgres: atomic reservations, race and replay tests | PR-03, PR-04 | `packages/control/treasury/`, `packages/db/` | yes |
@@ -118,7 +118,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-02: Workspace setup
 
 - [ ] Depends on: PR-01.
-- [ ] Files: `package.json`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `packages/core/`.
+- [ ] Files: `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.gitignore`, `tsconfig.base.json`, `packages/core/`.
 - [ ] Change: a pnpm workspace with strict TypeScript. `packages/core` gets branded ids with the prefixes in the [domain model](03-domain-model.md), `Cents`, and parse functions at each boundary.
 - [ ] Result: `pnpm test` runs and passes on an empty suite plus the id tests.
 - [ ] Unit: a `BusinessId` passed where a `TaskId` is expected fails to compile, and a compile-time test checks it.
