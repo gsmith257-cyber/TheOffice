@@ -25,6 +25,7 @@ export const LANDING_SECONDS = 120;
 export function vendorManifest(over: Record<string, unknown> = {}): Record<string, unknown> {
 	return {
 		provider: "example-hosting",
+		rail: "card",
 		owner: "gm",
 		vendor: "Example Hosting",
 		endpoints: [VENDOR_HOST],
@@ -144,6 +145,7 @@ export const BANK_HOST = "api.fake-bank.example";
 export function bankManifest(over: Record<string, unknown> = {}): Record<string, unknown> {
 	return vendorManifest({
 		provider: "bank",
+		rail: "bank_transfer",
 		vendor: "Fake Bank",
 		endpoints: [BANK_HOST],
 		operations: {

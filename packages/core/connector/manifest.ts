@@ -1,6 +1,6 @@
 // Connector manifests (docs/spec/08-connectors.md#manifest) and when one may go live (gate G-24). control validates a
 // manifest when a connector moves from tested to live, and the executor checks it again when it loads the connector.
-import { DATA_CLASSES, type DataClass, ROLE_TITLES, type RoleTitle } from "../authority/kinds.ts";
+import { DATA_CLASSES, type DataClass, RAILS, type Rail, ROLE_TITLES, type RoleTitle } from "../authority/kinds.ts";
 import type { Parsed } from "../parse.ts";
 import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey } from "../treasury/keys.ts";
 
@@ -18,6 +18,9 @@ export type Feed = { operation: string } | { none: string };
 
 export type Manifest = {
 	provider: string;
+	// The money rail the provider's account sits on, or none. An account that sends bank transfers holds the business's
+	// cash, so its connector gets the bank allowlist (G-57).
+	rail: Rail | "none";
 	owner: RoleTitle;
 	vendor: string;
 	endpoints: readonly string[];
@@ -50,9 +53,9 @@ export type Manifest = {
 // (docs/spec/05-treasury.md#payment-rails).
 export const SEND_MONEY_SEGMENTS = /\/(transactions|request-send-money|transfers?|recipients?|ach|wires?|payments?|payouts?)(\/|$)/;
 
-// The route a provider may read from a path: without its query or fragment, percent-decoded until nothing is left to
-// decode, and lowercased. Null when it does not decode.
-function readable(path: string): string | null {
+// A path's segments as a server may read them: without its query or fragment, percent-decoded until nothing is left
+// to decode, lowercased, and split at a slash or a backslash. Null when it does not decode.
+function segments(path: string): string[] | null {
 	let p = path;
 	try {
 		while (p.includes("%")) {
@@ -63,8 +66,24 @@ function readable(path: string): string | null {
 	} catch {
 		return null;
 	}
-	return (p.split(/[?#]/)[0] ?? "").toLowerCase();
+	return (p.split(/[?#]/)[0] ?? "").toLowerCase().split(/[/\\]/);
 }
+
+// The route a server reaches from a path: its segments with `.` and `..` resolved, as URL normalization resolves them.
+function readable(path: string): string | null {
+	const s = segments(path);
+	if (!s) return null;
+	const out: string[] = [];
+	for (const seg of s) {
+		if (seg === "..") out.splice(Math.max(1, out.length - 1));
+		else if (seg !== ".") out.push(seg);
+	}
+	return out.join("/");
+}
+
+// A path with a `.` or `..` segment, in any spelling, which a server reads as another route. The executor sends none
+// (G-57).
+export const movesRoute = (path: string): boolean => segments(path)?.some((seg) => seg === "." || seg === "..") ?? true;
 
 export function sendsMoney(method: string, path: string): boolean {
 	if (method === "GET") return false;
@@ -73,8 +92,9 @@ export function sendsMoney(method: string, path: string): boolean {
 }
 
 // G-57: the bank connector exposes card operations and the read-only feed, and nothing else
-// (docs/spec/05-treasury.md#payment-rails). Its allowlist: a GET, or a write to a card route.
-export const BANK_PROVIDER = "bank";
+// (docs/spec/05-treasury.md#payment-rails). It binds every connector whose account sends bank transfers, whatever its
+// provider is called. Its allowlist: a GET, or a write to a card route.
+export const isBank = (m: Pick<Manifest, "rail">): boolean => m.rail === "bank_transfer";
 export const bankAllows = (method: string, path: string): boolean => method === "GET" || /\/cards?(\/|$)/.test(readable(path) ?? "");
 
 // An operation's path: plain segments and {placeholders}. No query, fragment or percent-encoding, so one route has
@@ -129,6 +149,7 @@ const feed: Parser<Feed> = (raw, path) => {
 
 const MANIFEST = object<Manifest>({
 	provider: text,
+	rail: oneOf([...RAILS, "none"]),
 	owner: oneOf(ROLE_TITLES),
 	vendor: text,
 	endpoints: listOf(host),
@@ -161,7 +182,7 @@ export function parseManifest(raw: unknown): Parsed<Manifest> {
 	for (const [name, op] of Object.entries(m.operations)) {
 		if (!m.endpoints.includes(op.host)) errors.push(`manifest.operations.${name}: ${op.host} is not one of the endpoints`);
 		if (sendsMoney(op.method, op.path)) errors.push(`manifest.operations.${name}: ${op.method} ${op.path} moves money, which no connector may do (G-57)`);
-		else if (m.provider === BANK_PROVIDER && !bankAllows(op.method, op.path)) errors.push(`manifest.operations.${name}: the bank connector allows reads and card operations only, not ${op.method} ${op.path} (G-57)`);
+		else if (isBank(m) && !bankAllows(op.method, op.path)) errors.push(`manifest.operations.${name}: the bank connector allows reads and card operations only, not ${op.method} ${op.path} (G-57)`);
 	}
 	const writes = Object.values(m.operations).some((o) => o.effect === "write");
 	const lookup = m.retry.lookup === null ? undefined : m.operations[m.retry.lookup];

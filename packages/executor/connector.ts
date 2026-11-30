@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import type { Action } from "../core/authority/action.ts";
 import { canonical } from "../core/authority/digest.ts";
-import { BANK_PROVIDER, bankAllows, type Manifest, type Method, sendsMoney } from "../core/connector/manifest.ts";
+import { bankAllows, isBank, type Manifest, type Method, movesRoute, sendsMoney } from "../core/connector/manifest.ts";
 
 // One call an adapter asks for: a manifest operation, the values of its path's placeholders, and a body.
 export type Call = { operation: string; params: Readonly<Record<string, string>>; body: Readonly<Record<string, unknown>> | null; key: string | null };
@@ -52,15 +52,17 @@ export function requestFor(m: Manifest, c: Call, credential: string): Request {
 	return guard(m, { method: op.method, host: op.host, path, body: c.body, key: c.key, credential });
 }
 
-// The allowlist every request passes: an endpoint of the manifest, no query or fragment, the method and path of one of
-// its operations, never a money-movement route, and on the bank only a read or a card operation (G-57).
+// The allowlist every request passes: an endpoint of the manifest, no query or fragment, no dot segment a server reads
+// as another route, the method and path of one of its operations, never a money-movement route, and on the bank only a
+// read or a card operation (G-57).
 export function guard(m: Manifest, r: Request): Request {
 	if (!m.endpoints.includes(r.host)) throw new Disallowed(`${m.provider}: ${r.host} is not an endpoint of the manifest`);
 	if (/[?#]/.test(r.path)) throw new Disallowed(`${m.provider}: ${r.path} carries a query or a fragment`);
+	if (movesRoute(r.path)) throw new Disallowed(`${m.provider}: ${r.path} has a dot segment, which a server reads as another route`);
 	if (!Object.values(m.operations).some((op) => op.method === r.method && op.host === r.host && route(op.path).test(r.path)))
 		throw new Disallowed(`${m.provider}: ${r.method} ${r.path} is not an operation of the manifest`);
 	if (sendsMoney(r.method, r.path)) throw new Disallowed(`${m.provider}: ${r.method} ${r.path} moves money, and the executor never sends it`);
-	if (m.provider === BANK_PROVIDER && !bankAllows(r.method, r.path)) throw new Disallowed(`${m.provider}: ${r.method} ${r.path} is neither a read nor a card operation`);
+	if (isBank(m) && !bankAllows(r.method, r.path)) throw new Disallowed(`${m.provider}: ${r.method} ${r.path} is neither a read nor a card operation`);
 	return r;
 }
 

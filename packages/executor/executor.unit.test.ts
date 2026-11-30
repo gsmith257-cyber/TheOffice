@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { liveProblems, type Manifest, type Method, parseManifest, sendsMoney } from "../core/connector/manifest.ts";
+import { bankAllows, liveProblems, type Manifest, type Method, parseManifest, sendsMoney } from "../core/connector/manifest.ts";
 import { Disallowed, guard, requestFor } from "./connector.ts";
 import { BANK_HOST, bankManifest, FakeBank, VENDOR_HOST, vendorManifest } from "./fake.ts";
 
@@ -100,6 +100,54 @@ test("G-57: a call to a send-money endpoint never leaves the executor", async ()
 	);
 	const read = requestFor(m, { operation: "transactions", params: { account: "acct-1" }, body: null, key: null }, "token");
 	assert.deepEqual([read.method, read.path], ["GET", "/v1/account/acct-1/transactions"], "requestFor builds the read feed");
+});
+
+// A request to the fake bank through the guard: only what the guard lets through reaches it.
+async function through(bank: FakeBank, m: Manifest, method: Method, path: string) {
+	try {
+		await bank.send(guard(m, { method, host: BANK_HOST, path, body: null, key: null, credential: "token" }));
+	} catch (e) {
+		if (!(e instanceof Disallowed)) throw e;
+	}
+}
+
+test("G-57: a placeholder value never moves a request to another route", async () => {
+	const bank = new FakeBank();
+	const freeze = parsed(bankManifest({ operations: { ...(bankManifest().operations as object), card_freeze: { effect: "write", method: "POST", host: BANK_HOST, path: "/v1/account/{account}/cards/{card}/freeze" } } }));
+	const call = (params: Record<string, string>) => ({ operation: "card_freeze", params, body: null, key: null });
+	// Each would leave as a path that URL normalization turns into a bank write off the card routes.
+	for (const params of [{ account: "acct-1", card: ".." }, { account: "..", card: ".." }, { account: "acct-1", card: "." }, { account: "acct-1", card: "" }, { account: "acct-1", card: "%2e%2e" }, { account: "acct-1", card: "../.." }, { account: "acct-1", card: "..\\.." }])
+		assert.throws(() => requestFor(freeze, call(params), "token"), Disallowed, JSON.stringify(params));
+	// The same paths built by hand, past requestFor, never reach the bank.
+	for (const path of ["/v1/account/acct-1/cards/../freeze", "/v1/account/../cards/../freeze", "/v1/account/acct-1/cards/./freeze", "/v1/account/acct-1/cards/%2E%2E/freeze", "/v1/account/acct-1/cards/.%2e/freeze"])
+		await through(bank, freeze, "POST", path);
+	assert.deepEqual(bank.received, []);
+	// The bank's allowlist reads the route a server reaches, after its dot segments.
+	assert.equal(bankAllows("POST", "/v1/account/acct-1/cards/../freeze"), false);
+	assert.equal(bankAllows("POST", "/v1/account/acct-1/cards/card-1/freeze"), true);
+	// Any connector, a read included: a key of ".." would read another route.
+	const vendor = parsed(vendorManifest());
+	assert.throws(() => requestFor(vendor, { operation: "lookup", params: { key: ".." }, body: null, key: null }, "token"), Disallowed);
+	for (const path of ["/v1/purchases/..", "/v1/purchases/%2E%2e", "/v1/purchases/%252e%252e"])
+		assert.throws(() => guard(vendor, { method: "GET", host: VENDOR_HOST, path, body: null, key: null, credential: "token" }), Disallowed, path);
+	// A value with a dot that is not a dot segment is encoded and leaves.
+	assert.equal(requestFor(freeze, call({ account: "acct-1", card: "card_1.v2" }), "token").path, "/v1/account/acct-1/cards/card_1.v2/freeze");
+	assert.equal(requestFor(freeze, call({ account: "acct-1", card: "a/b" }), "token").path, "/v1/account/acct-1/cards/a%2Fb/freeze");
+});
+
+test("G-57: the bank allowlist binds every connector to an account that sends bank transfers, whatever its provider is called", async () => {
+	const bank = new FakeBank();
+	const send = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/account/{account}/send" };
+	for (const provider of ["bank", "mercury", "operating-account"]) {
+		const raw = bankManifest({ provider });
+		assert.deepEqual(errors({ ...raw, operations: { ...(raw.operations as object), send } }), ["manifest.operations.send: the bank connector allows reads and card operations only, not POST /v1/account/{account}/send (G-57)"], provider);
+		const m = parsed(raw);
+		await through(bank, { ...m, operations: { ...m.operations, send } }, "POST", "/v1/account/acct-1/send");
+	}
+	assert.deepEqual(bank.received, []);
+	// Every manifest names its rail, so a bank cannot leave it out.
+	const { rail: _, ...unnamed } = bankManifest();
+	assert.deepEqual(errors(unnamed), ["manifest.rail must be one of card, processor_refund, bank_transfer, none"]);
 });
 
 test("G-26: a development executor with a live key exits, and names the key's reference, never the key", () => {

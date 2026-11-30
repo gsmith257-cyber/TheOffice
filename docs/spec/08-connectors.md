@@ -9,6 +9,7 @@ Every connector has a `manifest.json` that `control` validates on load. A connec
 | Field | Meaning |
 |---|---|
 | `owner` | the role accountable for it |
+| `rail` | the money rail the provider's account sits on: `card`, `processor_refund`, `bank_transfer` or `none`. A connector whose account sends bank transfers holds the business's cash, so it may only read and run card operations, whatever the provider is called ([payment rails](05-treasury.md#payment-rails), G-57). |
 | `vendor`, `endpoints`, `sdk_version` | the official API hosts and the pinned SDK |
 | `operations` | the allowed operations, each with input and output schemas |
 | `data_classes` | the data classes it may send and receive, from the data-flow table in [authority](04-authority.md) |
