@@ -5,6 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { type RoleTitle } from "../../core/authority/kinds.ts";
+import { canonical } from "../../core/authority/digest.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
@@ -101,6 +102,23 @@ test("Result: a renewal above the CEO's limit, covered by a standing authorizati
 		{ type: "approval.decided", sta },
 	]);
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'standing_authorization.signed' and payload ->> 'standing_authorization' = $1", [sta])).rows[0].n, 1);
+});
+
+test("Unit: replaying a signed standing authorization returns its id and keeps its period cap", async () => {
+	const w = await world();
+	const doc = w.standing();
+	const sta = ok(await w.a.signStanding(doc));
+	assert.equal(ok(await w.a.signStanding(doc)), sta, "the same document");
+	// The same terms with the signature in another base64 spelling Buffer accepts are the same authorization.
+	const { signature, ...terms } = JSON.parse(doc);
+	const respelled = canonical({ ...terms, signature: Buffer.from(signature, "base64").toString("base64url") });
+	assert.equal(ok(await w.a.signStanding(respelled)), sta, "the same terms, respelled");
+	const count = async (sql: string) => (await s.admin.query(sql, [w.entity])).rows[0].n;
+	assert.equal(await count("select count(*)::int as n from standing_authorization where entity = $1"), 1);
+	assert.equal(await count("select count(*)::int as n from event e join standing_authorization a on a.id = e.payload ->> 'standing_authorization' where e.type = 'standing_authorization.signed' and a.entity = $1"), 1);
+	const states = [];
+	for (let i = 0; i < 4; i++) states.push(ok(await w.submit(w.purchase())).state);
+	assert.deepEqual(states, ["approved", "approved", "pending_approval", "pending_approval"], "a period cap of two renewals approves two");
 });
 
 test("Unit: a request above the per-action or period cap routes to the owner", async () => {

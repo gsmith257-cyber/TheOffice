@@ -17,6 +17,10 @@ alter table standing_authorization add constraint standing_caps check (coalesce(
 	and (caps ->> 'period_days')::integer between 1 and 90,
 	false
 ));
+-- One authorization per signed set of terms. The signature covers exactly these columns, so the same terms are the
+-- same document, however its signature is spelled, and a replay must not add a second period cap. A change is a new
+-- authorization (docs/spec/07-security.md).
+alter table standing_authorization add constraint standing_terms unique (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at);
 
 -- The owner signs it, for a business of its entity, and for a kind whose registry row allows standing cover. A
 -- human-only act, a policy change and a hold release have no such row.

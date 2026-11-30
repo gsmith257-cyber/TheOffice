@@ -321,10 +321,17 @@ export function authority(cfg: Config) {
 			if ((await titleOf(c, s.owner)).title !== "owner") return refuse("owner_signature_required");
 			if ((await one(c, "select entity from business where id = $1", [s.business]))?.entity !== entity) return refuse("wrong_entity");
 			const id = newId("standing_authorization") as StandingAuthorizationId;
-			await c.query(
-				"insert into standing_authorization (id, entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at, signature) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-				[id, entity, s.owner, s.kind, s.business, s.counterparty, JSON.stringify(s.caps), JSON.stringify(s.conditions), s.signed_at, s.expires_at, JSON.parse(signed).signature],
+			const terms = [entity, s.owner, s.kind, s.business, s.counterparty, JSON.stringify(s.caps), JSON.stringify(s.conditions), s.signed_at, s.expires_at];
+			const added = await one(
+				c,
+				"insert into standing_authorization (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at, id, signature) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict on constraint standing_terms do nothing returning id",
+				[...terms, id, JSON.parse(signed).signature],
 			);
+			// A replay of the same signed terms changes nothing and returns the authorization they already made.
+			if (!added) {
+				const prior = await one(c, "select id from standing_authorization where (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at) = ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9)", terms);
+				return (prior as Row).id as StandingAuthorizationId;
+			}
 			await append(c, "standing_authorization.signed", s.business, { standing_authorization: id, kind: s.kind, counterparty: s.counterparty, caps: s.caps, expires_at: s.expires_at }, s.owner);
 			return id;
 		});
