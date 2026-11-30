@@ -60,6 +60,29 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
 
+test("migrating a cluster where a process role could reach the owner leaves no login role that can", () => {
+	const other = `${name}_roles`;
+	const otherUrl = Object.assign(new URL(admin), { pathname: `/${other}` }).toString();
+	ok(psql(admin, `
+		grant office_owner to office_runner with admin option;
+		grant office_control to office_runner;
+		grant pg_write_all_data to office_executor;
+		alter role office_runner createrole bypassrls;
+		create database ${other};`));
+	try {
+		migrate(otherUrl);
+		const r = json<{ reach: string[]; members: string[]; attrs: string[] }>(psql(admin, `select json_build_object(
+			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
+			'members', (select coalesce(json_agg(a.rolname || '>' || b.rolname), '[]') from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member
+				where a.rolname = 'office_owner' or b.rolname = 'office_owner' or a.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]) or b.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}])),
+			'attrs', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolname = any(array['office_owner', ${matrix.roles.map((r) => `'${r}'`)}])
+				and (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls or rolinherit or rolcanlogin = (rolname = 'office_owner'))));`));
+		assert.deepEqual(r, { reach: [], members: [], attrs: [] });
+	} finally {
+		psql(admin, `drop database if exists ${other} with (force);`);
+	}
+});
+
 test("G-21: every cell of the grant matrix is allowed or refused as grants.json says", () => {
 	const cells = json<{ role: string; tbl: string; priv: string; allowed: boolean }[]>(sql(`
 		create temp table cell (role text, tbl text, priv text, allowed boolean);
