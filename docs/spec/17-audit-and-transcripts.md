@@ -112,7 +112,7 @@ The `audit` section of `spec/policy/operating.launch.json`:
 | `reconcile_interval_hours` | 24 | how often provider records are matched against the trail |
 | `accounting_retention_days` | 2557 | how long accounting events and the monthly close packages are kept. Owner decision O-20. |
 | `general_retention_days` | 365 | how long the rest of the trail and the Activity Log export are kept. Owner decision O-20. |
-| `accounting_event_types` | treasury, reservation, suspense, envelope, settlement and subscription events | the event types kept as accounting records, besides every event of a money action |
+| `accounting_event_types` | treasury, reservation, suspense, envelope, settlement, subscription, financing, journal and period events | the event types kept as accounting records, besides every event of a money action |
 | `transcript_retention_days` | 30 | how long transcripts are kept. Owner decision O-19. |
 
 `node spec/policy/check.ts` refuses an accounting retention above Azure's 146,000-day maximum, retentions that do not run transcripts, then general, then accounting, a segment interval longer than the verify interval, and an accounting event type that the domain model does not define.

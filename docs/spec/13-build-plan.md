@@ -23,7 +23,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-03 | Treasury functions in `packages/core`, tested against the vectors | PR-02 | `packages/core/treasury/` | yes |
 | PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml`, `package.json`, `pnpm-lock.yaml` | yes |
 | PR-05 | Treasury on Postgres: atomic reservations, race and replay tests | PR-03, PR-04 | `packages/control/treasury/`, `packages/db/` | yes |
-| PR-06 | Ledger, bank CSV import, reconciliation matcher | PR-04 | `packages/control/ledger/`, `packages/db/` | yes |
+| PR-06 | Ledger, bank CSV import, reconciliation matcher | PR-04 | `packages/control/ledger/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.github/workflows/ci.yml`, `.github/CODEOWNERS`, `docs/spec/03-domain-model.md`, `docs/spec/05-treasury.md`, `docs/spec/07-security.md`, `docs/spec/17-audit-and-transcripts.md`, `spec/policy/operating.launch.json` | yes |
 | PR-07 | Authority: action requests, digests, decisions, holds, owner stop flag, capabilities | PR-05 | `packages/core/authority/`, `packages/control/authority/` | yes |
 | PR-07a | Standing authorizations | PR-07 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/` | yes |
 | PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/` | yes |
@@ -160,7 +160,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-06: Ledger and reconciliation
 
 - [ ] Depends on: PR-04.
-- [ ] Files: `packages/control/ledger/`, `packages/db/migrations/`.
+- [ ] Files: `packages/control/ledger/`, `packages/db/`, `pnpm-workspace.yaml` and `pnpm-lock.yaml` for the new package, the `Database schema` job in `.github/workflows/ci.yml` and the generated `.github/CODEOWNERS`, the ledger rows and event types in `docs/spec/03-domain-model.md`, `docs/spec/05-treasury.md`, `docs/spec/07-security.md`, `docs/spec/17-audit-and-transcripts.md` and `spec/policy/operating.launch.json`.
 - [ ] Change: journal posting, reversal, period lock, the launch chart of accounts, a bank CSV import as the first feed, and the two match chains in [treasury](05-treasury.md).
 - [ ] Lock order: as in PR-05, a transaction calls `append_event()`, which locks both chain heads, accounting first, before it locks any journal entry, reservation, obligation or period row. A unit test runs an import and a settlement that take their rows in opposite orders and gets no `40P01`.
 - [ ] Result: importing a fixture statement posts the opening deposit as owner financing, matches a settled reservation, and leaves an unknown debit in suspense with an owner and a deadline.
