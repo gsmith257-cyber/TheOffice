@@ -3,13 +3,15 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node --test packages/control/ledger/ledger.test.ts
 // The ledger runs as office_control, the role that writes it in production.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { Cents } from "@theoffice/core/cents.ts";
-import { type BusinessId, type DecisionId, type JournalEntryId, newId, type ReservationId, type RoleId } from "@theoffice/core/ids.ts";
-import type { Instant, SuspenseKey } from "@theoffice/core/treasury/keys.ts";
+import { type ActionRequestId, type BusinessId, type DecisionId, type JournalEntryId, type LegalEntityId, newId, type ReservationId, type RoleId } from "@theoffice/core/ids.ts";
+import type { EventKey, Instant, SuspenseKey, VendorKey } from "@theoffice/core/treasury/keys.ts";
 import pg from "pg";
 import { DEFAULT_URL, migrate } from "../../db/migrate.ts";
+import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { type AccountCode, CHART } from "./chart.ts";
 import { closePeriod, correctEntry, type Ctx, clearSuspense, type Draft, importStatement, openSuspense, postEntry, recordFinancing, Refused } from "./ledger.ts";
 import { type IsoDate, parseStatement, type StatementLine } from "./statement.ts";
@@ -25,6 +27,8 @@ const connect = async (user = "office_control") => {
 	return c;
 };
 let su: pg.Client;
+// office_control's pool, for the treasury calls a test makes beside the import.
+let control: pg.Pool;
 
 async function onAdmin(sql: string) {
 	const c = new pg.Client({ connectionString: admin });
@@ -40,9 +44,10 @@ before(async () => {
 	await onAdmin(`create database ${name}`);
 	migrate(urlAs());
 	su = await connect("");
+	control = new pg.Pool({ connectionString: urlAs("office_control") });
 });
 after(async () => {
-	await Promise.all(clients.map((c) => c.end()));
+	await Promise.all([...clients.map((c) => c.end()), control.end()]);
 	await onAdmin(`drop database if exists ${name} with (force)`);
 });
 
@@ -57,6 +62,9 @@ async function race<T>(imports: () => Promise<T>[]): Promise<T[]> {
 	return racing;
 }
 const DEADLINE = "2026-11-12T07:00:00Z" as Instant;
+// When the bank exported the test statements.
+const AS_OF = "2026-11-10T12:00:00.000Z" as Instant;
+const LAUNCH_POLICY = readFileSync(new URL("../../../spec/treasury/policy.launch.json", import.meta.url), "utf8");
 const statement = (csv: string): StatementLine[] => {
 	const r = parseStatement(`Date,Description,Amount,Status\n${csv}`, "synthetic");
 	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
@@ -86,10 +94,11 @@ async function books() {
 	const taskType = newId("task_type");
 	await su.query("insert into entity values ($1, 'Example LLC')", [b.entity]);
 	await su.query("insert into business (id, entity, name) values ($1, $2, 'Example venture')", [b.business, b.entity]);
-	await su.query("insert into policy_version values ($1, $2, 1, '{}', 'sig')", [b.policy, b.entity]);
+	await su.query("insert into policy_version values ($1, $2, 1, $3, 'sig')", [b.policy, b.entity, LAUNCH_POLICY]);
 	await su.query("insert into role values ($1, null, 'controller'), ($2, $4, 'gm'), ($3, null, 'reviewer')", [b.controller, b.gm, b.reviewer, b.business]);
 	await su.query("insert into task_type values ($1, $1, 'manual')", [taskType]);
 	await su.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now())", [b.task, b.business, taskType, b.gm]);
+	await openTreasury(control, b.entity);
 	const ctx: Ctx = { entity: b.entity, policyVersion: b.policy, role: b.controller };
 	return { ...b, ctx, owner: { owner: b.controller, deadline: DEADLINE } };
 }
@@ -118,6 +127,34 @@ const balances = async (entity: string) =>
 		)).rows.map((r) => [r.account, r.total]),
 	);
 const count = async (sql: string, entity: string) => Number((await su.query(sql, [entity])).rows[0].n);
+// Each treasury input type the import records, with how many times, and the treasury's cleared cash.
+const inputs = async (entity: string) =>
+	Object.fromEntries(
+		(await su.query<{ type: string; n: number }>(
+			`select type, count(*)::int as n from event where entity = $1 and type in ('feed.synced', 'deposit.cleared', 'debit.unmatched', 'suspense.opened', 'suspense.cleared', 'treasury.rejected') group by type order by type collate "C"`,
+			[entity],
+		)).rows.map((r) => [r.type, r.n]),
+	);
+const cleared = async (entity: LegalEntityId) => (await treasury(control, entity).snapshot(AS_OF)).state.cleared;
+// An owner-approved $10 tools purchase under a new action request of b's business. The request's row
+// goes in first, and the returned call reserves it through treasury.
+async function purchase(b: Books, key: string) {
+	const req = newId("action_request") as ActionRequestId;
+	await su.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, '{}', 'approved')", [req, b.task, b.gm, randomBytes(32).toString("hex")]);
+	const terms = { period: "once" as const, unit_cents: 1000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	return () => treasury(control, b.entity).reserve({
+		key: `${b.entity}/${key}`,
+		reservation: newId("reservation") as ReservationId,
+		actionRequest: req,
+		business: b.business,
+		vendor: "example-vendor" as VendorKey,
+		category: "tools",
+		ceilings: [],
+		approver: "owner",
+		at: "2026-11-10T13:00:00.000Z" as Instant,
+		terms,
+	});
+}
 const entries = (entity: string) => count("select count(*) as n from journal_entry where entity = $1", entity);
 const events = (entity: string) => count("select count(*) as n from event where entity = $1", entity);
 // Statements in one transaction on db, rolled back if any fails.
@@ -155,7 +192,7 @@ test("Result: importing the fixture statement posts the opening deposit as owner
 	const financing = await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	const res = await settledPurchase(b, 4200);
 	const lines = fixture();
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 2, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 2, suspense: 1, duplicates: 0 });
 	assert.deepEqual(await balances(b.entity), { "1000": 44600, "1900": 1200, "3000": -50000, "5400": 4200 });
 	const imported = await su.query(`select key, reservation, financing from statement_line where entity = $1 order by posted_on`, [b.entity]);
 	assert.deepEqual(imported.rows, [
@@ -168,7 +205,7 @@ test("Result: importing the fixture statement posts the opening deposit as owner
 	assert.deepEqual(purchase.rows, [{ business: b.business }]);
 	const trail = await su.query<{ type: string; chain: string }>("select type, chain from event where entity = $1 order by seq", [b.entity]);
 	assert.deepEqual(trail.rows.map((r) => r.chain), trail.rows.map(() => "accounting"));
-	assert.deepEqual(trail.rows.map((r) => r.type), ["financing.recorded", "journal.posted", "journal.posted", "suspense.opened", "journal.posted"]);
+	assert.deepEqual(trail.rows.map((r) => r.type), ["financing.recorded", "deposit.cleared", "journal.posted", "journal.posted", "debit.unmatched", "suspense.opened", "journal.posted", "feed.synced"]);
 	const posted = await su.query(
 		`select e.payload -> 'postings' as payload, (select json_agg(json_build_object('account', p.account, 'business', p.business, 'amount', p.amount_cents) order by p.line) from posting p where p.entry = j.id) as rows
 		from journal_entry j join event e on e.id = j.source_event where j.entity = $1`,
@@ -183,7 +220,7 @@ test("a payout of the financing's amount does not take it, and the deposit that 
 	const db = await connect();
 	const financing = await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	const lines = statement("2026-11-02,STRIPE PAYOUT,500.00,Posted\n2026-11-03,OWNER DEPOSIT,500.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
 	const imported = await su.query("select key, financing from statement_line where entity = $1 order by posted_on", [b.entity]);
 	assert.deepEqual(imported.rows, [{ key: lines[0]?.key, financing: null }, { key: lines[1]?.key, financing }]);
 	assert.deepEqual((await openSuspense(db, b.entity)).map((i) => i.item), [lines[0]?.key]);
@@ -195,8 +232,8 @@ test("a debit of a settled purchase's amount that names another merchant, or pos
 	const db = await connect();
 	const res = await settledPurchase(b, 4200);
 	const stray = statement("2026-11-05,OTHER VENDOR,-42.00,Posted\n2026-12-20,EXAMPLE TOOLS INC,-42.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, stray, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n"), b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, stray, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n"), AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1 and reservation is not null", [b.entity])).rows, [{ reservation: res }]);
 });
 
@@ -206,8 +243,8 @@ test("a reference too short to identify a deposit is refused, and a merchant ins
 	await assert.rejects(recordFinancing(db, b.ctx, "loan", 50000 as Cents, "Jo", "2026-11-02" as IsoDate), Refused);
 	assert.equal(await events(b.entity), 0);
 	const res = await settledPurchase(b, 4200, { merchant: "AWS" });
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,PAWS GROOMING SALON,-42.00,Posted\n"), b.owner), { matched: 0, suspense: 1, duplicates: 0 });
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,AWS EMEA,-42.00,Posted\n"), b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,PAWS GROOMING SALON,-42.00,Posted\n"), AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,AWS EMEA,-42.00,Posted\n"), AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual((await su.query("select description from statement_line where entity = $1 and reservation = $2", [b.entity, res])).rows, [{ description: "AWS EMEA" }]);
 });
 
@@ -215,7 +252,7 @@ test("two lines in one statement for one settled purchase: the first matches it,
 	const b = await books();
 	await settledPurchase(b, 4200);
 	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n");
-	assert.deepEqual(await importStatement(await connect(), b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(await connect(), b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
 });
 
 test("an unmatched credit posts Dr 1000 against Cr 1900 Suspense, and clearing it moves it to the account the Controller names", async () => {
@@ -223,7 +260,7 @@ test("an unmatched credit posts Dr 1000 against Cr 1900 Suspense, and clearing i
 	const db = await connect();
 	const [line] = statement("2026-11-04,UNKNOWN CREDIT,3.00,Posted\n");
 	assert.ok(line);
-	assert.deepEqual(await importStatement(db, b.ctx, [line], b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, [line], AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
 	assert.deepEqual(await balances(b.entity), { "1000": 300, "1900": -300 });
 	await clearSuspense(db, b.ctx, line.key as string as SuspenseKey, "1100", "2026-11-05" as IsoDate);
 	assert.deepEqual(await balances(b.entity), { "1000": 300, "1100": -300, "1900": 0 });
@@ -234,19 +271,26 @@ test("Unit: importing the same statement twice posts once, also when the two imp
 	const db = await connect();
 	await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	await settledPurchase(b, 4200);
-	await importStatement(db, b.ctx, fixture(), b.owner);
+	await importStatement(db, b.ctx, fixture(), AS_OF, b.owner);
 	const [n, e] = [await entries(b.entity), await events(b.entity)];
-	assert.deepEqual(await importStatement(db, b.ctx, fixture(), b.owner), { matched: 0, suspense: 0, duplicates: 3 });
+	assert.deepEqual(await importStatement(db, b.ctx, fixture(), AS_OF, b.owner), { matched: 0, suspense: 0, duplicates: 3 });
 	assert.deepEqual([await entries(b.entity), await events(b.entity)], [n, e]);
+	assert.deepEqual(await inputs(b.entity), { "debit.unmatched": 1, "deposit.cleared": 1, "feed.synced": 1, "suspense.opened": 1 });
+	assert.equal(await count("select count(*) as n from treasury_key where entity = $1", b.entity), 4);
+	// The line's key stops a second row even where no treasury key would.
+	const other = await postEntry(db, b.ctx, draft("2026-11-05", "5400", 4200));
+	const again = db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry) select entity, key, posted_on, amount_cents, description, $2 from statement_line where entity = $1 and reservation is not null", [b.entity, other]);
+	await assert.rejects(again, { code: "23505", constraint: "statement_line_pkey" });
 
-	// Unmatched lines only, so the line key alone stops the second import.
+	// Unmatched lines only, so the line key and the treasury keys stop the second import.
 	const c = await books();
 	const [one, two] = [await connect(), await connect()];
 	const unknown = statement("2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n");
-	const results = await race(() => [importStatement(one, c.ctx, unknown, c.owner), importStatement(two, c.ctx, unknown, c.owner)]);
+	const results = await race(() => [importStatement(one, c.ctx, unknown, AS_OF, c.owner), importStatement(two, c.ctx, unknown, AS_OF, c.owner)]);
 	assert.deepEqual([results.reduce((n, r) => n + r.suspense, 0), results.reduce((n, r) => n + r.duplicates, 0)], [2, 2]);
 	assert.equal(await entries(c.entity), 2);
 	assert.equal((await openSuspense(one, c.entity)).length, 2);
+	assert.deepEqual(await inputs(c.entity), { "debit.unmatched": 2, "feed.synced": 1, "suspense.opened": 2 });
 });
 
 test("two lines that race for one settled reservation: one matches it, and the other goes to suspense", async () => {
@@ -254,8 +298,8 @@ test("two lines that race for one settled reservation: one matches it, and the o
 	const res = await settledPurchase(b, 4200);
 	const [one, two] = [await connect(), await connect()];
 	const results = await race(() => [
-		importStatement(one, b.ctx, statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n"), b.owner),
-		importStatement(two, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC REF 2,-42.00,Posted\n"), b.owner),
+		importStatement(one, b.ctx, statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n"), AS_OF, b.owner),
+		importStatement(two, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC REF 2,-42.00,Posted\n"), AS_OF, b.owner),
 	]);
 	assert.deepEqual(results.map((r) => r.matched).sort(), [0, 1]);
 	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1 and reservation is not null", [b.entity])).rows, [{ reservation: res }]);
@@ -266,8 +310,8 @@ test("two deposits that race for one financing record: one matches it, and the o
 	const financing = await recordFinancing(await connect(), b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	const [one, two] = [await connect(), await connect()];
 	const results = await race(() => [
-		importStatement(one, b.ctx, statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n"), b.owner),
-		importStatement(two, b.ctx, statement("2026-11-03,OWNER DEPOSIT 2,500.00,Posted\n"), b.owner),
+		importStatement(one, b.ctx, statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n"), AS_OF, b.owner),
+		importStatement(two, b.ctx, statement("2026-11-03,OWNER DEPOSIT 2,500.00,Posted\n"), AS_OF, b.owner),
 	]);
 	assert.deepEqual(results.map((r) => r.matched).sort(), [0, 1]);
 	assert.deepEqual((await su.query("select financing from statement_line where entity = $1 and financing is not null", [b.entity])).rows, [{ financing }]);
@@ -293,7 +337,7 @@ test("G-10: a line dated in a closed period goes to suspense on the first open d
 	await closePeriod(db, b.ctx, "2026-09");
 	await closePeriod(db, b.ctx, "2026-10");
 	const lines = statement("2026-09-30,BANK FEE,-1.00,Posted\n2026-10-31,LATE FEE,-3.00,Posted\n2026-10-31,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-02,UNKNOWN,-7.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 0, suspense: 4, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 4, duplicates: 0 });
 	assert.deepEqual((await openSuspense(db, b.entity)).map((i) => i.item), lines.map((l) => l.key));
 	const dated = await su.query(
 		"select s.posted_on::text as posted, j.effective_on::text as effective from statement_line s join journal_entry j on j.id = s.entry where s.entity = $1 order by s.amount_cents",
@@ -307,7 +351,7 @@ test("a line dated in a closed December goes to suspense on the first of January
 	const b = await books();
 	const db = await connect();
 	await closePeriod(db, b.ctx, "2026-12");
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-12-31,BANK FEE,-1.00,Posted\n"), b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-12-31,BANK FEE,-1.00,Posted\n"), AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
 	const dated = await su.query("select j.effective_on::text as effective from statement_line s join journal_entry j on j.id = s.entry where s.entity = $1", [b.entity]);
 	assert.deepEqual(dated.rows, [{ effective: "2027-01-01" }]);
 });
@@ -320,7 +364,7 @@ test("a line whose period closes while it waits for the lock goes to suspense on
 	await su.query("select from chain_head for update");
 	const closing = closePeriod(closer, b.ctx, "2026-11");
 	await sleep(200);
-	const importing = importStatement(importer, b.ctx, statement("2026-11-20,UNKNOWN,-5.00,Posted\n"), b.owner);
+	const importing = importStatement(importer, b.ctx, statement("2026-11-20,UNKNOWN,-5.00,Posted\n"), AS_OF, b.owner);
 	await sleep(200);
 	await su.query("rollback");
 	await closing;
@@ -413,8 +457,8 @@ test("a settled reservation whose task names no business matches its own entity'
 	const ours = await settledPurchase({ ...b, task: loose }, 4300, { merchant: "Example Hosting" });
 	const [line] = statement("2026-11-05,EXAMPLE HOSTING,-43.00,Posted\n");
 	assert.ok(line);
-	assert.deepEqual(await importStatement(db, c.ctx, [line], c.owner), { matched: 0, suspense: 1, duplicates: 0 });
-	assert.deepEqual(await importStatement(db, b.ctx, [line], b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, c.ctx, [line], AS_OF, c.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, [line], AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
 	const taken = await su.query("select entity, reservation from statement_line where reservation is not null and entity in ($1, $2)", [b.entity, c.entity]);
 	assert.deepEqual(taken.rows, [{ entity: b.entity, reservation: ours }]);
 	const purchase = await su.query("select p.business from posting p join statement_line s on s.entry = p.entry where s.reservation = $1 and p.account = '5400'", [ours]);
@@ -445,7 +489,7 @@ test("Lock order: an import and a settlement that take their rows in opposite or
 		const b = await books();
 		const res = await settledPurchase(b, 4200);
 		const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n");
-		const result = await settle(b, res, 4200, async () => importStatement(await connect(), b.ctx, lines, b.owner));
+		const result = await settle(b, res, 4200, async () => importStatement(await connect(), b.ctx, lines, AS_OF, b.owner));
 		assert.deepEqual(result, { matched: 1, suspense: 0, duplicates: 0 });
 		assert.deepEqual((await su.query("select reservation from statement_line where entity = $1", [b.entity])).rows, [{ reservation: res }]);
 	}
@@ -455,7 +499,7 @@ test("a reservation that changes between the import's read and its lock is match
 	const b = await books();
 	const res = await settledPurchase(b, 4200);
 	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n");
-	const result = await settle(b, res, 4300, async () => importStatement(await connect(), b.ctx, lines, b.owner));
+	const result = await settle(b, res, 4300, async () => importStatement(await connect(), b.ctx, lines, AS_OF, b.owner));
 	assert.deepEqual(result, { matched: 0, suspense: 1, duplicates: 0 });
 	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1", [b.entity])).rows, [{ reservation: null }]);
 });
@@ -465,10 +509,10 @@ test("G-75: an unmatched $12 card charge opens a suspense item for the Controlle
 	const db = await connect();
 	await settledPurchase(b, 2500, { merchant: "Example Hosting", on: "2026-11-06" });
 	const lines = statement("2026-11-07,EXAMPLE HOSTING,-25.00,Posted\n2026-11-08,EXAMPLE SAAS,-12.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
 	assert.deepEqual(await openSuspense(db, b.entity), [{ item: lines[1]?.key, amount: 1200, owner: b.controller, deadline: DEADLINE }]);
 	const opened = await su.query("select payload from event where entity = $1 and type = 'suspense.opened'", [b.entity]);
-	assert.deepEqual(Object.keys(opened.rows[0].payload).sort(), ["amount", "deadline", "item", "owner"]);
+	assert.deepEqual(Object.keys(opened.rows[0].payload).sort(), ["amount", "at", "deadline", "id", "item", "owner"]);
 });
 
 test("G-10: only the item's owner, the Controller, clears a suspense item, and the payment executor cannot", async () => {
@@ -476,7 +520,7 @@ test("G-10: only the item's owner, the Controller, clears a suspense item, and t
 	const db = await connect();
 	const [line] = statement("2026-11-08,EXAMPLE SAAS,-12.00,Posted\n");
 	assert.ok(line);
-	await importStatement(db, b.ctx, [line], b.owner);
+	await importStatement(db, b.ctx, [line], AS_OF, b.owner);
 	const item = line.key as string as SuspenseKey;
 	const executor = await connect("office_executor");
 	const asExecutor = executor.query("select append_event($1, 'suspense.cleared', $2, null, $3, $4::jsonb, $5)", [newId("event"), b.entity, b.policy, JSON.stringify({ item }), b.gm]);
@@ -488,6 +532,80 @@ test("G-10: only the item's owner, the Controller, clears a suspense item, and t
 	assert.deepEqual(await openSuspense(db, b.entity), []);
 	assert.deepEqual(await balances(b.entity), { "1000": -1200, "1900": 0, "5400": 1200 });
 	const cleared = await su.query("select payload from event where entity = $1 and type = 'suspense.cleared'", [b.entity]);
-	assert.deepEqual(cleared.rows, [{ payload: { item } }]);
+	assert.deepEqual(cleared.rows, [{ payload: { id: `${item}/suspense.cleared`, item, at: "2026-11-12T00:00:00.000Z" } }]);
 	await assert.rejects(clearSuspense(db, b.ctx, item, "5400", "2026-11-12" as IsoDate), { message: /is not open/ });
+});
+
+test("Treasury: the fixture's deposit raises cleared cash through deposit.cleared, its unknown debit lowers it through debit.unmatched, and the import syncs the feed", async () => {
+	const b = await books();
+	const db = await connect();
+	await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
+	await settledPurchase(b, 4200);
+	const lines = fixture();
+	await importStatement(db, b.ctx, lines, AS_OF, b.owner);
+	const { state } = await treasury(control, b.entity).snapshot(AS_OF);
+	assert.deepEqual([state.cleared, state.feedAsOf], [50000 - 1200, AS_OF]);
+	const recorded = await su.query<{ type: string; id: string; amount: string }>(
+		"select type, payload ->> 'id' as id, payload ->> 'amount' as amount from event where entity = $1 and type in ('deposit.cleared', 'debit.unmatched') order by seq",
+		[b.entity],
+	);
+	assert.deepEqual(recorded.rows, [
+		{ type: "deposit.cleared", id: lines[0]?.key, amount: "50000" },
+		{ type: "debit.unmatched", id: lines[2]?.key, amount: "1200" },
+	]);
+});
+
+test("Treasury: a debit that a settled reservation may explain records no debit.unmatched, when it matches, when it is ambiguous and when its period is closed", async () => {
+	const b = await books();
+	const db = await connect();
+	await settledPurchase(b, 4200, { on: "2026-10-30" });
+	await closePeriod(db, b.ctx, "2026-10");
+	await settledPurchase(b, 2500, { merchant: "Example Hosting" });
+	await settledPurchase(b, 2500, { merchant: "Example Hosting" });
+	await settledPurchase(b, 900, { merchant: "Example Mail" });
+	const lines = statement("2026-10-31,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-05,EXAMPLE HOSTING,-25.00,Posted\n2026-11-05,EXAMPLE MAIL,-9.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 2, duplicates: 0 });
+	assert.equal(await cleared(b.entity), 0);
+	assert.deepEqual(await inputs(b.entity), { "feed.synced": 1, "suspense.opened": 2 });
+});
+
+test("G-10: an unmatched debit blocks new reservations with open_suspense until the Controller clears it, and the reservation succeeds after the clear", async () => {
+	const b = await books();
+	const db = await connect();
+	await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
+	const lines = statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n");
+	const unknown = lines[1];
+	assert.ok(unknown);
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await (await purchase(b, "blocked"))(), { kind: "rejected", reason: "open_suspense" });
+	await clearSuspense(db, b.ctx, unknown.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.deepEqual(await (await purchase(b, "after-clear"))(), { kind: "applied" });
+	assert.equal(await cleared(b.entity), 50000 - 1200);
+});
+
+test("Lock order: in 20 runs, an import and a treasury reservation that reach the held chain heads in either order get no 40P01", async () => {
+	for (let run = 0; run < 20; run++) {
+		const b = await books();
+		const t = treasury(control, b.entity);
+		for (const e of [
+			{ type: "feed.synced", id: "feed" as EventKey, at: AS_OF },
+			{ type: "deposit.cleared", id: "deposit" as EventKey, amount: 50000, at: AS_OF },
+		] as const)
+			assert.deepEqual(await t.post(e), { kind: "applied" });
+		const db = await connect();
+		const reserving = await purchase(b, "race");
+		const importing = () => importStatement(db, b.ctx, statement("2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n"), AS_OF, b.owner);
+		// The first caller queues on the heads, then the second takes whatever it takes before them.
+		const treasuryFirst = run % 2 === 0;
+		await su.query("begin");
+		await su.query("select from chain_head for update");
+		const first = treasuryFirst ? reserving() : importing();
+		await sleep(100);
+		const second = treasuryFirst ? importing() : reserving();
+		await sleep(100);
+		await su.query("rollback");
+		const [reserved, imported] = treasuryFirst ? await Promise.all([first, second]) : (await Promise.all([second, first]));
+		assert.deepEqual(imported, { matched: 0, suspense: 1, duplicates: 0 });
+		assert.deepEqual(reserved, treasuryFirst ? { kind: "applied" } : { kind: "rejected", reason: "open_suspense" });
+	}
 });

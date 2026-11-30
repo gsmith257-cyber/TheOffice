@@ -1,13 +1,15 @@
 // The ledger's transactions on Postgres, run as office_control.
 //
-// Lock order: every transaction here calls append_event() before it writes or locks any journal
-// entry, reservation, obligation or period row. append_event() locks both chain heads, accounting
-// first, until commit, so these transactions queue on the heads instead of deadlocking on rows.
-// Reads that come before it take no locks, and anything they decided is confirmed under the lock.
+// Lock order: every transaction here calls append_event(), or records a treasury input, which calls
+// lock_chain_heads(), before it writes or locks any journal entry, treasury, reservation, obligation
+// or period row. Both lock both chain heads, accounting first, until commit, so these transactions
+// queue on the heads instead of deadlocking on rows. Reads that come before it take no locks, and
+// anything they decided is confirmed under the lock.
 import type { Cents } from "@theoffice/core/cents.ts";
 import { type BusinessId, type DecisionId, type EventId, type JournalEntryId, type LegalEntityId, newId, type PolicyVersionId, type RoleId } from "@theoffice/core/ids.ts";
-import type { Instant, SuspenseKey } from "@theoffice/core/treasury/keys.ts";
+import type { EventKey, Instant, SuspenseKey } from "@theoffice/core/treasury/keys.ts";
 import type pg from "pg";
+import { type Input, postWithin } from "../treasury/treasury.ts";
 import { type AccountCode, CASH, isAccountCode, SUSPENSE } from "./chart.ts";
 import { identifies, type Link, type Match, matchLine } from "./match.ts";
 import type { IsoDate, StatementLine } from "./statement.ts";
@@ -32,6 +34,7 @@ const firstOfNextMonth = (date: IsoDate) => {
 	return (month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01`) as IsoDate;
 };
 const cents = (n: number) => n as Cents;
+const dayOf = (date: IsoDate) => `${date}T00:00:00.000Z` as Instant;
 const pair = (debit: AccountCode, credit: AccountCode, amount: number, business: BusinessId | null = null): Leg[] => [
 	{ account: debit, business, amount: cents(amount) },
 	{ account: credit, business, amount: cents(-amount) },
@@ -159,8 +162,8 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 
 // Under the chain-head lock, confirm that a matched payment is still settled for that amount, and
 // hold it so until commit.
-async function confirmMatch(db: Db, m: Match) {
-	const payment = m.kind === "matched" ? m.links.find((l) => l.step === "payment") : undefined;
+async function confirmMatch(db: Db, m: Match | null) {
+	const payment = m?.kind === "matched" ? m.links.find((l) => l.step === "payment") : undefined;
 	if (!payment) return;
 	const { rowCount } = await db.query("select from reservation where id = $1 and state = 'settled' and settled_cents = $2 for share", [payment.key, payment.amount]);
 	if (!rowCount) throw new Stale(`reservation ${payment.key} changed before the import locked it`);
@@ -179,9 +182,12 @@ async function firstOpenDay(db: Db, entity: LegalEntityId, day: IsoDate): Promis
 export type ImportResult = { matched: number; suspense: number; duplicates: number };
 
 // Each line posts once, in a transaction of its own, so a line that cannot post leaves the rest alone.
-export async function importStatement(db: Db, ctx: Ctx, lines: readonly StatementLine[], suspense: Assignee): Promise<ImportResult> {
+// asOf is the time the bank exported the statement. Once every line has posted, the feed is synced
+// as of then, and a second import of the statement syncs nothing.
+export async function importStatement(db: Db, ctx: Ctx, lines: readonly StatementLine[], asOf: Instant, suspense: Assignee): Promise<ImportResult> {
 	const result: ImportResult = { matched: 0, suspense: 0, duplicates: 0 };
 	for (const line of lines) result[await importLine(db, ctx, line, suspense)]++;
+	await transaction(db, () => postWithin(db, ctx.entity, { type: "feed.synced", id: `feed.synced/${asOf}` as EventKey, at: asOf }));
 	return result;
 }
 
@@ -194,10 +200,9 @@ async function importLine(db: Db, ctx: Ctx, line: StatementLine, suspense: Assig
 		const known = await db.query("select from statement_line where entity = $1 and key = $2", [ctx.entity, line.key]);
 		if (known.rowCount) return "duplicates";
 		const on = await firstOpenDay(db, ctx.entity, line.postedOn);
-		const m: Match = on === line.postedOn ? matchLine(line, await loadLinks(db, ctx.entity)) : { kind: "unmatched", reason: "no_match" };
+		const m = matchLine(line, await loadLinks(db, ctx.entity));
 		try {
-			await transaction(db, () => postLine(db, ctx, line, m, on, suspense));
-			return m.kind === "matched" ? "matched" : "suspense";
+			return await transaction(db, () => postLine(db, ctx, line, m, on, suspense));
 		} catch (e) {
 			const { code, table } = e as { code?: string; table?: string };
 			const raced = e instanceof Stale || (code === "23505" && table === "statement_line") || (code === "55000" && table === "closed_period");
@@ -206,19 +211,40 @@ async function importLine(db: Db, ctx: Ctx, line: StatementLine, suspense: Assig
 	}
 }
 
-async function postLine(db: Db, ctx: Ctx, line: StatementLine, m: Match, on: IsoDate, suspense: Assignee) {
+// The cash input a line implies for treasury. Every credit is a deposit. A debit is unmatched when no
+// settled reservation could explain it. A debit that matches one, or more than one, or that a closed
+// period sends to suspense, changed cleared cash once already, when its reservation settled.
+function cashInput(line: StatementLine, m: Match): Input | null {
+	const fields = { id: line.key as string as EventKey, amount: Math.abs(line.amount), at: dayOf(line.postedOn) };
+	if (line.amount > 0) return { type: "deposit.cleared", ...fields };
+	return m.kind === "unmatched" && m.reason === "no_match" ? { type: "debit.unmatched", ...fields } : null;
+}
+
+// One treasury input in the line's transaction. A key another import spent means it took the line.
+async function record(db: Db, ctx: Ctx, input: Input): Promise<EventId> {
+	const { outcome, event } = await postWithin(db, ctx.entity, input);
+	if (outcome.kind === "duplicate") throw new Stale(`treasury input ${input.id} was recorded by another import`);
+	if (outcome.kind !== "applied" || !event) throw new Error(`treasury did not apply ${input.type} ${input.id}: ${JSON.stringify(outcome)}`);
+	return event as EventId;
+}
+
+async function postLine(db: Db, ctx: Ctx, line: StatementLine, m: Match, on: IsoDate, suspense: Assignee): Promise<"matched" | "suspense"> {
 	const size = Math.abs(line.amount);
+	const cash = cashInput(line, m);
+	if (cash) await record(db, ctx, cash);
+	const posted = m.kind === "matched" && on === line.postedOn ? m : null;
 	let entry: JournalEntryId;
-	if (m.kind === "matched") {
-		entry = await writeEntry(db, ctx, { effectiveOn: on, memo: `${m.chain}: ${line.description}`, legs: pair(m.debit, m.credit, size, m.business) });
+	if (posted) {
+		entry = await writeEntry(db, ctx, { effectiveOn: on, memo: `${posted.chain}: ${line.description}`, legs: pair(posted.debit, posted.credit, size, posted.business) });
 	} else {
-		const cause = await appendEvent(db, ctx, "suspense.opened", { item: line.key, amount: size, owner: suspense.owner, deadline: suspense.deadline });
+		const item = line.key as string as SuspenseKey;
+		const cause = await record(db, ctx, { type: "suspense.opened", id: `${item}/suspense.opened` as EventKey, item, amount: size, at: dayOf(line.postedOn), ...suspense });
 		const legs = line.amount < 0 ? pair(SUSPENSE, CASH, size) : pair(CASH, SUSPENSE, size);
 		const memo = on === line.postedOn ? `suspense: ${line.description}` : `suspense, posted on ${line.postedOn} in a closed period: ${line.description}`;
 		entry = await writeEntry(db, ctx, { effectiveOn: on, memo, legs }, { cause });
 	}
-	await confirmMatch(db, m);
-	const linked = (step: string) => (m.kind === "matched" ? (m.links.find((l) => l.step === step)?.key ?? null) : null);
+	await confirmMatch(db, posted);
+	const linked = (step: string) => posted?.links.find((l) => l.step === step)?.key ?? null;
 	await db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry, reservation, financing) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
 		ctx.entity,
 		line.key,
@@ -229,37 +255,35 @@ async function postLine(db: Db, ctx: Ctx, line: StatementLine, m: Match, on: Iso
 		linked("payment"),
 		linked("financing"),
 	]);
+	return posted ? "matched" : "suspense";
 }
 
-const OPEN_SUSPENSE = `select o.payload from event o
+const OPEN_SUSPENSE = `select o.payload ->> 'item' as item, (o.payload ->> 'amount')::bigint as amount, o.payload ->> 'owner' as owner, o.payload ->> 'deadline' as deadline from event o
 	where o.entity = $1 and o.type = 'suspense.opened'
 	and not exists (select from event c where c.chain = o.chain and c.seq > o.seq and c.entity = o.entity and c.type = 'suspense.cleared' and c.payload ->> 'item' = o.payload ->> 'item')
 	order by o.seq`;
 
 export async function openSuspense(db: Db, entity: LegalEntityId): Promise<SuspenseItem[]> {
-	return (await db.query<{ payload: SuspenseItem }>(OPEN_SUSPENSE, [entity])).rows.map((r) => r.payload);
+	return (await db.query<SuspenseItem>(OPEN_SUSPENSE, [entity])).rows.map((r) => ({ ...r, amount: cents(Number(r.amount)) }));
 }
 
 // Only the item's owner, the Controller, clears it, and the clearing reclassifies the line out of
 // suspense into the account the owner found. The executor's database role cannot append
-// suspense.cleared at all, so the payment executor never clears its own exception.
+// suspense.cleared at all, so the payment executor never clears its own exception. Clearing closes
+// the item and changes no cash: the line's deposit or unmatched debit already counted it.
 export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account: AccountCode, on: IsoDate): Promise<JournalEntryId> {
 	const line = await db.query<{ amount: string }>("select amount_cents::text as amount from statement_line where entity = $1 and key = $2", [ctx.entity, item]);
 	const amount = Number(line.rows[0]?.amount ?? 0);
 	if (!amount) throw new Refused(`suspense item ${item} is no imported statement line`);
 	return transaction(db, async () => {
-		const cleared = await appendEvent(db, ctx, "suspense.cleared", { item });
-		// Under the lock: the item was open until this clearing, which is the only one after it.
-		const opened = await db.query<{ owner: RoleId }>(
-			`select o.payload ->> 'owner' as owner from event o where o.entity = $1 and o.type = 'suspense.opened' and o.payload ->> 'item' = $2
-			and (select count(*) from event c where c.chain = o.chain and c.seq > o.seq and c.entity = o.entity and c.type = 'suspense.cleared' and c.payload ->> 'item' = $2) = 1`,
-			[ctx.entity, item],
-		);
+		// Treasury applies the clearing only to an open item.
+		const { outcome, event: cleared } = await postWithin(db, ctx.entity, { type: "suspense.cleared", id: `${item}/suspense.cleared` as EventKey, item, at: dayOf(on) });
+		if (outcome.kind !== "applied" || !cleared) throw new Refused(`suspense item ${item} is not open`);
+		const opened = await db.query<{ owner: RoleId }>("select payload ->> 'owner' as owner from event where entity = $1 and type = 'suspense.opened' and payload ->> 'item' = $2", [ctx.entity, item]);
 		const owner = opened.rows[0]?.owner;
-		if (!owner) throw new Refused(`suspense item ${item} is not open`);
 		if (owner !== ctx.role) throw new Refused(`suspense item ${item} belongs to ${owner}, and ${ctx.role} cannot clear it`);
 		const size = Math.abs(amount);
 		const legs = amount < 0 ? pair(account, SUSPENSE, size) : pair(SUSPENSE, account, size);
-		return writeEntry(db, ctx, { effectiveOn: on, memo: `cleared from suspense: ${item}`, legs }, { cause: cleared });
+		return writeEntry(db, ctx, { effectiveOn: on, memo: `cleared from suspense: ${item}`, legs }, { cause: cleared as EventId });
 	});
 }

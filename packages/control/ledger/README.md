@@ -41,6 +41,19 @@ A line matches only its own entity's records. A reservation belongs to the entit
 
 The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names.
 
+## What a line tells treasury
+
+`importStatement` takes the time the bank exported the statement. Each line records its treasury inputs through `postWithin` from [`packages/control/treasury`](../treasury/treasury.ts), in the line's own transaction, so treasury's key check makes a second import record nothing.
+
+| The line | Records |
+|---|---|
+| a credit | `deposit.cleared`, keyed by the line |
+| a debit that no settled reservation could explain | `debit.unmatched`, keyed by the line |
+| a debit that matches one settled reservation or more | nothing: its `reservation.settled` already lowered cleared cash |
+| any line that goes to suspense | `suspense.opened`, with the line as the item |
+
+After the last line, the import records `feed.synced` as of the export time. `clearSuspense` records `suspense.cleared` through treasury, which refuses an item that is not open.
+
 ## Corrections
 
 `correctEntry` reverses one of the entity's own entries and posts its replacement. It needs the id of an approved `decision` on a request from the preparing role whose `action` is `{ kind: "ledger.correction", entry, replacement }`, with the replacement exactly as posted. Migration 0001 refuses a decision whose approver is its requester. Which roles may approve is PR-07's authority work. Until then `control` can insert a decision row for any approver, so the database proves a second role is named, not that it reviewed.

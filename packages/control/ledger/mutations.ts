@@ -4,13 +4,14 @@
 import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const LEDGER = "packages/control/ledger";
+const TREASURY = "packages/control/treasury";
 const MIGRATION = "packages/db/migrations/0005_ledger.sql";
 
 // name, file, then [from, to] pairs applied in order. Each from must occur exactly once.
@@ -44,28 +45,40 @@ const mutations: Mutation[] = [
 	[
 		"the import holds the reservation before append_event",
 		`${LEDGER}/ledger.ts`,
-		["\tconst size = Math.abs(line.amount);\n\tlet entry: JournalEntryId;", "\tawait confirmMatch(db, m);\n\tconst size = Math.abs(line.amount);\n\tlet entry: JournalEntryId;"],
-		["\tawait confirmMatch(db, m);\n\tconst linked", "\tconst linked"],
+		["\tlet entry: JournalEntryId;\n\tif (posted) {", "\tawait confirmMatch(db, posted);\n\tlet entry: JournalEntryId;\n\tif (posted) {"],
+		["\tawait confirmMatch(db, posted);\n\tconst linked", "\tconst linked"],
 	],
-	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["\tawait confirmMatch(db, m);\n\tconst linked", "\tconst linked"]],
+	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["\tawait confirmMatch(db, posted);\n\tconst linked", "\tconst linked"]],
+	[
+		"the import locks the entity's treasury row before the chain heads",
+		`${LEDGER}/ledger.ts`,
+		["\tconst cash = cashInput(line, m);", '\tawait db.query("select from treasury where entity = $1 for update", [ctx.entity]);\n\tconst cash = cashInput(line, m);'],
+	],
+	["a credit records no deposit", `${LEDGER}/ledger.ts`, ['if (line.amount > 0) return { type: "deposit.cleared", ...fields };', "if (line.amount > 0) return null;"]],
+	["a matched debit is unmatched cash", `${LEDGER}/ledger.ts`, ['m.kind === "unmatched" && m.reason === "no_match" ? { type: "debit.unmatched"', 'true ? { type: "debit.unmatched"']],
+	["an ambiguous debit is unmatched cash", `${LEDGER}/ledger.ts`, ['m.kind === "unmatched" && m.reason === "no_match" ? { type: "debit.unmatched"', 'm.kind === "unmatched" ? { type: "debit.unmatched"']],
+	[
+		"a debit dated in a closed period is unmatched cash",
+		`${LEDGER}/ledger.ts`,
+		["const m = matchLine(line, await loadLinks(db, ctx.entity));", 'const m: Match = on === line.postedOn ? matchLine(line, await loadLinks(db, ctx.entity)) : { kind: "unmatched", reason: "no_match" };'],
+	],
+	["a re-import syncs the feed again", `${LEDGER}/ledger.ts`, ["id: `feed.synced/${asOf}` as EventKey", 'id: `feed.synced/${asOf}/${newId("event")}` as EventKey']],
+	["a treasury key spent by another import is not a lost race", `${LEDGER}/ledger.ts`, ['if (outcome.kind === "duplicate") throw new Stale(', 'if (false) throw new Stale(']],
+	["clearing leaves the treasury's suspense item open", `${TREASURY}/treasury.ts`, ["type in ('suspense.opened', 'suspense.cleared')", "type in ('suspense.opened')"]],
 	["the import does not retry a lost race", `${LEDGER}/ledger.ts`, ["if (!raced || attempt === 3) throw e;", "throw e;"]],
 	["the import does not retry a period closed under it", `${LEDGER}/ledger.ts`, [' || (code === "55000" && table === "closed_period")', ""]],
 	["a line dated in a closed period posts on its own day", `${LEDGER}/ledger.ts`, ["const on = await firstOpenDay(db, ctx.entity, line.postedOn);", "const on = line.postedOn;"]],
-	[
-		"a line dated in a closed period still matches",
-		`${LEDGER}/ledger.ts`,
-		['on === line.postedOn ? matchLine(line, await loadLinks(db, ctx.entity)) : { kind: "unmatched", reason: "no_match" }', "matchLine(line, await loadLinks(db, ctx.entity))"],
-	],
+	["a line dated in a closed period still matches", `${LEDGER}/ledger.ts`, ['m.kind === "matched" && on === line.postedOn ? m : null', 'm.kind === "matched" ? m : null']],
 	["an unmatched credit posts as a debit", `${LEDGER}/ledger.ts`, ["const legs = line.amount < 0 ? pair(SUSPENSE, CASH, size) : pair(CASH, SUSPENSE, size);", "const legs = pair(SUSPENSE, CASH, size);"]],
 	["journal.posted leaves out the postings", `${LEDGER}/ledger.ts`, ["memo: draft.memo, postings, ...links }", "memo: draft.memo, ...links }"]],
 	[
 		"an unmatched line opens no suspense item",
 		`${LEDGER}/ledger.ts`,
-		['const cause = await appendEvent(db, ctx, "suspense.opened", { item: line.key, amount: size, owner: suspense.owner, deadline: suspense.deadline });', "const cause = undefined;"],
+		['const cause = await record(db, ctx, { type: "suspense.opened", id: `${item}/suspense.opened` as EventKey, item, amount: size, at: dayOf(line.postedOn), ...suspense });', "const cause = undefined;"],
 	],
-	["a suspense item has no deadline field", `${LEDGER}/ledger.ts`, ["owner: suspense.owner, deadline: suspense.deadline }", "owner: suspense.owner, due: suspense.deadline }"]],
+	["a suspense item has no deadline field", `${LEDGER}/ledger.ts`, ["at: dayOf(line.postedOn), ...suspense });", "at: dayOf(line.postedOn), owner: suspense.owner, due: suspense.deadline });"]],
 	["any control role clears a suspense item", `${LEDGER}/ledger.ts`, ["if (owner !== ctx.role) throw", "if (false) throw"]],
-	["a suspense item clears twice", `${LEDGER}/ledger.ts`, ["c.payload ->> 'item' = $2) = 1`", "c.payload ->> 'item' = $2) >= 1`"]],
+	["a suspense item clears twice", `${LEDGER}/ledger.ts`, ['if (outcome.kind !== "applied" || !cleared) throw', "if (false) throw"]],
 	["a correction reverses another entity's entry", `${LEDGER}/ledger.ts`, ["where p.entry = $1 and j.entity = $2 order by p.line", "where p.entry = $1 and $2::text is not null order by p.line"]],
 	["a correction needs no approving decision", `${LEDGER}/ledger.ts`, ["if (!reviewer) throw new Refused(", "if (false) throw new Refused("]],
 	["a rejected decision approves a correction", `${LEDGER}/ledger.ts`, ["d.outcome = 'approved' and ", ""]],
@@ -91,9 +104,11 @@ const mutations: Mutation[] = [
 
 function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));
-	for (const dir of ["packages/core", "packages/db", LEDGER]) cpSync(join(repo, dir), join(tmp, dir), { recursive: true, verbatimSymlinks: true });
-	mkdirSync(join(tmp, "docs/spec"), { recursive: true });
-	cpSync(join(repo, "docs/spec/05-treasury.md"), join(tmp, "docs/spec/05-treasury.md"));
+	for (const dir of ["packages/core", "packages/db", LEDGER, TREASURY]) cpSync(join(repo, dir), join(tmp, dir), { recursive: true, verbatimSymlinks: true });
+	for (const file of ["docs/spec/05-treasury.md", "spec/treasury/policy.launch.json"]) {
+		mkdirSync(join(tmp, dirname(file)), { recursive: true });
+		cpSync(join(repo, file), join(tmp, file));
+	}
 	symlinkSync(join(repo, "node_modules"), join(tmp, "node_modules"));
 	return tmp;
 }
