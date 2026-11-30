@@ -5,6 +5,7 @@
 		"schema_migration": {},
 		"event_type": {"office_control": ["SELECT"], "office_runner": ["SELECT"], "office_executor": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"write_freeze": {"office_control": ["SELECT"], "office_runner": ["SELECT"], "office_executor": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT", "UPDATE"]},
+		"chain_head": {},
 		"event": {"office_control": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"entity": {"office_control": ["SELECT", "INSERT", "UPDATE"], "office_runner": ["SELECT"], "office_executor": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"business": {"office_control": ["SELECT", "INSERT", "UPDATE"], "office_runner": ["SELECT"], "office_executor": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},

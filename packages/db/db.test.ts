@@ -2,6 +2,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/db/db.test.ts
 // The URL's user must be a superuser. Each run creates a scratch database and drops it.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
 import { accountingTypes, inserterOf, matrix, PRIVILEGES } from "./grants.ts";
@@ -20,6 +21,17 @@ const refused = (r: Result, code: string, message: RegExp) => {
 	assert.match(r.stderr, new RegExp(`ERROR:  ${code}: `), r.stderr);
 	assert.match(r.stderr, message, r.stderr);
 };
+const sqlAsync = (body: string, prefix = "") =>
+	new Promise<Result>((resolve) => {
+		const p = spawn("psql", ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", url]);
+		let stdout = "";
+		let stderr = "";
+		p.stdout.on("data", (d) => (stdout += d));
+		p.stderr.on("data", (d) => (stderr += d));
+		p.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
+		p.stdin.end(`\\set VERBOSITY verbose\n${prefix}\n${body}`);
+	});
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const json = <T>(r: Result): T => (ok(r), JSON.parse(r.stdout));
 
 const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(26, "0")}`;
@@ -27,7 +39,7 @@ const E = id("ent", 1), B = id("biz", 1), P = id("pol", 1), REQUESTER = id("role
 const DIGEST = "a".repeat(64);
 let next = 100;
 const evt = () => id("evt", next++);
-const appendSql = (type: string, extra = "") => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '{"n": 1}'${extra})).chain;`;
+const appendSql = (type: string, extra = "", field = "chain") => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '{"n": 1}'${extra})).${field};`;
 
 before(() => {
 	ok(psql(admin, `create database ${name};`));
@@ -55,7 +67,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `event_type=${inserterOf.size},schema_migration=2,write_freeze=1`);
+	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=2,write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -236,7 +248,13 @@ test("restore_events refuses every caller but office_audit, and refuses while wr
 	const last = json<Event>(sql(`select event_json(e) from event e where chain = 'general' order by seq desc limit 1;`));
 	const { seq, prev_hash, hash, ...body } = last;
 	const [, restored] = append([last], { ...body, id: evt(), type: "task.done", at: "2026-11-30T09:00:00Z" });
-	const restore = `select restore_events('${JSON.stringify([restored])}');`;
+	assert.ok(restored);
+	const restoreOf = (rows: Event[]) => `select restore_events('${JSON.stringify(rows)}');`;
+	const restore = restoreOf([restored]);
+	const forged = (patch: Partial<Event>): Event => {
+		const { hash, ...rest } = { ...restored, ...patch };
+		return { ...rest, hash: patch.hash ?? hashOf(rest) };
+	};
 	const freeze = (on: boolean) => ok(sql(`update write_freeze set frozen = ${on};`, as("office_audit")));
 
 	refused(sql(restore, as("office_audit")), "55000", /writes are open/);
@@ -245,14 +263,59 @@ test("restore_events refuses every caller but office_audit, and refuses while wr
 		for (const role of matrix.roles.filter((r) => r !== "office_audit")) refused(sql(restore, as(role)), "42501", /permission denied for function restore_events/);
 		for (const prefix of [OWNER, ""]) refused(sql(restore, prefix), "42501", /postgres may not restore events/);
 		refused(sql(appendSql("task.created"), as("office_control")), "55000", /writes are frozen/);
+		const bad: [Partial<Event>, RegExp][] = [
+			[{ hash: "f".repeat(64) }, /the hash of evt_\w+ is not the hash of its fields/],
+			[{ seq: restored.seq + 1 }, /has seq \d+, and the general chain is at seq \d+/],
+			[{ prev_hash: "b".repeat(64) }, /does not link to the general chain head/],
+			[{ type: "task.unknown" }, /unknown event type task\.unknown/],
+		];
+		for (const [patch, message] of bad) refused(sql(restoreOf([forged(patch)]), as("office_audit")), "22023", message);
 		const r = sql(restore, as("office_audit"));
 		ok(r);
 		assert.equal(r.stdout.trim(), "1");
+		refused(sql(`
+			alter table event disable trigger event_append_only;
+			update event set payload = '{"forged": true}' where chain = 'general' and seq = 1;
+			alter table event enable trigger event_append_only;
+			set session authorization office_audit;
+			update write_freeze set frozen = false;`, "begin;"), "XX001", /the general chain breaks at seq 1/);
 	} finally {
 		freeze(false);
 	}
 	assert.equal(sql(`select event_hash(e) = hash and hash = '${restored?.hash}' from event e where id = '${restored?.id}';`).stdout.trim(), "t");
 	ok(sql(appendSql("task.created"), as("office_control")));
+});
+
+test("a freeze waits for an append in flight, and an append in flight during a freeze fails", async () => {
+	seed();
+	try {
+		const append = sqlAsync(`begin; ${appendSql("task.created")} select pg_sleep(1); commit;`, as("office_control"));
+		await wait(300);
+		refused(sql("set lock_timeout = '300ms'; update write_freeze set frozen = true;", as("office_audit")), "55P03", /lock timeout/);
+		ok(await append);
+		const freeze = sqlAsync("begin; update write_freeze set frozen = true; select pg_sleep(1); commit;", as("office_audit"));
+		await wait(300);
+		refused(sql(appendSql("task.created"), as("office_control")), "55000", /writes are frozen/);
+		ok(await freeze);
+	} finally {
+		ok(sql("update write_freeze set frozen = false;", as("office_audit")));
+	}
+});
+
+test("two concurrent appends to one chain commit in order under read committed, and the second gets 40001 under repeatable read", async () => {
+	seed();
+	const pair = (isolation: string) =>
+		Promise.all([
+			sqlAsync(`begin isolation level ${isolation}; select from event_type limit 1; ${appendSql("task.created", "", "seq")} select pg_sleep(1); commit;`, as("office_control")),
+			sqlAsync(`begin isolation level ${isolation}; select from event_type limit 1; select pg_sleep(0.4); ${appendSql("task.created", "", "seq")} commit;`, as("office_control")),
+		]);
+	const [a, b] = await pair("read committed");
+	ok(a);
+	ok(b);
+	assert.equal(Number(b.stdout.trim()), Number(a.stdout.trim()) + 1);
+	const [c, d] = await pair("repeatable read");
+	ok(c);
+	refused(d, "40001", /could not serialize access/);
 });
 
 test("an unbalanced journal entry fails at commit, and a balanced one commits", () => {

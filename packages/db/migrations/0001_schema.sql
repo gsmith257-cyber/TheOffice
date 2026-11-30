@@ -308,6 +308,13 @@ create table event (
 	unique (chain, seq)
 );
 
+create table chain_head (
+	chain text primary key check (chain in ('accounting', 'general')),
+	seq bigint not null check (seq >= 0),
+	hash text not null check (hash ~ '^[0-9a-f]{64}$')
+);
+insert into chain_head values ('accounting', 0, repeat('0', 64)), ('general', 0, repeat('0', 64));
+
 create function event_is_append_only() returns trigger language plpgsql as $$
 begin
 	raise exception 'event is append-only: % refused', tg_op using errcode = '55000';
@@ -359,6 +366,7 @@ create function append_event(
 declare
 	t event_type;
 	e event;
+	frozen boolean;
 begin
 	select * into t from event_type where type = p_type;
 	if not found then
@@ -367,14 +375,12 @@ begin
 	if t.inserter <> session_user then
 		raise exception 'append_event: % may not insert %', session_user, p_type using errcode = '42501';
 	end if;
-	if (select frozen from write_freeze) then
+	select w.frozen into frozen from write_freeze w for share;
+	if frozen then
 		raise exception 'append_event: writes are frozen' using errcode = '55000';
 	end if;
 	e.chain := case when p_money_rail or t.accounting then 'accounting' else 'general' end;
-	perform pg_advisory_xact_lock(hashtext('event'), hashtext(e.chain));
-	select seq, hash into e.seq, e.prev_hash from event where chain = e.chain order by seq desc limit 1;
-	e.seq := coalesce(e.seq, 0) + 1;
-	e.prev_hash := coalesce(e.prev_hash, repeat('0', 64));
+	update chain_head set seq = seq + 1 where chain = e.chain returning seq, hash into e.seq, e.prev_hash;
 	e.id := p_id;
 	e.type := p_type;
 	e.at := date_trunc('second', clock_timestamp());
@@ -388,23 +394,74 @@ begin
 	e.payload := p_payload;
 	e.hash := event_hash(e);
 	insert into event select e.*;
+	update chain_head set hash = e.hash where chain = e.chain;
 	return e;
 end $$;
 
 create function restore_events(p_events jsonb) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-	n bigint;
+	r event;
+	head chain_head;
+	frozen boolean;
+	n bigint := 0;
 begin
 	if session_user <> 'office_audit' then
 		raise exception 'restore_events: % may not restore events', session_user using errcode = '42501';
 	end if;
-	if not (select frozen from write_freeze) then
+	select w.frozen into frozen from write_freeze w for share;
+	if not frozen then
 		raise exception 'restore_events: writes are open' using errcode = '55000';
 	end if;
-	insert into event select * from jsonb_populate_recordset(null::event, p_events);
-	get diagnostics n = row_count;
+	for r in select * from jsonb_populate_recordset(null::event, p_events) order by chain, seq loop
+		select * into head from chain_head where chain = r.chain for update;
+		if not found then
+			raise exception 'restore_events: % names no chain', r.id using errcode = '22023';
+		end if;
+		if not exists (select from event_type where type = r.type) then
+			raise exception 'restore_events: % has unknown event type %', r.id, r.type using errcode = '22023';
+		end if;
+		if r.seq is distinct from head.seq + 1 then
+			raise exception 'restore_events: % has seq %, and the % chain is at seq %', r.id, r.seq, r.chain, head.seq using errcode = '22023';
+		end if;
+		if r.prev_hash is distinct from head.hash then
+			raise exception 'restore_events: % does not link to the % chain head', r.id, r.chain using errcode = '22023';
+		end if;
+		if r.hash is distinct from event_hash(r) then
+			raise exception 'restore_events: the hash of % is not the hash of its fields', r.id using errcode = '22023';
+		end if;
+		insert into event select r.*;
+		update chain_head set seq = r.seq, hash = r.hash where chain = r.chain;
+		n := n + 1;
+	end loop;
 	return n;
 end $$;
+
+create function verify_chains() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+	head chain_head;
+	e event;
+	n bigint;
+	prev text;
+begin
+	for head in select * from chain_head order by chain loop
+		n := 0;
+		prev := repeat('0', 64);
+		for e in select * from event where chain = head.chain order by seq loop
+			n := n + 1;
+			if e.seq <> n or e.prev_hash <> prev or e.hash <> event_hash(e) then
+				raise exception 'write_freeze: the % chain breaks at seq %', head.chain, e.seq using errcode = 'XX001';
+			end if;
+			prev := e.hash;
+		end loop;
+		if head.seq <> n or head.hash <> prev then
+			raise exception 'write_freeze: the % chain head is not its last event', head.chain using errcode = 'XX001';
+		end if;
+	end loop;
+	return new;
+end $$;
+
+create trigger write_freeze_verifies before update on write_freeze
+for each row when (old.frozen and not new.frozen) execute function verify_chains();
 
 create table journal_entry (
 	id text primary key check (is_id(id, 'jnl')),
