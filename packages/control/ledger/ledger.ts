@@ -127,15 +127,13 @@ export async function recordFinancing(db: Db, ctx: Ctx, form: "equity" | "loan",
 // The records each chain can match, read without locks.
 async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 	// A payment's day is its receipt's, in UTC, and its reference is the merchant its request names.
-	// A reservation is the entity's when its task's business is. A task may name no business, and then
-	// nothing in the schema says whose the reservation is, so it matches no entity's line.
-	const purchases = await db.query<{ res: string; settled: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId | null }>(
+	// A reservation is the entity's when its own business is.
+	const purchases = await db.query<{ res: string; settled: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId }>(
 		`select r.id as res, r.settled_cents::text as settled, c.id as rcp, to_char(c.recorded_at at time zone 'UTC', 'YYYY-MM-DD') as paid_on,
-			q.id as req, q.action ->> 'account' as account, q.action ->> 'merchant' as merchant, t.business
+			q.id as req, q.action ->> 'account' as account, q.action ->> 'merchant' as merchant, r.business
 		from reservation r
 		join action_request q on q.id = r.action_request
-		join task t on t.id = q.task
-		join business b on b.id = t.business
+		join business b on b.id = r.business
 		left join lateral (select c.id, c.recorded_at from receipt c where c.action_request = q.id order by c.recorded_at, c.id collate "C" limit 1) c on true
 		where r.state = 'settled' and b.entity = $1 and not exists (select from statement_line s where s.reservation = r.id)`,
 		[entity],

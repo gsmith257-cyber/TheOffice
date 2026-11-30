@@ -218,7 +218,7 @@ An unmatched item goes to suspense with an owner and a deadline. The payment exe
 
 - The first feed is a bank CSV export, imported once per line: a second import of the same line changes nothing. [`packages/control/ledger`](../../packages/control/ledger/README.md) maps each bank's columns.
 - A line matches a chain only when its amount and direction agree with the record before the bank, its description carries that record's reference as whole words, and its date falls within the chain's window of the record. A purchase's reference is the merchant its request names, and a deposit's is the one the owner recorded. A reference of fewer than three letters and digits identifies nothing and matches no line.
-- A line matches only records of the importing entity. A reservation whose task names no business belongs to no known entity, so it matches no line.
+- A line matches only records of the importing entity. A reservation belongs to the entity of the business it names, `reservation.business`, whether or not its task names one.
 - A matched purchase posts to the ledger account its request names. A line that matches no chain, or more than one candidate, posts to 1900 Suspense and records `suspense.opened` with the item, amount, owner and deadline.
 - Each line posts in a transaction of its own. A line dated in a closed period posts to 1900 Suspense on the first day of the next open period, so the rest of the statement still posts and the closed period still takes no entry dated inside it.
 - Only the item's owner, the Controller, clears it with `suspense.cleared`, which moves the line out of 1900 into the account the Controller found. The executor's database role cannot record `suspense.cleared` at all.

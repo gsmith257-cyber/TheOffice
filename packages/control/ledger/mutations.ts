@@ -35,10 +35,9 @@ const mutations: Mutation[] = [
 	["a matched record can match the next line too", `${LEDGER}/ledger.ts`, [" and not exists (select from statement_line s where s.reservation = r.id)", ""]],
 	["a line matches another entity's reservation", `${LEDGER}/ledger.ts`, ["and b.entity = $1 and", "and $1::text is not null and"]],
 	[
-		"a reservation whose task names no business matches any entity's line",
+		"a reservation's entity comes from its task's business",
 		`${LEDGER}/ledger.ts`,
-		["\t\tjoin business b on b.id = t.business", "\t\tleft join business b on b.id = t.business"],
-		["and b.entity = $1 and", "and coalesce(b.entity, $1) = $1 and"],
+		["\t\tjoin business b on b.id = r.business", "\t\tjoin task t on t.id = q.task\n\t\tjoin business b on b.id = t.business"],
 	],
 	["recordFinancing takes a reference too short to identify a deposit", `${LEDGER}/ledger.ts`, ["if (!identifies(reference)) throw", "if (false) throw"]],
 	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],
