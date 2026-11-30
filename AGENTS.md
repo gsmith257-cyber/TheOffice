@@ -72,6 +72,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 
 | Command | Does |
 |---|---|
+| `pnpm install --frozen-lockfile`, then `pnpm test` | installs the pinned workspace dependencies, then runs `tsc` and `node --test` in every package under `packages/` |
 | `node spec/treasury/vectors.ts` | checks the treasury reference model against every golden scenario |
 | `node spec/treasury/vectors.ts --write` | regenerates `spec/treasury/vectors.json` after an intended rule change |
 | `node spec/treasury/mutations.ts` | breaks one rule at a time in a temporary copy and checks that the vectors fail |
@@ -90,6 +91,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node tools/spec-check.ts` | compares numbers quoted in the docs with their source files. `--pr` fails a change to a mapped folder without its spec document |
 | `node tools/lint-pr.ts` | checks `PR_TITLE` and `PR_BODY` against the pull request rules below |
 | `node tools/lint-model-ids.ts` | fails on a model identifier in any tracked file |
+| `node tools/lint-deps.ts` | fails on a dependency that is not an exact version, or a `packageManager` without its hash, in any workspace `package.json` |
 | `tools/secret-scan.sh` | runs the pinned gitleaks over the tree. `--staged` is what the pre-commit hook runs |
 | `tools/first-run-check.sh` | proves the first-run check from the session transcript and writes `tools/first-run.json`. `--lint` checks that the pin and the result name one commit |
 
