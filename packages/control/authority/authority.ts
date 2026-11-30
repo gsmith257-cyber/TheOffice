@@ -21,7 +21,7 @@ import { type ActionRequestId, type BusinessId, type CapabilityId, type Decision
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
-import { commitmentCents, type Treasury, treasury } from "../treasury/treasury.ts";
+import { commitmentCents, type Outcome as TreasuryOutcome, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
 	| "invalid_draft"
@@ -47,6 +47,7 @@ export type Refusal =
 	| "same_route"
 	| "approval_expired"
 	| "already_issued"
+	| "treasury_rejected"
 	| "internal_kind"
 	| "blocked"
 	| "not_claimed"
@@ -54,7 +55,9 @@ export type Refusal =
 	| "blocked_requester"
 	| "owner_signature_required";
 
-export type Result<T> = { ok: true; value: T } | { ok: false; reason: Refusal; blockers?: Blocker[] };
+// Treasury's own reason when it rejects a reservation.
+export type TreasuryRejection = Extract<TreasuryOutcome, { kind: "rejected" }>["reason"];
+export type Result<T> = { ok: true; value: T } | { ok: false; reason: Refusal; blockers?: Blocker[]; treasury?: TreasuryRejection };
 
 class Refused extends Error {
 	readonly reason: Refusal;
@@ -422,7 +425,7 @@ export function authority(cfg: Config) {
 			const held = await one(pool, "select id from reservation where action_request = $1 order by month nulls first limit 1", [q.id]);
 			if (outcome.kind === "rejected" || !held) {
 				const done = await run(async (c) => setState(c, q.id, "approved", "rejected"));
-				return done.ok ? { ok: false, reason: "wrong_state" } : done;
+				return done.ok ? { ok: false, reason: "treasury_rejected", ...(outcome.kind === "rejected" ? { treasury: outcome.reason } : {}) } : done;
 			}
 			reservation = a.terms.period === "once" ? (held.id as ReservationId) : null;
 		}

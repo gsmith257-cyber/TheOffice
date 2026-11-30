@@ -207,6 +207,10 @@ test("G-13: a $28 a month plan with a 12-month term reserves 33,600 cents, route
 	ok(await w.a.reserve({ request: sub.request, at }));
 	const held = await s.admin.query("select sum(amount_cents)::int as total, count(*)::int as months, min(approver) as approver from reservation where action_request = $1", [sub.request]);
 	assert.deepEqual(held.rows[0], { total: 33_600, months: 12, approver: "owner" });
+	const unknown = ok(await w.submit("gm", w.purchase({ terms, ceilings: [newId("ceiling")] }), { at }));
+	ok(await w.a.decide({ request: unknown.request, approver: w.role.owner, outcome: approve(), at }));
+	assert.deepEqual(await w.a.reserve({ request: unknown.request, at }), { ok: false, reason: "treasury_rejected", treasury: "unknown_ceiling" }, "treasury's reason comes through");
+	assert.equal(await w.stateOf(unknown.request), "rejected");
 });
 
 test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {

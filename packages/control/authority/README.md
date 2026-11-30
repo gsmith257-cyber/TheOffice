@@ -15,7 +15,7 @@
 | `submit` | `pending_approval`, or `approved` for an auto-approved kind | `action.requested`, then `approval.requested` for hop 1 |
 | `decide` | `approved` once every routed title approved this digest; `rejected`; `returned` | `approval.decided` |
 | `escalate`, or a second return for the same field | unchanged, at the next hop | `approval.requested`, or `owner.exception_opened` at the hop cap |
-| `reserve` | `ready`, or `rejected` when treasury rejects | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
+| `reserve` | `ready`, or `rejected` when treasury rejects, refused as `treasury_rejected` with treasury's reason | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
 | `issue` | `ready`. A retry returns the same capability until it is claimed or expires, then `already_issued`. | `capability.issued`, once |
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
 
