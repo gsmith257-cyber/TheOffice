@@ -80,8 +80,7 @@ async function world(opts: { cents?: number; policy?: unknown } = {}) {
 		);
 	const submit = (draft: Record<string, unknown>, at: Instant = T1) => a.submit({ requester: role.worker, task, draft, at });
 	const reserved = async (req: string) => (await s.admin.query("select count(*)::int as months, coalesce(sum(amount_cents), 0)::int as cents, array_agg(distinct approver) as approvers from reservation where action_request = $1", [req])).rows[0];
-	const rejection = async (req: string) => (await s.admin.query("select payload ->> 'reason' as reason from event where type = 'treasury.rejected' and payload -> 'fields' ->> 'action_request' = $1", [req])).rows.map((r) => r.reason);
-	return { entity, business, role, a, t, hosting, purchase, oneOff, standing, submit, reserved, rejection };
+	return { entity, business, role, a, t, hosting, purchase, oneOff, standing, submit, reserved };
 }
 
 test("Result: a renewal above the CEO's limit, covered by a standing authorization, is approved without an owner exception, and its decision cites the sta_ id", async () => {
@@ -163,8 +162,7 @@ test("Unit: treasury still rejects a covered request when its envelope is empty"
 	ok(await w.a.signStanding(w.standing()));
 	const sub = ok(await w.submit(w.purchase()));
 	assert.equal(sub.state, "approved");
-	assert.notEqual(reason(await w.a.reserve({ request: sub.request, at: T1 })), "ok");
-	assert.deepEqual(await w.rejection(sub.request), ["category_exhausted"]);
+	assert.deepEqual(await w.a.reserve({ request: sub.request, at: T1 }), { ok: false, reason: "treasury_rejected", treasury: "category_exhausted" });
 	assert.deepEqual(await w.reserved(sub.request), { months: 0, cents: 0, approvers: null });
 });
 
@@ -179,8 +177,7 @@ test("G-09: the velocity cap counts decisions approved under a standing authoriz
 	assert.deepEqual(await w.reserved(renewal.request), { months: 12, cents: 33_600, approvers: ["standing"] });
 	const after = ok(await w.submit(w.purchase(w.oneOff)));
 	ok(await w.a.decide({ request: after.request, approver: w.role.gm, outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
-	assert.notEqual(reason(await w.a.reserve({ request: after.request, at: T1 })), "ok");
-	assert.deepEqual(await w.rejection(after.request), ["velocity_cap"]);
+	assert.deepEqual(await w.a.reserve({ request: after.request, at: T1 }), { ok: false, reason: "treasury_rejected", treasury: "velocity_cap" });
 
 	// The same renewal approved by the owner in person does not count, and the same $20 purchase reserves.
 	const v = await world({ policy });
