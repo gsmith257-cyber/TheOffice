@@ -13,6 +13,7 @@ export type Matrix = {
 	roles: string[];
 	tables: Record<string, Record<string, string[]>>;
 	functions: Record<string, string[]>;
+	action_request_types: string[];
 	event_types: Record<string, string[]>;
 };
 
@@ -53,6 +54,7 @@ export function problems(): string[] {
 	for (const t of launch) if (!inserterOf.has(t)) out.push(`launch event type ${t} has no inserting role`);
 	for (const t of inserterOf.keys()) if (!launch.includes(t)) out.push(`${t} is not a launch event type in docs/spec/03-domain-model.md`);
 	for (const t of accountingTypes) if (!inserterOf.has(t)) out.push(`accounting event type ${t} has no inserting role`);
+	for (const t of m.action_request_types) if (!inserterOf.has(t) || accountingTypes.includes(t)) out.push(`action_request_types: ${t} is not an event type whose chain the money rail decides`);
 	return out;
 }
 
@@ -93,10 +95,10 @@ export function render(): string {
 		}
 	lines.push(`grant execute on function append_event to ${list(Object.keys(m.event_types))};`);
 	for (const [fn, roles] of Object.entries(m.functions)) lines.push(`grant execute on function ${fn} to ${list(roles)};`);
-	lines.push("insert into event_type (type, inserter, accounting) values");
+	lines.push("insert into event_type (type, inserter, accounting, needs_action_request) values");
 	const types = [...inserterOf].sort(([a], [b]) => (a < b ? -1 : 1));
-	lines.push(types.map(([t, role]) => `\t('${t}', '${role}', ${accountingTypes.includes(t)})`).join(",\n"));
-	lines.push("on conflict (type) do update set inserter = excluded.inserter, accounting = excluded.accounting;", "");
+	lines.push(types.map(([t, role]) => `\t('${t}', '${role}', ${accountingTypes.includes(t)}, ${m.action_request_types.includes(t)})`).join(",\n"));
+	lines.push("on conflict (type) do update set inserter = excluded.inserter, accounting = excluded.accounting, needs_action_request = excluded.needs_action_request;", "");
 	return lines.join("\n");
 }
 

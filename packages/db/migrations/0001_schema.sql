@@ -282,7 +282,9 @@ create table subscription (
 create table event_type (
 	type text primary key check (type ~ '^[a-z_]+(\.[a-z_]+)+$'),
 	inserter name not null,
-	accounting boolean not null
+	accounting boolean not null,
+	needs_action_request boolean not null,
+	check (not (accounting and needs_action_request))
 );
 
 create table action_kind (
@@ -357,6 +359,37 @@ return to_jsonb(e) || jsonb_build_object('at', to_char(e.at at time zone 'UTC', 
 create function event_hash(e event) returns text language sql stable parallel safe set search_path = public, pg_temp
 return encode(sha256(convert_to(e.prev_hash || E'\n' || canonical_json(event_json(e) - 'prev_hash' - 'hash'), 'UTF8')), 'hex');
 
+create function event_chain(p_type text, p_entity text, p_business text, p_payload jsonb) returns text language plpgsql stable set search_path = public, pg_temp as $$
+declare
+	t public.event_type;
+	req text := p_payload ->> 'action_request';
+	r record;
+begin
+	select * into t from public.event_type where type = p_type;
+	if not found then
+		raise exception 'unknown event type %', p_type using errcode = '22023';
+	end if;
+	if req is null then
+		if t.needs_action_request then
+			raise exception '% needs an action_request in its payload', p_type using errcode = '22023';
+		end if;
+		return case when t.accounting then 'accounting' else 'general' end;
+	end if;
+	select tk.business, b.entity, coalesce(k.money_rail, false) as money_rail into r
+	from public.action_request q
+	join public.task tk on tk.id = q.task
+	left join public.business b on b.id = tk.business
+	left join public.action_kind k on k.kind = q.action ->> 'kind'
+	where q.id = req;
+	if not found then
+		raise exception 'action request % does not exist', req using errcode = '22023';
+	end if;
+	if r.business is distinct from p_business or r.entity <> p_entity then
+		raise exception 'action request % belongs to business % of entity %, not business % of entity %', req, r.business, r.entity, p_business, p_entity using errcode = '22023';
+	end if;
+	return case when t.accounting or r.money_rail then 'accounting' else 'general' end;
+end $$;
+
 create function append_event(
 	p_id text,
 	p_type text,
@@ -388,11 +421,8 @@ begin
 	if frozen then
 		raise exception 'append_event: writes are frozen' using errcode = '55000';
 	end if;
-	e.chain := case when t.accounting or exists (
-		select from action_request r join action_kind k on k.kind = r.action ->> 'kind'
-		where r.id = p_payload ->> 'action_request' and k.money_rail
-	) then 'accounting' else 'general' end;
-	update chain_head set seq = seq + 1 where chain = e.chain returning seq, hash into e.seq, e.prev_hash;
+	e.chain := public.event_chain(p_type, p_entity, p_business, p_payload);
+	update public.chain_head set seq = seq + 1 where chain = e.chain returning seq, hash into e.seq, e.prev_hash;
 	e.id := p_id;
 	e.type := p_type;
 	e.at := date_trunc('second', clock_timestamp());

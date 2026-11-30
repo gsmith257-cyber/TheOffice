@@ -39,7 +39,8 @@ const E = id("ent", 1), B = id("biz", 1), P = id("pol", 1), REQUESTER = id("role
 const DIGEST = "a".repeat(64);
 let next = 100;
 const evt = () => id("evt", next++);
-const appendSql = (type: string, extra = "", field = "chain") => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '{"n": 1}'${extra})).${field};`;
+const appendSql = (type: string, extra = "", field = "chain", payload = '{"n": 1}') => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '${payload}'${extra})).${field};`;
+const B2 = id("biz", 2), OTHER_REQ = id("req", 3);
 
 before(() => {
 	ok(psql(admin, `create database ${name};`));
@@ -52,13 +53,13 @@ function seed() {
 	if (seeded) return;
 	ok(sql(`
 		insert into entity values ('${E}', 'Launch LLC');
-		insert into business (id, entity, name) values ('${B}', '${E}', 'A');
+		insert into business (id, entity, name) values ('${B}', '${E}', 'A'), ('${B2}', '${E}', 'B');
 		insert into policy_version values ('${P}', '${E}', 1, '{}', 'sig');
 		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo');
 		insert into task_type values ('${id("tty", 1)}', 'buy', 'manual');
-		insert into task (id, business, task_type, owner_role, deadline) values ('${id("task", 1)}', '${B}', '${id("tty", 1)}', '${REQUESTER}', now());
+		insert into task (id, business, task_type, owner_role, deadline) values ('${id("task", 1)}', '${B}', '${id("tty", 1)}', '${REQUESTER}', now()), ('${id("task", 2)}', '${B2}', '${id("tty", 1)}', '${REQUESTER}', now());
 		insert into action_kind values ('refund', true), ('mail.send', false);
-		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}');
+		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}'), ('${OTHER_REQ}', '${id("task", 2)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}');
 	`));
 	seeded = true;
 }
@@ -179,7 +180,7 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 			begin
 				for t in select type from event_type order by type collate "C" loop
 					begin
-						perform append_event('${id("evt", 1)}', t, '${E}', null, '${P}', '{}');
+						perform append_event('${id("evt", 1)}', t, '${E}', '${B}', '${P}', '{"action_request": "${id("req", 2)}"}');
 						raise exception 'undo';
 					exception
 						when insufficient_privilege then null;
@@ -198,23 +199,47 @@ test("G-21: as office_runner, inserting an approval.decided event fails, and off
 	seed();
 	refused(sql(appendSql("approval.decided"), as("office_runner")), "42501", /office_runner may not insert approval\.decided/);
 	refused(sql(`insert into event (id) values ('${evt()}');`, as("office_runner")), "42501", /permission denied for table event/);
-	ok(sql(appendSql("approval.decided"), as("office_control")));
+	ok(sql(appendSql("approval.decided", "", "chain", `{"action_request": "${REQ}"}`), as("office_control")));
 });
 
 test("append_event picks the chain as chainFor does for every event type, and assigns seq, prev_hash, hash, at and actor", () => {
 	seed();
 	const types = json<{ type: string; inserter: string }[]>(sql("select json_agg(t order by type) from event_type t;"));
 	assert.equal(types.length, inserterOf.size);
-	const payloads: [string, boolean][] = [['{"n": 1}', false], [`{"action_request": "${REQ}"}`, true], [`{"action_request": "${id("req", 2)}"}`, false], ['{"action_request": "req_missing"}', false]];
+	const payloads: { payload: string; rail: boolean | "none" | "missing" }[] = [
+		{ payload: '{"n": 1}', rail: "none" },
+		{ payload: `{"action_request": "${REQ}"}`, rail: true },
+		{ payload: `{"action_request": "${id("req", 2)}"}`, rail: false },
+		{ payload: `{"action_request": "${id("req", 9)}"}`, rail: "missing" },
+	];
+	const expected = (type: string, rail: (typeof payloads)[number]["rail"]) =>
+		rail === "missing" || (rail === "none" && matrix.action_request_types.includes(type)) ? "22023" : chainFor(type, rail === true, accountingTypes);
 	for (const role of matrix.roles) {
-		const mine = types.filter((t) => t.inserter === role);
+		const mine = types.filter((t) => t.inserter === role).map((t) => t.type).sort();
 		if (!mine.length) continue;
-		const r = sql(mine.flatMap(({ type }) => payloads.map(([payload]) => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '${payload}', p_role_id => '${REQUESTER}')).chain;`)).join("\n"), as(role));
+		const base = next;
+		next += mine.length * payloads.length;
+		const r = sql(`
+			do $$
+			declare t text; p jsonb; n int := 0; c text; out text[] := '{}';
+			begin
+				for t in select type from event_type where inserter = '${role}' order by type collate "C" loop
+					foreach p in array array[${payloads.map((x) => `'${x.payload}'`).join(", ")}]::jsonb[] loop
+						begin
+							c := (append_event('evt_' || lpad((${base} + n)::text, 26, '0'), t, '${E}', '${B}', '${P}', p, p_role_id => '${REQUESTER}')).chain;
+						exception when sqlstate '22023' then c := sqlstate;
+						end;
+						n := n + 1;
+						out := out || c;
+					end loop;
+				end loop;
+				raise notice 'chains=%', array_to_string(out, ' ');
+			end $$;`, as(role));
 		ok(r);
-		assert.deepEqual(r.stdout.trim().split("\n"), mine.flatMap(({ type }) => payloads.map(([, rail]) => chainFor(type, rail, accountingTypes))), role);
+		assert.deepEqual(/chains=(.*)/.exec(r.stderr)?.[1]?.split(" "), mine.flatMap((type) => payloads.map(({ rail }) => expected(type, rail))), role);
 	}
 	refused(sql(appendSql("task.created", ", p_role_id => 'gm'"), as("office_control")), "22023", /gm is not a role id/);
-	ok(sql(appendSql("provider.called"), as("office_executor")));
+	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
 	const rows = json<(Event & { fresh: boolean })[]>(sql(`select json_agg(event_json(e) || jsonb_build_object('fresh', e.at > now() - interval '5 minutes') order by chain, seq) from event e;`));
 	for (const chain of ["accounting", "general"]) {
 		const log = rows.filter((e) => e.chain === chain);
@@ -229,6 +254,18 @@ test("append_event picks the chain as chainFor does for every event type, and as
 	}
 	assert.ok(rows.some((e) => e.type === "provider.called" && e.actor === "office_executor"));
 	assert.ok(rows.some((e) => e.actor === `${REQUESTER}@office_control`));
+});
+
+test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business", () => {
+	seed();
+	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
+	assert.deepEqual(needs, [...matrix.action_request_types].sort());
+	for (const type of inserterOf.keys()) if (needs.includes(type)) assert.notEqual(chainFor(type, true, accountingTypes), chainFor(type, false, accountingTypes), type);
+	refused(sql(appendSql("provider.called", "", "chain", `{"request": "${REQ}"}`), as("office_executor")), "22023", /provider\.called needs an action_request in its payload/);
+	refused(sql(appendSql("agent_run.started", "", "chain", `{"action_request": "${OTHER_REQ}"}`), as("office_runner")), "22023", /belongs to business biz_0+2 of entity ent_0+1, not business biz_0+1/);
+	refused(sql(`select append_event('${evt()}', 'agent_run.started', '${id("ent", 2)}', '${B}', '${P}', '{"action_request": "${REQ}"}');`, as("office_runner")), "22023", /not business biz_0+1 of entity ent_0+2/);
+	refused(sql(appendSql("action.requested", "", "chain", `{"action_request": "${id("req", 9)}"}`), as("office_control")), "22023", /action request req_0+9 does not exist/);
+	assert.equal(sql(appendSql("agent_run.started", "", "chain", `{"action_request": "${REQ}"}`), as("office_runner")).stdout.trim(), "accounting");
 });
 
 test("the database's hash function reproduces the two golden hashes of spec/audit/check.ts", () => {
