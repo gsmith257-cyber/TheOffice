@@ -29,6 +29,7 @@ type Request = Links & { key: string; actionRequest: ActionRequestId; category: 
 export type Purchase = Request & { reservation: ReservationId; terms: Terms & { period: "once" } };
 export type Subscribe = Request & { subscription: SubscriptionId; owner: RoleId; terms: Terms & { period: "month" } };
 export type Charge = { key: string; subscription: SubscriptionId; amount: number; at: Instant };
+export type Settle = { key: string; reservation: ReservationId; amount: number; at: Instant };
 
 // Every other treasury input. A reservation is requested only through reserve() or subscribe(), so its amount is
 // always computed. Opening an obligation names its kind, a ceiling.set that creates a ceiling names its links, and
@@ -79,16 +80,19 @@ class Tx {
 	readonly entity: LegalEntityId;
 	readonly policy: Policy;
 	readonly policyId: string;
-	constructor(c: pg.ClientBase, entity: LegalEntityId, policy: Policy, policyId: string) {
+	// The role each event names as its actor, or null for control itself.
+	readonly actor: RoleId | null;
+	constructor(c: pg.ClientBase, entity: LegalEntityId, policy: Policy, policyId: string, actor: RoleId | null) {
 		this.c = c;
 		this.entity = entity;
 		this.policy = policy;
 		this.policyId = policyId;
+		this.actor = actor;
 	}
 
 	async append([e, business, extra]: Chained): Promise<string> {
 		const { type, ...payload } = e;
-		const r = await this.c.query("select (append_event($1, $2, $3, $4, $5, $6)).id", [newId("event"), type, this.entity, business, this.policyId, { ...payload, ...extra }]);
+		const r = await this.c.query("select (append_event($1, $2, $3, $4, $5, $6, $7)).id", [newId("event"), type, this.entity, business, this.policyId, { ...payload, ...extra }, this.actor]);
 		return r.rows[0].id;
 	}
 
@@ -140,16 +144,18 @@ async function loadPolicy(q: pg.Pool | pg.ClientBase, entity: LegalEntityId): Pr
 
 // One treasury input on c: the chain heads, the entity lock and the key check, then the body decides, and then the
 // outcome goes on the chain. The input is the event it appends when applied, with its business and extra fields.
-// The scope is a transaction of its own or a savepoint in the caller's. event records the outcome, null for a duplicate.
+// The scope is a transaction of its own or a savepoint in the caller's. A savepoint opens after the chain heads, so a
+// rollback to it leaves them held until the caller's transaction ends. event records the outcome, null for a duplicate.
 type Scope = readonly [open: string, close: string, undo: string];
 const OWN: Scope = ["begin", "commit", "rollback"];
-const NESTED: Scope = ["savepoint treasury", "release savepoint treasury", "rollback to savepoint treasury"];
+const NESTED: Scope = ["select lock_chain_heads(); savepoint treasury", "release savepoint treasury", "rollback to savepoint treasury"];
 type Recorded = { outcome: Outcome; event: string | null };
-async function transact(c: pg.ClientBase, [open, close, undo]: Scope, entity: LegalEntityId, p: Loaded, input: Head | Event, business: string | null, extra: Record<string, unknown>, body: (tx: Tx) => Promise<Outcome>): Promise<Recorded> {
+type Body = (tx: Tx) => Promise<Outcome>;
+async function transact(c: pg.ClientBase, [open, close, undo]: Scope, entity: LegalEntityId, p: Loaded, input: Head | Event, business: string | null, extra: Record<string, unknown>, body: Body, actor: RoleId | null = null): Promise<Recorded> {
 	try {
 		await c.query(open);
 		await c.query("select lock_chain_heads()");
-		const tx = new Tx(c, entity, p.policy, p.policyId);
+		const tx = new Tx(c, entity, p.policy, p.policyId, actor);
 		await tx.lock(input.id, input.at);
 		const outcome = await body(tx);
 		const event = await tx.finish([input, business, extra], outcome);
@@ -163,11 +169,72 @@ async function transact(c: pg.ClientBase, [open, close, undo]: Scope, entity: Le
 	}
 }
 
-// A bank-feed or suspense input inside the caller's open transaction on c, so it commits or rolls back with the
-// caller's own writes. It takes the chain heads first, as every treasury transaction does, so the caller must not
-// hold a row it locked before the heads.
-export async function postWithin(c: pg.ClientBase, entity: LegalEntityId, e: Input): Promise<Recorded> {
-	return transact(c, NESTED, entity, await loadPolicy(c, entity), e as Event, null, {}, async (tx) => tx.step({ event: e }));
+// One input in its scope, as transact takes it after the scope. Query is where an input reads before the lock.
+type Run = (input: Head | Event, business: string | null, extra: Record<string, unknown>, body: Body) => Promise<Recorded>;
+type Query = pg.Pool | pg.ClientBase;
+
+const requested = (r: Pick<Request, "category" | "ceilings" | "approver" | "business" | "vendor" | "at">, reservation: string, amount: number, id: string): Of<"reservation.requested"> => ({
+	type: "reservation.requested",
+	id: key(id),
+	reservation: key(reservation),
+	category: r.category,
+	ceilings: r.ceilings.map((c) => key<CeilingKey>(c)),
+	amount,
+	approver: r.approver,
+	business: key(r.business),
+	vendor: r.vendor,
+	at: r.at,
+});
+const settled = (id: string, reservation: string, amount: number, at: Instant): Of<"reservation.settled"> => ({ type: "reservation.settled", id: key(id), reservation: key(reservation), amount, at });
+const businessOf = async (q: Query, reservation: string): Promise<string | null> => (await q.query("select business from reservation where id = $1", [reservation])).rows[0]?.business ?? null;
+const openMonth = async (c: Query, subscription: string) => (await c.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [subscription])).rows[0];
+
+async function settleWith(q: Query, run: Run, r: Settle): Promise<Recorded> {
+	const e = settled(r.key, r.reservation, r.amount, r.at);
+	return run(e, await businessOf(q, r.reservation), {}, async (tx) => tx.step({ event: e }));
+}
+
+// A posted charge settles the subscription's first open month and reserves forward, so max(horizon, term) months
+// stay reserved. Its head, subscription.renewed, names the subscription and not a month, so the month is picked
+// under the lock and two charges posted together settle two months. A renewal the core rejects leaves the
+// settlement in place and comes back as `renewal`.
+async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { renewal: Outcome | null }> {
+	const sub = (await q.query("select * from subscription where id = $1", [r.subscription])).rows[0];
+	const head: Head = { type: "subscription.renewed", id: r.key, subscription: r.subscription, amount: r.amount, at: r.at };
+	let renewal: Outcome | null = null;
+	const recorded = await run(head, sub?.business ?? null, {}, async (tx) => {
+		const month = await openMonth(tx.c, r.subscription);
+		// A subscription id is never an open reservation, so the core rejects a charge with no open month.
+		const e = settled(`${r.key}/settled`, month?.id ?? r.subscription, r.amount, r.at);
+		const o = tx.step({ event: e });
+		if (o.kind !== "applied" || !month) return o;
+		const tags = (m: number) => ({ action_request: month.action_request, subscription: r.subscription, month: m });
+		tx.then.push([e, month.business, tags(month.month)]);
+		const last = n((await tx.c.query("select max(month) from reservation where subscription = $1", [r.subscription])).rows[0].max);
+		const through = Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months);
+		const base = { ...toReservation(month), business: month.business, ceilings: month.ceilings, at: r.at };
+		for (let m = last + 1; m <= through && !renewal; m++) {
+			const next = { event: requested(base, newId("reservation"), n(sub.monthly_cents), `${r.key}/${m}`), meta: { actionRequest: month.action_request, subscription: r.subscription, month: m } };
+			const ro = tx.step(next);
+			if (ro.kind === "applied") tx.then.push([next.event, month.business, tags(m)]);
+			else renewal = ro;
+		}
+		renewal ??= { kind: "applied" };
+		return o;
+	});
+	return { ...recorded, renewal };
+}
+
+// Bank-feed, suspense and settlement inputs inside the caller's open transaction on c, so they commit or roll back
+// with the caller's own writes, and their events name actor. Each takes the chain heads first, as every treasury
+// transaction does, so the caller must not hold a row it locked before the heads.
+export function within(c: pg.ClientBase, entity: LegalEntityId, actor: RoleId) {
+	const run: Run = async (input, business, extra, body) => transact(c, NESTED, entity, await loadPolicy(c, entity), input, business, extra, body, actor);
+	return {
+		post: (e: Input) => run(e as Event, null, {}, async (tx) => tx.step({ event: e })),
+		settle: (r: Settle) => settleWith(c, run, r),
+		charge: (r: Charge) => chargeWith(c, run, r),
+	};
 }
 
 async function loadState(c: pg.ClientBase, entity: string, p: Policy, at: Instant, t: Record<string, unknown>): Promise<State> {
@@ -291,15 +358,16 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	const policy = () => loadPolicy(pool, entity);
 
 	// One input in a transaction of its own.
-	async function own(input: Head | Event, business: string | null, extra: Record<string, unknown>, body: (tx: Tx) => Promise<Outcome>, loaded?: Loaded): Promise<Outcome> {
+	async function run(input: Head | Event, business: string | null, extra: Record<string, unknown>, body: Body, loaded?: Loaded): Promise<Recorded> {
 		const p = loaded ?? (await policy());
 		const c = await pool.connect();
 		try {
-			return (await transact(c, OWN, entity, p, input, business, extra, body)).outcome;
+			return await transact(c, OWN, entity, p, input, business, extra, body);
 		} finally {
 			c.release();
 		}
 	}
+	const own = async (...args: Parameters<typeof run>): Promise<Outcome> => (await run(...args)).outcome;
 
 	// G-12: the tranche of the request's business, its vendor's cap and its experiment's loss cap. An experiment
 	// with no loss cap is missing one too.
@@ -327,22 +395,6 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		if (await missingCeiling(tx, r, r.ceilings)) return { kind: "rejected", reason: "missing_ceiling" };
 		return null;
 	}
-
-	const requested = (r: Pick<Request, "category" | "ceilings" | "approver" | "business" | "vendor" | "at">, reservation: string, amount: number, id: string): Of<"reservation.requested"> => ({
-		type: "reservation.requested",
-		id: key(id),
-		reservation: key(reservation),
-		category: r.category,
-		ceilings: r.ceilings.map((c) => key<CeilingKey>(c)),
-		amount,
-		approver: r.approver,
-		business: key(r.business),
-		vendor: r.vendor,
-		at: r.at,
-	});
-	const settled = (id: string, reservation: string, amount: number, at: Instant): Of<"reservation.settled"> => ({ type: "reservation.settled", id: key(id), reservation: key(reservation), amount, at });
-	const businessOf = async (reservation: string): Promise<string | null> => (await pool.query("select business from reservation where id = $1", [reservation])).rows[0]?.business ?? null;
-	const openMonth = async (c: pg.ClientBase, subscription: string) => (await c.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [subscription])).rows[0];
 
 	async function reserve(r: Purchase): Promise<Outcome> {
 		const p = await policy();
@@ -382,50 +434,16 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		);
 	}
 
-	// A posted charge settles the subscription's first open month and reserves forward, so max(horizon, term) months
-	// stay reserved. Its head, subscription.renewed, names the subscription and not a month, so the month is picked
-	// under the lock and two charges posted together settle two months. A renewal the core rejects leaves the
-	// settlement in place and comes back as `renewal`.
 	async function charge(r: Charge): Promise<{ outcome: Outcome; renewal: Outcome | null }> {
-		const sub = (await pool.query("select * from subscription where id = $1", [r.subscription])).rows[0];
-		const head: Head = { type: "subscription.renewed", id: r.key, subscription: r.subscription, amount: r.amount, at: r.at };
-		let renewal: Outcome | null = null;
-		const outcome = await own(
-			head,
-			sub?.business ?? null,
-			{},
-			async (tx) => {
-				const month = await openMonth(tx.c, r.subscription);
-				// A subscription id is never an open reservation, so the core rejects a charge with no open month.
-				const e = settled(`${r.key}/settled`, month?.id ?? r.subscription, r.amount, r.at);
-				const o = tx.step({ event: e });
-				if (o.kind !== "applied" || !month) return o;
-				const tags = (m: number) => ({ action_request: month.action_request, subscription: r.subscription, month: m });
-				tx.then.push([e, month.business, tags(month.month)]);
-				const last = n((await tx.c.query("select max(month) from reservation where subscription = $1", [r.subscription])).rows[0].max);
-				const through = Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months);
-				const base = { ...toReservation(month), business: month.business, ceilings: month.ceilings, at: r.at };
-				for (let m = last + 1; m <= through && !renewal; m++) {
-					const next = { event: requested(base, newId("reservation"), n(sub.monthly_cents), `${r.key}/${m}`), meta: { actionRequest: month.action_request, subscription: r.subscription, month: m } };
-					const ro = tx.step(next);
-					if (ro.kind === "applied") tx.then.push([next.event, month.business, tags(m)]);
-					else renewal = ro;
-				}
-				renewal ??= { kind: "applied" };
-				return o;
-			},
-		);
+		const { outcome, renewal } = await chargeWith(pool, run, r);
 		return { outcome, renewal };
 	}
 
-	async function settle(r: { key: string; reservation: ReservationId; amount: number; at: Instant }): Promise<Outcome> {
-		const e = settled(r.key, r.reservation, r.amount, r.at);
-		return own(e, await businessOf(r.reservation), {}, async (tx) => tx.step({ event: e }));
-	}
+	const settle = async (r: Settle): Promise<Outcome> => (await settleWith(pool, run, r)).outcome;
 
 	async function release(r: { key: string; reservation: ReservationId; at: Instant }): Promise<Outcome> {
 		const e: Of<"reservation.released"> = { type: "reservation.released", id: key(r.key), reservation: key(r.reservation), at: r.at };
-		return own(e, await businessOf(r.reservation), {}, async (tx) => tx.step({ event: e }));
+		return own(e, await businessOf(pool, r.reservation), {}, async (tx) => tx.step({ event: e }));
 	}
 
 	// Any other treasury input: the bank feed's deposits, debits and obligations, suspense, moves and ceilings.

@@ -55,7 +55,7 @@ const all: Mutation[] = [
 		name: "a charge picks its month before the lock",
 		file: "treasury.ts",
 		edits: [
-			["const head: Head = { type: \"subscription.renewed\"", "const early = await openMonth(pool, r.subscription);\n\t\tconst head: Head = { type: \"subscription.renewed\""],
+			["const head: Head = { type: \"subscription.renewed\"", "const early = await openMonth(q, r.subscription);\n\t\tconst head: Head = { type: \"subscription.renewed\""],
 			["const month = await openMonth(tx.c, r.subscription);", "const month = early;"],
 		],
 	},
