@@ -23,6 +23,7 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `obl_` | obligation | A bill, refund owed, tax accrual, card hold or known renewal. |
 | `txn_` | external transaction | A bank, card or processor record, keyed by the provider's own id. |
 | `rcp_` | receipt | The executor's record of a provider call and its result. |
+| `jnl_` | journal entry | A balanced set of postings in the books. See [treasury](05-treasury.md). |
 | `case_` | compliance case | A legal or compliance question with a decision. |
 | `hold_` | hold | A scoped freeze. |
 | `con_` | connector | A provider adapter instance for one business. |
