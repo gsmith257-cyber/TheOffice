@@ -75,12 +75,13 @@ A ceiling is a cap that applies on top of the envelope. Venture tranches, experi
 
 The limit basis is F at the last treasury review. A limit decides who approves. The envelopes and ceilings decide whether the money exists. When F falls to zero, the envelopes are zero and nothing is approvable, whatever the limits say.
 
-- The approver limit covers the aggregate: the requested amount plus every reservation from the same business to the same vendor in the last `related_spend_window_hours`. The launch window is 168 hours. This rule stops a $45 purchase from being split into three GM approvals.
+- The approver limit covers the aggregate: the requested amount plus every reservation from the same business to the same vendor in the last `related_spend_window_hours`. The launch window is 168 hours. This rule stops a $45 purchase from being split into three GM approvals. A reservation exactly `related_spend_window_hours` old still counts.
 - The amount includes fees, taxes, usage caps and the full non-cancellable term. A $28 per month plan with a 12-month commitment is a $336 request.
-- `routeApprover` returns the cheapest approver whose limit covers the aggregate. Null means nobody can approve it at the current F. The request then becomes a funding proposal to the owner.
+- `routeApprover` returns the cheapest approver whose limit covers the aggregate. A limit equal to the aggregate covers it, in routing and in the request check alike. Null means nobody can approve it at the current F. The request then becomes a funding proposal to the owner.
 - The approver is never the requester. A GM's own purchase routes to the next approver up.
-- Agent approvals across the entity stop at the velocity cap: at launch, $100 in any 24 hours. Owner approvals do not count toward it. Approvals under a standing authorization do. The cap limits how fast a runaway agent or a compromised role can spend.
+- Agent approvals across the entity stop at the velocity cap: at launch, $100 in any 24 hours. A reservation exactly `velocity_cap.window_hours` old still counts. Owner approvals do not count toward it. Approvals under a standing authorization do. The cap limits how fast a runaway agent or a compromised role can spend.
 - A request must also fit its envelope and every named ceiling. A request can pass the approver limit and still fail `category_exhausted`.
+- The related-spend sum and the velocity sum both count a settled reservation at its actual amount, and both drop a released one.
 
 The table shows each scenario right after a treasury review.
 
@@ -99,23 +100,23 @@ At opening the envelopes are tools $60, research $80, pilot $200 and unallocated
 |---|---|---|---|
 | none | `reservation.requested`, all checks pass | open | Envelope and ceilings decrease by the amount. The amount joins O. |
 | none | `reservation.requested`, a check fails | none | Rejected with one reason: `stale_feed`, `category_exhausted`, `unknown_ceiling`, `ceiling_exhausted`, `exceeds_approver_limit`, `velocity_cap`, `open_suspense`, `invalid_amount`, `duplicate_ceiling` or `duplicate_reservation`. |
-| open | `reservation.settled` with the actual amount | settled | B decreases by the actual amount. The reservation leaves O. An under-run returns to the envelope it came from. An overrun draws on that envelope, and rebalancing absorbs the rest. |
+| open | `reservation.settled` with the actual amount | settled | B decreases by the actual amount. The reservation leaves O. An under-run returns to the envelope it came from. An overrun draws that envelope down to zero at most, and rebalancing absorbs the rest. |
 | open | `reservation.released` | released | The amount returns to its envelope and ceilings. |
 
 The checks run in this order: amount, ceiling list, duplicate id, feed freshness, open suspense, envelope, ceilings, approver limit, velocity cap. A request that names one ceiling twice fails the ceiling-list check with `duplicate_ceiling`. Counted twice, it would charge the ceiling twice for one purchase. Counted once, it would hide a malformed request. The vector "rejections follow the stated check order" pins each adjacent pair.
 
 A settlement or a payment checks its amount first, then that its reservation or obligation is still open. A settlement of zero is rejected as `invalid_amount`, because every settlement is a bank transaction that moved money. A reservation that ends with no charge is released, and an obligation that closes with no payment is cancelled.
 
-Every event carries an `id` that is its idempotency key: a bank transaction id, a webhook delivery id or a request digest. A second event with the same `id` changes nothing. A settlement for a reservation that is no longer open is rejected as `unknown_reservation` and goes to the reconciliation queue. It never posts twice.
+Every event carries an `id` that is its idempotency key: a bank transaction id, a webhook delivery id or a request digest. A second event with the same `id` changes nothing. That holds for a rejected event too: the rejection spends its `id`, so a retry after the cause clears carries a new one. A settlement for a reservation that is no longer open is rejected as `unknown_reservation` and goes to the reconciliation queue. It never posts twice.
 
 ## Recheck before execution
 
-An approval is judged once, under the policy version it was made under. The executor calls `recheck` immediately before the provider call. The recheck does not judge the approval again. It fails in four cases:
+An approval is judged once, under the policy version it was made under. The executor calls `recheck` immediately before the provider call. The recheck does not judge the approval again. It fails in four cases, checked in this order, and returns the first that applies:
 
 - The reservation is no longer open.
 - The bank feed is stale.
 - A reconciliation difference is open in suspense.
-- Cleared cash no longer covers all commitments, so B is less than O. A chargeback or an unknown debit can cause this.
+- Cleared cash no longer covers all commitments, so B is less than O. A chargeback or an unknown debit can cause this. B equal to O still passes.
 
 `control` separately checks, at capability issue and again at execution, that no hold or owner stop covers the action, that the approval has not expired, and that the approving role's delegation is still active.
 
@@ -123,7 +124,7 @@ A policy change never cancels a signed reservation. The console flags each open 
 
 ## Feed freshness
 
-If the bank feed is older than `bank_feed_max_age_hours`, which is 24 at launch, treasury rejects every new reservation with `stale_feed`. Any item open in suspense on the operating account has the same effect, with `open_suspense`. Counting every open item, not only those that affect F, removes a judgment call. `owner.resume` and the first start after a restore also wait until suspense is empty. Settlements, releases and refunds from money already earmarked continue through their own controls.
+If the bank feed is older than `bank_feed_max_age_hours`, which is 24 at launch, treasury rejects every new reservation with `stale_feed`, and a recheck fails the same way. A feed exactly `bank_feed_max_age_hours` old is still fresh. Any item open in suspense on the operating account has the same effect, with `open_suspense`. Counting every open item, not only those that affect F, removes a judgment call. `owner.resume` and the first start after a restore also wait until suspense is empty. Settlements, releases and refunds from money already earmarked continue through their own controls.
 
 ## Receipts and holdbacks
 

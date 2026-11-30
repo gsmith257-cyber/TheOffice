@@ -419,6 +419,92 @@ const scenarios: Scenario[] = [
 			{ ...reserve("r-again-c", "research", 600, "director", "vendor-e", 1, ["vendor-cap"]), outcome: "ceiling_exhausted" },
 		],
 	},
+	{
+		name: "the velocity window counts a reservation exactly 24 hours old",
+		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-vw1", "pilot", 4_000, "director", "vendor-1"),
+			reserve("r-vw2", "pilot", 4_000, "director", "vendor-2"),
+			sync(25),
+			{ ...reserve("r-vw3", "pilot", 4_000, "director", "vendor-3", 25), outcome: "velocity_cap" },
+			{ ...reserve("r-vw4", "pilot", 4_000, "director", "vendor-3", 25 + 1 / 60), expect: { envelopes: { pilot: 8_000 } } },
+		],
+	},
+	{
+		name: "related spend counts a reservation exactly 168 hours old",
+		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-rw1", "tools", 1_500, "gm"),
+			sync(169),
+			{ route: { amount: 1_000, business: "biz-1", vendor: "vendor-a", at: t(169) }, expect: "director" },
+			{ ...reserve("r-rw2", "tools", 1_000, "gm", "vendor-a", 169), outcome: "exceeds_approver_limit" },
+			{ route: { amount: 1_000, business: "biz-1", vendor: "vendor-a", at: t(169 + 1 / 60) }, expect: "gm" },
+			{ ...reserve("r-rw3", "tools", 1_000, "gm", "vendor-a", 169 + 1 / 60), outcome: "applied" },
+		],
+	},
+	{
+		name: "a bank feed exactly 24 hours old is still fresh",
+		source: "docs/spec/05-treasury.md, feed freshness; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ ...reserve("r-age", "tools", 1_000, "gm", "vendor-a", 24), outcome: "applied" },
+			{ recheck: "r-age", at: t(24), expect: "ok" },
+			{ recheck: "r-age", at: t(24 + 1 / 60), expect: "stale_feed" },
+			{ ...reserve("r-age-2", "tools", 1_000, "gm", "vendor-b", 24 + 1 / 60), outcome: "stale_feed" },
+		],
+	},
+	{
+		name: "an approver limit covers an equal aggregate, counted at the settled amount",
+		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ route: { amount: 2_000, business: "biz-1", vendor: "vendor-b", at: t(1) }, expect: "gm" },
+			{ route: { amount: 2_001, business: "biz-1", vendor: "vendor-b", at: t(1) }, expect: "director" },
+			reserve("r-eq1", "tools", 1_500, "gm"),
+			{ ...settle("r-eq1", 1_000, "bank-txn-50"), expect: { cleared: 49_000, envelopes: { tools: 5_000 } } },
+			{ route: { amount: 1_000, business: "biz-1", vendor: "vendor-a", at: t(3) }, expect: "gm" },
+			{ ...reserve("r-eq2", "tools", 1_000, "gm", "vendor-a", 3), outcome: "applied" },
+		],
+	},
+	{
+		name: "recheck passes when cleared cash equals commitments and fails in its stated order",
+		source: "docs/spec/05-treasury.md, recheck before execution; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-rc", "tools", 1_000, "gm"),
+			{ event: { type: "debit.unmatched", id: "bank-txn-60", amount: 49_000, at: t(1) }, expect: { cleared: 1_000, obligations: 1_000 } },
+			{ recheck: "r-rc", at: t(1), expect: "ok" },
+			suspend("s-rc", 100),
+			{ recheck: "r-gone", at: t(30), expect: "unknown_reservation" },
+			{ recheck: "r-rc", at: t(30), expect: "stale_feed" },
+			{ event: { type: "debit.unmatched", id: "bank-txn-61", amount: 1, at: t(1) }, expect: { cleared: 999 } },
+			{ recheck: "r-rc", at: t(1), expect: "open_suspense" },
+			unsuspend("s-rc"),
+			{ recheck: "r-rc", at: t(1), expect: "insufficient_cash" },
+		],
+	},
+	{
+		name: "an overrun empties its envelope and rebalancing absorbs the rest",
+		source: "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ ...reserve("r-over", "tools", 6_000, "owner", "hosting"), expect: { envelopes: { tools: 0 } } },
+			{ ...settle("r-over", 7_000, "bank-txn-70"), expect: { cleared: 43_000, freeCash: 33_000, envelopes: { tools: 0, research: 8_000, pilot: 20_000, unallocated: 5_000 } } },
+		],
+	},
+	{
+		name: "a rejected event spends its id",
+		source: "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ ...reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), outcome: "stale_feed" },
+			sync(25),
+			{ ...reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), outcome: "duplicate", expect: { envelopes: { tools: 6_000 } } },
+			{ ...as(reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), "req-r-retry-2"), expect: { envelopes: { tools: 5_000 } } },
+		],
+	},
 ];
 
 type Trace = { scenario: string; source: string; steps: unknown[] };

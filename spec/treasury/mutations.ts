@@ -70,6 +70,32 @@ const mutations: [name: string, from: string, to: string][] = [
 	],
 	["a move leaves the source envelope full", "[e.from]: s.envelopes[e.from] - e.amount,", "[e.from]: s.envelopes[e.from],"],
 	["anyone may move authority between envelopes", 'if (e.approver !== "ceo" && e.approver !== "owner") return reject("invalid_allocator");', ""],
+	["the velocity window excludes its last instant", "within(x, at, p.velocity_cap.window_hours)", "hoursBetween(x.at, at) < p.velocity_cap.window_hours"],
+	["the velocity window is one hour short", "within(x, at, p.velocity_cap.window_hours)", "within(x, at, p.velocity_cap.window_hours - 1)"],
+	["the related-spend window is one hour short", "within(x, at, p.related_spend_window_hours)", "within(x, at, p.related_spend_window_hours - 1)"],
+	["related spend ignores its window", " && within(x, at, p.related_spend_window_hours)", ""],
+	["a feed exactly at its maximum age is stale", "hoursBetween(s.feedAsOf, at) <= p.bank_feed_max_age_hours", "hoursBetween(s.feedAsOf, at) < p.bank_feed_max_age_hours"],
+	["routing needs a limit above the aggregate", "limits[r] >= aggregate", "limits[r] > aggregate"],
+	["a request at exactly its approver limit is refused", "if (roleLimits(s, p)[e.approver] < aggregate)", "if (roleLimits(s, p)[e.approver] <= aggregate)"],
+	[
+		"recheck checks the feed before the reservation",
+		'if (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };\n\tif (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };',
+		'if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };\n\tif (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };',
+	],
+	[
+		"recheck checks suspense before the feed",
+		'if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };\n\tif (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };',
+		'if (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };\n\tif (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };',
+	],
+	[
+		"recheck checks cash before suspense",
+		'if (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };\n\tif (s.cleared < committed(s)) return { ok: false, reason: "insufficient_cash" };',
+		'if (s.cleared < committed(s)) return { ok: false, reason: "insufficient_cash" };\n\tif (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };',
+	],
+	["recheck fails when cleared cash equals commitments", "if (s.cleared < committed(s)) return", "if (s.cleared <= committed(s)) return"],
+	["a settlement keeps the reserved amount in recent spend", "{ ...x, amount: actual }", "x"],
+	["an overrun drives its envelope negative", "Math.max(0, s.envelopes[r.category] + (r.amount - actual))", "s.envelopes[r.category] + (r.amount - actual)"],
+	["a rejected event is not recorded as seen", "({ state: { ...s0, seen: [...s0.seen, e.id] }, outcome", "({ state: s0, outcome"],
 ];
 
 let failed = 0;

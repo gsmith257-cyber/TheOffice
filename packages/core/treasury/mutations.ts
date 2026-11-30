@@ -77,6 +77,35 @@ const mutations: Mutation[] = [
 	["role limits are not checked for order", "policy.ts", "if (a.share_of_free_cash_bps > b.share_of_free_cash_bps || a.max_cents > b.max_cents)", "if (false)"],
 	["a move leaves the source envelope full", "treasury.ts", "[e.from]: cents(s.envelopes[e.from] - e.amount),", "[e.from]: s.envelopes[e.from],"],
 	["anyone may move authority between envelopes", "treasury.ts", 'if (e.approver !== "ceo" && e.approver !== "owner") return reject("invalid_allocator");', ""],
+	["the velocity window excludes its last instant", "treasury.ts", "within(x, at, p.velocity_cap.window_hours)", "hoursBetween(x.at, at) < p.velocity_cap.window_hours"],
+	["the velocity window is one hour short", "treasury.ts", "within(x, at, p.velocity_cap.window_hours)", "within(x, at, p.velocity_cap.window_hours - 1)"],
+	["the related-spend window is one hour short", "treasury.ts", "within(x, at, p.related_spend_window_hours)", "within(x, at, p.related_spend_window_hours - 1)"],
+	["related spend ignores its window", "treasury.ts", " && within(x, at, p.related_spend_window_hours)", ""],
+	["a feed exactly at its maximum age is stale", "treasury.ts", "hoursBetween(s.feedAsOf, at) <= p.bank_feed_max_age_hours", "hoursBetween(s.feedAsOf, at) < p.bank_feed_max_age_hours"],
+	["routing needs a limit above the aggregate", "treasury.ts", "limits[r] >= aggregate", "limits[r] > aggregate"],
+	["a request at exactly its approver limit is refused", "treasury.ts", "if (roleLimits(s, p)[e.approver] < aggregate)", "if (roleLimits(s, p)[e.approver] <= aggregate)"],
+	[
+		"recheck checks the feed before the reservation",
+		"treasury.ts",
+		'if (!s.reservations.has(reservation)) return "unknown_reservation";\n\tif (!feedIsFresh(s, p, at)) return "stale_feed";',
+		'if (!feedIsFresh(s, p, at)) return "stale_feed";\n\tif (!s.reservations.has(reservation)) return "unknown_reservation";',
+	],
+	[
+		"recheck checks suspense before the feed",
+		"treasury.ts",
+		'if (!feedIsFresh(s, p, at)) return "stale_feed";\n\tif (s.suspense.size > 0) return "open_suspense";',
+		'if (s.suspense.size > 0) return "open_suspense";\n\tif (!feedIsFresh(s, p, at)) return "stale_feed";',
+	],
+	[
+		"recheck checks cash before suspense",
+		"treasury.ts",
+		'if (s.suspense.size > 0) return "open_suspense";\n\tif (s.cleared < committed(s)) return "insufficient_cash";',
+		'if (s.cleared < committed(s)) return "insufficient_cash";\n\tif (s.suspense.size > 0) return "open_suspense";',
+	],
+	["recheck fails when cleared cash equals commitments", "treasury.ts", "if (s.cleared < committed(s)) return", "if (s.cleared <= committed(s)) return"],
+	["a settlement keeps the reserved amount in recent spend", "treasury.ts", "{ ...x, amount: cents(actual) }", "x"],
+	["an overrun drives its envelope negative", "treasury.ts", "cents(Math.max(0, s.envelopes[r.category] + (r.amount - actual)))", "cents(s.envelopes[r.category] + (r.amount - actual))"],
+	["a rejected event is not recorded as seen", "treasury.ts", "({ state: { ...s0, seen }, outcome", "({ state: s0, outcome"],
 ];
 
 function copy(): string {
