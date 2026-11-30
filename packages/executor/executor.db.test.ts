@@ -406,6 +406,57 @@ test("Live: the TLA+ counterexample no-inflight-wait.cfg replays against the exe
 	assert.equal(fake.chargesFor(second.reservation), 0);
 });
 
+test("Unit: an owner stop halts the lookups of an ambiguous call, and a provider that stops answering leaves it ambiguous", async () => {
+	const w = await world();
+	const halted = await w.ready();
+	const { ex, fake } = await w.start();
+	fake.chaos = (r) => (r.method === "POST" ? { land: { late: BOUND - SECOND }, response: "lost" } : { land: "now", response: "lost" });
+	const stopAfterWrite: Transport = {
+		async send(r) {
+			if (r.method === "GET") ok(await w.a.stop({ scope: { scope: "portfolio" }, owner: w.role.owner, at: T1 }));
+			return fake.send(r);
+		},
+	};
+	const stopped = await w.start({ fake, transport: stopAfterWrite, clock: virtualClock(new Date(Date.parse(T1) + SECOND).toISOString()) });
+	assert.deepEqual(ok(await stopped.ex.execute(halted.cap)), { state: "ambiguous", why: "owner_stop" });
+	assert.deepEqual(fake.received.map((r) => r.method), ["POST", "GET"], "the stop placed during the first lookup keeps the second from leaving");
+	const stop = (await s.admin.query("select id from hold where class = 'stop' and released_at is null")).rows[0].id;
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+
+	const silent = await w.ready();
+	fake.chaos = (r) => (r.method === "POST" ? { land: "never", response: "lost" } : { land: "now", response: "lost" });
+	assert.deepEqual(ok(await ex.execute(silent.cap)), { state: "ambiguous", why: "no_answer" });
+	assert.equal((await w.reservationOf(silent.reservation)).state, "open", "an ambiguous call keeps its reservation");
+});
+
+test("Unit: a capability that expires while the executor claims it is never sent", async () => {
+	const w = await world();
+	const { request, reservation, cap } = await w.ready();
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const fake = new FakeVendor(clock);
+	const ex = executor({
+		pool: execPool,
+		entity: w.entity,
+		environment: "development",
+		controlKey: signing.publicKey,
+		adapters: new Map([[w.vendor as string, fake]]),
+		vault: async (_c, ref) => ({ ref, environment: "development", secret: TEST_KEY }),
+		transport: fake,
+		// A slow recheck: the capability expires before the claim commits.
+		recheck: async (res, at) => {
+			clock.advance(10 * 60 * SECOND);
+			return w.t.recheck(res, at);
+		},
+		clock,
+	});
+	await ex.load();
+	assert.equal(ok(await ex.execute(cap)).state, "failed");
+	assert.equal(fake.received.length, 0);
+	ok(await w.a.claimed({ request }));
+	assert.deepEqual(ok(await w.a.finish({ request, at: T1 })), { state: "failed" });
+	assert.equal((await w.reservationOf(reservation)).state, "released");
+});
+
 test("G-24: a connector with a null recovery date cannot go live, and the executor refuses to load it", async () => {
 	const w = await world();
 	const { cap } = await w.ready();
