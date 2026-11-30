@@ -69,7 +69,7 @@ function readable(path: string): string | null {
 export function sendsMoney(method: string, path: string): boolean {
 	if (method === "GET") return false;
 	const p = readable(path);
-	return p === null || SEND_MONEY_SEGMENTS.test(p) || SEND_MONEY_SEGMENTS.test(path.toLowerCase());
+	return p === null || SEND_MONEY_SEGMENTS.test(p);
 }
 
 // G-57: the bank connector exposes card operations and the read-only feed, and nothing else
