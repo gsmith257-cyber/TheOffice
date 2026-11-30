@@ -228,12 +228,28 @@ export function executor(cfg: Config) {
 				const guards: Guards = { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
 				const blockers = blockedBy(subject, guards, now);
 				if (blockers.length) refuse("blocked", blockers);
+				// The claim loses to control's expiry and to treasury's release, which take the chain heads first as this
+				// transaction did in append_event(). The expiry is the database's clock at this statement, not the
+				// transaction's start.
 				const k = await c.query(
 					`update capability k set claimed_at = $3 from action_request q
-					where k.id = $1 and k.nonce = $2 and k.claimed_at is null and q.id = k.action_request and q.state = 'ready'`,
+					where k.id = $1 and k.nonce = $2 and k.claimed_at is null and q.id = k.action_request and q.state = 'ready'
+					and k.expires_at > clock_timestamp()
+					and (k.payload ->> 'reservation' is null or exists (select from reservation r where r.id = k.payload ->> 'reservation' and r.state = 'open'))`,
 					[p.capability, p.nonce, now],
 				);
-				if (k.rowCount !== 1) refuse("already_claimed");
+				if (k.rowCount !== 1) {
+					const why = (
+						await c.query(
+							`select k.claimed_at is not null as claimed, q.state, k.expires_at <= clock_timestamp() as expired from capability k join action_request q on q.id = k.action_request where k.id = $1`,
+							[p.capability],
+						)
+					).rows[0];
+					if (why?.claimed) refuse("already_claimed");
+					if (why?.state !== "ready") refuse("not_ready");
+					if (why?.expired) refuse("expired");
+					throw new Refused({ ok: false, reason: "recheck_failed", recheck: "unknown_reservation" });
+				}
 			} else {
 				const stops = stopsOn(all, { entity, business: a.business, kind: a.kind, connector: conn.id });
 				if (stops.length) refuse("blocked", stops);

@@ -35,7 +35,8 @@ after(async () => {
 	await s.drop();
 });
 
-const T0 = "2026-12-01T00:00:00.000Z" as Instant;
+// A day ahead of the database's clock, on the hour, so a capability issued at T1 is unexpired by clock_timestamp().
+const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 86_400_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 1);
 const WEEK = hoursAfter(T0, 24 * 7);
 const SECOND = 1000;
@@ -447,6 +448,36 @@ test("Unit: a capability that expires while the executor claims it is never sent
 	ok(await w.a.claimed({ request }));
 	assert.deepEqual(ok(await w.a.finish({ request, at: T1 })), { state: "failed" });
 	assert.equal((await w.reservationOf(reservation)).state, "released");
+});
+
+test("Unit: a claim racing control's expiry or treasury's release loses cleanly, and nothing reaches the provider", async () => {
+	const w = await world();
+	// control expires the request once its capability's expiry passes unclaimed, and releases the money.
+	const expired = await w.ready();
+	assert.equal(reason(await w.a.issue({ request: expired.request, at: hoursAfter(T1, 11 / 60) })), "capability_expired");
+	const { ex, fake } = await w.start();
+	assert.equal(reason(await ex.execute(expired.cap)), "not_ready");
+	// The database's clock passed the expiry, while the executor's clock lags behind it.
+	const late = await w.ready();
+	await s.admin.query("update capability set issued_at = clock_timestamp() - interval '11 minutes', expires_at = clock_timestamp() - interval '1 minute' where id = $1", [late.cap.payload.capability]);
+	assert.equal(reason(await ex.execute(late.cap)), "expired");
+	// Treasury's reaper released the reservation of a capability nobody had claimed.
+	const released = await w.ready();
+	assert.deepEqual((await w.t.recover(T1)).map((r) => [r.reservation, r.as]), [[late.reservation, "released"], [released.reservation, "released"]]);
+	const r = await ex.execute(released.cap);
+	assert.deepEqual([reason(r), !r.ok && r.recheck], ["recheck_failed", "unknown_reservation"]);
+	// The same release between the recheck and the claim: the claim transaction sees it.
+	const raced = await w.ready();
+	const racing = await w.start({ recheck: async (res, at) => {
+		const before = await w.t.recheck(res, at);
+		await w.t.release({ key: `race/${res}`, reservation: res, at });
+		return before;
+	} });
+	const lost = await racing.ex.execute(raced.cap);
+	assert.deepEqual([reason(lost), !lost.ok && lost.recheck], ["recheck_failed", "unknown_reservation"]);
+	assert.equal(fake.received.length + racing.fake.received.length, 0);
+	const claimed = await s.admin.query("select count(*)::int as n from capability where action_request = any($1) and claimed_at is not null", [[expired.request, late.request, released.request, raced.request]]);
+	assert.equal(claimed.rows[0].n, 0);
 });
 
 test("G-24: a connector with a null recovery date cannot go live, and the executor refuses to load it", async () => {

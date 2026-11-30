@@ -20,7 +20,7 @@ The manifest schema is in [`packages/core/connector/manifest.ts`](../core/connec
 | verify | the Ed25519 signature, the 10-minute lifetime and the expiry, with PR-07's `verifyCapability`; then that `capability.payload` holds this payload, and that `digestOf(action_request.action)` equals the signed digest | `bad_signature`, `bad_lifetime`, `expired`, `unknown_capability`, `payload_mismatch`, `digest_mismatch` |
 | connector | the connector the action names, or for a purchase the business's live connector for its vendor | `no_connector` |
 | recheck | treasury's recheck of the reservation | `recheck_failed`, with treasury's reason |
-| claim | one transaction: `provider.called`, then `blockedBy()` on the holds, stops, approvals and delegations it reads, then `claimed_at` on the nonce while the request is `ready` | `blocked` with the blockers, `already_claimed` |
+| claim | one transaction: `provider.called`, which takes the chain heads, then `blockedBy()` on the holds, stops, approvals and delegations it reads, then `claimed_at` on the nonce while the request is `ready`, the capability is unexpired by the database clock at that statement, and its reservation is still open. A claim racing control's expiry or treasury's release loses. | `blocked` with the blockers, `already_claimed`, `not_ready`, `expired`, `recheck_failed` |
 | send | the write, keyed by the capability's idempotency key. A capability that expired while it was claimed is not sent. | |
 | record | a receipt for the call, its effect as an `external_transaction`, and `action.executed` or `action.ambiguous` with the lifecycle trigger | |
 
