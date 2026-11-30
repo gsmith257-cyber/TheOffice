@@ -42,6 +42,7 @@ let next = 100;
 const evt = () => id("evt", next++);
 const appendSql = (type: string, extra = "", field = "chain", payload = '{"n": 1}') => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '${payload}'${extra})).${field};`;
 const B2 = id("biz", 2), OTHER_REQ = id("req", 3);
+const migrations = readdirSync(new URL("migrations", import.meta.url)).filter((f) => f.endsWith(".sql")).length;
 
 before(() => {
 	ok(psql(admin, `create database ${name};`));
@@ -70,7 +71,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=${readdirSync(new URL("migrations", import.meta.url)).filter((f) => f.endsWith(".sql")).length},write_freeze=1`);
+	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });

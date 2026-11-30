@@ -29,14 +29,13 @@ const PROCESS_TABLES = [
 export const matrix: Matrix = JSON.parse(readFileSync(join(here, "grants.json"), "utf8"));
 export const accountingTypes: string[] = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8")).audit.accounting_event_types;
 
-// Each table's columns, as the CREATE TABLE statements in the migrations declare them, one per line, followed
-// by the columns that later ALTER TABLE statements add, one "add column" per line.
+// Each table's columns, as the CREATE TABLE statements in the migrations declare them, one per line,
+// then each ALTER TABLE ... ADD COLUMN in migration order.
 export const schemaColumns: Record<string, string[]> = {};
 for (const f of readdirSync(join(here, "migrations")).filter((f) => f.endsWith(".sql")).sort())
-	for (const [, created, body, altered, changes] of readFileSync(join(here, "migrations", f), "utf8").matchAll(/^create table (\w+) \(\n([\s\S]*?)\n\);|^alter table (\w+)\n([\s\S]*?);$/gm)) {
-		if (created) schemaColumns[created] = [...(body ?? "").matchAll(/^\t(\w+) /gm)].map((c) => c[1] ?? "").filter((c) => !CONSTRAINTS.has(c));
-		else if (altered) (schemaColumns[altered] ??= []).push(...[...(changes ?? "").matchAll(/^\tadd column (\w+) /gm)].map((c) => c[1] ?? ""));
-	}
+	for (const [, created = "", body = "", altered = "", column = ""] of readFileSync(join(here, "migrations", f), "utf8").matchAll(/^create table (\w+) \(\n([\s\S]*?)\n\);|^alter table (\w+) add column (\w+) /gm))
+		if (created) schemaColumns[created] = [...body.matchAll(/^\t(\w+) /gm)].map((c) => c[1] ?? "").filter((c) => !CONSTRAINTS.has(c));
+		else (schemaColumns[altered] ??= []).push(column);
 
 // The writes each process role may make, derived from the "Who writes each table" rows of 07-security:
 // the writer cell names the role, and its "only `a`, `b` and `c`" names the columns. A cell that names

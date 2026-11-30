@@ -27,27 +27,24 @@ create table treasury_key (
 	primary key (entity, id)
 );
 
-alter table ceiling
-	add column experiment text references experiment,
-	add column vendor text,
-	add check ((kind = 'experiment_loss') = (experiment is not null)),
-	add check ((kind = 'vendor') = (vendor is not null));
+alter table ceiling add column experiment text references experiment;
+alter table ceiling add column vendor text;
+alter table ceiling add check ((kind = 'experiment_loss') = (experiment is not null));
+alter table ceiling add check ((kind = 'vendor') = (vendor is not null));
 
-alter table subscription
-	add column monthly_cents bigint not null check (monthly_cents > 0),
-	add column min_term_months integer not null check (min_term_months >= 0);
+alter table subscription add column monthly_cents bigint not null check (monthly_cents > 0);
+alter table subscription add column min_term_months integer not null check (min_term_months >= 0);
 
 -- A subscription reserves one row per month of its horizon, all under the action request that approved it.
-alter table reservation
-	add column business text not null references business,
-	add column vendor text not null,
-	add column category text not null check (category in ('tools', 'research', 'pilot', 'unallocated')),
-	add column approver text not null check (approver in ('gm', 'director', 'ceo', 'standing', 'owner')),
-	add column ceilings text[] not null,
-	add column requested_at timestamptz(3) not null,
-	add column subscription text references subscription,
-	add column month integer check (month > 0),
-	add check ((subscription is null) = (month is null)),
-	add unique (subscription, month),
-	drop constraint reservation_action_request_key;
+alter table reservation add column business text not null references business;
+alter table reservation add column vendor text not null;
+alter table reservation add column category text not null check (category in ('tools', 'research', 'pilot', 'unallocated'));
+alter table reservation add column approver text not null check (approver in ('gm', 'director', 'ceo', 'standing', 'owner'));
+alter table reservation add column ceilings text[] not null;
+alter table reservation add column requested_at timestamptz(3) not null;
+alter table reservation add column subscription text references subscription;
+alter table reservation add column month integer check (month > 0);
+alter table reservation add check ((subscription is null) = (month is null));
+alter table reservation add unique (subscription, month);
+alter table reservation drop constraint reservation_action_request_key;
 create unique index reservation_one_per_purchase on reservation (action_request) where subscription is null;
