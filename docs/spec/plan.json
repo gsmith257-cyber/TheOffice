@@ -135,7 +135,12 @@
 			],
 			"may_touch": [
 				"packages/core/authority/",
-				"packages/control/authority/"
+				"packages/control/authority/",
+				"packages/db/",
+				"packages/control/ledger/",
+				"pnpm-lock.yaml",
+				"docs/spec/03-domain-model.md",
+				"docs/spec/07-security.md"
 			],
 			"review_gated": true
 		},
