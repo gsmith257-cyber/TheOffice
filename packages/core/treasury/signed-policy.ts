@@ -1,0 +1,70 @@
+import { verify, type KeyObject } from "node:crypto";
+import type { Parsed } from "../parse.ts";
+import { parseInstant, parseKey, type EditorKey, type Instant } from "./keys.ts";
+import { parsePolicy, type Policy } from "./policy.ts";
+
+export interface SignedPolicy {
+	policy: Policy;
+	editor: EditorKey;
+	effective_at: Instant;
+}
+
+export const SIGNED_POLICY_REFUSALS = {
+	not_json: "the signed policy is not JSON",
+	not_canonical: "the signed policy is not canonical JSON",
+	bad_shape: "the signed policy must hold exactly editor, effective_at, policy and signature",
+	bad_signature_encoding: "signature must be 64 bytes of base64",
+	not_ed25519: "the owner key must be an Ed25519 public key",
+	bad_signature: "signature does not verify under the owner key",
+} as const;
+
+const DOCUMENT_KEYS = ["editor", "effective_at", "policy", "signature"];
+
+export function canonical(v: unknown): string {
+	if (v === null) return "null";
+	if (typeof v === "boolean") return v ? "true" : "false";
+	if (typeof v === "string") return JSON.stringify(v);
+	if (typeof v === "number") {
+		if (!Number.isSafeInteger(v)) throw new Error(`canonical: ${v} is not a safe integer`);
+		return String(v);
+	}
+	if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+	if (typeof v === "object") {
+		const o = v as Record<string, unknown>;
+		return `{${Object.keys(o)
+			.sort()
+			.map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
+			.join(",")}}`;
+	}
+	throw new Error(`canonical: unsupported value of type ${typeof v}`);
+}
+
+const refuse = (reason: keyof typeof SIGNED_POLICY_REFUSALS): Parsed<never> => ({ ok: false, errors: [SIGNED_POLICY_REFUSALS[reason]] });
+
+export function verifySignedPolicy(text: string, ownerKey: KeyObject): Parsed<SignedPolicy> {
+	if (ownerKey.type !== "public" || ownerKey.asymmetricKeyType !== "ed25519") return refuse("not_ed25519");
+	let doc: unknown;
+	try {
+		doc = JSON.parse(text);
+	} catch {
+		return refuse("not_json");
+	}
+	try {
+		if (canonical(doc) !== text) return refuse("not_canonical");
+	} catch {
+		return refuse("not_canonical");
+	}
+	if (typeof doc !== "object" || doc === null || Array.isArray(doc) || Object.keys(doc).join() !== DOCUMENT_KEYS.join())
+		return refuse("bad_shape");
+	const { signature, ...body } = doc as Record<string, unknown>;
+	const sig = typeof signature === "string" ? Buffer.from(signature, "base64") : Buffer.alloc(0);
+	if (sig.length !== 64 || sig.toString("base64") !== signature) return refuse("bad_signature_encoding");
+	if (!verify(null, Buffer.from(canonical(body)), ownerKey, sig)) return refuse("bad_signature");
+
+	const editor = parseKey<"editor">(body.editor, "editor");
+	const effectiveAt = parseInstant(body.effective_at, "effective_at");
+	const policy = parsePolicy(body.policy);
+	if (!editor.ok || !effectiveAt.ok || !policy.ok)
+		return { ok: false, errors: [editor, effectiveAt, policy].flatMap((r) => (r.ok ? [] : r.errors)) };
+	return { ok: true, value: { policy: policy.value, editor: editor.value, effective_at: effectiveAt.value } };
+}

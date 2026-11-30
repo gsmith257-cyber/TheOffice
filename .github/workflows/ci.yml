@@ -157,6 +157,19 @@ jobs:
           DATABASE_URL=postgresql://postgres@localhost:5432/office_restored pnpm --silent db:migrate | tee /tmp/migrate.out
           grep -q 'up to date' /tmp/migrate.out
 
+  core-treasury-mutations:
+    name: Core treasury mutations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: node packages/core/treasury/mutations.ts
+
   g26:
     name: G-26 exact versions
     runs-on: ubuntu-24.04
