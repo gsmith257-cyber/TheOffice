@@ -5,6 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"test": "tsc -p . && node grants.ts --check",
+		"test:db": "node --test db.test.ts",
 		"migrate": "node migrate.ts"
 	}
 }

@@ -1,0 +1,257 @@
+// Database tests for schema v1 (gates G-21 and G-68). They need a Postgres 16 server:
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/db/db.test.ts
+// The URL's user must be a superuser. Each run creates a scratch database and drops it.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
+import { accountingTypes, inserterOf, matrix, PRIVILEGES } from "./grants.ts";
+import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
+
+const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
+const name = `office_test_${process.pid}`;
+const url = Object.assign(new URL(admin), { pathname: `/${name}` }).toString();
+
+const OWNER = "set role office_owner;";
+const as = (role: string) => `set session authorization ${role};`;
+const sql = (body: string, prefix = "") => psql(url, `\\set VERBOSITY verbose\n${prefix}\n${body}`);
+const ok = (r: Result) => assert.equal(r.status, 0, r.stderr);
+const refused = (r: Result, code: string, message: RegExp) => {
+	assert.notEqual(r.status, 0, `expected ${code}, but it succeeded`);
+	assert.match(r.stderr, new RegExp(`ERROR:  ${code}: `), r.stderr);
+	assert.match(r.stderr, message, r.stderr);
+};
+const json = <T>(r: Result): T => (ok(r), JSON.parse(r.stdout));
+
+const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(26, "0")}`;
+const E = id("ent", 1), B = id("biz", 1), P = id("pol", 1), REQUESTER = id("role", 1), APPROVER = id("role", 2), REQ = id("req", 1);
+const DIGEST = "a".repeat(64);
+let next = 100;
+const evt = () => id("evt", next++);
+const appendSql = (type: string, extra = "") => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '{"n": 1}'${extra})).chain;`;
+
+before(() => {
+	ok(psql(admin, `create database ${name};`));
+	migrate(url);
+});
+after(() => psql(admin, `drop database if exists ${name} with (force);`));
+
+let seeded = false;
+function seed() {
+	if (seeded) return;
+	ok(sql(`
+		insert into entity values ('${E}', 'Launch LLC');
+		insert into business (id, entity, name) values ('${B}', '${E}', 'A');
+		insert into policy_version values ('${P}', '${E}', 1, '{}', 'sig');
+		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo');
+		insert into task_type values ('${id("tty", 1)}', 'buy', 'manual');
+		insert into task (id, business, task_type, owner_role, deadline) values ('${id("task", 1)}', '${B}', '${id("tty", 1)}', '${REQUESTER}', now());
+		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{}');
+	`));
+	seeded = true;
+}
+
+test("the migration gives an empty schema, and a rerun applies nothing", () => {
+	const r = sql(`select string_agg(relname || '=' || n, ',' order by relname) from (
+		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
+		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
+	ok(r);
+	assert.equal(r.stdout.trim(), `event_type=${inserterOf.size},schema_migration=2,write_freeze=1`);
+	assert.deepEqual(migrate(url), []);
+	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
+});
+
+test("G-21: every cell of the grant matrix is allowed or refused as grants.json says", () => {
+	const cells = json<{ role: string; tbl: string; priv: string; allowed: boolean }[]>(sql(`
+		create temp table cell (role text, tbl text, priv text, allowed boolean);
+		do $$
+		declare r text; t text; p text; col text; stmt text; allowed boolean;
+		begin
+			foreach r in array array[${matrix.roles.map((r) => `'${r}'`).join(",")}] loop
+				for t in select tablename from pg_tables where schemaname = 'public' loop
+					select attname into col from pg_attribute where attrelid = t::regclass and attnum = 1;
+					foreach p in array array[${PRIVILEGES.map((p) => `'${p}'`).join(",")}] loop
+						stmt := case p
+							when 'SELECT' then format('select from %I limit 0', t)
+							when 'INSERT' then format('insert into %I default values', t)
+							when 'UPDATE' then format('update %I set %I = null where false', t, col)
+							when 'DELETE' then format('delete from %I where false', t)
+							else format('truncate %I', t) end;
+						begin
+							execute format('set local role %I', r);
+							execute stmt;
+							raise exception 'undo';
+						exception
+							when insufficient_privilege then allowed := false;
+							when others then allowed := true;
+						end;
+						insert into cell values (r, t, p, allowed);
+					end loop;
+				end loop;
+			end loop;
+		end $$;
+		select json_agg(cell) from cell;`));
+	assert.deepEqual([...new Set(cells.map((c) => c.tbl))].sort(), Object.keys(matrix.tables).sort(), "every table is in grants.json");
+	const wrong = cells.filter((c) => c.allowed !== (matrix.tables[c.tbl]?.[c.role] ?? []).includes(c.priv as never));
+	assert.deepEqual(wrong, []);
+	assert.equal(cells.length, matrix.roles.length * Object.keys(matrix.tables).length * PRIVILEGES.length);
+	assert.ok(cells.some((c) => c.allowed) && cells.some((c) => !c.allowed));
+});
+
+test("G-21: each event type is inserted by its one role, and refused for every other", () => {
+	seed();
+	for (const role of matrix.roles) {
+		const r = sql(`
+			do $$
+			declare t text; mine text[] := '{}';
+			begin
+				for t in select type from event_type order by type loop
+					begin
+						perform append_event('${id("evt", 1)}', t, '${E}', null, '${P}', '{}');
+						raise exception 'undo';
+					exception
+						when insufficient_privilege then null;
+						when others then if sqlerrm = 'undo' then mine := mine || t; else raise; end if;
+					end;
+				end loop;
+				raise notice 'allowed=%', array_to_string(mine, ' ');
+			end $$;`, as(role));
+		ok(r);
+		const allowed = (/allowed=(.*)/.exec(r.stderr)?.[1] ?? "").split(" ").filter(Boolean);
+		assert.deepEqual(allowed, [...inserterOf].filter(([, who]) => who === role).map(([t]) => t).sort(), role);
+	}
+});
+
+test("G-21: as office_runner, inserting an approval.decided event fails, and office_control succeeds", () => {
+	seed();
+	refused(sql(appendSql("approval.decided"), as("office_runner")), "42501", /office_runner may not insert approval\.decided/);
+	refused(sql(`insert into event (id) values ('${evt()}');`, as("office_runner")), "42501", /permission denied for table event/);
+	ok(sql(appendSql("approval.decided"), as("office_control")));
+});
+
+test("append_event picks the chain as chainFor does and assigns seq, prev_hash, hash, at and actor", () => {
+	seed();
+	const cases: [string, boolean][] = [["task.created", false], ["treasury.reviewed", false], ["task.claimed", false], ["action.requested", true], ["reservation.settled", false]];
+	for (const [type, rail] of cases) {
+		const r = sql(appendSql(type, `, p_role_id => '${REQUESTER}', p_money_rail => ${rail}`), as("office_control"));
+		ok(r);
+		assert.equal(r.stdout.trim(), chainFor(type, rail, accountingTypes), type);
+	}
+	ok(sql(appendSql("provider.called"), as("office_executor")));
+	const rows = json<(Event & { fresh: boolean })[]>(sql(`select json_agg(event_json(e) || jsonb_build_object('fresh', e.at > now() - interval '5 minutes') order by chain, seq) from event e;`));
+	for (const chain of ["accounting", "general"]) {
+		const log = rows.filter((e) => e.chain === chain);
+		assert.ok(log.length > 1, chain);
+		log.forEach((e, i) => {
+			const { hash, fresh, ...unsigned } = e;
+			assert.equal(e.seq, i + 1, `${chain} seq is gapless`);
+			assert.equal(e.prev_hash, i ? log[i - 1]?.hash : GENESIS, `${chain} ${e.seq} links to the event before`);
+			assert.equal(hash, hashOf(unsigned), `${chain} ${e.seq} hash matches spec/audit/chain.ts`);
+			assert.ok(fresh, "at is the append time");
+		});
+	}
+	assert.ok(rows.some((e) => e.type === "provider.called" && e.actor === "office_executor"));
+	assert.ok(rows.some((e) => e.actor === `${REQUESTER}@office_control`));
+});
+
+test("the database's hash function reproduces the two golden hashes of spec/audit/check.ts", () => {
+	const types = ["action.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called", "action.executed", "agent.tool_called", "reservation.settled", "agent_run.finished", "audit.segment_written"];
+	let log: Event[] = [];
+	for (let i = 0; i < 20; i++)
+		log = append(log, {
+			chain: "accounting",
+			id: `evt_${String(i).padStart(4, "0")}`,
+			type: types[i % types.length] ?? "",
+			at: `2026-11-29T10:${String(i).padStart(2, "0")}:00Z`,
+			entity: "ent_launch",
+			business: "biz_a",
+			actor: i % 2 ? "gm@biz_a" : "executor",
+			correlation: `task_${String(i >> 2).padStart(4, "0")}`,
+			causation: i === 0 ? null : `evt_${String(i - 1).padStart(4, "0")}`,
+			policy_version: "pol_0001",
+			external_ref: i % 5 === 4 ? `ch_${i}` : null,
+			payload: { amount_cents: 1000 + i, digest: `d${i}` },
+		});
+	const r = sql(`
+		create temp table fx (like event);
+		insert into fx select * from jsonb_populate_recordset(null::fx, '${JSON.stringify(log)}');
+		do $$
+		declare s bigint; prev text := repeat('0', 64);
+		begin
+			for s in select seq from fx order by seq loop
+				update fx set prev_hash = prev where seq = s;
+				update fx set hash = event_hash(row(fx.*)::event) where seq = s returning hash into prev;
+			end loop;
+		end $$;
+		select string_agg(hash, ' ' order by seq) from fx;`);
+	ok(r);
+	const hashes = r.stdout.trim().split(" ");
+	assert.equal(hashes[0], "7efd5f9c69af3077a67648da97ccec339eab2588a546b185fa19199fbcce5bac");
+	assert.equal(hashes[19], "42835bc8d0e6ac054c04124d9f6b46bba5a6a78532efb327e9772d2171b58e2c");
+	assert.deepEqual(hashes, log.map((e) => e.hash));
+});
+
+test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privilege and by trigger", () => {
+	seed();
+	ok(sql(appendSql("task.created"), as("office_control")));
+	const statements = [`update event set payload = '{}'`, "delete from event", "truncate event cascade"];
+	for (const role of matrix.roles)
+		for (const s of statements) refused(sql(`${s};`, as(role)), "42501", /permission denied for table event/);
+	for (const prefix of [OWNER, ""])
+		for (const s of statements) refused(sql(`${s};`, prefix), "55000", /event is append-only/);
+	assert.notEqual(sql("select count(*) from event;").stdout.trim(), "0");
+});
+
+test("as office_runner, inserting into reservation fails, and office_control succeeds", () => {
+	seed();
+	const insert = (n: number) => `insert into reservation (id, action_request, amount_cents) values ('${id("res", n)}', '${n === 1 ? REQ : id("req", 2)}', 4500);`;
+	refused(sql(insert(1), as("office_runner")), "42501", /permission denied for table reservation/);
+	ok(sql(insert(2), as("office_control")));
+});
+
+test("restore_events refuses every caller but office_audit, and refuses while writes are open", () => {
+	seed();
+	const last = json<Event>(sql(`select event_json(e) from event e where chain = 'general' order by seq desc limit 1;`));
+	const { seq, prev_hash, hash, ...body } = last;
+	const [, restored] = append([last], { ...body, id: evt(), type: "task.done", at: "2026-11-30T09:00:00Z" });
+	const restore = `select restore_events('${JSON.stringify([restored])}');`;
+	const freeze = (on: boolean) => ok(sql(`update write_freeze set frozen = ${on};`, as("office_audit")));
+
+	refused(sql(restore, as("office_audit")), "55000", /writes are open/);
+	freeze(true);
+	try {
+		for (const role of matrix.roles.filter((r) => r !== "office_audit")) refused(sql(restore, as(role)), "42501", /permission denied for function restore_events/);
+		for (const prefix of [OWNER, ""]) refused(sql(restore, prefix), "42501", /postgres may not restore events/);
+		refused(sql(appendSql("task.created"), as("office_control")), "55000", /writes are frozen/);
+		const r = sql(restore, as("office_audit"));
+		ok(r);
+		assert.equal(r.stdout.trim(), "1");
+	} finally {
+		freeze(false);
+	}
+	assert.equal(sql(`select event_hash(e) = hash and hash = '${restored?.hash}' from event e where id = '${restored?.id}';`).stdout.trim(), "t");
+	ok(sql(appendSql("task.created"), as("office_control")));
+});
+
+test("an unbalanced journal entry fails at commit, and a balanced one commits", () => {
+	seed();
+	const source = sql("select id from event where chain = 'accounting' limit 1;").stdout.trim();
+	const entry = (n: number, amounts: number[]) => `
+		begin;
+		insert into journal_entry values ('${id("jnl", n)}', '${E}', '2026-11-30', '2026-11', '${source}', '${P}', 'test');
+		insert into posting (entry, line, account, amount_cents) values ${amounts.map((a, i) => `('${id("jnl", n)}', ${i + 1}, '1000', ${a})`).join(", ")};
+		select 'inserted';
+		commit;`;
+	const bad = sql(entry(1, [4500, -4000]), as("office_control"));
+	assert.match(bad.stdout, /inserted/, "the postings insert, and the check waits for commit");
+	refused(bad, "23514", /does not balance: its postings sum to 500 cents/);
+	ok(sql(entry(2, [4500, -4000, -500]), as("office_control")));
+	assert.equal(sql(`select count(*) from posting where entry = '${id("jnl", 2)}';`).stdout.trim(), "3");
+	assert.equal(sql(`select count(*) from journal_entry where id = '${id("jnl", 1)}';`).stdout.trim(), "0");
+});
+
+test("a decision whose approver is its requester fails by check constraint", () => {
+	seed();
+	const decide = (n: number, approver: string) => `insert into decision (id, action_request, requester, digest, approver, outcome) values ('${id("dec", n)}', '${REQ}', '${REQUESTER}', '${DIGEST}', '${approver}', 'approved');`;
+	refused(sql(decide(1, REQUESTER), as("office_control")), "23514", /approver_is_not_requester/);
+	ok(sql(decide(2, APPROVER), as("office_control")));
+});
