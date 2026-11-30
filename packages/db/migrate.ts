@@ -1,6 +1,8 @@
 // Apply each pending migration in packages/db/migrations in one transaction, and record it in
 // schema_migration with its SHA-256. A rerun applies nothing, and an applied migration that has
-// changed since is an error.   DATABASE_URL=postgresql://... node packages/db/migrate.ts
+// changed since is an error. Then apply grants.sql on every run, even with nothing pending: a dump
+// restored without --create carries no database privileges, so PUBLIC has TEMP again until it does.
+//   DATABASE_URL=postgresql://... node packages/db/migrate.ts
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -38,6 +40,7 @@ export function migrate(url: string): string[] {
 		run(url, `begin;\n${sql}\nreset role;\ninsert into schema_migration (version, sha256) values ('${version}', '${sha}');\ncommit;\n`);
 		done.push(version);
 	}
+	run(url, `begin;\n${readFileSync(join(dir, "../grants.sql"), "utf8")}\ncommit;\n`);
 	return done;
 }
 

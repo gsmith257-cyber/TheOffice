@@ -111,6 +111,7 @@ export const REJECTIONS = [
 	"unknown_suspense",
 	"invalid_allocator",
 	"duplicate_reservation",
+	"duplicate_ceiling",
 	"category_exhausted",
 	"unknown_ceiling",
 	"ceiling_exhausted",
@@ -159,6 +160,7 @@ const ceilDiv = (a: number, b: number) => Math.floor((a + b - 1) / b);
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const hoursBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 3_600_000;
 const shareOf = (cleared: number, p: Policy) => ceilDiv(Math.max(cleared, 0) * p.reserve.share_bps, 10_000);
+const isAmount = (n: number) => Number.isSafeInteger(n) && n > 0;
 
 // R: the floor applies at once. The share part moves only as `reserveShare` allows.
 export function reserveTarget(s: State, p: Policy): number {
@@ -295,35 +297,36 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 			return { state: { ...s, limitBasis: freeCash(s, p) }, outcome: { kind: "applied" } };
 		}
 		case "ceiling.set": {
-			if (!Number.isInteger(e.limit) || e.limit < 0) return reject("invalid_amount");
+			if (!Number.isSafeInteger(e.limit) || e.limit < 0) return reject("invalid_amount");
 			// Lowering a limit below what is used blocks new reservations. It never undoes signed ones.
 			const used = s.ceilings[e.ceiling]?.used ?? 0;
 			s = { ...s, ceilings: { ...s.ceilings, [e.ceiling]: { limit: e.limit, used } } };
 			break;
 		}
 		case "deposit.cleared": {
-			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			const cleared = s.cleared + e.amount;
 			s = { ...s, cleared, reserveShare: Math.max(s.reserveShare, shareOf(cleared, p)) };
 			break;
 		}
 		case "debit.unmatched":
-			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			s = { ...s, cleared: s.cleared - e.amount };
 			break;
 		case "obligation.opened":
-			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			s = { ...s, obligations: { ...s.obligations, [e.obligation]: e.amount } };
 			break;
 		case "obligation.paid":
 		case "obligation.cancelled": {
+			if (e.type === "obligation.paid" && !isAmount(e.amount)) return reject("invalid_amount");
 			if (!(e.obligation in s.obligations)) return reject("unknown_obligation");
 			const { [e.obligation]: _closed, ...rest } = s.obligations;
 			s = { ...s, obligations: rest, cleared: s.cleared - (e.type === "obligation.paid" ? e.amount : 0) };
 			break;
 		}
 		case "suspense.opened":
-			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			s = { ...s, suspense: { ...s.suspense, [e.item]: e.amount } };
 			break;
 		case "suspense.cleared": {
@@ -333,14 +336,15 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 			break;
 		}
 		case "envelope.moved": {
-			if (!Number.isInteger(e.amount) || e.amount <= 0 || e.from === e.to) return reject("invalid_amount");
+			if (!isAmount(e.amount) || e.from === e.to) return reject("invalid_amount");
 			if (e.approver !== "ceo" && e.approver !== "owner") return reject("invalid_allocator");
 			if (s.envelopes[e.from] < e.amount) return reject("category_exhausted");
 			s = { ...s, envelopes: { ...s.envelopes, [e.from]: s.envelopes[e.from] - e.amount, [e.to]: s.envelopes[e.to] + e.amount } };
 			break;
 		}
 		case "reservation.requested": {
-			if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
+			if (new Set(e.ceilings).size !== e.ceilings.length) return reject("duplicate_ceiling");
 			if (e.reservation in s.reservations) return reject("duplicate_reservation");
 			if (!feedIsFresh(s, p, e.at)) return reject("stale_feed");
 			if (Object.keys(s.suspense).length > 0) return reject("open_suspense");
@@ -365,6 +369,7 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 		}
 		case "reservation.settled":
 		case "reservation.released": {
+			if (e.type === "reservation.settled" && !isAmount(e.amount)) return reject("invalid_amount");
 			const r = s.reservations[e.reservation];
 			if (!r) return reject("unknown_reservation");
 			const actual = e.type === "reservation.settled" ? e.amount : 0;

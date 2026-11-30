@@ -52,6 +52,7 @@ const settle = (reservation: string, amount: number, bankTxn: string): { event: 
 });
 const review = (h = 0): Step => ({ event: { type: "treasury.reviewed", id: id(), at: t(h) } });
 const unhold = (obligation: string): Step => ({ event: { type: "obligation.cancelled", id: id(), obligation, at: t(1) } });
+const pay = (obligation: string, amount: number): Step => ({ event: { type: "obligation.paid", id: id(), obligation, amount, at: t(1) } });
 const opening = (): Step[] => [sync(), deposit(50_000), review()];
 const suspend = (item: string, amount: number, h = 1): Step => ({ event: { type: "suspense.opened", id: id(), item, amount, at: t(h) } });
 const unsuspend = (item: string, h = 1): Step => ({ event: { type: "suspense.cleared", id: id(), item, at: t(h) } });
@@ -296,6 +297,7 @@ const scenarios: Scenario[] = [
 			{ ...unsuspend("s-none"), outcome: "unknown_suspense" },
 			{ ...reserve("r-once", "tools", 1_000, "gm"), outcome: "applied" },
 			{ ...as(reserve("r-once", "tools", 1_000, "gm"), "req-r-once-again"), outcome: "duplicate_reservation", expect: { envelopes: { tools: 5_000 } } },
+			{ event: { type: "ceiling.set", id: "cap-unsafe-1", ceiling: "cap-unsafe", limit: 2 ** 53 + 2, at: t(1) }, outcome: "invalid_amount" },
 		],
 	},
 	{
@@ -317,6 +319,8 @@ const scenarios: Scenario[] = [
 			reserve("r-ord-v1", "pilot", 4_000, "director", "vendor-q", 30),
 			reserve("r-ord-v2", "pilot", 4_000, "director", "vendor-r", 30),
 			{ ...reserve("r-ord-lim", "tools", 2_500, "gm", "vendor-s", 30), outcome: "exceeds_approver_limit" },
+			{ ...as(sized(reserve("r-ord", "tools", 1, "gm", "vendor-o", 30, ["cap-o", "cap-o"]), 0), "req-ord-amount-ceil"), outcome: "invalid_amount" },
+			{ ...as(reserve("r-ord", "tools", 100, "gm", "vendor-o", 30, ["cap-o", "cap-o"]), "req-ord-ceil-twice"), outcome: "duplicate_ceiling" },
 		],
 	},
 	{
@@ -378,6 +382,155 @@ const scenarios: Scenario[] = [
 			{ event: { type: "envelope.moved", id: id(), from: "tools", to: "tools", amount: 1_000, approver: "ceo", at: t(1) }, outcome: "invalid_amount" },
 			{ event: { type: "envelope.moved", id: id(), from: "research", to: "tools", amount: 1_000, approver: "ceo", at: t(1) }, expect: { envelopes: { research: 7_000, tools: 8_500, unallocated: 4_500 } } },
 			{ ...reserve("r-host", "tools", 7_500, "owner", "hosting"), outcome: "applied", expect: { envelopes: { tools: 1_000 } } },
+		],
+	},
+	{
+		name: "payments and settlements must be positive whole cents",
+		source: "docs/spec/05-treasury.md, units and reservation lifecycle; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-amt", "tools", 1_000, "gm"),
+			owe("bill-amt", 2_000),
+			{ ...settle("r-amt", -500, "bank-txn-40"), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ ...settle("r-amt", 999.5, "bank-txn-41"), outcome: "invalid_amount" },
+			{ ...settle("r-amt", 0, "bank-txn-42"), outcome: "invalid_amount" },
+			{ ...settle("r-none", -1, "bank-txn-43"), outcome: "invalid_amount" },
+			{ ...pay("bill-amt", -2_000), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ ...pay("bill-amt", 1_999.5), outcome: "invalid_amount" },
+			{ ...pay("bill-amt", 0), outcome: "invalid_amount" },
+			{ ...pay("bill-none", 0), outcome: "invalid_amount" },
+			{ ...deposit(0), outcome: "invalid_amount" },
+			{ ...deposit(2 ** 53), outcome: "invalid_amount", expect: { cleared: 50_000 } },
+			{ ...settle("r-amt", 1_000, "bank-txn-44"), expect: { cleared: 49_000, obligations: 2_000 } },
+			{ ...pay("bill-amt", 2_000), expect: { cleared: 47_000, obligations: 0 } },
+		],
+	},
+	{
+		name: "a request that names a ceiling twice is rejected",
+		source: "docs/spec/05-treasury.md, ceilings; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			cap("vendor-cap", 1_000),
+			{
+				...reserve("r-twice", "research", 600, "director", "vendor-d", 1, ["vendor-cap", "vendor-cap"]),
+				outcome: "duplicate_ceiling",
+				expect: { envelopes: { research: 8_000 }, ceilings: { "vendor-cap": { limit: 1_000, used: 0 } } },
+			},
+			{ ...reserve("r-once-c", "research", 600, "director", "vendor-d", 1, ["vendor-cap"]), expect: { envelopes: { research: 7_400 }, ceilings: { "vendor-cap": { limit: 1_000, used: 600 } } } },
+			{ ...reserve("r-again-c", "research", 600, "director", "vendor-e", 1, ["vendor-cap"]), outcome: "ceiling_exhausted" },
+		],
+	},
+	{
+		name: "the velocity window counts a reservation exactly 24 hours old",
+		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-vw1", "pilot", 4_000, "director", "vendor-1"),
+			reserve("r-vw2", "pilot", 4_000, "director", "vendor-2"),
+			sync(25),
+			{ ...reserve("r-vw3", "pilot", 4_000, "director", "vendor-3", 25), outcome: "velocity_cap" },
+			{ ...reserve("r-vw4", "pilot", 4_000, "director", "vendor-3", 25 + 1 / 60), expect: { envelopes: { pilot: 8_000 } } },
+		],
+	},
+	{
+		name: "related spend counts a reservation exactly 168 hours old",
+		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-rw1", "tools", 1_500, "gm"),
+			sync(169),
+			{ route: { amount: 1_000, business: "biz-1", vendor: "vendor-a", at: t(169) }, expect: "director" },
+			{ ...reserve("r-rw2", "tools", 1_000, "gm", "vendor-a", 169), outcome: "exceeds_approver_limit" },
+			{ route: { amount: 1_000, business: "biz-1", vendor: "vendor-a", at: t(169 + 1 / 60) }, expect: "gm" },
+			{ ...reserve("r-rw3", "tools", 1_000, "gm", "vendor-a", 169 + 1 / 60), outcome: "applied" },
+		],
+	},
+	{
+		name: "a bank feed exactly 24 hours old is still fresh",
+		source: "docs/spec/05-treasury.md, feed freshness; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ ...reserve("r-age", "tools", 1_000, "gm", "vendor-a", 24), outcome: "applied" },
+			{ recheck: "r-age", at: t(24), expect: "ok" },
+			{ recheck: "r-age", at: t(24 + 1 / 60), expect: "stale_feed" },
+			{ ...reserve("r-age-2", "tools", 1_000, "gm", "vendor-b", 24 + 1 / 60), outcome: "stale_feed" },
+		],
+	},
+	{
+		name: "an approver limit covers an equal aggregate, counted at the settled amount",
+		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ route: { amount: 2_000, business: "biz-1", vendor: "vendor-b", at: t(1) }, expect: "gm" },
+			{ route: { amount: 2_001, business: "biz-1", vendor: "vendor-b", at: t(1) }, expect: "director" },
+			reserve("r-eq1", "tools", 1_500, "gm"),
+			{ ...settle("r-eq1", 1_000, "bank-txn-50"), expect: { cleared: 49_000, envelopes: { tools: 5_000 } } },
+			{ route: { amount: 1_000, business: "biz-1", vendor: "vendor-a", at: t(3) }, expect: "gm" },
+			{ ...reserve("r-eq2", "tools", 1_000, "gm", "vendor-a", 3), outcome: "applied" },
+		],
+	},
+	{
+		name: "recheck passes when cleared cash equals commitments and fails in its stated order",
+		source: "docs/spec/05-treasury.md, recheck before execution; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-rc", "tools", 1_000, "gm"),
+			{ event: { type: "debit.unmatched", id: "bank-txn-60", amount: 49_000, at: t(1) }, expect: { cleared: 1_000, obligations: 1_000 } },
+			{ recheck: "r-rc", at: t(1), expect: "ok" },
+			suspend("s-rc", 100),
+			{ recheck: "r-gone", at: t(30), expect: "unknown_reservation" },
+			{ recheck: "r-rc", at: t(30), expect: "stale_feed" },
+			{ event: { type: "debit.unmatched", id: "bank-txn-61", amount: 1, at: t(1) }, expect: { cleared: 999 } },
+			{ recheck: "r-rc", at: t(1), expect: "open_suspense" },
+			unsuspend("s-rc"),
+			{ recheck: "r-rc", at: t(1), expect: "insufficient_cash" },
+		],
+	},
+	{
+		name: "an overrun empties its envelope and rebalancing absorbs the rest",
+		source: "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ ...reserve("r-over", "tools", 6_000, "owner", "hosting"), expect: { envelopes: { tools: 0 } } },
+			{ ...settle("r-over", 7_000, "bank-txn-70"), expect: { cleared: 43_000, freeCash: 33_000, envelopes: { tools: 0, research: 8_000, pilot: 20_000, unallocated: 5_000 } } },
+		],
+	},
+	{
+		name: "a rejected event spends its id",
+		source: "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+		steps: [
+			...opening(),
+			{ ...reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), outcome: "stale_feed" },
+			sync(25),
+			{ ...reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), outcome: "duplicate", expect: { envelopes: { tools: 6_000 } } },
+			{ ...as(reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), "req-r-retry-2"), expect: { envelopes: { tools: 5_000 } } },
+		],
+	},
+	{
+		name: "every amount type rejects 2^53 and changes no money",
+		source: "docs/spec/05-treasury.md, units; PR-06 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-big", "tools", 1_000, "gm"),
+			owe("bill-big", 2_000),
+			{ ...sized(reserve("r-huge", "tools", 1, "gm"), 2 ** 53), outcome: "invalid_amount", expect: { envelopes: { tools: 5_000 }, obligations: 3_000 } },
+			{ ...settle("r-big", 2 ** 53, "bank-txn-80"), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ ...pay("bill-big", 2 ** 53), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ event: { type: "debit.unmatched", id: id(), amount: 2 ** 53, at: t(1) }, outcome: "invalid_amount", expect: { cleared: 50_000 } },
+			{ ...owe("bill-huge", 2 ** 53), outcome: "invalid_amount", expect: { obligations: 3_000 } },
+			{ ...suspend("s-huge", 2 ** 53), outcome: "invalid_amount" },
+			{ event: { type: "envelope.moved", id: id(), from: "unallocated", to: "tools", amount: 2 ** 53, approver: "ceo", at: t(1) }, outcome: "invalid_amount", expect: { envelopes: { tools: 5_000, unallocated: 4_000 } } },
+			{ ...reserve("r-after", "tools", 500, "gm"), expect: { envelopes: { tools: 4_500 } } },
+		],
+	},
+	{
+		name: "a zero ceiling blocks every request and a zero move is rejected",
+		source: "docs/spec/05-treasury.md, units and moving authority between envelopes; PR-06 verifier finding",
+		steps: [
+			...opening(),
+			{ ...cap("cap-zero", 0), expect: { ceilings: { "cap-zero": { limit: 0, used: 0 } } } },
+			{ ...reserve("r-capped", "tools", 1, "gm", "vendor-a", 1, ["cap-zero"]), outcome: "ceiling_exhausted", expect: { envelopes: { tools: 6_000 }, ceilings: { "cap-zero": { limit: 0, used: 0 } } } },
+			{ event: { type: "envelope.moved", id: id(), from: "unallocated", to: "tools", amount: 0, approver: "ceo", at: t(1) }, outcome: "invalid_amount", expect: { envelopes: { tools: 6_000, unallocated: 6_000 } } },
 		],
 	},
 ];

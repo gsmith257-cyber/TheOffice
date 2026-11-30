@@ -45,6 +45,7 @@ export const REJECTIONS = [
 	"unknown_suspense",
 	"invalid_allocator",
 	"duplicate_reservation",
+	"duplicate_ceiling",
 	"category_exhausted",
 	"unknown_ceiling",
 	"ceiling_exhausted",
@@ -64,7 +65,7 @@ export type Event =
 	| { type: "deposit.cleared"; id: EventKey; amount: number; at: Instant }
 	| { type: "debit.unmatched"; id: EventKey; amount: number; at: Instant }
 	| { type: "obligation.opened"; id: EventKey; obligation: ObligationKey; amount: number; at: Instant }
-	| { type: "obligation.paid"; id: EventKey; obligation: ObligationKey; amount: Cents; at: Instant }
+	| { type: "obligation.paid"; id: EventKey; obligation: ObligationKey; amount: number; at: Instant }
 	| { type: "obligation.cancelled"; id: EventKey; obligation: ObligationKey; at: Instant }
 	| { type: "suspense.opened"; id: EventKey; item: SuspenseKey; amount: number; at: Instant }
 	| { type: "suspense.cleared"; id: EventKey; item: SuspenseKey; at: Instant }
@@ -81,7 +82,7 @@ export type Event =
 			vendor: VendorKey;
 			at: Instant;
 	  }
-	| { type: "reservation.settled"; id: EventKey; reservation: ReservationKey; amount: Cents; at: Instant }
+	| { type: "reservation.settled"; id: EventKey; reservation: ReservationKey; amount: number; at: Instant }
 	| { type: "reservation.released"; id: EventKey; reservation: ReservationKey; at: Instant };
 
 export type Outcome = { kind: "applied" } | { kind: "duplicate" } | { kind: "rejected"; reason: Rejection };
@@ -149,6 +150,7 @@ export interface RouteRequest {
 
 const cents = (n: number) => n as Cents;
 const whole = (n: number): n is Cents => Number.isSafeInteger(n);
+const isAmount = (n: number): n is Cents => whole(n) && n > 0;
 const zero = (): Envelopes => ({ tools: cents(0), research: cents(0), pilot: cents(0), unallocated: cents(0) });
 
 export function emptyState(): State {
@@ -314,27 +316,28 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 			break;
 		}
 		case "deposit.cleared": {
-			if (!whole(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			const cleared = cents(s.cleared + e.amount);
 			s = { ...s, cleared, reserveShare: cents(Math.max(s.reserveShare, shareOf(cleared, p))) };
 			break;
 		}
 		case "debit.unmatched":
-			if (!whole(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			s = { ...s, cleared: cents(s.cleared - e.amount) };
 			break;
 		case "obligation.opened":
-			if (!whole(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			s = { ...s, obligations: new Map(s.obligations).set(e.obligation, e.amount) };
 			break;
 		case "obligation.paid":
 		case "obligation.cancelled": {
+			if (e.type === "obligation.paid" && !isAmount(e.amount)) return reject("invalid_amount");
 			if (!s.obligations.has(e.obligation)) return reject("unknown_obligation");
 			s = { ...s, obligations: without(s.obligations, e.obligation), cleared: cents(s.cleared - (e.type === "obligation.paid" ? e.amount : 0)) };
 			break;
 		}
 		case "suspense.opened":
-			if (!whole(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
 			s = { ...s, suspense: new Map(s.suspense).set(e.item, e.amount) };
 			break;
 		case "suspense.cleared": {
@@ -343,14 +346,15 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 			break;
 		}
 		case "envelope.moved": {
-			if (!whole(e.amount) || e.amount <= 0 || e.from === e.to) return reject("invalid_amount");
+			if (!isAmount(e.amount) || e.from === e.to) return reject("invalid_amount");
 			if (e.approver !== "ceo" && e.approver !== "owner") return reject("invalid_allocator");
 			if (s.envelopes[e.from] < e.amount) return reject("category_exhausted");
 			s = { ...s, envelopes: { ...s.envelopes, [e.from]: cents(s.envelopes[e.from] - e.amount), [e.to]: cents(s.envelopes[e.to] + e.amount) } };
 			break;
 		}
 		case "reservation.requested": {
-			if (!whole(e.amount) || e.amount <= 0) return reject("invalid_amount");
+			if (!isAmount(e.amount)) return reject("invalid_amount");
+			if (new Set(e.ceilings).size !== e.ceilings.length) return reject("duplicate_ceiling");
 			if (s.reservations.has(e.reservation)) return reject("duplicate_reservation");
 			if (!feedIsFresh(s, p, e.at)) return reject("stale_feed");
 			if (s.suspense.size > 0) return reject("open_suspense");
@@ -372,6 +376,7 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 		}
 		case "reservation.settled":
 		case "reservation.released": {
+			if (e.type === "reservation.settled" && !isAmount(e.amount)) return reject("invalid_amount");
 			const r = s.reservations.get(e.reservation);
 			if (!r) return reject("unknown_reservation");
 			const actual = e.type === "reservation.settled" ? e.amount : 0;
@@ -405,15 +410,7 @@ export function checkInvariants(s: State, p: Policy): string[] {
 }
 
 const claimed: Parser<number> = (raw, path) => (typeof raw === "number" ? { ok: true, value: raw } : { ok: false, errors: [`${path} must be a number`] });
-const paid: Parser<Cents> = (raw, path) => {
-	const r = parseCents(raw, path);
-	return r.ok && r.value < 0 ? { ok: false, errors: [`${path} must not be negative`] } : r;
-};
 const key: Parser<string> = parseKey;
-const ceilingList: Parser<string[]> = (raw, path) => {
-	const r = listOf(key)(raw, path);
-	return r.ok && new Set(r.value).size !== r.value.length ? { ok: false, errors: [`${path} must not list a ceiling twice`] } : r;
-};
 const category = oneOf(CATEGORIES);
 const approver = oneOf(APPROVERS);
 const base = { id: key, at: parseInstant };
@@ -425,13 +422,13 @@ const EVENT_FIELDS = {
 	"deposit.cleared": { ...base, amount: claimed },
 	"debit.unmatched": { ...base, amount: claimed },
 	"obligation.opened": { ...base, obligation: key, amount: claimed },
-	"obligation.paid": { ...base, obligation: key, amount: paid },
+	"obligation.paid": { ...base, obligation: key, amount: claimed },
 	"obligation.cancelled": { ...base, obligation: key },
 	"suspense.opened": { ...base, item: key, amount: claimed },
 	"suspense.cleared": { ...base, item: key },
 	"envelope.moved": { ...base, from: category, to: category, amount: claimed, approver },
-	"reservation.requested": { ...base, reservation: key, category, ceilings: ceilingList, amount: claimed, approver, business: key, vendor: key },
-	"reservation.settled": { ...base, reservation: key, amount: paid },
+	"reservation.requested": { ...base, reservation: key, category, ceilings: listOf(key), amount: claimed, approver, business: key, vendor: key },
+	"reservation.settled": { ...base, reservation: key, amount: claimed },
 	"reservation.released": { ...base, reservation: key },
 } satisfies Record<EventType, Record<string, Parser<unknown>>>;
 

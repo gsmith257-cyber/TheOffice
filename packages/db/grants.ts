@@ -1,7 +1,7 @@
-// Generate migrations/0002_grants.sql from grants.json (gate G-21).
-//   node packages/db/grants.ts          rewrite the migration
-//   node packages/db/grants.ts --check  fail if the committed migration is stale or the data disagrees with the spec
-import { readFileSync, writeFileSync } from "node:fs";
+// Generate grants.sql from grants.json (gate G-21). migrate.ts applies it after the migrations on every run.
+//   node packages/db/grants.ts          rewrite grants.sql
+//   node packages/db/grants.ts --check  fail if the committed grants.sql is stale or the data disagrees with the spec
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,11 +19,49 @@ export type Matrix = {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../..");
-export const OUTPUT = join(here, "migrations/0002_grants.sql");
+export const OUTPUT = join(here, "grants.sql");
+const SECURITY = "docs/spec/07-security.md";
+const CONSTRAINTS = new Set(["primary", "unique", "check", "foreign", "constraint", "exclude"]);
+const PROCESS_TABLES = [
+	["docs/spec/02-architecture.md", "| Process | Package | Postgres role | Writes |"],
+	["docs/spec/07-security.md", "| Process | Network egress | Credentials | Can change |"],
+] as const;
 export const matrix: Matrix = JSON.parse(readFileSync(join(here, "grants.json"), "utf8"));
 export const accountingTypes: string[] = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8")).audit.accounting_event_types;
 
-export const writeRules: { role: string; doc: string; quote: string; writes: Record<string, string[]> }[] = JSON.parse(readFileSync(join(here, "writes.json"), "utf8")).rules;
+// Each table's columns, as the CREATE TABLE statements in the migrations declare them, one per line.
+export const schemaColumns: Record<string, string[]> = Object.fromEntries(
+	readdirSync(join(here, "migrations")).filter((f) => f.endsWith(".sql")).sort()
+		.flatMap((f) => [...readFileSync(join(here, "migrations", f), "utf8").matchAll(/^create table (\w+) \(\n([\s\S]*?)\n\);/gm)])
+		.map(([, table, body]) => [table, [...(body ?? "").matchAll(/^\t(\w+) /gm)].map((c) => c[1] ?? "").filter((c) => !CONSTRAINTS.has(c))]),
+);
+
+// The writes each process role may make, derived from the "Who writes each table" rows of 07-security:
+// the writer cell names the role, and its "only `a`, `b` and `c`" names the columns. A cell that names
+// no process role is "nobody", the migrations, or a function. Anything else is an error.
+export function specWrites(): { writes: Record<string, Record<string, string[]>>; errors: string[] } {
+	const sec = readFileSync(join(root, SECURITY), "utf8").split("### Who writes each table\n")[1]?.split("\n## ")[0] ?? "";
+	const writes: Record<string, Record<string, string[]>> = {};
+	const errors: string[] = [];
+	for (const row of sec.split("\n").filter((l) => /^\| `\w+` \|/.test(l))) {
+		const [table = "", ...cells] = row.slice(2, -2).split(" | ").map((c) => c.trim());
+		const name = table.replaceAll("`", "");
+		const cell: Record<string, string[]> = (writes[name] = {});
+		cells.forEach((text, i) => {
+			const privilege = i === 0 ? "INSERT" : "UPDATE";
+			const m = /^`(\w+)`(?:, only (`\w+`(?:(?:, | and )`\w+`)*))?(?:,|\.|$)/.exec(text);
+			if (!m) {
+				if (!/^(nobody\b|the migrations?\b|the migration runner\b|`\w+\(\)`)/.test(text)) errors.push(`${SECURITY}: cannot read the ${privilege} writer of ${name}: ${text}`);
+				return;
+			}
+			const role = `office_${m[1]}`;
+			if (!matrix.roles.includes(role)) return void errors.push(`${SECURITY}: ${name} names ${m[1]}, which is not a process role`);
+			const columns = m[2] ? [...m[2].matchAll(/`(\w+)`/g)].map((c) => c[1]).join(", ") : "";
+			(cell[role] ??= []).push(columns ? `${privilege} (${columns})` : privilege);
+		});
+	}
+	return { writes, errors };
+}
 
 export function parseGrant(g: string): Grant | undefined {
 	const m = /^(SELECT|INSERT|UPDATE|DELETE|TRUNCATE)(?: \(([a-z0-9_]+(?:, [a-z0-9_]+)*)\))?$/.exec(g);
@@ -36,16 +74,40 @@ export function problems(): string[] {
 	const m = matrix;
 	const out: string[] = [];
 	const roles = new Set(m.roles);
-	for (const [table, cells] of Object.entries(m.tables))
+	const spec = specWrites();
+	out.push(...spec.errors);
+	for (const table of new Set([...Object.keys(m.tables), ...Object.keys(spec.writes)])) {
+		if (!m.tables[table]) out.push(`${table}: ${SECURITY} has a who-writes row, and grants.json has no table`);
+		if (!spec.writes[table]) out.push(`${table}: in grants.json with no who-writes row in ${SECURITY}`);
+		const cells = m.tables[table] ?? {};
 		for (const [role, grants] of Object.entries(cells)) {
 			if (!roles.has(role)) out.push(`${table}: unknown role ${role}`);
 			for (const g of grants) {
 				const p = parseGrant(g);
 				if (!p) out.push(`${table}.${role}: unknown privilege ${g}`);
-				else if (p.privilege !== "SELECT" && !writeRules.some((r) => r.role === role && r.writes[table]?.includes(g))) out.push(`${table}.${role}: ${g} is not allowed by a spec line in packages/db/writes.json`);
+				for (const c of p?.columns ?? []) if (!schemaColumns[table]?.includes(c)) out.push(`${table}.${role}: ${g} names ${c}, which is not a column of ${table} in the migrations`);
 			}
 		}
-	for (const r of writeRules) if (!readFileSync(join(root, r.doc), "utf8").includes(r.quote)) out.push(`packages/db/writes.json: ${r.doc} does not say: ${r.quote}`);
+		for (const role of roles) {
+			const got = (cells[role] ?? []).filter((g) => g !== "SELECT").sort();
+			const want = [...(spec.writes[table]?.[role] ?? [])].sort();
+			if (got.join("; ") !== want.join("; ")) out.push(`${table}.${role}: grants.json writes [${got.join("; ")}], and the who-writes row says [${want.join("; ")}]`);
+		}
+	}
+	for (const [doc, header] of PROCESS_TABLES) {
+		const text = readFileSync(join(root, doc), "utf8");
+		const rows = text.slice(text.indexOf(header)).split("\n\n")[0]?.split("\n") ?? [];
+		for (const role of roles) {
+			const row = rows.find((r) => r.startsWith(`| \`${role.replace("office_", "")}\` |`));
+			const said = row?.slice(row.lastIndexOf(" | ", row.length - 3)).toLowerCase() ?? "";
+			if (said.includes("#who-writes-each-table")) continue;
+			for (const [table, cells] of Object.entries(spec.writes))
+				if (cells[role] && !said.includes(table) && !said.includes(table.replaceAll("_", " "))) out.push(`${doc}: the ${role} row of its process table leaves out ${table}, which ${SECURITY} lets it write`);
+		}
+	}
+	for (const f of readdirSync(join(root, "docs/spec")).filter((f) => f.endsWith(".md")))
+		for (const [, table = "", column = ""] of readFileSync(join(root, "docs/spec", f), "utf8").matchAll(/`UPDATE (\w+) SET (\w+)/g))
+			if (!schemaColumns[table]?.includes(column)) out.push(`docs/spec/${f}: UPDATE ${table} SET ${column} names no column of the migrations`);
 	for (const role of [...Object.keys(m.event_types), ...Object.values(m.functions).flat()]) if (!roles.has(role)) out.push(`unknown role ${role}`);
 	const listed = Object.values(m.event_types).flat();
 	for (const t of new Set(listed.filter((t, i) => listed.indexOf(t) !== i))) out.push(`${t} maps to more than one role`);
@@ -84,7 +146,7 @@ export function render(): string {
 		"end $$;",
 		`revoke create on schema public from public, ${list(m.roles)};`,
 		`revoke all on all tables in schema public from public, ${list(m.roles)};`,
-		"revoke all on all functions in schema public from public;",
+		`revoke all on all functions in schema public from public, ${list(m.roles)};`,
 		`do $$ begin execute format('revoke temporary on database %I from public, ${list(m.roles)}', current_database()); end $$;`,
 		"grant execute on function is_id, canonical_json, event_json, event_hash to public;",
 	];
@@ -106,7 +168,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const errors = problems();
 	const sql = render();
 	if (process.argv.includes("--check")) {
-		if (readFileSync(OUTPUT, "utf8") !== sql) errors.push("packages/db/migrations/0002_grants.sql is stale: run node packages/db/grants.ts");
+		if (readFileSync(OUTPUT, "utf8") !== sql) errors.push("packages/db/grants.sql is stale: run node packages/db/grants.ts");
 	} else if (!errors.length) writeFileSync(OUTPUT, sql);
 	console.log(errors.length ? errors.join("\n") : `ok: ${Object.keys(matrix.tables).length} tables, ${inserterOf.size} event types`);
 	process.exit(errors.length ? 1 : 0);

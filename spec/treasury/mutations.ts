@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const model = readFileSync(join(here, "model.ts"), "utf8");
 
+const loose = "!(Number.isInteger(e.amount) && e.amount > 0)";
+
 const mutations: [name: string, from: string, to: string][] = [
 	["cent residuals go to pilot", "env.unallocated += gap - given;", "env.pilot += gap - given;"],
 	["the reserve share rounds down", "ceilDiv(Math.max(cleared, 0)", "Math.floor(Math.max(cleared, 0)"],
@@ -32,14 +34,30 @@ const mutations: [name: string, from: string, to: string][] = [
 	],
 	["paying an obligation leaves cleared cash unchanged", 'cleared: s.cleared - (e.type === "obligation.paid" ? e.amount : 0)', "cleared: s.cleared"],
 	["no duplicate reservation check", 'if (e.reservation in s.reservations) return reject("duplicate_reservation");', ""],
+	["no amount check on requests", 'if (!isAmount(e.amount)) return reject("invalid_amount");\n\t\t\tif (new Set', "if (new Set"],
+	["a payment amount is not checked", 'if (e.type === "obligation.paid" && !isAmount(e.amount)) return reject("invalid_amount");', ""],
+	["a settlement amount is not checked", 'if (e.type === "reservation.settled" && !isAmount(e.amount)) return reject("invalid_amount");', ""],
+	["amounts need not be safe integers", "Number.isSafeInteger(n) && n > 0", "Number.isInteger(n) && n > 0"],
+	["a zero deposit is accepted", 'case "deposit.cleared": {\n\t\t\tif (!isAmount(e.amount))', 'case "deposit.cleared": {\n\t\t\tif (!Number.isSafeInteger(e.amount) || e.amount < 0)'],
+	["a ceiling limit need not be a safe integer", "!Number.isSafeInteger(e.limit)", "!Number.isInteger(e.limit)"],
+	["a request amount need not be a safe integer", 'if (!isAmount(e.amount)) return reject("invalid_amount");\n\t\t\tif (new Set', `if (${loose}) return reject("invalid_amount");\n\t\t\tif (new Set`],
+	["a settlement amount need not be a safe integer", 'e.type === "reservation.settled" && !isAmount(e.amount)', `e.type === "reservation.settled" && ${loose}`],
+	["a payment amount need not be a safe integer", 'e.type === "obligation.paid" && !isAmount(e.amount)', `e.type === "obligation.paid" && ${loose}`],
+	["an unmatched debit need not be a safe integer", 'case "debit.unmatched":\n\t\t\tif (!isAmount(e.amount))', `case "debit.unmatched":\n\t\t\tif (${loose})`],
+	["an obligation need not be a safe integer", 'case "obligation.opened":\n\t\t\tif (!isAmount(e.amount))', `case "obligation.opened":\n\t\t\tif (${loose})`],
+	["a suspense item need not be a safe integer", 'case "suspense.opened":\n\t\t\tif (!isAmount(e.amount))', `case "suspense.opened":\n\t\t\tif (${loose})`],
+	["a move need not be a safe integer", "if (!isAmount(e.amount) || e.from === e.to)", `if (${loose} || e.from === e.to)`],
+	["a zero ceiling limit is refused", "e.limit < 0) return reject", "e.limit <= 0) return reject"],
+	["a zero move between envelopes is accepted", "if (!isAmount(e.amount) || e.from === e.to)", "if (!(Number.isSafeInteger(e.amount) && e.amount >= 0) || e.from === e.to)"],
+	["a ceiling named twice is accepted", 'if (new Set(e.ceilings).size !== e.ceilings.length) return reject("duplicate_ceiling");', ""],
 	[
-		"no amount check on requests",
-		'if (!Number.isInteger(e.amount) || e.amount <= 0) return reject("invalid_amount");\n\t\t\tif (e.reservation',
-		"if (e.reservation",
+		"the ceiling list is checked after the duplicate id",
+		'if (new Set(e.ceilings).size !== e.ceilings.length) return reject("duplicate_ceiling");\n\t\t\tif (e.reservation in s.reservations) return reject("duplicate_reservation");',
+		'if (e.reservation in s.reservations) return reject("duplicate_reservation");\n\t\t\tif (new Set(e.ceilings).size !== e.ceilings.length) return reject("duplicate_ceiling");',
 	],
 	["recheck ignores a stale feed", 'if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };', ""],
 	["recheck ignores a closed reservation", 'if (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };', ""],
-	["a negative ceiling limit is accepted", 'if (!Number.isInteger(e.limit) || e.limit < 0) return reject("invalid_amount");', ""],
+	["a negative ceiling limit is accepted", 'if (!Number.isSafeInteger(e.limit) || e.limit < 0) return reject("invalid_amount");', ""],
 	[
 		"velocity is checked before the approver limit",
 		'if (roleLimits(s, p)[e.approver] < aggregate) return reject("exceeds_approver_limit");\n\t\t\tif (e.approver !== "owner" && agentVelocity(s, p, e.at) + e.amount > p.velocity_cap.max_cents) return reject("velocity_cap");',
@@ -64,6 +82,32 @@ const mutations: [name: string, from: string, to: string][] = [
 	],
 	["a move leaves the source envelope full", "[e.from]: s.envelopes[e.from] - e.amount,", "[e.from]: s.envelopes[e.from],"],
 	["anyone may move authority between envelopes", 'if (e.approver !== "ceo" && e.approver !== "owner") return reject("invalid_allocator");', ""],
+	["the velocity window excludes its last instant", "within(x, at, p.velocity_cap.window_hours)", "hoursBetween(x.at, at) < p.velocity_cap.window_hours"],
+	["the velocity window is one hour short", "within(x, at, p.velocity_cap.window_hours)", "within(x, at, p.velocity_cap.window_hours - 1)"],
+	["the related-spend window is one hour short", "within(x, at, p.related_spend_window_hours)", "within(x, at, p.related_spend_window_hours - 1)"],
+	["related spend ignores its window", " && within(x, at, p.related_spend_window_hours)", ""],
+	["a feed exactly at its maximum age is stale", "hoursBetween(s.feedAsOf, at) <= p.bank_feed_max_age_hours", "hoursBetween(s.feedAsOf, at) < p.bank_feed_max_age_hours"],
+	["routing needs a limit above the aggregate", "limits[r] >= aggregate", "limits[r] > aggregate"],
+	["a request at exactly its approver limit is refused", "if (roleLimits(s, p)[e.approver] < aggregate)", "if (roleLimits(s, p)[e.approver] <= aggregate)"],
+	[
+		"recheck checks the feed before the reservation",
+		'if (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };\n\tif (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };',
+		'if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };\n\tif (!s.reservations[reservation]) return { ok: false, reason: "unknown_reservation" };',
+	],
+	[
+		"recheck checks suspense before the feed",
+		'if (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };\n\tif (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };',
+		'if (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };\n\tif (!feedIsFresh(s, p, at)) return { ok: false, reason: "stale_feed" };',
+	],
+	[
+		"recheck checks cash before suspense",
+		'if (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };\n\tif (s.cleared < committed(s)) return { ok: false, reason: "insufficient_cash" };',
+		'if (s.cleared < committed(s)) return { ok: false, reason: "insufficient_cash" };\n\tif (Object.keys(s.suspense).length > 0) return { ok: false, reason: "open_suspense" };',
+	],
+	["recheck fails when cleared cash equals commitments", "if (s.cleared < committed(s)) return", "if (s.cleared <= committed(s)) return"],
+	["a settlement keeps the reserved amount in recent spend", "{ ...x, amount: actual }", "x"],
+	["an overrun drives its envelope negative", "Math.max(0, s.envelopes[r.category] + (r.amount - actual))", "s.envelopes[r.category] + (r.amount - actual)"],
+	["a rejected event is not recorded as seen", "({ state: { ...s0, seen: [...s0.seen, e.id] }, outcome", "({ state: s0, outcome"],
 ];
 
 let failed = 0;

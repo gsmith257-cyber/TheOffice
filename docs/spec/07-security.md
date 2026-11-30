@@ -6,15 +6,65 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, action requests and transcripts |
-| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions |
-| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
+| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs and transcripts. It submits action requests to `control`. |
+| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
+| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts, external transactions from provider feeds, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
 | GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
-| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`, and when general segments expire, `purge_general_events()`. | segments, its own events, legal holds, transcript purges, general-chain purges, and rows rebuilt from segments |
+| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`, and when general segments expire, `purge_general_events()`. | segments, its own events, legal holds, transcript purges, general-chain purges, `write_freeze.frozen` around a restore, and rows rebuilt from segments |
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
+
+### Who writes each table
+
+Each process role writes only what this table says. `packages/db/grants.json` grants it. Gate G-21 derives each process's writes from this table, its writer and its "only" columns, and fails unless `grants.json` grants exactly those, on columns the migrations create. It then tests every cell against the database. A process updates only the columns listed. A signed record is never updated, and neither is a column that a signature or an approved digest covers. A change to one is a new row. The console writes nothing. An owner command, such as signing a policy version or a standing authorization, goes to `control`, which writes the row with the owner's signature in the same transaction as its event. A table that nobody updates has no column that a documented change sets yet, and the pull request that adds one adds it here.
+
+| Table | Inserted by | Updated by |
+|---|---|---|
+| `entity` | `control`, on the owner's command | nobody |
+| `business` | `control`, when the CEO signs a funded pitch | `control`, only `state`, through the business lifecycle |
+| `environment` | `control`, when a business is incubated | nobody |
+| `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |
+| `role` | `control` | nobody. A role is a stable identity. |
+| `delegation` | `control`, with its signature | nobody. A change is a new version. |
+| `task_type` | `control` | `control`, only `automation_level`, on `task_type.promoted` and `task_type.demoted` |
+| `task` | `control` | `control`, only `state`, through the task lifecycle |
+| `agent_run` | `runner`, only `id`, `task` and `role`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
+| `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |
+| `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |
+| `decision` | `control`, with the approver's signature | nobody |
+| `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |
+| `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents`, as reservations draw on it and release it. A new tranche or cap is a new row. |
+| `reservation` | `control` | `control`, only `state` and `settled_cents`, when it settles or releases |
+| `obligation` | `control` | `control`, only `closed_at` |
+| `external_transaction` | `executor`, from a provider's feed | nobody |
+| `receipt` | `executor`, after each provider call | nobody |
+| `compliance_case` | `control` | `control`, only `state` and `review_on` |
+| `hold` | `control` | `control`, only `released_at` |
+| `connector` | `control` | `control`, only `state`, through the connector lifecycle |
+| `experiment` | `control`, when the test is registered | nobody. Its hypothesis and thresholds are fixed. |
+| `evaluation` | `control` | nobody |
+| `owner_exception` | `control` | `control`, only `cleared_at` |
+| `cycle_run` | `control` | nobody |
+| `improvement_item` | `control` | nobody |
+| `staffing_request` | `control` | nobody |
+| `objective` | `control` | nobody |
+| `key_result` | `control` | nobody. Its target is registered. |
+| `ticket` | `control` | nobody |
+| `change_plan` | `control` | nobody |
+| `followup` | `control` | nobody |
+| `library_item` | `control` | nobody |
+| `provisioning_plan` | `control` | nobody |
+| `subscription` | `control` | `control`, only `renews_on`, when it renews |
+| `journal_entry` | `control` | nobody. A correction is a reversal and a new entry. |
+| `posting` | `control`, with its journal entry | nobody |
+| `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |
+| `event` | `append_event()`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
+| `chain_head` | the migrations | `append_event()` and `restore_events()` only |
+| `event_type` | the migration runner, from `grants.json` | the migration runner |
+| `action_kind` | the migrations | the migrations |
+| `schema_migration` | the migration runner | nobody |
 
 ## Untrusted input
 
