@@ -22,7 +22,6 @@ env:
   PR_BODY: ${{ github.event.pull_request.body }}
   BASE_SHA: ${{ github.event.pull_request.base.sha }}
   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-  GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   spec:
@@ -86,9 +85,12 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: node tools/plan.ts --self-test
-      - run: node tools/plan.ts
+      - if: github.event_name != 'pull_request'
+        run: node tools/plan.ts
       - if: github.event_name == 'pull_request'
         run: node tools/plan.ts --pr
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   g02:
     name: G-02 spec and code
@@ -102,7 +104,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: node tools/spec-check.ts --self-test
-      - run: node tools/spec-check.ts
+      - if: github.event_name != 'pull_request'
+        run: node tools/spec-check.ts
       - if: github.event_name == 'pull_request'
         run: node tools/spec-check.ts --pr
 

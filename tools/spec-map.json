@@ -1,0 +1,35 @@
+{
+	"folders": [
+		{ "path": "spec/treasury/", "docs": ["docs/spec/05-treasury.md"] },
+		{ "path": "spec/audit/", "docs": ["docs/spec/17-audit-and-transcripts.md"] },
+		{ "path": "spec/library/", "docs": ["docs/spec/19-company-library.md"] },
+		{ "path": "spec/loop/", "docs": ["docs/spec/14-operating-loop.md"] },
+		{ "path": "spec/policy/", "docs": ["docs/spec/03-domain-model.md", "docs/spec/06-agents-and-models.md", "docs/spec/14-operating-loop.md"] },
+		{ "path": "spec/provisioning/", "docs": ["docs/spec/18-venture-infrastructure.md"] },
+		{ "path": "spec/research/", "docs": ["docs/spec/10-research-and-ventures.md"] },
+		{ "path": "spec/roles/", "docs": ["roles/README.md"] },
+		{ "path": "roles/", "docs": ["roles/README.md", "docs/spec/06-agents-and-models.md"] }
+	],
+	"facts": [
+		{ "name": "velocity cap amount", "doc": "docs/spec/05-treasury.md", "text": "at launch, \\$(\\d+) in any \\d+ hours", "source": { "file": "spec/treasury/policy.launch.json", "path": "velocity_cap.max_cents" }, "unit": "cents_to_dollars" },
+		{ "name": "velocity cap window", "doc": "docs/spec/05-treasury.md", "text": "at launch, \\$\\d+ in any (\\d+) hours", "source": { "file": "spec/treasury/policy.launch.json", "path": "velocity_cap.window_hours" }, "unit": "none" },
+		{ "name": "GM approval share", "doc": "docs/spec/05-treasury.md", "text": "\\| GM \\| (\\d+)% of the limit basis", "source": { "file": "spec/treasury/policy.launch.json", "path": "single_action_limits.gm.share_of_free_cash_bps" }, "unit": "bps_to_percent" },
+		{ "name": "GM approval cap", "doc": "docs/spec/05-treasury.md", "text": "\\| GM \\| \\d+% of the limit basis, at most \\$(\\d+)", "source": { "file": "spec/treasury/policy.launch.json", "path": "single_action_limits.gm.max_cents" }, "unit": "cents_to_dollars" },
+		{ "name": "director approval share", "doc": "docs/spec/05-treasury.md", "text": "\\| Director \\| (\\d+)% of the limit basis", "source": { "file": "spec/treasury/policy.launch.json", "path": "single_action_limits.director.share_of_free_cash_bps" }, "unit": "bps_to_percent" },
+		{ "name": "director approval cap", "doc": "docs/spec/05-treasury.md", "text": "\\| Director \\| \\d+% of the limit basis, at most \\$(\\d+)", "source": { "file": "spec/treasury/policy.launch.json", "path": "single_action_limits.director.max_cents" }, "unit": "cents_to_dollars" },
+		{ "name": "CEO approval share", "doc": "docs/spec/05-treasury.md", "text": "\\| CEO \\| (\\d+)% of the limit basis", "source": { "file": "spec/treasury/policy.launch.json", "path": "single_action_limits.ceo.share_of_free_cash_bps" }, "unit": "bps_to_percent" },
+		{ "name": "CEO approval cap", "doc": "docs/spec/05-treasury.md", "text": "\\| CEO \\| \\d+% of the limit basis, at most \\$(\\d+)", "source": { "file": "spec/treasury/policy.launch.json", "path": "single_action_limits.ceo.max_cents" }, "unit": "cents_to_dollars" },
+		{ "name": "related-spend window", "doc": "docs/spec/05-treasury.md", "text": "The launch window is (\\d+) hours", "source": { "file": "spec/treasury/policy.launch.json", "path": "related_spend_window_hours" }, "unit": "none" },
+		{ "name": "forecast horizon", "doc": "docs/spec/05-treasury.md", "text": "At launch the horizon is (\\d+) months", "source": { "file": "spec/treasury/policy.launch.json", "path": "forecast_horizon_months" }, "unit": "none" },
+		{ "name": "bank feed age", "doc": "docs/spec/05-treasury.md", "text": "`bank_feed_max_age_hours`, which is (\\d+) at launch", "source": { "file": "spec/treasury/policy.launch.json", "path": "bank_feed_max_age_hours" }, "unit": "none" },
+		{ "name": "dispute holdback share", "doc": "docs/spec/05-treasury.md", "text": "dispute holdback of (\\d+)% of the receipt", "source": { "file": "spec/treasury/policy.launch.json", "path": "holdbacks.dispute_share_bps" }, "unit": "bps_to_percent" },
+		{ "name": "P0 reserved share", "doc": "docs/spec/14-operating-loop.md", "text": "P0 has a reserved (\\d+)% of every route", "source": { "file": "spec/policy/operating.launch.json", "path": "p0_reserved_bps" }, "unit": "bps_to_percent" },
+		{ "name": "treasury mutations in the gate register", "doc": "docs/spec/15-gates.md", "text": "(\\d+) mutations in `spec/treasury/mutations\\.ts`|reports all (\\d+) caught", "source": { "command": "node spec/treasury/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
+		{ "name": "treasury mutations in the build plan", "doc": "docs/spec/13-build-plan.md", "text": "(\\d+) mutations (?:of `model\\.ts`|in `spec/treasury/mutations\\.ts`)", "source": { "command": "node spec/treasury/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
+		{ "name": "treasury mutations in the spec index", "doc": "docs/spec/README.md", "text": "(\\d+) mutations in `spec/treasury/mutations\\.ts`", "source": { "command": "node spec/treasury/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
+		{ "name": "audit mutations in the build plan", "doc": "docs/spec/13-build-plan.md", "text": "each of its (\\d+) mutations caught", "source": { "command": "node spec/audit/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
+		{ "name": "treasury scenarios", "doc": "docs/spec/13-build-plan.md", "text": "ok: (\\d+) scenarios", "source": { "command": "node spec/treasury/vectors.ts", "text": "ok: (\\d+) scenarios" }, "unit": "none" },
+		{ "name": "treasury steps", "doc": "docs/spec/13-build-plan.md", "text": "(\\d+) steps", "source": { "command": "node spec/treasury/vectors.ts", "text": "(\\d+) steps" }, "unit": "none" },
+		{ "name": "broken provisioning plans", "doc": "AGENTS.md", "text": "and (\\d+) broken copies", "source": { "command": "node spec/provisioning/check.ts", "text": "(\\d+) broken plans" }, "unit": "none" }
+	]
+}
