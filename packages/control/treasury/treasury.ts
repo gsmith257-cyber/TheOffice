@@ -1,16 +1,19 @@
 // Treasury on Postgres. packages/core/treasury decides every outcome. This module loads its State from the
 // database, runs its apply(), and writes the difference back in the same transaction.
 //
-// Lock order (docs/spec/17-audit-and-transcripts.md): every transaction appends its head event first, which locks
+// Lock order (docs/spec/17-audit-and-transcripts.md): every transaction calls lock_chain_heads() first, which locks
 // both chain heads, and only then locks the entity's treasury row and writes envelopes, ceilings and reservations.
 // So it never waits for a chain head while it holds one of those rows.
+//
+// Each input that is not a duplicate puts exactly one event on the accounting chain once the core has decided: its
+// own type when applied, and treasury.rejected when rejected. So an event of any other type always happened.
 import type pg from "pg";
 import { newId, type ActionRequestId, type BusinessId, type CeilingId, type ExperimentId, type LegalEntityId, type ReservationId, type RoleId, type SubscriptionId } from "../../core/ids.ts";
 import type { CeilingKey, Instant, ObligationKey, ReservationKey, SuspenseKey, VendorKey } from "../../core/treasury/keys.ts";
 import { CATEGORIES, parsePolicy, type Approver, type Category, type Policy } from "../../core/treasury/policy.ts";
 import { apply, emptyState, recheck as recheckState, routeApprover, type Ceiling, type Event, type Outcome as CoreOutcome, type RecheckResult, type Rejection, type Reservation, type RouteRequest, type State } from "../../core/treasury/treasury.ts";
 
-export type Outcome = CoreOutcome | { kind: "rejected"; reason: "missing_ceiling" };
+export type Outcome = CoreOutcome | { kind: "rejected"; reason: "missing_ceiling" | "action_request_mismatch" };
 
 // G-13: a purchase carries its terms, and the amount it reserves is computed from them.
 export type Terms = { period: "once" | "month"; unit_cents: number; min_term_months: number; fees_cents: number; tax_cents: number; usage_cap_cents: number };
@@ -54,16 +57,22 @@ const n = (v: unknown) => Number(v);
 const iso = (d: Date) => d.toISOString() as Instant;
 const key = <K>(id: string) => id as unknown as K;
 
-// The core's answer from an empty state, which no state can change: invalid_amount and duplicate_ceiling.
-function staticRejection(p: Policy, e: Head | Event): Rejection | null {
-	const o = apply(emptyState(), p, e as unknown as Event).outcome;
-	return o.kind === "rejected" && (o.reason === "invalid_amount" || o.reason === "duplicate_ceiling") ? o.reason : null;
+// A rejected input's event names the input's type, id and fields, and the reason. Canonical JSON holds safe integers
+// only, so a number that is not one, such as an amount past 2^53 that the core rejected, is kept as its JavaScript
+// string, String(n).
+function rejection(input: Head, extra: Record<string, unknown>, reason: string): Chained[0] {
+	const { type, id, ...fields } = input;
+	const safe = (_: string, v: unknown) => (typeof v === "number" && !Number.isSafeInteger(v) ? String(v) : v);
+	return { type: "treasury.rejected", id, input: type, reason, fields: JSON.parse(JSON.stringify({ ...fields, ...extra }, safe)) };
 }
+
+type Chained = [event: { type: string; id: string } & Record<string, unknown>, business: string | null, tags: Record<string, unknown>];
 
 // One treasury transaction for one entity.
 class Tx {
 	readonly applied: Step[] = [];
-	readonly events: string[] = [];
+	// The events an applied input appends after its own, such as a subscription's months.
+	readonly then: Chained[] = [];
 	before: State = emptyState();
 	state: State = emptyState();
 	readonly c: pg.PoolClient;
@@ -77,17 +86,17 @@ class Tx {
 		this.policyId = policyId;
 	}
 
-	async append(e: Head | Event, business: string | null, extra: Record<string, unknown> = {}): Promise<void> {
+	async append([e, business, extra]: Chained): Promise<string> {
 		const { type, ...payload } = e;
 		const r = await this.c.query("select (append_event($1, $2, $3, $4, $5, $6)).id", [newId("event"), type, this.entity, business, this.policyId, { ...payload, ...extra }]);
-		this.events.push(r.rows[0].id);
+		return r.rows[0].id;
 	}
 
 	async lock(id: string, at: Instant): Promise<void> {
 		const t = await this.c.query("select * from treasury where entity = $1 for update", [this.entity]);
 		if (t.rowCount !== 1) throw new Error(`entity ${this.entity} has no treasury: run openTreasury first`);
 		if ((await this.c.query("select from treasury_key where entity = $1 and id = $2", [this.entity, id])).rowCount) throw new Duplicate();
-		this.before = this.state = await loadState(this.c, this.entity, this.policy, at, t.rows[0], this.events);
+		this.before = this.state = await loadState(this.c, this.entity, this.policy, at, t.rows[0]);
 	}
 
 	step(s: Step): CoreOutcome {
@@ -99,26 +108,32 @@ class Tx {
 		return r.outcome;
 	}
 
-	async finish(id: string, outcome: Outcome): Promise<void> {
-		await persist(this.c, this.entity, this.before, this.state, this.applied);
-		await this.c.query("insert into treasury_key (entity, id, outcome, event) values ($1, $2, $3, $4)", [this.entity, id, outcome.kind === "rejected" ? outcome.reason : outcome.kind, this.events[0] ?? null]);
+	// Write the outcome: the input's own event and the events it brings when applied, one treasury.rejected when
+	// rejected, then the spent key.
+	async finish(input: Chained, outcome: Outcome): Promise<void> {
+		if (outcome.kind === "duplicate") throw new Duplicate();
+		let event: string;
+		if (outcome.kind === "applied") {
+			await persist(this.c, this.entity, this.before, this.state, this.applied);
+			event = await this.append(input);
+			for (const e of this.then) await this.append(e);
+		} else event = await this.append([rejection(input[0] as Head, input[2], outcome.reason), input[1], {}]);
+		await this.c.query("insert into treasury_key (entity, id, event) values ($1, $2, $3)", [this.entity, input[0].id, event]);
 	}
 }
 
-async function loadState(c: pg.PoolClient, entity: string, p: Policy, at: Instant, t: Record<string, unknown>, own: string[] = []): Promise<State> {
+async function loadState(c: pg.PoolClient, entity: string, p: Policy, at: Instant, t: Record<string, unknown>): Promise<State> {
 	const hours = Math.max(p.related_spend_window_hours, p.velocity_cap.window_hours);
 	const q = (text: string, values: unknown[] = [entity]) => c.query(text, values).then((r) => r.rows);
 	const env = await q("select category, remaining_cents, cut_cents from envelope where entity = $1");
 	const ceilings = await q("select c.id, c.limit_cents, c.used_cents from ceiling c join business b on b.id = c.business where b.entity = $1");
 	const obligations = await q("select id, amount_cents from obligation where entity = $1 and closed_at is null");
-	// G-10: an item is open while its latest suspense event is suspense.opened. The state is the one before this
-	// transaction's own events.
+	// G-10: an item is open while its latest suspense event is suspense.opened.
 	const suspense = await q(
 		`select item, amount from (
 			select distinct on (payload ->> 'item') payload ->> 'item' as item, type, payload ->> 'amount' as amount
-			from event where entity = $1 and type in ('suspense.opened', 'suspense.cleared') and id <> all($2) order by payload ->> 'item', seq desc
+			from event where entity = $1 and type in ('suspense.opened', 'suspense.cleared') order by payload ->> 'item', seq desc
 		) latest where type = 'suspense.opened'`,
-		[entity, own],
 	);
 	const reservations = await q(
 		`select r.* from reservation r join business b on b.id = r.business
@@ -233,27 +248,18 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		return { policy: p.value, policyId: r.rows[0].id };
 	}
 
-	// One transaction: the head event goes on the chain first, then the entity lock, the key check and the body.
-	// An input the core rejects as invalid_amount without looking at state stays off the chain, whose canonical
-	// JSON cannot hold an amount past 2^53. A head the core does not know names the core event that decides that.
-	async function transact(
-		head: Head,
-		business: string | null,
-		extra: Record<string, unknown>,
-		body: (tx: Tx, rejected: Rejection | null) => Promise<Outcome>,
-		loaded?: { policy: Policy; policyId: string },
-		decides: Head | Event = head,
-	): Promise<Outcome> {
+	// One transaction: the chain heads, the entity lock and the key check, then the body decides, and then the
+	// outcome goes on the chain. The input is the event it appends when applied, with its business and extra fields.
+	async function transact(input: Head | Event, business: string | null, extra: Record<string, unknown>, body: (tx: Tx) => Promise<Outcome>, loaded?: { policy: Policy; policyId: string }): Promise<Outcome> {
 		const p = loaded ?? (await policy());
-		const rejected = staticRejection(p.policy, decides);
 		const c = await pool.connect();
 		try {
 			await c.query("begin");
+			await c.query("select lock_chain_heads()");
 			const tx = new Tx(c, entity, p.policy, p.policyId);
-			if (rejected !== "invalid_amount") await tx.append(head, business, extra);
-			await tx.lock(head.id, head.at);
-			const outcome = await body(tx, rejected);
-			await tx.finish(head.id, outcome);
+			await tx.lock(input.id, input.at);
+			const outcome = await body(tx);
+			await tx.finish([input, business, extra], outcome);
 			await c.query("commit");
 			return outcome;
 		} catch (err) {
@@ -278,11 +284,17 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		return !capped || required.rows.some((r) => !named.includes(r.id));
 	}
 
-	// The checks a request passes before the core's: after the core's static ones, an action request reserves once
-	// (docs/spec/03-domain-model.md), and the request names every ceiling it must (G-12).
-	async function precheck(tx: Tx, r: Request, rejected: Rejection | null): Promise<Outcome | null> {
-		if (rejected) return null;
-		if ((await tx.c.query("select from reservation where action_request = $1", [r.actionRequest])).rowCount) return { kind: "rejected", reason: "duplicate_reservation" };
+	// The checks a request passes before the core's: its action request belongs to its business, which the chain
+	// checks on append, an action request reserves once (docs/spec/03-domain-model.md), and the request names every
+	// ceiling it must (G-12).
+	async function precheck(tx: Tx, r: Request): Promise<Outcome | null> {
+		const q = await tx.c.query(
+			`select exists (select from action_request q join task t on t.id = q.task join business b on b.id = t.business where q.id = $1 and b.id = $2 and b.entity = $3) as owned,
+			exists (select from reservation where action_request = $1) as reserved`,
+			[r.actionRequest, r.business, entity],
+		);
+		if (!q.rows[0].owned) return { kind: "rejected", reason: "action_request_mismatch" };
+		if (q.rows[0].reserved) return { kind: "rejected", reason: "duplicate_reservation" };
 		if (await missingCeiling(tx, r, r.ceilings)) return { kind: "rejected", reason: "missing_ceiling" };
 		return null;
 	}
@@ -306,13 +318,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	async function reserve(r: Purchase): Promise<Outcome> {
 		const p = await policy();
 		const e = requested(r, r.reservation, commitmentCents(r.terms, p.policy.forecast_horizon_months), r.key);
-		return transact(
-			e,
-			r.business,
-			{ action_request: r.actionRequest },
-			async (tx, rejected) => (await precheck(tx, r, rejected)) ?? tx.step({ event: e, meta: { actionRequest: r.actionRequest } }),
-			p,
-		);
+		return transact(e, r.business, { action_request: r.actionRequest }, async (tx) => (await precheck(tx, r)) ?? tx.step({ event: e, meta: { actionRequest: r.actionRequest } }), p);
 	}
 
 	// G-14: a monthly service reserves one row per month of max(horizon, minimum term), all or none.
@@ -328,8 +334,8 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 			head,
 			r.business,
 			{ action_request: r.actionRequest },
-			async (tx, rejected) => {
-				const o = (await precheck(tx, r, rejected)) ?? apply(tx.state, tx.policy, whole).outcome;
+			async (tx) => {
+				const o = (await precheck(tx, r)) ?? apply(tx.state, tx.policy, whole).outcome;
 				if (o.kind !== "applied") return o;
 				const months = Array.from({ length: termMonths(r.terms, horizon) }, (_, i) => ({
 					event: requested(r, newId("reservation"), monthly + (i === 0 ? r.terms.fees_cents : 0), `${r.key}/${i + 1}`),
@@ -340,11 +346,10 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 					if (mo.kind !== "applied") throw new Error(`subscription ${r.subscription} month ${m.meta.month} was ${JSON.stringify(mo)} after its whole commitment passed`);
 				}
 				await tx.c.query("insert into subscription (id, business, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5)", [r.subscription, r.business, r.owner, monthly, r.terms.min_term_months]);
-				for (const m of months) await tx.append(m.event, r.business, { action_request: r.actionRequest, subscription: r.subscription, month: m.meta.month });
+				for (const m of months) tx.then.push([m.event, r.business, { action_request: r.actionRequest, subscription: r.subscription, month: m.meta.month }]);
 				return { kind: "applied" };
 			},
 			p,
-			whole,
 		);
 	}
 
@@ -367,21 +372,19 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 				const o = tx.step({ event: e });
 				if (o.kind !== "applied" || !month) return o;
 				const tags = (m: number) => ({ action_request: month.action_request, subscription: r.subscription, month: m });
-				await tx.append(e, month.business, tags(month.month));
+				tx.then.push([e, month.business, tags(month.month)]);
 				const last = n((await tx.c.query("select max(month) from reservation where subscription = $1", [r.subscription])).rows[0].max);
 				const through = Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months);
 				const base = { ...toReservation(month), business: month.business, ceilings: month.ceilings, at: r.at };
 				for (let m = last + 1; m <= through && !renewal; m++) {
 					const next = { event: requested(base, newId("reservation"), n(sub.monthly_cents), `${r.key}/${m}`), meta: { actionRequest: month.action_request, subscription: r.subscription, month: m } };
 					const ro = tx.step(next);
-					if (ro.kind === "applied") await tx.append(next.event, month.business, tags(m));
+					if (ro.kind === "applied") tx.then.push([next.event, month.business, tags(m)]);
 					else renewal = ro;
 				}
 				renewal ??= { kind: "applied" };
 				return o;
 			},
-			undefined,
-			settled(r.key, r.subscription, r.amount, r.at),
 		);
 		return { outcome, renewal };
 	}
@@ -398,7 +401,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 
 	// Any other treasury input: the bank feed's deposits, debits and obligations, suspense, moves and ceilings.
 	async function post(e: Input): Promise<Outcome> {
-		return transact(e as unknown as Head, null, {}, async (tx) => tx.step({ event: e }));
+		return transact(e as Event, null, {}, async (tx) => tx.step({ event: e }));
 	}
 
 	async function snapshot(at: Instant): Promise<{ state: State; policy: Policy }> {

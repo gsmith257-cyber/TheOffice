@@ -160,6 +160,7 @@ grant select on table write_freeze to office_executor;
 grant select on table write_freeze to office_runner;
 grant execute on function append_event to office_audit, office_control, office_executor, office_runner;
 grant execute on function restore_events to office_audit;
+grant execute on function lock_chain_heads to office_control;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),
@@ -250,6 +251,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('transcript.purged', 'office_audit', false, false),
 	('transcript.released', 'office_control', false, false),
 	('transcript.viewed', 'office_control', false, false),
+	('treasury.rejected', 'office_control', true, false),
 	('treasury.reviewed', 'office_control', true, false),
 	('venture.transitioned', 'office_control', false, false),
 	('watchdog.alert', 'office_control', false, false),

@@ -140,13 +140,14 @@ test("Unit: a rejected input goes on the accounting chain once, as treasury.reje
 	assert.deepEqual(await events(w, "plan-by-ceo"), [{ chain: "accounting", type: "treasury.rejected", payload: { id: "plan-by-ceo", input: "subscription.started", reason: "exceeds_approver_limit", fields } }]);
 	const started = await s.admin.query("select from event where type = 'subscription.started' and payload ->> 'subscription' = $1", [subscription]);
 	assert.equal(started.rowCount, 0);
-	// A settlement for no open reservation, then one whose amount canonical JSON cannot hold as a number.
+	// A settlement for no open reservation, then one whose amount canonical JSON cannot hold as a number, which goes
+	// on the chain as the string JavaScript writes for it.
 	const reservation = newId("reservation") as ReservationId;
 	assert.equal(label(await w.t.settle({ key: "settle-unknown", reservation, amount: 1_000, at: T1 })), "unknown_reservation");
 	assert.equal(label(await w.t.settle({ key: "settle-huge", reservation, amount: 2 ** 60, at: T1 })), "invalid_amount");
 	const rejected = (id: string, reason: string, amount: number | string) => [{ chain: "accounting", type: "treasury.rejected", payload: { id, input: "reservation.settled", reason, fields: { reservation, amount, at: T1 } } }];
 	assert.deepEqual(await events(w, "settle-unknown"), rejected("settle-unknown", "unknown_reservation", 1_000));
-	assert.deepEqual(await events(w, "settle-huge"), rejected("settle-huge", "invalid_amount", "1152921504606846976"));
+	assert.deepEqual(await events(w, "settle-huge"), rejected("settle-huge", "invalid_amount", String(2 ** 60)));
 	assert.equal((await s.admin.query("select from event where entity = $1 and type = 'reservation.settled'", [w.entity])).rowCount, 0);
 	// A request whose action request belongs to another business.
 	const elsewhere = { key: "elsewhere", reservation: newId("reservation") as ReservationId, actionRequest: await w.actionRequest(await w.business()), business: biz, vendor: vendor("x"), category: "tools" as const, ceilings: [], terms: once(1_000), approver: "owner" as const, at: T1 };

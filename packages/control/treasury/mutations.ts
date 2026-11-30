@@ -13,18 +13,21 @@ type Edit = [from: string, to: string];
 // A mutation is caught by the database tests, or by tsc for a rule the types enforce.
 type Mutation = { name: string; file: string; edits: Edit[]; by?: "tsc" };
 
-const headAppend = "if (rejected !== \"invalid_amount\") await tx.append(head, business, extra);";
-const appendFirst = `${headAppend}\n\t\t\tawait tx.lock(head.id, head.at);`;
-const appendLast = `await tx.lock(head.id, head.at);\n\t\t\t${headAppend}`;
-const headOffChain = (type: string): Edit => [headAppend, `if (rejected !== "invalid_amount" && head.type !== "${type}") await tx.append(head, business, extra);`];
+const heads = 'await c.query("select lock_chain_heads()");';
+const lock = "const tx = new Tx(c, entity, p.policy, p.policyId);\n\t\t\tawait tx.lock(input.id, input.at);";
+const headsFirst: Edit = [`${heads}\n\t\t\t${lock}`, `${lock}\n\t\t\t${heads}`];
+const ownEvent = "event = await this.append(input);";
+const offChain = (type: string): Edit => [ownEvent, `event = input[0].type === "${type}" ? (null as never) : await this.append(input);`];
+const reserved = "exists (select from reservation where action_request = $1) as reserved";
 
 const mutations: Mutation[] = [
-	{ name: "append_event runs after the treasury row is locked", file: "treasury.ts", edits: [[appendFirst, appendLast]] },
+	{ name: "the chain heads are locked after the treasury row", file: "treasury.ts", edits: [headsFirst] },
+	{ name: "the chain heads are not locked first", file: "treasury.ts", edits: [[heads, ""]] },
 	{
 		name: "read-then-write: the state is read before any lock, and the envelope draw has no guard",
 		file: "treasury.ts",
 		edits: [
-			[appendFirst, appendLast],
+			headsFirst,
 			["select * from treasury where entity = $1 for update", "select * from treasury where entity = $1"],
 			[" and remaining_cents + $3 >= 0", ""],
 		],
@@ -36,11 +39,13 @@ const mutations: Mutation[] = [
 	{ name: "the commitment ignores the minimum term", file: "treasury.ts", edits: [["Math.max(horizon, t.min_term_months)", "horizon"]] },
 	{ name: "the approver limit is checked on the month amount", file: "treasury.ts", edits: [["commitmentCents(r.terms, horizon), r.key)", "monthly, r.key)"]] },
 	{ name: "required ceilings are not derived", file: "treasury.ts", edits: [["return !capped || required.rows.some((r) => !named.includes(r.id));", "return false;"]] },
-	{ name: "a bank-feed sync skips the accounting chain", file: "treasury.ts", edits: [headOffChain("feed.synced")] },
-	{ name: "subscription.started skips the chain, so subscribe() first appends after it locks the treasury row", file: "treasury.ts", edits: [headOffChain("subscription.started")] },
-	{ name: "a subscription's months skip the chain", file: "treasury.ts", edits: [["for (const m of months) await tx.append(m.event, r.business, { action_request: r.actionRequest, subscription: r.subscription, month: m.meta.month });", ""]] },
-	{ name: "a charge's settlement skips the chain", file: "treasury.ts", edits: [["await tx.append(e, month.business, tags(month.month));", ""]] },
-	{ name: "a renewal skips the chain", file: "treasury.ts", edits: [["if (ro.kind === \"applied\") await tx.append(next.event, month.business, tags(m));", "if (ro.kind === \"applied\") void m;"]] },
+	...["feed.synced", "treasury.reviewed", "reservation.requested", "reservation.released", "subscription.started"].map((type) => ({ name: `an applied ${type} skips the chain`, file: "treasury.ts", edits: [offChain(type)] })),
+	{ name: "a rejected input goes on the chain as its own type", file: "treasury.ts", edits: [["else event = await this.append([rejection(input[0] as Head, input[2], outcome.reason), input[1], {}]);", "else event = await this.append(input);"]] },
+	{ name: "a rejected input keeps a number canonical JSON cannot hold", file: "treasury.ts", edits: [["!Number.isSafeInteger(v) ? String(v) : v", "false ? String(v) : v"]] },
+	{ name: "subscription.started leaves out its action request", file: "treasury.ts", edits: [["{ action_request: r.actionRequest },\n\t\t\tasync (tx) => {", "{},\n\t\t\tasync (tx) => {"]] },
+	{ name: "a subscription's months skip the chain", file: "treasury.ts", edits: [["for (const m of months) tx.then.push([m.event, r.business, { action_request: r.actionRequest, subscription: r.subscription, month: m.meta.month }]);", ""]] },
+	{ name: "a charge's settlement skips the chain", file: "treasury.ts", edits: [["tx.then.push([e, month.business, tags(month.month)]);", ""]] },
+	{ name: "a renewal skips the chain", file: "treasury.ts", edits: [["if (ro.kind === \"applied\") tx.then.push([next.event, month.business, tags(m)]);", "if (ro.kind === \"applied\") void m;"]] },
 	{
 		name: "a charge picks its month before the lock",
 		file: "treasury.ts",
@@ -51,7 +56,9 @@ const mutations: Mutation[] = [
 	},
 	{ name: "the envelope draw has no guard", file: "treasury.ts", edits: [[" and remaining_cents + $3 >= 0", ""]] },
 	{ name: "the ceiling draw has no guard", file: "treasury.ts", edits: [['${draws && d > 0 ? " and used_cents + $2 <= limit_cents" : ""}', ""]] },
-	{ name: "an action request reserves twice", file: "treasury.ts", edits: [["select from reservation where action_request = $1", "select from reservation where false and action_request = $1"]] },
+	{ name: "an action request reserves twice", file: "treasury.ts", edits: [[reserved, reserved.replace("where", "where false and")]] },
+	{ name: "an action request with a subscription reserves again", file: "treasury.ts", edits: [[reserved, reserved.replace("= $1", "= $1 and subscription is null")]] },
+	{ name: "an action request of another business is not checked", file: "treasury.ts", edits: [['if (!q.rows[0].owned) return { kind: "rejected", reason: "action_request_mismatch" };', ""]] },
 	{ name: "a suspense item needs no owner or deadline", file: "treasury.ts", by: "tsc", edits: [['| (Of<"suspense.opened"> & { owner: RoleId; deadline: Instant });', '| Of<"suspense.opened">;']] },
 	{ name: "the scratch database is dropped before its connections close", file: "fixture.ts", edits: [["await Promise.all([close(admin), close(control)]);", "await Promise.all([admin.end(), control.end()]);"]] },
 	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["where b.entity = $1 and r.state = 'open' and r.subscription is null", "where b.entity = $1 and r.state = 'released' and r.subscription is null"]] },

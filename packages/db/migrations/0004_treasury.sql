@@ -1,7 +1,21 @@
 set role office_owner;
 
+-- A treasury transaction must hold both chain heads before it locks a treasury row, and it knows which event it
+-- appends only once the core has decided. So it calls this first. It takes the write freeze and the heads as
+-- append_event() does, accounting first, and append_event() later in the same transaction finds them already held.
+create function lock_chain_heads() returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+	frozen boolean;
+begin
+	select w.frozen into frozen from public.write_freeze w for share;
+	if frozen then
+		raise exception 'lock_chain_heads: writes are frozen' using errcode = '55000';
+	end if;
+	perform from public.chain_head order by chain collate "C" for update;
+end $$;
+
 -- The cash terms of one entity's treasury, as packages/core/treasury keeps them in its State.
--- Every treasury transaction locks this row after append_event(), so one entity's treasury changes one at a time.
+-- Every treasury transaction locks this row after lock_chain_heads(), so one entity's treasury changes one at a time.
 create table treasury (
 	entity text primary key references entity,
 	cleared_cents bigint not null default 0,
@@ -18,12 +32,12 @@ create table envelope (
 	primary key (entity, category)
 );
 
--- Each treasury input's idempotency key, spent once whatever its outcome.
+-- Each treasury input's idempotency key, spent once whatever its outcome, and the event that records the outcome:
+-- the input's own type when applied, treasury.rejected when rejected. Treasury reads it to find a duplicate.
 create table treasury_key (
 	entity text not null references treasury,
 	id text not null,
-	outcome text not null,
-	event text references event,
+	event text not null references event,
 	primary key (entity, id)
 );
 
