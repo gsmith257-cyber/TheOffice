@@ -43,7 +43,7 @@ The owner of a suspense item clears it with `clearSuspense`, which records `susp
 
 ## Corrections
 
-`correctEntry` reverses one of the entity's own entries and posts its replacement. It needs the id of an approved `decision` on a request from the preparing role whose `action` is `{ kind: "ledger.correction", entry, replacement }`, with the replacement exactly as posted. Migration 0001 refuses a decision whose approver is its requester. Which roles may approve is PR-07's authority work. Until then `control` can insert a decision row for any approver, so the database proves a second role is named, not that it reviewed.
+`correctEntry` reverses one of the entity's own entries and posts its replacement. It needs the id of an approved `decision` on a request from the preparing role whose `action` is `{ kind: "ledger.correction", entry, replacement }`, with the replacement exactly as posted. Migration 0001 refuses a decision whose approver is its requester. Migration 0007 refuses one whose approver is not a title the action-kind registry lets decide `ledger.correction` (the Controller, the independent reviewer or the owner), and a reversing entry whose `journal.posted` event names no unexpired approval of a correction of that entry requested by the role that posts it.
 
 ## Tests
 

@@ -4,6 +4,7 @@
 // entry, reservation, obligation or period row. append_event() locks both chain heads, accounting
 // first, until commit, so these transactions queue on the heads instead of deadlocking on rows.
 // Reads that come before it take no locks, and anything they decided is confirmed under the lock.
+import { fixedApprovers } from "@theoffice/core/authority/kinds.ts";
 import type { Cents } from "@theoffice/core/cents.ts";
 import { type BusinessId, type DecisionId, type EventId, type JournalEntryId, type LegalEntityId, newId, type PolicyVersionId, type RoleId } from "@theoffice/core/ids.ts";
 import type { Instant, SuspenseKey } from "@theoffice/core/treasury/keys.ts";
@@ -83,10 +84,10 @@ async function writeEntry(db: Db, ctx: Ctx, draft: Draft, extra: { cause?: Event
 export const postEntry = (db: Db, ctx: Ctx, draft: Draft) => transaction(db, () => writeEntry(db, ctx, draft));
 
 // Entries are immutable. A correction reverses one of the entity's own entries in full and posts the
-// replacement, both dated in the replacement's period. Its review is a decision row: the preparer
-// requests `ledger.correction` with the entry and the replacement as data, and another role approves
-// it. 0001 refuses a decision whose approver is its requester. Decisions are never updated, so the
-// read needs no lock.
+// replacement, both dated in the replacement's period. Its review is an unexpired approval by a role the
+// action-kind registry lets decide `ledger.correction`, of the preparer's request naming the entry and
+// the replacement. Migration 0007 refuses such a decision by any other role, and a reversing entry
+// without one. Decisions are never updated, so the read needs no lock.
 export async function correctEntry(db: Db, ctx: Ctx, original: JournalEntryId, replacement: Draft, decision: DecisionId) {
 	const { rows } = await db.query<{ account: AccountCode; business: BusinessId | null; amount: string }>(
 		"select p.account, p.business, p.amount_cents::text as amount from posting p join journal_entry j on j.id = p.entry where p.entry = $1 and j.entity = $2 order by p.line",
@@ -94,10 +95,10 @@ export async function correctEntry(db: Db, ctx: Ctx, original: JournalEntryId, r
 	);
 	if (!rows.length) throw new Refused(`${ctx.entity} has no journal entry ${original}`);
 	const review = await db.query<{ approver: RoleId }>(
-		`select d.approver from decision d join action_request q on q.id = d.action_request
-		where d.id = $1 and d.outcome = 'approved' and d.requester = $2
+		`select d.approver from decision d join action_request q on q.id = d.action_request join role r on r.id = d.approver
+		where d.id = $1 and d.outcome = 'approved' and d.expires_at > now() and d.requester = $2 and r.name = any($5::text[])
 		and q.action ->> 'kind' = 'ledger.correction' and q.action ->> 'entry' = $3 and q.action -> 'replacement' = $4::jsonb`,
-		[decision, ctx.role, original, JSON.stringify(replacement)],
+		[decision, ctx.role, original, JSON.stringify(replacement), fixedApprovers("ledger.correction")],
 	);
 	const reviewer = review.rows[0]?.approver;
 	if (!reviewer) throw new Refused(`decision ${decision} does not approve ${ctx.role}'s correction of ${original} with this replacement`);

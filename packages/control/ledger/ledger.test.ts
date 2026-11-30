@@ -87,7 +87,7 @@ async function books() {
 	await su.query("insert into entity values ($1, 'Example LLC')", [b.entity]);
 	await su.query("insert into business (id, entity, name) values ($1, $2, 'Example venture')", [b.business, b.entity]);
 	await su.query("insert into policy_version values ($1, $2, 1, '{}', 'sig')", [b.policy, b.entity]);
-	await su.query("insert into role values ($1, null, 'controller'), ($2, $4, 'gm'), ($3, null, 'reviewer')", [b.controller, b.gm, b.reviewer, b.business]);
+	await su.query("insert into role values ($1, null, 'controller'), ($2, $4, 'gm'), ($3, null, 'independent_reviewer')", [b.controller, b.gm, b.reviewer, b.business]);
 	await su.query("insert into task_type values ($1, $1, 'manual')", [taskType]);
 	await su.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now())", [b.task, b.business, taskType, b.gm]);
 	const ctx: Ctx = { entity: b.entity, policyVersion: b.policy, role: b.controller };
@@ -101,7 +101,7 @@ type Books = Awaited<ReturnType<typeof books>>;
 async function settledPurchase(b: Books, amount: number, { account = "5400", merchant = "Example Tools", on = "2026-11-04" } = {}): Promise<ReservationId> {
 	const [req, cap, rcp, res] = [newId("action_request"), newId("capability"), newId("receipt"), newId("reservation")];
 	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, b.gm, "a".repeat(64), { kind: "purchase", account, merchant }]);
-	await su.query("insert into capability (id, action_request, nonce, expires_at) values ($1, $2, $1, now() + interval '1 day')", [cap, req]);
+	await su.query("insert into capability (id, action_request, nonce, expires_at, payload, signature) values ($1, $2, $1, now() + interval '10 minutes', '{}', 'fixture')", [cap, req]);
 	await su.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [rcp, req, cap, `${on}T12:00:00Z`]);
 	await su.query(
 		"insert into reservation (id, action_request, amount_cents, state, settled_cents, business, vendor, category, approver, ceilings, requested_at) values ($1, $2, $3, 'settled', $3, $4, $5, 'tools', 'gm', '{}', $6)",
@@ -136,7 +136,7 @@ async function attempt(db: pg.Client, statements: [string, unknown[]][]) {
 async function approve(b: Books, original: JournalEntryId, replacement: Draft, { outcome = "approved", approver = b.reviewer, requester = b.controller } = {}) {
 	const [req, dec, digest] = [newId("action_request"), newId("decision"), "c".repeat(64)];
 	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, requester, digest, { kind: "ledger.correction", entry: original, replacement }]);
-	await su.query("insert into decision (id, action_request, requester, digest, approver, outcome) values ($1, $2, $3, $4, $5, $6)", [dec, req, requester, digest, approver, outcome]);
+	await su.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ($1, $2, $3, $4, $5, $6, $7, $8)", [dec, req, requester, digest, approver, outcome, outcome === "approved" ? new Date(Date.now() + 86_400_000) : null, b.policy]);
 	return dec as DecisionId;
 }
 const postings = async (entry: JournalEntryId) =>
@@ -392,6 +392,29 @@ test("Unit: a correction is a reversal plus a new entry, under an approved decis
 	await assert.rejects(correctEntry(db, b.ctx, wrong, right, decision), { code: "23505" });
 	await assert.rejects(db.query("update posting set amount_cents = 1 where entry = $1", [wrong]), { code: "42501" });
 	await assert.rejects(db.query("delete from journal_entry where id = $1", [wrong]), { code: "42501" });
+});
+
+test("only an eligible role approves a correction, and the database refuses a reversal without its approval", async () => {
+	const b = await books();
+	const db = await connect();
+	const wrong = await postEntry(db, b.ctx, draft("2026-11-03", "5300", 1000));
+	const right = draft("2026-11-04", "5400", 1000);
+	await assert.rejects(approve(b, wrong, right, { approver: b.gm }), { code: "23514", constraint: "eligible_approver" });
+	const expired = await approve(b, wrong, right);
+	await su.query("update decision set expires_at = now() - interval '1 second' where id = $1", [expired]);
+	await assert.rejects(correctEntry(db, b.ctx, wrong, right, expired), Refused);
+	// control skipping its own check: a reversing entry whose event names no decision, or an expired one.
+	for (const decision of [null, expired]) {
+		await db.query("begin");
+		const reversal = db.query(
+			`with e as (select (append_event($1, 'journal.posted', $2, null, $3, jsonb_build_object('decision', $5::text), $4)).id)
+			insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo, reverses) select $6, $2, '2026-11-04', '2026-11', e.id, $3, 'sneaky', $7 from e`,
+			[newId("event"), b.entity, b.policy, b.controller, decision, newId("journal_entry"), wrong],
+		);
+		await assert.rejects(reversal, { code: "23514", constraint: "reviewed_correction" });
+		await db.query("rollback");
+	}
+	assert.equal(await entries(b.entity), 1);
 });
 
 test("a correction cannot reverse another entity's entry", async () => {

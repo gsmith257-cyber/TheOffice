@@ -60,8 +60,8 @@ function seed() {
 		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo');
 		insert into task_type values ('${id("tty", 1)}', 'buy', 'manual');
 		insert into task (id, business, task_type, owner_role, deadline) values ('${id("task", 1)}', '${B}', '${id("tty", 1)}', '${REQUESTER}', now()), ('${id("task", 2)}', '${B2}', '${id("tty", 1)}', '${REQUESTER}', now());
-		insert into action_kind values ('refund', true), ('mail.send', false);
 		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}'), ('${OTHER_REQ}', '${id("task", 2)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}');
+		insert into approval_hop values ('${REQ}', 1, '{ceo}', 'routed');
 	`));
 	seeded = true;
 }
@@ -71,7 +71,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `account=16,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
+	assert.equal(r.stdout.trim(), `account=16,action_kind=14,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -494,7 +494,7 @@ test("an unbalanced journal entry or one with no postings fails at commit, and a
 
 test("a decision whose approver is its requester fails by check constraint", () => {
 	seed();
-	const decide = (n: number, approver: string) => `insert into decision (id, action_request, requester, digest, approver, outcome) values ('${id("dec", n)}', '${REQ}', '${REQUESTER}', '${DIGEST}', '${approver}', 'approved');`;
+	const decide = (n: number, approver: string) => `insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ('${id("dec", n)}', '${REQ}', '${REQUESTER}', '${DIGEST}', '${approver}', 'approved', now() + interval '1 day', '${P}');`;
 	refused(sql(decide(1, REQUESTER), as("office_control")), "23514", /approver_is_not_requester/);
 	ok(sql(decide(2, APPROVER), as("office_control")));
 });

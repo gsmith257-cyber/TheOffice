@@ -44,7 +44,14 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `external_transaction` | `executor`, from a provider's feed | nobody |
 | `receipt` | `executor`, after each provider call | nobody |
 | `compliance_case` | `control` | `control`, only `state` and `review_on` |
-| `hold` | `control` | `control`, only `released_at` |
+| `hold` | `control` | `control`, only `released_at` and `released_by`, when a role with `hold.release` for its class releases it. A trigger refuses the role whose request it blocks. |
+| `approval_hop` | `control`, when it routes or escalates a request | nobody. An escalation is a new hop, and the hop cap is 4. |
+| `challenge` | `control`, when the challenger records its challenge of a material decision | nobody |
+| `decision_citation` | `control`, with its decision | nobody |
+| `vendor` | `control`, when the owner creates the vendor's account and `control` verifies it | nobody |
+| `vendor_quote` | `control`, from the vendor's price API or billing page through the executor, or from the owner | nobody. A new quote is a new row. |
+| `payment_details` | `control`, from the owner when the vendor's account is created, and under an owner-approved `vendor.update_payment_details` decision | nobody. A change is a new row, usable 72 hours after its approval. |
+| `owner_decision_record` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new version. |
 | `connector` | `control` | `control`, only `state`, through the connector lifecycle |
 | `experiment` | `control`, when the test is registered | nobody. Its hypothesis and thresholds are fixed. |
 | `evaluation` | `control` | nobody |
