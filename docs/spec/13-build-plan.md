@@ -21,7 +21,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-01 | CI: vectors, mutations, TLC, link check, model-id lint | PR-00 | `.github/`, `tools/`, `spec/treasury/tla/` | no |
 | PR-02 | Workspace setup and `packages/core` ids and money | PR-01 | `package.json`, `pnpm-workspace.yaml`, `tsconfig*.json`, `pnpm-lock.yaml`, `.gitignore`, `packages/core/` | no |
 | PR-03 | Treasury functions in `packages/core`, tested against the vectors | PR-02 | `packages/core/treasury/` | yes |
-| PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml` | yes |
+| PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml`, `package.json`, `pnpm-lock.yaml` | yes |
 | PR-05 | Treasury on Postgres: atomic reservations, race and replay tests | PR-03, PR-04 | `packages/control/treasury/`, `packages/db/` | yes |
 | PR-06 | Ledger, bank CSV import, reconciliation matcher | PR-04 | `packages/control/ledger/`, `packages/db/` | yes |
 | PR-07 | Authority: action requests, digests, decisions, holds, owner stop flag, capabilities | PR-05 | `packages/core/authority/`, `packages/control/authority/` | yes |
@@ -138,7 +138,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-04: Database schema v1
 
 - [ ] Depends on: PR-02.
-- [ ] Files: `packages/db/`, `compose.yaml`.
+- [ ] Files: `packages/db/`, `compose.yaml`, the root `package.json` for the `db:migrate` script, and `pnpm-lock.yaml` for the new package's entry.
 - [ ] Change: tables for the records in the [domain model](03-domain-model.md). Five database roles with grants: `office_runner`, `office_control`, `office_executor`, `office_console` and `office_audit`. `event` is written only through `append_event()`, which picks the event's chain, accounting or general, and assigns its `seq`, `prev_hash` and `hash` in that chain, as [audit](17-audit-and-transcripts.md) describes. No role has `UPDATE`, `DELETE` or `TRUNCATE` on it, a trigger refuses them, and its owner is a role no process logs in as. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
 - [ ] Result: `docker compose up db` and `pnpm db:migrate` give an empty schema.
 - [ ] Unit: as `office_runner`, an insert into `reservation` fails. As any role, `UPDATE event`, `DELETE FROM event` and `TRUNCATE event` fail. The database's hash function, applied to the fixture rows of `spec/audit/check.ts` stored with every envelope field, reproduces its two golden hashes. `append_event()` assigns `at` and `actor` itself, so the golden test hashes stored rows. `restore_events()` refuses every caller but `office_audit`, and refuses while writes are open. An unbalanced journal entry fails at commit. A decision whose approver is its requester fails.

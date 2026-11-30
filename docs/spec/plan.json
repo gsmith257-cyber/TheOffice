@@ -79,7 +79,9 @@
 			],
 			"may_touch": [
 				"packages/db/",
-				"compose.yaml"
+				"compose.yaml",
+				"package.json",
+				"pnpm-lock.yaml"
 			],
 			"review_gated": true
 		},

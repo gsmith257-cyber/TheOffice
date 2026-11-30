@@ -215,7 +215,9 @@ async function selfTest(plan: Plan, markdown: string): Promise<string[]> {
 	expect("an unnumbered migration fails", await pr("Plan: PR-06", diff([`${m}ledger.sql`], [`${m}ledger.sql`], base)), /must start with its number/);
 
 	const dir = mkdtempSync(join(tmpdir(), "plan-self-test-"));
-	writeFileSync(join(dir, "13-build-plan.md"), markdown.replace("| PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml` | yes |", "| PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml` | no |"));
+	const row = (pr: Pr) => `| ${renderRow(pr).join(" | ")} |`;
+	const pr04 = plan.prs.find((pr) => pr.id === "PR-04")!;
+	writeFileSync(join(dir, "13-build-plan.md"), markdown.replace(row(pr04), row({ ...pr04, review_gated: false })));
 	expect("an edited table cell fails", checkTable(plan, readFileSync(join(dir, "13-build-plan.md"), "utf8")), /PR-04\) "Review-gated" is "no"/);
 	expect("a stale CODEOWNERS fails", staticErrors(plan, markdown, codeowners.replace(`/spec/ ${plan.operator}\n`, "")), /CODEOWNERS is stale/);
 	const broken = structuredClone(plan);
