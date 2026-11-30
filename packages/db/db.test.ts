@@ -146,6 +146,14 @@ test("no process role can create a temp table", () => {
 	for (const role of matrix.roles) refused(sql("create temp table posting (entry text, amount_cents bigint);", as(role)), "42501", /permission denied to create temporary tables/);
 });
 
+test("a migrate run with nothing pending takes TEMP back from PUBLIC and every process role, as a restored dump needs", () => {
+	ok(sql(`do $$ begin execute format('grant temporary on database %I to public, office_runner', current_database()); end $$;`));
+	assert.deepEqual(migrate(url), []);
+	const r = sql(`select string_agg(r, ' ') from unnest(array['public', ${matrix.roles.map((r) => `'${r}'`).join(", ")}]) r where has_database_privilege(r, current_database(), 'temporary');`);
+	ok(r);
+	assert.equal(r.stdout.trim(), "");
+});
+
 test("a temp table named posting does not shadow the balance check, even for a role granted TEMP", () => {
 	seed();
 	const source = sql(appendSql("task.created", "", "id"), as("office_control")).stdout.trim();
