@@ -154,6 +154,12 @@ test("a migrate run with nothing pending takes TEMP back from PUBLIC and every p
 	assert.equal(r.stdout.trim(), "");
 });
 
+test("a migrate run with nothing pending takes back a function grant that grants.json does not give", () => {
+	ok(sql("grant execute on function restore_events to office_control;"));
+	assert.deepEqual(migrate(url), []);
+	assert.equal(sql("select has_function_privilege('office_control', 'restore_events'::regproc, 'execute');").stdout.trim(), "f");
+});
+
 test("G-21: the columns grants.ts reads from the migrations are the columns of every table", () => {
 	const actual = json<Record<string, string[]>>(sql(`select json_object_agg(table_name, cols) from (select table_name, json_agg(column_name::text order by ordinal_position) cols from information_schema.columns where table_schema = 'public' and table_name <> 'schema_migration' group by table_name) t;`));
 	assert.deepEqual(schemaColumns, actual);
