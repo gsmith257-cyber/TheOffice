@@ -21,6 +21,7 @@ const lock = "const tx = new Tx(c, entity, p.policy, p.policyId);\n\t\t\tawait t
 const headsFirst: Edit = [`${heads}\n\t\t\t${lock}`, `${lock}\n\t\t\t${heads}`];
 const ownEvent = "event = await this.append(input);";
 const offChain = (type: string): Edit => [ownEvent, `event = input[0].type === "${type}" ? (null as never) : await this.append(input);`];
+const rejected = "event = await this.append([rejection(head as Head, own ? extra : { ...extra, business }, outcome.reason), own ? business : null, {}]);";
 const reserved = "exists (select from reservation where action_request = $1) as reserved";
 
 const all: Mutation[] = [
@@ -43,7 +44,8 @@ const all: Mutation[] = [
 	{ name: "the approver limit is checked on the month amount", file: "treasury.ts", edits: [["commitmentCents(r.terms, horizon), r.key)", "monthly, r.key)"]] },
 	{ name: "required ceilings are not derived", file: "treasury.ts", edits: [["return !capped || required.rows.some((r) => !named.includes(r.id));", "return false;"]] },
 	...["feed.synced", "treasury.reviewed", "reservation.requested", "reservation.released", "subscription.started"].map((type) => ({ name: `an applied ${type} skips the chain`, file: "treasury.ts", edits: [offChain(type)] })),
-	{ name: "a rejected input goes on the chain as its own type", file: "treasury.ts", edits: [["else event = await this.append([rejection(input[0] as Head, input[2], outcome.reason), input[1], {}]);", "else event = await this.append(input);"]] },
+	{ name: "a rejected input goes on the chain as its own type", file: "treasury.ts", edits: [[rejected, "event = await this.append(input);"]] },
+	{ name: "a rejected input records another entity's business", file: "treasury.ts", edits: [[rejected, rejected.replace("own ? business : null", "business")]] },
 	{ name: "a rejected input keeps a number canonical JSON cannot hold", file: "treasury.ts", edits: [["!Number.isSafeInteger(v) ? String(v) : v", "false ? String(v) : v"]] },
 	{ name: "subscription.started leaves out its action request", file: "treasury.ts", edits: [["{ action_request: r.actionRequest },\n\t\t\tasync (tx) => {", "{},\n\t\t\tasync (tx) => {"]] },
 	{ name: "a subscription's months skip the chain", file: "treasury.ts", edits: [["for (const m of months) tx.then.push([m.event, r.business, { action_request: r.actionRequest, subscription: r.subscription, month: m.meta.month }]);", ""]] },

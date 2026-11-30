@@ -117,7 +117,12 @@ class Tx {
 			await persist(this.c, this.entity, this.before, this.state, this.applied);
 			event = await this.append(input);
 			for (const e of this.then) await this.append(e);
-		} else event = await this.append([rejection(input[0] as Head, input[2], outcome.reason), input[1], {}]);
+		} else {
+			// A business the caller named that is not this entity's stays in the fields and off the event's business.
+			const [head, business, extra] = input;
+			const own = business === null || (await this.c.query("select from business where id = $1 and entity = $2", [business, this.entity])).rowCount === 1;
+			event = await this.append([rejection(head as Head, own ? extra : { ...extra, business }, outcome.reason), own ? business : null, {}]);
+		}
 		await this.c.query("insert into treasury_key (entity, id, event) values ($1, $2, $3)", [this.entity, input[0].id, event]);
 	}
 }
