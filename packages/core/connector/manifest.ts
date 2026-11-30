@@ -44,17 +44,42 @@ export type Manifest = {
 	recovery: string;
 };
 
-// G-57: the bank API's money-movement routes. No manifest may declare one, and the executor's transport refuses a
-// request to one whatever the manifest says. Outbound transfers stay owner acts (docs/spec/05-treasury.md#payment-rails).
-export const SEND_MONEY_ROUTES: readonly { method: Method; path: RegExp }[] = [
-	{ method: "POST", path: /\/transactions\/?$/ },
-	{ method: "POST", path: /\/request-send-money\/?$/ },
-	{ method: "POST", path: /\/transfers?\/?$/ },
-	{ method: "POST", path: /\/recipients?\/?$/ },
-	{ method: "POST", path: /\/(ach|wires?|payments?|payouts?)\/?$/ },
-];
+// G-57: the bank API's money-movement routes. No manifest may declare one, and the executor refuses a request to one
+// whatever the manifest says. Every method but GET counts, and a path matches lowercased and percent-decoded, so a case
+// change, an encoded slash or another verb is the same route. Outbound transfers stay owner acts
+// (docs/spec/05-treasury.md#payment-rails).
+export const SEND_MONEY_SEGMENTS = /\/(transactions|request-send-money|transfers?|recipients?|ach|wires?|payments?|payouts?)(\/|$)/;
 
-export const sendsMoney = (method: string, path: string): boolean => SEND_MONEY_ROUTES.some((r) => r.method === method && r.path.test(path));
+// The route a provider may read from a path: without its query or fragment, percent-decoded until nothing is left to
+// decode, and lowercased. Null when it does not decode.
+function readable(path: string): string | null {
+	let p = path;
+	try {
+		while (p.includes("%")) {
+			const next = decodeURIComponent(p);
+			if (next === p) break;
+			p = next;
+		}
+	} catch {
+		return null;
+	}
+	return (p.split(/[?#]/)[0] ?? "").toLowerCase();
+}
+
+export function sendsMoney(method: string, path: string): boolean {
+	if (method === "GET") return false;
+	const p = readable(path);
+	return p === null || SEND_MONEY_SEGMENTS.test(p) || SEND_MONEY_SEGMENTS.test(path.toLowerCase());
+}
+
+// G-57: the bank connector exposes card operations and the read-only feed, and nothing else
+// (docs/spec/05-treasury.md#payment-rails). Its allowlist: a GET, or a write to a card route.
+export const BANK_PROVIDER = "bank";
+export const bankAllows = (method: string, path: string): boolean => method === "GET" || /\/cards?(\/|$)/.test(readable(path) ?? "");
+
+// An operation's path: plain segments and {placeholders}. No query, fragment or percent-encoding, so one route has
+// one spelling.
+const OPERATION_PATH = /^(\/([A-Za-z0-9_-][A-Za-z0-9_.-]*|\{\w+\}))+\/?$/;
 
 const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
 const fail = (path: string, what: string): Parsed<never> => ({ ok: false, errors: [`${path} must be ${what}`] });
@@ -109,7 +134,7 @@ const MANIFEST = object<Manifest>({
 	endpoints: listOf(host),
 	sdk_version: text,
 	environment: oneOf(ENVIRONMENTS),
-	operations: record(object<Operation>({ effect: oneOf(["read", "write"] as const), method: oneOf(METHODS), host, path: (raw, path) => (typeof raw === "string" && raw.startsWith("/") ? ok(raw) : fail(path, "a path that starts with /")) })),
+	operations: record(object<Operation>({ effect: oneOf(["read", "write"] as const), method: oneOf(METHODS), host, path: (raw, path) => (typeof raw === "string" && OPERATION_PATH.test(raw) ? ok(raw) : fail(path, "a path of plain segments and {placeholders}, with no ?, # or %")) })),
 	data_classes: listOf(oneOf(DATA_CLASSES)),
 	auth: object({ method: text, secrets: listOf(text), scopes: listOf(text) }),
 	automated_access: object({ allowed: bool, clause: text, checked_on: text }),
@@ -136,6 +161,7 @@ export function parseManifest(raw: unknown): Parsed<Manifest> {
 	for (const [name, op] of Object.entries(m.operations)) {
 		if (!m.endpoints.includes(op.host)) errors.push(`manifest.operations.${name}: ${op.host} is not one of the endpoints`);
 		if (sendsMoney(op.method, op.path)) errors.push(`manifest.operations.${name}: ${op.method} ${op.path} moves money, which no connector may do (G-57)`);
+		else if (m.provider === BANK_PROVIDER && !bankAllows(op.method, op.path)) errors.push(`manifest.operations.${name}: the bank connector allows reads and card operations only, not ${op.method} ${op.path} (G-57)`);
 	}
 	const writes = Object.values(m.operations).some((o) => o.effect === "write");
 	const lookup = m.retry.lookup === null ? undefined : m.operations[m.retry.lookup];

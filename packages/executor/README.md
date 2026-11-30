@@ -5,7 +5,7 @@
 | File | Holds |
 |---|---|
 | `executor.ts` | `executor(config)`: `load`, `execute`, `recover` |
-| `connector.ts` | the `Adapter` a connector implements, and `requestFor`, the one way a request is built: only the manifest's operations, on its endpoints, never a money-movement route (G-57) |
+| `connector.ts` | the `Adapter` a connector implements, and `requestFor`, the one way a request is built: only the manifest's operations, on its endpoints, with no query or fragment, never a money-movement route in any spelling, and on the bank only reads and card operations (G-57) |
 | `credential.ts`, `start.ts` | G-26: a credential tagged for another environment, or a live-mode key in development, is refused, and `start.ts` exits 1 naming its reference |
 | `fake.ts` | the fake vendor, which loses requests and answers and charges late on purpose, the fake bank, and a virtual clock |
 | `executor.db.test.ts` | the build plan's Result, Unit and Live tests, and the gate tests of G-16, G-20, G-24, G-25, G-26 and G-70 |

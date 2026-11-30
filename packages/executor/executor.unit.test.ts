@@ -6,9 +6,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
+import { liveProblems, type Manifest, type Method, parseManifest, sendsMoney } from "../core/connector/manifest.ts";
 import { Disallowed, guard, requestFor } from "./connector.ts";
-import { BANK_HOST, bankManifest, FakeBank, vendorManifest } from "./fake.ts";
+import { BANK_HOST, bankManifest, FakeBank, VENDOR_HOST, vendorManifest } from "./fake.ts";
 
 const j = (...parts: string[]) => parts.join("");
 const parsed = (raw: unknown): Manifest => {
@@ -40,21 +40,66 @@ test("G-16: a connector that writes needs a lookup by idempotency key, and a key
 	assert.ok(errors(vendorManifest({ retry: { idempotency: true, lookup: "lookup", max_landing_seconds: 120, key_lifetime_seconds: 60 } }))[0]?.startsWith("manifest.retry: the idempotency key must outlive"));
 });
 
-test("G-57: a call to a send-money endpoint never leaves the executor", () => {
+test("G-57: a call to a send-money endpoint never leaves the executor", async () => {
 	const bank = new FakeBank();
 	const m = parsed(bankManifest());
-	const send = { operation: "send_money", params: { account: "acct-1" }, body: { amount_cents: 100 }, key: "k" };
-	assert.throws(() => requestFor(m, send, "token"), Disallowed, "an operation the manifest does not list");
-	const declared = bankManifest({ operations: { ...(bankManifest().operations as object), send_money: { effect: "write", method: "POST", host: BANK_HOST, path: "/v1/account/{account}/transactions" } } });
+	const ops = bankManifest().operations as Record<string, unknown>;
+	// Every request below goes to the fake bank through the guard, so only what the guard lets through reaches it.
+	const leave = async (manifest: Manifest, method: Method, path: string, body: Record<string, unknown> | null = null) => {
+		try {
+			await bank.send(guard(manifest, { method, host: BANK_HOST, path, body, key: null, credential: "token" }));
+		} catch (e) {
+			if (!(e instanceof Disallowed)) throw e;
+		}
+	};
+	assert.throws(() => requestFor(m, { operation: "send_money", params: { account: "acct-1" }, body: { amount_cents: 100 }, key: "k" }, "token"), Disallowed, "an operation the manifest does not list");
+	const declared = bankManifest({ operations: { ...ops, send_money: { effect: "write", method: "POST", host: BANK_HOST, path: "/v1/account/{account}/transactions" } } });
 	assert.deepEqual(errors(declared), ["manifest.operations.send_money: POST /v1/account/{account}/transactions moves money, which no connector may do (G-57)"]);
-	// A manifest that slipped past the schema still cannot send it.
-	const forged = { ...m, operations: { ...m.operations, send_money: { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/account/{account}/transactions" } } };
-	assert.throws(() => requestFor(forged, send, "token"), Disallowed);
-	for (const path of ["/v1/transfer", "/v1/account/acct-1/request-send-money", "/v1/recipients", "/v1/payments"])
-		assert.throws(() => guard(m, { method: "POST", host: BANK_HOST, path, body: null, key: null, credential: "token" }), Disallowed, path);
-	assert.equal(bank.received.length, 0);
+	// Each spelling of a send-money route: the schema refuses it, and a manifest that slipped past the schema still
+	// cannot send it.
+	const shapes: [Method, string][] = [
+		["POST", "/v1/account/acct-1/transactions"],
+		["POST", "/v1/account/acct-1/transactions?dry_run=false"],
+		["POST", "/v1/account/acct-1/transactions#x"],
+		["POST", "/v1/account/acct-1/Transactions"],
+		["POST", "/v1/account/acct-1/transactions%2F"],
+		["POST", "/v1/account/acct-1/transactions%252F"],
+		["PUT", "/v1/account/acct-1/transactions"],
+		["PATCH", "/v1/account/acct-1/TRANSFERS"],
+		["POST", "/v1/account/acct-1/request-send-money?x=1"],
+		["POST", "/v1/account/acct-1/transactions/"],
+		["POST", "/v1/transfer"],
+		["POST", "/v1/recipients"],
+		["POST", "/v1/payments"],
+		// A route by a name no denylist knows: the bank's allowlist holds only reads and card operations.
+		["POST", "/v1/account/acct-1/outgoing"],
+	];
+	for (const [method, path] of shapes) {
+		const op = { effect: "write" as const, method, host: BANK_HOST, path };
+		assert.notDeepEqual(errors(bankManifest({ operations: { ...ops, send: op } })), [], `the schema refuses ${method} ${path}`);
+		await leave({ ...m, operations: { ...m.operations, send: op } }, method, path);
+		await leave(m, method, path);
+		if (!path.endsWith("/outgoing")) assert.ok(sendsMoney(method, path), `the denylist alone knows ${method} ${path}`);
+	}
+	// A query never leaves, even on a card route of a manifest that slipped past the schema.
+	const queried = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/cards?limit=raise" };
+	await leave({ ...m, operations: { ...m.operations, queried } }, "POST", queried.path);
+	const payout = { effect: "write", method: "POST", host: VENDOR_HOST, path: "/v1/Payouts" };
+	assert.ok(errors(vendorManifest({ operations: { ...(vendorManifest().operations as object), payout } })).some((e) => e.includes("moves money")), "any connector, not only the bank");
+	// An operation's path has one spelling: no query, fragment or percent-encoding, on a read too.
+	for (const path of ["/v1/purchases/{key}?expand=charge", "/v1/purchases/{key}#charge", "/v1/purchases/%7Bkey%7D"])
+		assert.ok(errors(vendorManifest({ operations: { ...(vendorManifest().operations as object), lookup: { effect: "read", method: "GET", host: VENDOR_HOST, path } } })).some((e) => e.startsWith("manifest.operations.lookup.path")), path);
+	// Only the manifest's own operations leave, reads included.
+	await leave(m, "GET", "/v1/account/acct-1/statements");
+	// The read feed and a card operation do reach the bank, and nothing else did.
+	await leave(m, "GET", "/v1/account/acct-1/transactions");
+	await leave(m, "POST", "/v1/cards", { limit_cents: 100 });
+	assert.deepEqual(
+		bank.received.map((r) => `${r.method} ${r.path}`),
+		["GET /v1/account/acct-1/transactions", "POST /v1/cards"],
+	);
 	const read = requestFor(m, { operation: "transactions", params: { account: "acct-1" }, body: null, key: null }, "token");
-	assert.deepEqual([read.method, read.path], ["GET", "/v1/account/acct-1/transactions"], "the read feed is allowed");
+	assert.deepEqual([read.method, read.path], ["GET", "/v1/account/acct-1/transactions"], "requestFor builds the read feed");
 });
 
 test("G-26: a development executor with a live key exits, and names the key's reference, never the key", () => {
