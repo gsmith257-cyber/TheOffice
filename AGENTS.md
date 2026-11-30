@@ -64,6 +64,8 @@ The check passes when all of these hold:
 - The session transcript shows that the session read pstack's `playbooks/investigation.md`. Check the transcript, not the reply.
 - `git status --porcelain` prints nothing afterwards.
 
+Then run `tools/first-run-check.sh`. It checks the three conditions in the session transcript and writes `tools/first-run.json`.
+
 In headless mode, pass the plugin's install folder with `--add-dir`, or the session cannot read the plugin's own files. Attach the pstack version and the result to the pull request that sets up the environment.
 
 ## Commands
@@ -83,6 +85,15 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
 | `node spec/library/check.ts` | checks the company library rules: item checks, reuse before create, and update tasks |
 | `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 28 broken copies |
+| `node tools/check-links.ts` | checks every relative link and anchor in the tracked Markdown files |
+| `node tools/plan.ts` | checks `docs/spec/plan.json` against the build plan table and `.github/CODEOWNERS`. `--write` regenerates CODEOWNERS, and `--pr` checks a pull request's scope |
+| `node tools/spec-check.ts` | compares numbers quoted in the docs with their source files. `--pr` fails a change to a mapped folder without its spec document |
+| `node tools/lint-pr.ts` | checks `PR_TITLE` and `PR_BODY` against the pull request rules below |
+| `node tools/lint-model-ids.ts` | fails on a model identifier in any tracked file |
+| `tools/secret-scan.sh` | runs the pinned gitleaks over the tree. `--staged` is what the pre-commit hook runs |
+| `tools/first-run-check.sh` | proves the first-run check from the session transcript and writes `tools/first-run.json`. `--lint` checks that the pin and the result name one commit |
+
+Every command under `tools/` also takes `--self-test`, which plants defects and fails unless each one is caught. CI runs all of them, as `.github/workflows/ci.yml` shows.
 
 ## Rules
 
@@ -92,3 +103,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 - No model identifiers in committed files. Roles name a tier, and the deploy-time registry binds tiers to models.
 - Builder agents never hold production credentials.
 - Pull request title: `type(scope): subject`. Body headings, in this order, with empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.
+- The body names its build plan entry on a `Plan: PR-nn` line, and the PR touches only that entry's folders. Name several entries with commas when a change spans them.
+- A PR that changes a code folder mapped in `tools/spec-map.json` without its spec document says why on a `Spec-unchanged: <reason>` line.
+- `Verification` holds a `Playbook: <name>` line with the pstack playbook and a `Result:` line.
+- Install the secret-scan pre-commit hook once per clone with `git config core.hooksPath tools/hooks`.
