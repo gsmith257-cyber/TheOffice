@@ -83,6 +83,7 @@ export function render(): string {
 		`revoke create on schema public from public, ${list(m.roles)};`,
 		`revoke all on all tables in schema public from public, ${list(m.roles)};`,
 		"revoke all on all functions in schema public from public;",
+		`do $$ begin execute format('revoke temporary on database %I from public, ${list(m.roles)}', current_database()); end $$;`,
 		"grant execute on function is_id, canonical_json, event_json, event_hash to public;",
 	];
 	for (const [table, cells] of Object.entries(m.tables).sort(([a], [b]) => a.localeCompare(b)))

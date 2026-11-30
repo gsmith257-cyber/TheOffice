@@ -8,7 +8,7 @@ end $$;
 grant create on schema public to office_owner;
 set role office_owner;
 
-create function is_id(v text, prefix text) returns boolean language sql immutable parallel safe
+create function is_id(v text, prefix text) returns boolean language sql immutable parallel safe set search_path = public, pg_temp
 return v ~ ('^' || prefix || '_[0-9A-HJKMNP-TV-Z]{26}$');
 
 create table entity (
@@ -80,7 +80,7 @@ create table agent_run (
 	transcript_sha256 text check (transcript_sha256 ~ '^[0-9a-f]{64}$')
 );
 
-create function agent_run_is_final() returns trigger language plpgsql as $$
+create function agent_run_is_final() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
 	raise exception 'agent_run %: a finished run cannot change', old.id using errcode = '55000';
 end $$;
@@ -322,7 +322,7 @@ create table chain_head (
 );
 insert into chain_head values ('accounting', 0, repeat('0', 64)), ('general', 0, repeat('0', 64));
 
-create function event_is_append_only() returns trigger language plpgsql as $$
+create function event_is_append_only() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
 	raise exception 'event is append-only: % refused', tg_op using errcode = '55000';
 end $$;
@@ -330,13 +330,13 @@ end $$;
 create trigger event_append_only before update or delete or truncate on event
 for each statement execute function event_is_append_only();
 
-create function canonical_json(v jsonb) returns text language plpgsql immutable parallel safe as $$
+create function canonical_json(v jsonb) returns text language plpgsql immutable parallel safe set search_path = public, pg_temp as $$
 begin
 	case jsonb_typeof(v)
 	when 'object' then
-		return '{' || coalesce((select string_agg(to_json(k)::text || ':' || canonical_json(v -> k), ',' order by k collate "C") from jsonb_object_keys(v) k), '') || '}';
+		return '{' || coalesce((select string_agg(to_json(k)::text || ':' || public.canonical_json(v -> k), ',' order by k collate "C") from jsonb_object_keys(v) k), '') || '}';
 	when 'array' then
-		return '[' || coalesce((select string_agg(canonical_json(x), ',' order by i) from jsonb_array_elements(v) with ordinality a(x, i)), '') || ']';
+		return '[' || coalesce((select string_agg(public.canonical_json(x), ',' order by i) from jsonb_array_elements(v) with ordinality a(x, i)), '') || ']';
 	when 'number' then
 		if v::numeric <> trunc(v::numeric) or abs(v::numeric) > 9007199254740991 then
 			raise exception 'canonical_json: % is not a safe integer', v using errcode = '22023';
@@ -351,10 +351,10 @@ begin
 	end case;
 end $$;
 
-create function event_json(e event) returns jsonb language sql stable parallel safe
+create function event_json(e event) returns jsonb language sql stable parallel safe set search_path = public, pg_temp
 return to_jsonb(e) || jsonb_build_object('at', to_char(e.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
 
-create function event_hash(e event) returns text language sql stable parallel safe
+create function event_hash(e event) returns text language sql stable parallel safe set search_path = public, pg_temp
 return encode(sha256(convert_to(e.prev_hash || E'\n' || canonical_json(event_json(e) - 'prev_hash' - 'hash'), 'UTF8')), 'hex');
 
 create function append_event(
@@ -370,21 +370,21 @@ create function append_event(
 	p_external_ref text default null
 ) returns event language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-	t event_type;
-	e event;
+	t public.event_type;
+	e public.event;
 	frozen boolean;
 begin
 	if p_role_id is not null and not is_id(p_role_id, 'role') then
 		raise exception 'append_event: % is not a role id', p_role_id using errcode = '22023';
 	end if;
-	select * into t from event_type where type = p_type;
+	select * into t from public.event_type where type = p_type;
 	if not found then
 		raise exception 'append_event: unknown event type %', p_type using errcode = '22023';
 	end if;
 	if t.inserter <> session_user then
 		raise exception 'append_event: % may not insert %', session_user, p_type using errcode = '42501';
 	end if;
-	select w.frozen into frozen from write_freeze w for share;
+	select w.frozen into frozen from public.write_freeze w for share;
 	if frozen then
 		raise exception 'append_event: writes are frozen' using errcode = '55000';
 	end if;
@@ -405,8 +405,8 @@ begin
 	e.external_ref := p_external_ref;
 	e.payload := p_payload;
 	e.hash := event_hash(e);
-	insert into event select e.*;
-	update chain_head set hash = e.hash where chain = e.chain;
+	insert into public.event select e.*;
+	update public.chain_head set hash = e.hash where chain = e.chain;
 	return e;
 end $$;
 
@@ -420,12 +420,12 @@ begin
 	if session_user <> 'office_audit' then
 		raise exception 'restore_events: % may not restore events', session_user using errcode = '42501';
 	end if;
-	select w.frozen into frozen from write_freeze w for share;
+	select w.frozen into frozen from public.write_freeze w for share;
 	if not frozen then
 		raise exception 'restore_events: writes are open' using errcode = '55000';
 	end if;
-	for r in select * from jsonb_populate_recordset(null::event, p_events) order by chain, seq loop
-		select * into head from chain_head where chain = r.chain for update;
+	for r in select * from jsonb_populate_recordset(null::public.event, p_events) order by chain, seq loop
+		select * into head from public.chain_head where chain = r.chain for update;
 		if not found then
 			raise exception 'restore_events: % names no chain', r.id using errcode = '22023';
 		end if;
@@ -441,8 +441,8 @@ begin
 		if r.hash is distinct from event_hash(r) then
 			raise exception 'restore_events: the hash of % is not the hash of its fields', r.id using errcode = '22023';
 		end if;
-		insert into event select r.*;
-		update chain_head set seq = r.seq, hash = r.hash where chain = r.chain;
+		insert into public.event select r.*;
+		update public.chain_head set seq = r.seq, hash = r.hash where chain = r.chain;
 		n := n + 1;
 	end loop;
 	return n;
@@ -450,15 +450,15 @@ end $$;
 
 create function verify_chains() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-	head chain_head;
-	e event;
+	head public.chain_head;
+	e public.event;
 	n bigint;
 	prev text;
 begin
-	for head in select * from chain_head order by chain loop
+	for head in select * from public.chain_head order by chain loop
 		n := 0;
 		prev := repeat('0', 64);
-		for e in select * from event where chain = head.chain order by seq loop
+		for e in select * from public.event where chain = head.chain order by seq loop
 			n := n + 1;
 			if e.seq <> n or e.prev_hash <> prev or e.hash <> event_hash(e) then
 				raise exception 'write_freeze: the % chain breaks at seq %', head.chain, e.seq using errcode = 'XX001';
@@ -494,13 +494,13 @@ create table posting (
 	primary key (entry, line)
 );
 
-create function journal_entry_balances() returns trigger language plpgsql as $$
+create function journal_entry_balances() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	entry_id text := coalesce(to_jsonb(new) ->> 'entry', to_jsonb(new) ->> 'id', to_jsonb(old) ->> 'entry');
 	n bigint;
 	total numeric;
 begin
-	select count(*), sum(amount_cents) into n, total from posting where entry = entry_id;
+	select count(*), sum(amount_cents) into n, total from public.posting where entry = entry_id;
 	if n < 2 then
 		raise exception 'journal entry % has % postings, and needs at least two', entry_id, n using errcode = '23514';
 	end if;

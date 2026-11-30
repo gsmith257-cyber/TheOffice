@@ -133,12 +133,31 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 	assert.ok(cells.some((c) => c.allowed) && cells.some((c) => !c.allowed));
 });
 
-test("every SECURITY DEFINER function pins its search_path", () => {
+test("every function in the schema pins its search_path to public, then pg_temp", () => {
 	const r = json<{ unpinned: string[]; n: number }>(sql(`select json_build_object(
-		'unpinned', coalesce(json_agg(proname) filter (where not coalesce(array_to_string(proconfig, ' ') ~ 'search_path=', false)), '[]'),
-		'n', count(*)) from pg_proc where pronamespace = 'public'::regnamespace and prosecdef;`));
+		'unpinned', coalesce(json_agg(proname) filter (where proconfig is null or not proconfig @> array['search_path=public, pg_temp']), '[]'),
+		'n', count(*)) from pg_proc where pronamespace = 'public'::regnamespace;`));
 	assert.deepEqual(r.unpinned, []);
-	assert.ok(r.n >= 3, `${r.n} security definer functions`);
+	assert.ok(r.n >= 10, `${r.n} functions`);
+});
+
+test("no process role can create a temp table", () => {
+	for (const role of matrix.roles) refused(sql("create temp table posting (entry text, amount_cents bigint);", as(role)), "42501", /permission denied to create temporary tables/);
+});
+
+test("a temp table named posting does not shadow the balance check, even for a role granted TEMP", () => {
+	seed();
+	const source = sql(appendSql("task.created", "", "id"), as("office_control")).stdout.trim();
+	const J = id("jnl", 9);
+	refused(sql(`
+		do $$ begin execute format('grant temporary on database %I to office_control', current_database()); end $$;
+		set local session authorization office_control;
+		create temp table posting (entry text, amount_cents bigint);
+		insert into pg_temp.posting values ('${J}', 1), ('${J}', -1);
+		insert into journal_entry values ('${J}', '${E}', '2026-11-30', '2026-11', '${source}', '${P}', 'shadow');
+		insert into public.posting (entry, line, account, amount_cents) values ('${J}', 1, '1000', 500);
+		set constraints all immediate;`, "begin;"), "23514", /has 1 postings, and needs at least two/);
+	assert.equal(sql(`select has_database_privilege('office_control', current_database(), 'temporary');`).stdout.trim(), "f");
 });
 
 test("as office_runner, a run starts and finishes once, and a finished run cannot change", () => {
