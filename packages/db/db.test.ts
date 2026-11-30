@@ -108,9 +108,9 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 			foreach r in array array[${matrix.roles.map((r) => `'${r}'`).join(",")}] loop
 				for t in select tablename from pg_tables where schemaname = 'public' loop
 					foreach p in array array[${PRIVILEGES.map((p) => `'${p}'`).join(",")}] loop
-						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('INSERT', 'UPDATE') or attnum = 1) loop
+						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('SELECT', 'INSERT', 'UPDATE') or attnum = 1) loop
 							stmt := case p
-								when 'SELECT' then format('select from %I limit 0', t)
+								when 'SELECT' then format('select %I from %I limit 0', col, t)
 								when 'INSERT' then format('insert into %I (%I) select null where false', t, col)
 								when 'UPDATE' then format('update %I set %I = null where false', t, col)
 								when 'DELETE' then format('delete from %I where false', t)
@@ -123,7 +123,7 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 								when insufficient_privilege then allowed := false;
 								when others then allowed := true;
 							end;
-							insert into cell values (r, t, p, case when p in ('INSERT', 'UPDATE') then col end, allowed);
+							insert into cell values (r, t, p, case when p in ('SELECT', 'INSERT', 'UPDATE') then col end, allowed);
 						end loop;
 					end loop;
 				end loop;

@@ -35,6 +35,31 @@ after(async () => {
 	await s.drop();
 });
 
+// A pool whose transactions run `hook` before each statement they send. Reads outside a transaction pass straight.
+function hooked(pool: pg.Pool, hook: (text: string) => Promise<void> | void): pg.Pool {
+	const bound = (o: object, k: string | symbol) => {
+		const v = Reflect.get(o, k, o);
+		return typeof v === "function" ? v.bind(o) : v;
+	};
+	return new Proxy(pool, {
+		get: (p, k) =>
+			k !== "connect"
+				? bound(p, k)
+				: async () => {
+						const c = await p.connect();
+						return new Proxy(c, {
+							get: (cc, kk) =>
+								kk !== "query"
+									? bound(cc, kk)
+									: async (...args: unknown[]) => {
+											await hook(String(args[0]));
+											return (cc.query as (...a: unknown[]) => unknown).apply(cc, args);
+										},
+						});
+					},
+	}) as pg.Pool;
+}
+
 // A day ahead of the database's clock, on the hour, so a capability issued at T1 is unexpired by clock_timestamp().
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 86_400_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 1);
@@ -64,7 +89,8 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 	await openTreasury(s.control, entity);
 	const t = treasury(s.control, entity);
 	await fund({ entity, t } as World, opts.cents ?? 2_000_000, T0);
-	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	const authorityOn = (pool: pg.Pool) => authority({ pool, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	const a = authorityOn(s.control);
 	const delegation = (r: RoleId, kind: string, version = 1, revoked = false) => signDocument({ role: r, kind, scope: { entity }, limits: {}, version, revoked }, owner.privateKey);
 	for (const x of TITLES) if (x !== "owner") for (const k of ["spend", "data", "scope"]) ok(await a.delegate(delegation(role[x], k)));
 	const vendor = "example-hosting" as VendorKey;
@@ -97,7 +123,7 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 	}
 
 	// An executor on its own virtual clock, a second after T1, with the fake vendor as its only provider.
-	async function start(o: { clock?: Clock & { advance(ms: number): void }; fake?: FakeVendor; transport?: Transport; pool?: pg.Pool; recheck?: Config["recheck"]; vault?: Config["vault"] } = {}) {
+	async function start(o: { clock?: Clock & { advance(ms: number): void }; fake?: FakeVendor; transport?: Transport; pool?: pg.Pool; vault?: Config["vault"] } = {}) {
 		const clock = o.clock ?? virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
 		const fake = o.fake ?? new FakeVendor(clock, opts.chaos ?? reliable);
 		const ex: Executor = executor({
@@ -108,7 +134,6 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 			adapters: new Map([[vendor as string, fake]]),
 			vault: o.vault ?? (async (_c, ref) => ({ ref, environment: "development", secret: TEST_KEY })),
 			transport: o.transport ?? fake,
-			recheck: o.recheck ?? t.recheck,
 			clock,
 		});
 		const loaded = await ex.load();
@@ -119,10 +144,14 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 	const stateOf = async (req: string) => (await s.admin.query("select state from action_request where id = $1", [req])).rows[0]?.state;
 	const reservationOf = async (id: string) => (await s.admin.query("select state, settled_cents from reservation where id = $1", [id])).rows[0];
 	const purchases = (fake: FakeVendor) => fake.received.filter((r) => r.method === "POST").length;
-	return { entity, business, task, role, a, t, vendor, connector, delegation, ready, start, events, stateOf, reservationOf, purchases };
+	return { entity, business, task, role, a, authorityOn, t, vendor, connector, delegation, ready, start, events, stateOf, reservationOf, purchases };
 }
 
-test("Result: a purchase against the fake provider settles, and its receipt links to the capability", async () => {
+// The build plan's Result, up to the bank import. Production settles a purchase when the bank feed's line matches it
+// (docs/spec/05-treasury.md, step 8), and that match lands with the ledger and treasury follow-up. Until PR-08 merges
+// main after it, this test settles with treasury.settle keyed by the receipt's external transaction. Then it imports a
+// one-line statement for the charge, asserts the reservation settles keyed by the line, and drops the direct settle.
+test("Result, up to the bank import: a purchase against the fake provider leaves a receipt linked to the capability, whose transaction settles the reservation", async () => {
 	const w = await world();
 	const { request, reservation, cap } = await w.ready();
 	const { ex, fake, loaded } = await w.start();
@@ -238,11 +267,15 @@ test("G-70: every call to the fake provider has its provider.called row committe
 	let lookups = 0;
 	const fake = new FakeVendor(clock, (r) => (r.method === "POST" ? { land: { late: 40 * SECOND }, response: "lost" } : { land: "now", response: ++lookups % 2 ? "lost" : "delivered" }));
 	const unrecorded: Request[] = [];
-	// A separate session sees only committed rows.
+	// A separate session sees only committed rows. Repeated lookups share a digest, so the nth request with a digest
+	// needs n committed rows with it.
+	const sent = new Map<string, number>();
 	const recorded: Transport = {
 		async send(r) {
-			const n = await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'request_sha256' = $1", [requestDigest(r)]);
-			if (n.rows[0].n === 0) unrecorded.push(r);
+			const d = requestDigest(r);
+			sent.set(d, (sent.get(d) ?? 0) + 1);
+			const n = await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'request_sha256' = $1", [d]);
+			if (n.rows[0].n < (sent.get(d) ?? 0)) unrecorded.push(r);
 			return fake.send(r);
 		},
 	};
@@ -254,14 +287,22 @@ test("G-70: every call to the fake provider has its provider.called row committe
 	const called = (await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n;
 	assert.equal(called, fake.received.length, "one provider.called row per call, reads and writes alike");
 
-	// The database goes away after the executor loaded its connectors: it makes no call at all.
+	// The database goes away after the executor read the capability, so its claim cannot reach it: no call at all.
+	// Only new connections fail. The pool's own query stays bound to the pool, so the read still succeeds.
 	let up = true;
-	const gate = new Proxy(execPool, { get: (p, k) => ((k === "connect" || k === "query") && !up ? () => Promise.reject(new Error("the database is unreachable")) : Reflect.get(p, k, p)) }) as pg.Pool;
+	const gate = new Proxy(execPool, {
+		get: (p, k) => {
+			if (k === "connect" && !up) return () => Promise.reject(new Error("the database is unreachable"));
+			const v = Reflect.get(p, k, p);
+			return typeof v === "function" ? v.bind(p) : v;
+		},
+	}) as pg.Pool;
 	const second = await w.ready();
 	const cut = await w.start({ pool: gate, clock });
 	up = false;
 	await assert.rejects(cut.ex.execute(second.cap), /unreachable/);
 	assert.equal(cut.fake.received.length, 0);
+	assert.equal((await s.admin.query("select claimed_at from capability where action_request = $1", [second.request])).rows[0].claimed_at, null);
 
 	// It goes away after the write's answer was lost: no lookup leaves either.
 	up = true;
@@ -481,12 +522,11 @@ test("Unit: a capability that expires while the executor claims it is never sent
 	const { request, reservation, cap } = await w.ready();
 	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
 	const fake = new FakeVendor(clock);
-	// A slow recheck: the capability expires before the claim commits.
-	const recheck: Config["recheck"] = async (res, at) => {
-		clock.advance(10 * 60 * SECOND);
-		return w.t.recheck(res, at);
-	};
-	const { ex } = await w.start({ clock, fake, recheck });
+	// A slow claim: the capability expires before the claim commits.
+	const slow = hooked(execPool, (text) => {
+		if (text.startsWith("update capability")) clock.advance(10 * 60 * SECOND);
+	});
+	const { ex } = await w.start({ clock, fake, pool: slow });
 	assert.equal(ok(await ex.execute(cap)).state, "failed");
 	assert.equal(fake.received.length, 0);
 	ok(await w.a.claimed({ request }));
@@ -510,18 +550,96 @@ test("Unit: a claim racing control's expiry or treasury's release loses cleanly,
 	assert.deepEqual((await w.t.recover(T1)).map((r) => [r.reservation, r.as]), [[late.reservation, "released"], [released.reservation, "released"]]);
 	const r = await ex.execute(released.cap);
 	assert.deepEqual([reason(r), !r.ok && r.recheck], ["recheck_failed", "unknown_reservation"]);
-	// The same release between the recheck and the claim: the claim transaction sees it.
+	// The same release after the executor read the capability and before its claim: the claim's recheck sees it.
 	const raced = await w.ready();
-	const racing = await w.start({ recheck: async (res, at) => {
-		const before = await w.t.recheck(res, at);
-		await w.t.release({ key: `race/${res}`, reservation: res, at });
-		return before;
-	} });
+	let releasing = true;
+	const racing = await w.start({
+		pool: hooked(execPool, async (text) => {
+			if (releasing && text.includes("append_event")) {
+				releasing = false;
+				assert.equal((await w.t.release({ key: `race/${raced.reservation}`, reservation: raced.reservation, at: T1 })).kind, "applied");
+			}
+		}),
+	});
 	const lost = await racing.ex.execute(raced.cap);
 	assert.deepEqual([reason(lost), !lost.ok && lost.recheck], ["recheck_failed", "unknown_reservation"]);
 	assert.equal(fake.received.length + racing.fake.received.length, 0);
 	const claimed = await s.admin.query("select count(*)::int as n from capability where action_request = any($1) and claimed_at is not null", [[expired.request, late.request, released.request, raced.request]]);
 	assert.equal(claimed.rows[0].n, 0);
+});
+
+test("Unit: treasury's recheck in the claim stops a purchase on a stale feed, open suspense, or cash below commitments, and the claim rolls back", async () => {
+	const w = await world();
+	const post = async (e: Record<string, unknown>) => assert.equal((await w.t.post(e as never)).kind, "applied", String(e.type));
+	const bill = newId("obligation");
+	const cases = [
+		{
+			want: "stale_feed",
+			// The last feed the bank sent is two days old.
+			fail: (id: string) => post({ type: "feed.synced", id: `${id}/stale`, at: hoursAfter(T0, -48) }),
+			undo: (id: string) => post({ type: "feed.synced", id: `${id}/fresh`, at: T1 }),
+		},
+		{
+			want: "open_suspense",
+			fail: (id: string) => post({ type: "suspense.opened", id: `${id}/open`, item: `${id}/item`, amount: 100, at: T1, owner: w.role.controller, deadline: WEEK }),
+			undo: (id: string) => post({ type: "suspense.cleared", id: `${id}/clear`, item: `${id}/item`, at: T1 }),
+		},
+		{
+			want: "insufficient_cash",
+			// A bill as large as all cleared cash opens, so B is below O.
+			fail: (id: string) => post({ type: "obligation.opened", id: `${id}/bill`, obligation: bill, amount: 2_000_000, kind: "bill", at: T1 }),
+			undo: (id: string) => post({ type: "obligation.cancelled", id: `${id}/cancel`, obligation: bill, at: T1 }),
+		},
+	];
+	for (const c of cases) {
+		const { request, cap } = await w.ready();
+		await c.fail(request);
+		const { ex, fake } = await w.start();
+		const r = await ex.execute(cap);
+		assert.deepEqual([reason(r), !r.ok && r.recheck], ["recheck_failed", c.want], c.want);
+		assert.equal(fake.received.length, 0, c.want);
+		assert.equal((await s.admin.query("select claimed_at from capability where action_request = $1", [request])).rows[0].claimed_at, null, `${c.want}: the claim rolled back`);
+		assert.equal((await w.events(request)).includes("provider.called"), false, `${c.want}: its provider.called rolled back with it`);
+		await c.undo(request);
+		assert.equal(ok(await ex.execute(cap)).state, "succeeded", `${c.want}: once treasury allows it, the same capability runs`);
+	}
+});
+
+test("Unit: a claim loses to control's expiry that commits after the executor read the request, even while its reservation is still open", async () => {
+	const w = await world();
+	const { request, reservation, cap } = await w.ready();
+	// control expires the request in one transaction and releases its money in the next. Hold it between the two.
+	let atRelease!: () => void;
+	const reached = new Promise<void>((r) => (atRelease = r));
+	let resume!: () => void;
+	const resumed = new Promise<void>((r) => (resume = r));
+	const paused = new Proxy(s.control, {
+		get(p, k) {
+			const v = Reflect.get(p, k, p);
+			if (k !== "query") return typeof v === "function" ? v.bind(p) : v;
+			return async (...args: unknown[]) => {
+				if (String(args[0]).startsWith("select id from reservation where action_request = $1 and state = 'open'")) {
+					atRelease();
+					await resumed;
+				}
+				return v.apply(p, args);
+			};
+		},
+	}) as pg.Pool;
+	let expiring: Promise<{ ok: boolean; reason?: string }> | undefined;
+	const pool = hooked(execPool, async (text) => {
+		if (!expiring && text.includes("append_event")) {
+			expiring = w.authorityOn(paused).issue({ request, at: hoursAfter(T1, 11 / 60) });
+			await reached;
+		}
+	});
+	const { ex, fake } = await w.start({ pool });
+	assert.equal(reason(await ex.execute(cap)), "not_ready");
+	assert.equal((await w.reservationOf(reservation)).state, "open", "the recheck passed, so only the request's state stopped the claim");
+	resume();
+	assert.equal(reason((await expiring) ?? { ok: true }), "capability_expired");
+	assert.equal(fake.received.length, 0);
+	assert.equal((await s.admin.query("select claimed_at from capability where action_request = $1", [request])).rows[0].claimed_at, null);
 });
 
 test("G-24: a connector with a null recovery date cannot go live, and the executor refuses to load it", async () => {

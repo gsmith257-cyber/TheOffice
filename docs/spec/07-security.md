@@ -8,13 +8,15 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 |---|---|---|---|
 | `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs and transcripts. It submits action requests to `control`. |
 | `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
-| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts, external transactions from provider feeds, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
+| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts, external transactions from provider answers and feeds, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
 | GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
 | `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`, and when general segments expire, `purge_general_events()`. | segments, its own events, legal holds, transcript purges, general-chain purges, `write_freeze.frozen` around a restore, and rows rebuilt from segments |
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
+
+The executor runs treasury's [recheck](05-treasury.md#recheck-before-execution) inside the transaction that claims a capability, so it reads what treasury's state loader reads: `treasury`, `envelope`, `ceiling`, `obligation`, `reservation`, `business` and `policy_version`, and of `event` only `seq`, `type`, `entity` and `payload`, which the loader needs to find open suspense items. It also calls `lock_chain_heads()` before it writes a receipt that has no event of its own.
 
 ### Who writes each table
 
@@ -41,7 +43,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `treasury_key` | `control`, once per treasury input, with the event that records its outcome | nobody |
 | `reservation` | `control` | `control`, only `state` and `settled_cents`, when it settles or releases |
 | `obligation` | `control` | `control`, only `closed_at` |
-| `external_transaction` | `executor`, from a provider's feed | nobody |
+| `external_transaction` | `executor`, from a provider's answer to a call or from its feed | nobody |
 | `receipt` | `executor`, after each provider call | nobody |
 | `compliance_case` | `control` | `control`, only `state` and `review_on` |
 | `hold` | `control` | `control`, only `released_at` and `released_by`, when a role with `hold.release` for its class releases it. A trigger refuses the role whose request it blocks. |

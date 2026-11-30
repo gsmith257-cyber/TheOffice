@@ -2,8 +2,8 @@
 //
 //   verify   the capability's Ed25519 signature, lifetime and expiry, that control stored this payload, and that the
 //            stored action still hashes to the digest it names (docs/spec/07-security.md#capabilities)
-//   recheck  treasury's recheck of the reservation (docs/spec/05-treasury.md#recheck-before-execution)
-//   claim    one transaction appends provider.called, runs blockedBy() on the guards it reads, and sets the
+//   claim    one transaction appends provider.called, runs blockedBy() on the guards it reads, runs treasury's
+//            recheck of the reservation (docs/spec/05-treasury.md#recheck-before-execution), and sets the
 //            capability's claimed_at once. Only then does the request leave (G-20, G-70).
 //   send     the write, with the capability's idempotency key, through the manifest's allowlist
 //   record   a receipt for every call, and action.executed or action.ambiguous with it
@@ -11,8 +11,9 @@
 //            bound has passed and it can no longer land (G-16). The write is never sent again.
 //
 // Every provider call, the lookups included, has its provider.called row committed first, and the owner stop is
-// checked again before each one. Each transaction appends its event before it writes a row, so it takes the chain
-// heads before any row lock, in the order control and treasury take them (docs/spec/17-audit-and-transcripts.md).
+// checked again before each one. Each transaction takes the chain heads before it writes a row, in the order control
+// and treasury take them (docs/spec/17-audit-and-transcripts.md): it appends its event first, or, for a lookup's
+// receipt that decides nothing and so has no event, calls lock_chain_heads().
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import type { Action } from "../core/authority/action.ts";
@@ -21,10 +22,11 @@ import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
 import { type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
-import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type ReservationId, type RoleId } from "../core/ids.ts";
+import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
 import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
+import { treasury } from "../control/treasury/treasury.ts";
 import { type Adapter, type Call, type Clock, type Effect, NoResponse, type Request, requestFor, requestDigest, type Transport } from "./connector.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
@@ -39,7 +41,6 @@ export type Config = {
 	// The business's vault scope. A secret stays in this process's memory.
 	vault: (connector: ConnectorId, ref: string) => Promise<Credential>;
 	transport: Transport;
-	recheck: (reservation: ReservationId, at: Instant) => Promise<RecheckResult>;
 	clock: Clock;
 	// The pause between lookups while a lost request may still land, and how many unanswered lookups after the
 	// landing bound leave the call to reconciliation.
@@ -86,6 +87,14 @@ const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
 
 const DONE: readonly ActionRequestEvent[] = ["effect_confirmed", "no_effect_confirmed", "effect_found", "no_effect_found"];
 type Row = Record<string, unknown>;
+
+// Treasury's recheck on the claim's own connection, so it reads the state the claim commits against: the claim holds
+// the chain heads, which every treasury transaction takes first. Treasury's snapshot opens and ends a read-only
+// transaction around its reads, and here the claim's transaction is that transaction, so those statements do nothing.
+function within(c: pg.PoolClient): pg.Pool {
+	const query = (text: string, values?: unknown[]) => (/^\s*(begin|commit|rollback)\b/i.test(text) ? Promise.resolve({ rows: [], rowCount: 0 }) : c.query(text, values));
+	return { query, connect: async () => ({ query, release: () => undefined }) } as unknown as pg.Pool;
+}
 
 export function executor(cfg: Config) {
 	const { pool, entity, clock } = cfg;
@@ -228,14 +237,17 @@ export function executor(cfg: Config) {
 				const guards: Guards = { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
 				const blockers = blockedBy(subject, guards, now);
 				if (blockers.length) refuse("blocked", blockers);
+				if (p.reservation) {
+					const r = await treasury(within(c), entity).recheck(p.reservation, now);
+					if (r !== "ok") throw new Refused({ ok: false, reason: "recheck_failed", recheck: r });
+				}
 				// The claim loses to control's expiry and to treasury's release, which take the chain heads first as this
 				// transaction did in append_event(). The expiry is the database's clock at this statement, not the
 				// transaction's start.
 				const k = await c.query(
 					`update capability k set claimed_at = $3 from action_request q
 					where k.id = $1 and k.nonce = $2 and k.claimed_at is null and q.id = k.action_request and q.state = 'ready'
-					and k.expires_at > clock_timestamp()
-					and (k.payload ->> 'reservation' is null or exists (select from reservation r where r.id = k.payload ->> 'reservation' and r.state = 'open'))`,
+					and k.expires_at > clock_timestamp()`,
 					[p.capability, p.nonce, now],
 				);
 				if (k.rowCount !== 1) {
@@ -248,7 +260,7 @@ export function executor(cfg: Config) {
 					if (why?.claimed) refuse("already_claimed");
 					if (why?.state !== "ready") refuse("not_ready");
 					if (why?.expired) refuse("expired");
-					throw new Refused({ ok: false, reason: "recheck_failed", recheck: "unknown_reservation" });
+					refuse("unknown_capability");
 				}
 			} else {
 				const stops = stopsOn(all, { entity, business: a.business, kind: a.kind, connector: conn.id });
@@ -267,7 +279,7 @@ export function executor(cfg: Config) {
 			if (r.trigger) {
 				const type = r.trigger === "result_unknown" ? "action.ambiguous" : "action.executed";
 				await append(c, type, a, { action_request: p.request, capability: p.capability, receipt: id, trigger: r.trigger, ...(txn ? { transaction: txn } : {}) });
-			}
+			} else await c.query("select lock_chain_heads()");
 			await c.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, $4, $5)", [id, p.request, p.capability, r, iso(clock.now())]);
 			if (txn && r.effect)
 				await c.query("insert into external_transaction (id, entity, provider, provider_ref, amount_cents, posted_at) values ($1, $2, $3, $4, $5, $6)", [
@@ -319,10 +331,6 @@ export function executor(cfg: Config) {
 		if (!conn) return refuse("no_connector");
 		if (row.claimed_at !== null) return refuse("already_claimed");
 		if (row.state !== "ready") return refuse("not_ready");
-		if (p.reservation) {
-			const r = await cfg.recheck(p.reservation, iso(clock.now()));
-			if (r !== "ok") throw new Refused({ ok: false, reason: "recheck_failed", recheck: r });
-		}
 		const running = { p, a, conn };
 		const call = conn.adapter.write(a, p.idempotency_key);
 		const req = request(conn, call);

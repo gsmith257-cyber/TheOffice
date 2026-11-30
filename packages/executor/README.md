@@ -19,8 +19,7 @@ The manifest schema is in [`packages/core/connector/manifest.ts`](../core/connec
 |---|---|---|
 | verify | the Ed25519 signature, the 10-minute lifetime and the expiry, with PR-07's `verifyCapability`; then that `capability.payload` holds this payload, and that `digestOf(action_request.action)` equals the signed digest | `bad_signature`, `bad_lifetime`, `expired`, `unknown_capability`, `payload_mismatch`, `digest_mismatch` |
 | connector | the connector the action names, or for a purchase the business's live connector for its vendor | `no_connector` |
-| recheck | treasury's recheck of the reservation | `recheck_failed`, with treasury's reason |
-| claim | one transaction: `provider.called`, which takes the chain heads, then `blockedBy()` on the holds, stops, approvals and delegations it reads, then `claimed_at` on the nonce while the request is `ready`, the capability is unexpired by the database clock at that statement, and its reservation is still open. A claim racing control's expiry or treasury's release loses. | `blocked` with the blockers, `already_claimed`, `not_ready`, `expired`, `recheck_failed` |
+| claim | one transaction: `provider.called`, which takes the chain heads, then `blockedBy()` on the holds, stops, approvals and delegations it reads, then treasury's recheck of the reservation on the same connection, then `claimed_at` on the nonce while the request is `ready` and the capability is unexpired by the database clock at that statement. Control and treasury take the chain heads first too, so a claim racing control's expiry or treasury's release loses. | `blocked` with the blockers, `recheck_failed` with treasury's reason, `already_claimed`, `not_ready`, `expired` |
 | send | the write, keyed by the capability's idempotency key. A capability that expired while it was claimed is not sent. | |
 | record | a receipt for the call, its effect as an `external_transaction`, and `action.executed` or `action.ambiguous` with the lifecycle trigger | |
 
@@ -28,15 +27,14 @@ The manifest schema is in [`packages/core/connector/manifest.ts`](../core/connec
 
 ## Lost answers (G-16)
 
-The write is never sent twice. After a lost answer the executor looks the effect up by its key, each lookup with its own `provider.called` row and receipt. It reports `failed` only when a lookup sent at or after the manifest's `retry.max_landing_seconds` past the send finds nothing. After a crash, `recover` writes the unknown result and resolves the capability the same way, with the bound counted from the capability's expiry, since nothing is sent after it. Treasury's reaper leaves a claimed capability alone. A lookup the owner stop halts, or one the provider stops answering after the bound, leaves the request `ambiguous` for reconciliation against the provider's effects feed.
+The write is never sent twice. After a lost answer the executor looks the effect up by its key, each lookup with its own `provider.called` row and receipt. It reports `failed` only when a lookup sent at or after the manifest's `retry.max_landing_seconds` past the send finds nothing. After a crash, `recover` writes the unknown result and resolves the capability the same way, with the bound counted from the capability's expiry, since nothing is sent after it. Treasury's reaper leaves a claimed capability alone, also one claimed after it read the reservation, because its release checks the claim again under the chain heads. A lookup the owner stop halts, or one the provider stops answering after the bound, leaves the request `ambiguous` for reconciliation against the provider's effects feed.
 
 ## What the executor writes
 
-Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each-table) gives it: receipts, external transactions from provider answers, and a capability's `claimed_at`. A receipt holds typed fields only, never the provider's raw answer, so a secret or card field the provider echoes never reaches the database (G-25). Credentials stay in memory. Each transaction appends its event before it writes a row, so it takes the chain heads before any row lock, as control does.
+Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each-table) gives it: receipts, external transactions from provider answers, and a capability's `claimed_at`. A receipt holds typed fields only, never the provider's raw answer, so a secret or card field the provider echoes never reaches the database (G-25). Credentials stay in memory. Each transaction takes the chain heads before it writes a row, as control does: it appends its event first, or, for a lookup's receipt that decides nothing and has no event, calls `lock_chain_heads()`. The recheck reads the tables treasury's state loader reads, as [security](../../docs/spec/07-security.md#trust-boundaries) lists.
 
 ## Left to later pull requests
 
-- The recheck port. Tests bind it to treasury's `recheck`. The deploy binds it to `control`, or to read grants on the treasury tables: PR-17.
 - The connector lifecycle command that moves `tested` to `live`, with the owner's recovery date and a scope grant by another role: the first real connector, PR-10.
 - The vault binding and signed bundles: PR-17 and PR-18.
 - Stop-runbook actions and the steps of a long call: PR-10 and PR-11, whose connectors have them.
