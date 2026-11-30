@@ -4,7 +4,7 @@ TheOffice is the control plane for an agent-run portfolio of small businesses. R
 
 ## Set up pstack once per builder environment
 
-pstack is a third-party plugin from the `cursor/plugins` repository. This spec was written against pstack 0.15.49, at upstream commit `4d5593ed7f5d978ab643800443aad3d8c131d289`, by reading its skills. No fresh session has yet installed it from these instructions and passed the first-run check below. The first builder to do so records the result here.
+pstack is a third-party plugin from the `cursor/plugins` repository. Builders use pstack 0.15.49 at commit 4d5593ed7f5d978ab643800443aad3d8c131d289. On 30 November 2026 a fresh Claude Code 2.1.332 cloud session with that install passed the first-run check below. [`tools/first-run.json`](tools/first-run.json) holds the result, and `tools/first-run-check.sh` reproduces it from the session transcript.
 
 | Client | Install | Then |
 |---|---|---|
@@ -13,8 +13,8 @@ pstack is a third-party plugin from the `cursor/plugins` repository. This spec w
 
 Notes:
 
-- The Claude Code settings docs say a cloud session does not add marketplaces from project settings. In a cloud session, run the install commands yourself.
-- `.claude/settings.json` pins the marketplace to the commit above with `sha`. The Claude Code docs say the field needs Claude Code 2.1.324 or later. No client has loaded this file yet, so if your client rejects the field, report it and remove the pin.
+- In a cloud session, the TheOffice cloud environment's setup script installs pstack at that commit before each session starts. Each cloud session runs `/pstack:setup-pstack` first, because the model rule it writes lives in the container's home folder and a new container starts without it.
+- `.claude/settings.json` pins the marketplace to the commit above with `sha`. The Claude Code docs say the field needs Claude Code 2.1.324 or later. Claude Code 2.1.332 loaded this file without an error on 30 November 2026. That cloud session added the marketplace from the setup script, not from this file, so the pin itself has not been exercised yet. If your client rejects the field, report it and remove the pin.
 - Claude Code leaves auto-update off for third-party marketplaces, so an install stays on the version it got. Test an upgrade with the first-run check below and a representative build before you move to it. Record the new version here.
 - `setup-pstack` asks for a reasoning budget and writes your model choices outside the repository. Never put its role lines in this file.
 
@@ -64,6 +64,8 @@ The check passes when all of these hold:
 - The session transcript shows that the session read pstack's `playbooks/investigation.md`. Check the transcript, not the reply.
 - `git status --porcelain` prints nothing afterwards.
 
+Then run `tools/first-run-check.sh`. It checks the three conditions in the session transcript and writes `tools/first-run.json`.
+
 In headless mode, pass the plugin's install folder with `--add-dir`, or the session cannot read the plugin's own files. Attach the pstack version and the result to the pull request that sets up the environment.
 
 ## Commands
@@ -83,6 +85,15 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
 | `node spec/library/check.ts` | checks the company library rules: item checks, reuse before create, and update tasks |
 | `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 28 broken copies |
+| `node tools/check-links.ts` | checks every relative link and anchor in the tracked Markdown files |
+| `node tools/plan.ts` | checks `docs/spec/plan.json` against the build plan table and `.github/CODEOWNERS`. `--write` regenerates CODEOWNERS, and `--pr` checks a pull request's scope |
+| `node tools/spec-check.ts` | compares numbers quoted in the docs with their source files. `--pr` fails a change to a mapped folder without its spec document |
+| `node tools/lint-pr.ts` | checks `PR_TITLE` and `PR_BODY` against the pull request rules below |
+| `node tools/lint-model-ids.ts` | fails on a model identifier in any tracked file |
+| `tools/secret-scan.sh` | runs the pinned gitleaks over the tree. `--staged` is what the pre-commit hook runs |
+| `tools/first-run-check.sh` | proves the first-run check from the session transcript and writes `tools/first-run.json`. `--lint` checks that the pin and the result name one commit |
+
+Every command under `tools/` also takes `--self-test`, which plants defects and fails unless each one is caught. CI runs all of them, as `.github/workflows/ci.yml` shows.
 
 ## Rules
 
@@ -92,3 +103,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 - No model identifiers in committed files. Roles name a tier, and the deploy-time registry binds tiers to models.
 - Builder agents never hold production credentials.
 - Pull request title: `type(scope): subject`. Body headings, in this order, with empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.
+- The body names its build plan entry on a `Plan: PR-nn` line, and the PR touches only that entry's folders. Name several entries with commas when a change spans them.
+- A PR that changes a code folder mapped in `tools/spec-map.json` without its spec document says why on a `Spec-unchanged: <reason>` line.
+- `Verification` holds a `Playbook: <name>` line with the pstack playbook and a `Result:` line.
+- Install the secret-scan pre-commit hook once per clone with `git config core.hooksPath tools/hooks`.

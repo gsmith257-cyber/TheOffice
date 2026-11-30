@@ -1,0 +1,28 @@
+title = "TheOffice secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public tarball hash in an early PR-01 commit"
+commits = ["53b93b4552f3d03389fa87814b119eb8e96a2ac1"]
+
+[[rules]]
+id = "non-reserved-email"
+description = "Email address outside the reserved domains example.com, example.org, example.net, *.example, *.test, *.invalid, localhost"
+regex = '''(?i)\b[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b'''
+keywords = ["@"]
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = [
+  '''(?i)@(?:[a-z0-9-]+\.)*example\.(?:com|org|net)$''',
+  '''(?i)@(?:[a-z0-9-]+\.)*[a-z0-9-]+\.(?:example|test|invalid|localhost)$''',
+]
+
+[[rules]]
+id = "non-reserved-phone"
+description = "Phone number outside the reserved 555-0100 to 555-0199 range"
+regex = '''(?:\+[1-9]\d{0,2}[ .-]?)?(?:\(\d{3}\)|\b\d{3})[ .-]\d{3}[ .-]\d{4}\b'''
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = ['''555[ .-]01\d\d$''']

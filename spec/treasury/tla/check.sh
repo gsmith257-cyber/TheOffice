@@ -18,18 +18,19 @@ fi
 
 # No -deadlock flag: in TLC it turns deadlock checking off, and a leaked reservation shows up as a deadlock.
 status=0
+states() { grep -o '[0-9,]* distinct states found' "$1" | tail -1; }
 expect() {
 	local cfg="$1" want="$2" out
 	out="$(mktemp -d)"
-	java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -metadir "$out" -config "$cfg" Reservation.tla >"$out/tlc.log" 2>&1 || true
+	java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -noGenerateSpecTE -workers 1 -metadir "$out" -config "$cfg" Reservation.tla >"$out/tlc.log" 2>&1 || true
 	if [ "$want" = pass ]; then
 		if grep -q "No error has been found" "$out/tlc.log"; then
-			echo "ok   $cfg: every rule holds ($(grep -o '[0-9,]* distinct states found' "$out/tlc.log"))"
+			echo "ok   $cfg: every rule holds ($(states "$out/tlc.log"))"
 		else
 			echo "FAIL $cfg: expected no violation"; sed -n '/Error:/,/^$/p' "$out/tlc.log" | head -20; status=1
 		fi
 	elif grep -q "Invariant $want is violated" "$out/tlc.log"; then
-		echo "ok   $cfg: breaks $want, as expected"
+		echo "ok   $cfg: breaks $want, as expected ($(states "$out/tlc.log"))"
 	else
 		echo "FAIL $cfg: expected $want to break"; grep -E "Error|violated|No error" "$out/tlc.log" | head -5; status=1
 	fi
