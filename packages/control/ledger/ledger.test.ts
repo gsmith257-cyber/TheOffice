@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { Cents } from "@theoffice/core/cents.ts";
-import { type BusinessId, type JournalEntryId, newId, type ReservationId, type RoleId } from "@theoffice/core/ids.ts";
+import { type BusinessId, type DecisionId, type JournalEntryId, newId, type ReservationId, type RoleId } from "@theoffice/core/ids.ts";
 import type { Instant, SuspenseKey } from "@theoffice/core/treasury/keys.ts";
 import pg from "pg";
 import { DEFAULT_URL, migrate } from "../../db/migrate.ts";
@@ -86,13 +86,14 @@ async function books() {
 }
 type Books = Awaited<ReturnType<typeof books>>;
 
-// A purchase that PR-05's settle would leave behind: a request naming its ledger account, the
-// vendor's receipt, and a settled reservation. Seeded directly, as superuser.
-async function settledPurchase(b: Books, amount: number, account = "5400"): Promise<ReservationId> {
+// A purchase that PR-05's settle would leave behind: a request naming its ledger account and the
+// merchant its bank line carries, the vendor's receipt on the day it paid, and a settled
+// reservation. Seeded directly, as superuser.
+async function settledPurchase(b: Books, amount: number, { account = "5400", merchant = "Example Tools", on = "2026-11-04" } = {}): Promise<ReservationId> {
 	const [req, cap, rcp, res] = [newId("action_request"), newId("capability"), newId("receipt"), newId("reservation")];
-	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, b.gm, "a".repeat(64), { kind: "purchase", account }]);
+	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, b.gm, "a".repeat(64), { kind: "purchase", account, merchant }]);
 	await su.query("insert into capability (id, action_request, nonce, expires_at) values ($1, $2, $1, now() + interval '1 day')", [cap, req]);
-	await su.query("insert into receipt (id, action_request, capability, result) values ($1, $2, $3, '{}')", [rcp, req, cap]);
+	await su.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [rcp, req, cap, `${on}T12:00:00Z`]);
 	await su.query("insert into reservation (id, action_request, amount_cents, state, settled_cents) values ($1, $2, $3, 'settled', $3)", [res, req, amount]);
 	return res;
 }
@@ -107,6 +108,25 @@ const balances = async (entity: string) =>
 const count = async (sql: string, entity: string) => Number((await su.query(sql, [entity])).rows[0].n);
 const entries = (entity: string) => count("select count(*) as n from journal_entry where entity = $1", entity);
 const events = (entity: string) => count("select count(*) as n from event where entity = $1", entity);
+// Statements in one transaction on db, rolled back if any fails.
+async function attempt(db: pg.Client, statements: [string, unknown[]][]) {
+	await db.query("begin");
+	try {
+		for (const [sql, params] of statements) await db.query(sql, params);
+		await db.query("commit");
+	} catch (e) {
+		await db.query("rollback");
+		throw e;
+	}
+}
+// The review the authority path records for a correction: the preparer's `ledger.correction`
+// request naming the entry and its replacement, and a decision on it. Seeded directly, as superuser.
+async function approve(b: Books, original: JournalEntryId, replacement: Draft, { outcome = "approved", approver = b.reviewer, requester = b.controller } = {}) {
+	const [req, dec, digest] = [newId("action_request"), newId("decision"), "c".repeat(64)];
+	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, requester, digest, { kind: "ledger.correction", entry: original, replacement }]);
+	await su.query("insert into decision (id, action_request, requester, digest, approver, outcome) values ($1, $2, $3, $4, $5, $6)", [dec, req, requester, digest, approver, outcome]);
+	return dec as DecisionId;
+}
 const postings = async (entry: JournalEntryId) =>
 	(await su.query<{ account: string; amount: number }>("select account, amount_cents::int as amount from posting where entry = $1 order by line", [entry])).rows.map((r) => [r.account, r.amount]);
 
@@ -120,7 +140,7 @@ test("the account table holds the launch chart of accounts, and a posting to any
 test("Result: importing the fixture statement posts the opening deposit as owner financing, matches a settled reservation, and leaves an unknown debit in suspense with an owner and a deadline", async () => {
 	const b = await books();
 	const db = await connect();
-	const financing = await recordFinancing(db, b.ctx, "equity", 50000 as Cents);
+	const financing = await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit");
 	const res = await settledPurchase(b, 4200);
 	const lines = fixture();
 	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 2, suspense: 1, duplicates: 0 });
@@ -137,12 +157,59 @@ test("Result: importing the fixture statement posts the opening deposit as owner
 	const trail = await su.query<{ type: string; chain: string }>("select type, chain from event where entity = $1 order by seq", [b.entity]);
 	assert.deepEqual(trail.rows.map((r) => r.chain), trail.rows.map(() => "accounting"));
 	assert.deepEqual(trail.rows.map((r) => r.type), ["financing.recorded", "journal.posted", "journal.posted", "suspense.opened", "journal.posted"]);
+	const posted = await su.query(
+		`select e.payload -> 'postings' as payload, (select json_agg(json_build_object('account', p.account, 'business', p.business, 'amount', p.amount_cents) order by p.line) from posting p where p.entry = j.id) as rows
+		from journal_entry j join event e on e.id = j.source_event where j.entity = $1`,
+		[b.entity],
+	);
+	assert.equal(posted.rowCount, 3);
+	for (const r of posted.rows) assert.deepEqual(r.payload, r.rows);
+});
+
+test("a payout of the financing's amount does not take it, and the deposit that carries the financing's reference does", async () => {
+	const b = await books();
+	const db = await connect();
+	const financing = await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit");
+	const lines = statement("2026-11-02,STRIPE PAYOUT,500.00,Posted\n2026-11-03,OWNER DEPOSIT,500.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	const imported = await su.query("select key, financing from statement_line where entity = $1 order by posted_on", [b.entity]);
+	assert.deepEqual(imported.rows, [{ key: lines[0]?.key, financing: null }, { key: lines[1]?.key, financing }]);
+	assert.deepEqual((await openSuspense(db, b.entity)).map((i) => i.item), [lines[0]?.key]);
+	assert.deepEqual(await balances(b.entity), { "1000": 100000, "1900": -50000, "3000": -50000 });
+});
+
+test("a debit of a settled purchase's amount that names another merchant, or posts outside the window, does not take the reservation", async () => {
+	const b = await books();
+	const db = await connect();
+	const res = await settledPurchase(b, 4200);
+	const stray = statement("2026-11-05,OTHER VENDOR,-42.00,Posted\n2026-12-20,EXAMPLE TOOLS INC,-42.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, stray, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n"), b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1 and reservation is not null", [b.entity])).rows, [{ reservation: res }]);
+});
+
+test("two lines in one statement for one settled purchase: the first matches it, and the second goes to suspense", async () => {
+	const b = await books();
+	await settledPurchase(b, 4200);
+	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n");
+	assert.deepEqual(await importStatement(await connect(), b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+});
+
+test("an unmatched credit posts Dr 1000 against Cr 1900 Suspense, and clearing it moves it to the account the Controller names", async () => {
+	const b = await books();
+	const db = await connect();
+	const [line] = statement("2026-11-04,UNKNOWN CREDIT,3.00,Posted\n");
+	assert.ok(line);
+	assert.deepEqual(await importStatement(db, b.ctx, [line], b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await balances(b.entity), { "1000": 300, "1900": -300 });
+	await clearSuspense(db, b.ctx, line.key as string as SuspenseKey, "1100", "2026-11-05" as IsoDate);
+	assert.deepEqual(await balances(b.entity), { "1000": 300, "1100": -300, "1900": 0 });
 });
 
 test("Unit: importing the same statement twice posts once, also when the two imports race", async () => {
 	const b = await books();
 	const db = await connect();
-	await recordFinancing(db, b.ctx, "equity", 50000 as Cents);
+	await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit");
 	await settledPurchase(b, 4200);
 	await importStatement(db, b.ctx, fixture(), b.owner);
 	const [n, e] = [await entries(b.entity), await events(b.entity)];
@@ -154,7 +221,7 @@ test("Unit: importing the same statement twice posts once, also when the two imp
 	const [one, two] = [await connect(), await connect()];
 	const unknown = statement("2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n");
 	const results = await Promise.all([importStatement(one, c.ctx, unknown, c.owner), importStatement(two, c.ctx, unknown, c.owner)]);
-	assert.deepEqual(results.map((r) => r.duplicates).sort(), [0, 2]);
+	assert.deepEqual([results.reduce((n, r) => n + r.suspense, 0), results.reduce((n, r) => n + r.duplicates, 0)], [2, 2]);
 	assert.equal(await entries(c.entity), 2);
 	assert.equal((await openSuspense(one, c.entity)).length, 2);
 });
@@ -171,13 +238,29 @@ test("two lines that race for one settled reservation: one matches it, and the o
 	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1 and reservation is not null", [b.entity])).rows, [{ reservation: res }]);
 });
 
+test("two deposits that race for one financing record: one matches it, and the other goes to suspense", async () => {
+	const b = await books();
+	const financing = await recordFinancing(await connect(), b.ctx, "equity", 50000 as Cents, "Owner deposit");
+	const [one, two] = [await connect(), await connect()];
+	// Hold the chain heads, so both imports read the financing as unmatched before either posts.
+	await su.query("begin");
+	await su.query("select from chain_head for update");
+	const racing = Promise.all([
+		importStatement(one, b.ctx, statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n"), b.owner),
+		importStatement(two, b.ctx, statement("2026-11-03,OWNER DEPOSIT 2,500.00,Posted\n"), b.owner),
+	]);
+	await sleep(300);
+	await su.query("rollback");
+	assert.deepEqual((await racing).map((r) => r.matched).sort(), [0, 1]);
+	assert.deepEqual((await su.query("select financing from statement_line where entity = $1 and financing is not null", [b.entity])).rows, [{ financing }]);
+});
+
 test("Unit: a posting into a closed period fails, and so does adding a posting to a posted entry", async () => {
 	const b = await books();
 	const db = await connect();
 	const october = await postEntry(db, b.ctx, draft("2026-10-20", "5400", 100));
 	await closePeriod(db, b.ctx, "2026-10");
 	await assert.rejects(postEntry(db, b.ctx, draft("2026-10-31", "5400", 100)), { code: "55000", message: /period 2026-10 is closed/ });
-	await assert.rejects(importStatement(db, b.ctx, statement("2026-10-15,LATE CHARGE,-1.00,Posted\n"), b.owner), { code: "55000", message: /period 2026-10 is closed/ });
 	await assert.rejects(closePeriod(db, b.ctx, "2026-10"), { code: "23505" });
 	await postEntry(db, b.ctx, draft("2026-11-01", "5400", 100));
 	const late = db.query("insert into posting values ($1, 3, '5400', null, 1), ($1, 4, '1000', null, -1)", [october]);
@@ -185,21 +268,97 @@ test("Unit: a posting into a closed period fails, and so does adding a posting t
 	assert.deepEqual(await balances(b.entity), { "1000": -200, "5400": 200 });
 });
 
-test("Unit: a correction is a reversal plus a new entry, reviewed by another role", async () => {
+test("G-10: a line dated in a closed period goes to suspense on the first open day, and the lines after it still post", async () => {
+	const b = await books();
+	const db = await connect();
+	await settledPurchase(b, 4200, { on: "2026-10-30" });
+	await closePeriod(db, b.ctx, "2026-09");
+	await closePeriod(db, b.ctx, "2026-10");
+	const lines = statement("2026-09-30,BANK FEE,-1.00,Posted\n2026-10-31,LATE FEE,-3.00,Posted\n2026-10-31,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-02,UNKNOWN,-7.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 0, suspense: 4, duplicates: 0 });
+	assert.deepEqual((await openSuspense(db, b.entity)).map((i) => i.item), lines.map((l) => l.key));
+	const dated = await su.query(
+		"select s.posted_on::text as posted, j.effective_on::text as effective from statement_line s join journal_entry j on j.id = s.entry where s.entity = $1 order by s.amount_cents",
+		[b.entity],
+	);
+	assert.deepEqual(dated.rows.map((r) => [r.posted, r.effective]), [["2026-10-31", "2026-11-01"], ["2026-11-02", "2026-11-02"], ["2026-10-31", "2026-11-01"], ["2026-09-30", "2026-11-01"]]);
+	await assert.rejects(postEntry(db, b.ctx, draft("2026-10-31", "5400", 100)), { code: "55000", message: /period 2026-10 is closed/ });
+});
+
+test("a closed period rejects an entry dated inside it that names another period", async () => {
+	const b = await books();
+	const db = await connect();
+	await closePeriod(db, b.ctx, "2026-10");
+	const [event, entry] = [newId("event"), newId("journal_entry")];
+	const backdated = attempt(db, [
+		["select append_event($1, 'journal.posted', $2, null, $3, '{}'::jsonb, $4)", [event, b.entity, b.policy, b.controller]],
+		["insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo) values ($1, $2, '2026-10-31', '2026-11', $3, $4, 'backdated')", [entry, b.entity, event, b.policy]],
+		["insert into posting values ($1, 1, '5400', null, 100), ($1, 2, '1000', null, -100)", [entry]],
+	]);
+	await assert.rejects(backdated, { code: "23514" });
+	assert.equal(await entries(b.entity), 0);
+});
+
+test("an entry written inside a savepoint takes its own postings, and no transaction adds postings to an entry that another committed after it began", async () => {
+	const b = await books();
+	const db = await connect();
+	const [event, entry] = [newId("event"), newId("journal_entry")];
+	await attempt(db, [
+		["savepoint inner_entry", []],
+		["select append_event($1, 'journal.posted', $2, null, $3, '{}'::jsonb, $4)", [event, b.entity, b.policy, b.controller]],
+		["insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo) values ($1, $2, '2026-11-03', '2026-11', $3, $4, 'in a savepoint')", [entry, b.entity, event, b.policy]],
+		["insert into posting values ($1, 1, '5400', null, 100), ($1, 2, '1000', null, -100)", [entry]],
+		["release savepoint inner_entry", []],
+	]);
+	assert.deepEqual(await postings(entry), [["5400", 100], ["1000", -100]]);
+
+	const early = await connect();
+	await early.query("begin");
+	await early.query("select pg_current_xact_id()");
+	const later = await postEntry(db, b.ctx, draft("2026-11-04", "5400", 100));
+	await assert.rejects(early.query("insert into posting values ($1, 3, '5400', null, 1), ($1, 4, '1000', null, -1)", [later]), { code: "55000", message: /posted and immutable/ });
+	await early.query("rollback");
+	assert.deepEqual(await postings(later), [["5400", 100], ["1000", -100]]);
+});
+
+test("Unit: a correction is a reversal plus a new entry, under an approved decision by another role that names both", async () => {
 	const b = await books();
 	const db = await connect();
 	const wrong = await postEntry(db, b.ctx, draft("2026-11-03", "5300", 1000));
 	const right = draft("2026-11-04", "5400", 1000);
-	await assert.rejects(correctEntry(db, b.ctx, wrong, right, b.controller), Refused);
-	const { reversal, replacement } = await correctEntry(db, b.ctx, wrong, right, b.reviewer);
+	// No decision, a rejection, an approval of another replacement, and an approval of another role's request.
+	const unapproved = [
+		newId("decision") as DecisionId,
+		await approve(b, wrong, right, { outcome: "rejected" }),
+		await approve(b, wrong, draft("2026-11-04", "5400", 999)),
+		await approve(b, wrong, right, { requester: b.gm }),
+	];
+	for (const decision of unapproved) await assert.rejects(correctEntry(db, b.ctx, wrong, right, decision), Refused);
+	await assert.rejects(approve(b, wrong, right, { approver: b.controller }), { code: "23514", constraint: "approver_is_not_requester" });
+	assert.equal(await entries(b.entity), 1);
+	const decision = await approve(b, wrong, right);
+	const { reversal, replacement } = await correctEntry(db, b.ctx, wrong, right, decision);
+	const reviewed = await su.query("select e.payload ->> 'reviewer' as reviewer, e.payload ->> 'decision' as decision from journal_entry j join event e on e.id = j.source_event where j.id = any($1)", [[reversal, replacement]]);
+	assert.deepEqual(reviewed.rows, [{ reviewer: b.reviewer, decision }, { reviewer: b.reviewer, decision }]);
 	assert.deepEqual(await postings(wrong), [["5300", 1000], ["1000", -1000]]);
 	assert.deepEqual(await postings(reversal), [["5300", -1000], ["1000", 1000]]);
 	assert.deepEqual(await postings(replacement), [["5400", 1000], ["1000", -1000]]);
 	assert.deepEqual((await su.query("select reverses from journal_entry where id = $1", [reversal])).rows, [{ reverses: wrong }]);
 	assert.deepEqual(await balances(b.entity), { "1000": -1000, "5300": 0, "5400": 1000 });
-	await assert.rejects(correctEntry(db, b.ctx, wrong, right, b.reviewer), { code: "23505" });
+	await assert.rejects(correctEntry(db, b.ctx, wrong, right, decision), { code: "23505" });
 	await assert.rejects(db.query("update posting set amount_cents = 1 where entry = $1", [wrong]), { code: "42501" });
 	await assert.rejects(db.query("delete from journal_entry where id = $1", [wrong]), { code: "42501" });
+});
+
+test("a correction cannot reverse another entity's entry", async () => {
+	const [b, c] = [await books(), await books()];
+	const db = await connect();
+	const theirs = await postEntry(db, b.ctx, draft("2026-11-03", "5300", 1000));
+	const right = draft("2026-11-04", "5400", 1000);
+	await assert.rejects(correctEntry(db, c.ctx, theirs, right, await approve(c, theirs, right)), Refused);
+	assert.equal(await entries(c.entity), 0);
+	assert.equal((await su.query("select from journal_entry where reverses = $1", [theirs])).rowCount, 0);
+	assert.deepEqual(await postings(theirs), [["5300", 1000], ["1000", -1000]]);
 });
 
 // The settlement-shaped transaction PR-05's settle will run: append_event, then the reservation
@@ -243,7 +402,7 @@ test("a reservation that changes between the import's read and its lock is match
 test("G-75: an unmatched $12 card charge opens a suspense item for the Controller, and a charge that matches a settled commitment posts", async () => {
 	const b = await books();
 	const db = await connect();
-	await settledPurchase(b, 2500);
+	await settledPurchase(b, 2500, { merchant: "Example Hosting", on: "2026-11-06" });
 	const lines = statement("2026-11-07,EXAMPLE HOSTING,-25.00,Posted\n2026-11-08,EXAMPLE SAAS,-12.00,Posted\n");
 	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
 	assert.deepEqual(await openSuspense(db, b.entity), [{ item: lines[1]?.key, amount: 1200, owner: b.controller, deadline: DEADLINE }]);
