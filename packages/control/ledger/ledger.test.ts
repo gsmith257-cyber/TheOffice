@@ -405,18 +405,21 @@ test("a correction cannot reverse another entity's entry", async () => {
 	assert.deepEqual(await postings(theirs), [["5300", 1000], ["1000", -1000]]);
 });
 
-test("a settled reservation matches only its own entity's lines, and one whose task names no business matches none", async () => {
+test("a settled reservation whose task names no business matches its own entity's line through reservation.business, and no other entity's", async () => {
 	const [b, c] = [await books(), await books()];
 	const db = await connect();
-	const ours = await settledPurchase(b, 4200);
 	const loose = newId("task");
 	await su.query("insert into task (id, business, task_type, owner_role, deadline) select $1, null, task_type, owner_role, deadline from task where id = $2", [loose, b.task]);
-	await settledPurchase({ ...b, task: loose }, 4300, { merchant: "Example Hosting" });
-	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-05,EXAMPLE HOSTING,-43.00,Posted\n");
-	assert.deepEqual(await importStatement(db, c.ctx, lines, c.owner), { matched: 0, suspense: 2, duplicates: 0 });
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	const ours = await settledPurchase({ ...b, task: loose }, 4300, { merchant: "Example Hosting" });
+	const [line] = statement("2026-11-05,EXAMPLE HOSTING,-43.00,Posted\n");
+	assert.ok(line);
+	assert.deepEqual(await importStatement(db, c.ctx, [line], c.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, [line], b.owner), { matched: 1, suspense: 0, duplicates: 0 });
 	const taken = await su.query("select entity, reservation from statement_line where reservation is not null and entity in ($1, $2)", [b.entity, c.entity]);
 	assert.deepEqual(taken.rows, [{ entity: b.entity, reservation: ours }]);
+	const purchase = await su.query("select p.business from posting p join statement_line s on s.entry = p.entry where s.reservation = $1 and p.account = '5400'", [ours]);
+	assert.deepEqual(purchase.rows, [{ business: b.business }]);
+	assert.deepEqual(await openSuspense(db, b.entity), []);
 });
 
 // The settlement-shaped transaction PR-05's settle will run: append_event, then the reservation
