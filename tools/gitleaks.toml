@@ -6,13 +6,11 @@ title = "TheOffice secret scan"
 [extend]
 useDefault = true
 
-# Each entry was checked by hand and is public, not a secret.
+# Commit 53b93b4 put the public SHA-256 of the gitleaks release tarball in a CI cache key.
+# The cache keys now hash the scripts that own the pins, so only that commit needs the exception.
 [[allowlists]]
-description = "Checked public values"
-regexes = [
-  # SHA-256 of the public gitleaks 8.30.1 linux_x64 release tarball, used as the CI cache key in .github/workflows/ci.yml.
-  '''551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb''',
-]
+description = "Public tarball hash in an early PR-01 commit"
+commits = ["53b93b4552f3d03389fa87814b119eb8e96a2ac1"]
 
 [[rules]]
 id = "non-reserved-email"
