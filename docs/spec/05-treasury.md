@@ -182,8 +182,9 @@ The general ledger is double-entry in Postgres. Envelopes, ceilings and reservat
 
 - `journal_entry` has entity, effective date, period, source event, policy version and memo. `posting` has entry, account, business dimension and signed amount. A deferred constraint requires each entry's postings to sum to zero.
 - Entries are immutable. A correction is a reversing entry plus a new entry, and an independent role reviews it.
-- A closed period rejects any entry with an effective date inside it.
-- The owner's opening deposit posts according to its legal form: an equity contribution or a loan. The owner chooses this at bootstrap.
+- A closed period rejects any entry with an effective date inside it. Closing a month records `period.closed`, and nothing reopens it.
+- The owner's opening deposit posts according to its legal form: an equity contribution or a loan. The owner chooses this at bootstrap. `control` records the choice and the amount as `financing.recorded`, at bootstrap and before each later deposit, and the bank import matches the deposit to it and posts it to 3000.
+- Each entry records `journal.posted` with its postings, on the accounting chain.
 
 Launch chart of accounts:
 
@@ -214,6 +215,10 @@ Daily, the accounting role matches two chains:
 - approved commitment, then vendor invoice, then payment, then bank
 
 An unmatched item goes to suspense with an owner and a deadline. The payment executor cannot mark its own exception resolved.
+
+- The first feed is a bank CSV export, imported once per line: a second import of the same line changes nothing. [`packages/control/ledger`](../../packages/control/ledger/README.md) maps each bank's columns.
+- A matched purchase posts to the ledger account its request names. A line that matches no chain, or more than one candidate, posts to 1900 Suspense and records `suspense.opened` with the item, amount, owner and deadline.
+- Only the item's owner, the Controller, clears it with `suspense.cleared`, which moves the line out of 1900 into the account the Controller found. The executor's database role cannot record `suspense.cleared` at all.
 
 Monthly close produces a trial balance, P&L by venture, balance sheet and cash flow by entity, tax items, unresolved variances and a rolling 13-week cash forecast. The close package, with the ledger export, bank statements, receipts, invoices and tax workpapers, goes to the audit store's accounting container, kept for `audit.accounting_retention_days`, 7 years, under owner decision O-20. See [two chains, two retentions](17-audit-and-transcripts.md#two-chains-two-retentions). A second legal entity gets its own books and bank account. Intercompany transfers are recorded both ways and eliminated on consolidation.
 
