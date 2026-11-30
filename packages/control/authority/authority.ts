@@ -16,8 +16,9 @@ import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { verifyDocument } from "../../core/authority/signed.ts";
+import { coverMiss, isCoverable, parseStanding, periodStart, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
-import { type ActionRequestId, type BusinessId, type CapabilityId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
@@ -50,7 +51,8 @@ export type Refusal =
 	| "not_claimed"
 	| "not_a_releaser"
 	| "blocked_requester"
-	| "owner_signature_required";
+	| "owner_signature_required"
+	| StandingRefusal;
 
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: Refusal; blockers?: Blocker[] };
 
@@ -207,7 +209,7 @@ export function authority(cfg: Config) {
 		await append(c, "approval.requested", q.business, { action_request: q.id, hop, approvers, reason });
 	}
 
-	type Submitted = { request: ActionRequestId; digest: string; state: "pending_approval" | "approved"; approvers: readonly RoleTitle[]; owner_exception: OwnerExceptionId | null };
+	type Submitted = { request: ActionRequestId; digest: string; state: "pending_approval" | "approved"; approvers: readonly RoleTitle[]; owner_exception: OwnerExceptionId | null; standing: StandingAuthorizationId | null };
 
 	// Submit a draft: resolve it, digest it, route it, and record the request, its first hop and their events.
 	async function submit(r: { requester: RoleId; task: TaskId; draft: unknown; at: Instant; resubmits?: ActionRequestId }): Promise<Result<Submitted>> {
@@ -246,11 +248,58 @@ export function authority(cfg: Config) {
 			await c.query("insert into action_request (id, task, requester, digest, action, state, resubmits) values ($1, $2, $3, $4, $5, $6, $7)", [id, r.task, r.requester, digest, action, state, r.resubmits ?? null]);
 			const q = await load(c, id);
 			await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester }, r.requester);
-			if (auto) return { request: id, digest, state, approvers: [], owner_exception: null };
+			if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
 			const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
 			await addHop(c, q, 1, approvers, "routed");
 			const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: nobody below the owner can approve it`, r.at) : null;
-			return { request: id, digest, state, approvers, owner_exception: ox };
+			const standing = routed.route === "approvers" && approvers.length === 1 && approvers[0] === "owner" ? await approveUnderStanding(c, q, r.at) : null;
+			return { request: id, digest, state: standing ? "approved" : state, approvers, owner_exception: ox, standing };
+		});
+	}
+
+	const standingOf = (row: Row): StandingAuthorization => ({ ...(row as StandingAuthorization), signed_at: iso(row.signed_at as Date), expires_at: iso(row.expires_at as Date) });
+
+	// A request routed to the owner that a live standing authorization covers is approved under it: the decision names
+	// the owner who signed it and cites its sta_ id. The chain-head lock run() holds serializes the period cap's sum.
+	async function approveUnderStanding(c: Db, q: Request, at: Instant): Promise<StandingAuthorizationId | null> {
+		if (!isCoverable(q.action.kind)) return null;
+		const rows = (await c.query(`select * from standing_authorization where entity = $1 and kind = $2 and business = $3 and signed_at <= $4 and expires_at > $4 order by expires_at, id collate "C"`, [entity, q.action.kind, q.business, at])).rows;
+		for (const s of rows.map(standingOf)) {
+			const used = await one(c, "select coalesce(sum((q.action ->> 'amount_cents')::bigint), 0)::bigint as cents from decision d join action_request q on q.id = d.action_request where d.standing_authorization = $1 and d.decided_at >= $2", [s.id, periodStart(s, at)]);
+			if (coverMiss(s, q.action, at, Number(used?.cents)) !== null) continue;
+			const id = newId("decision");
+			const expires = new Date(Math.min(Date.parse(s.expires_at), Date.parse(q.action.expires_at))).toISOString();
+			await c.query(
+				`insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, policy_version, standing_authorization)
+				values ($1, $2, $3, $4, $5, 'approved', $6, $7, $8, $9)`,
+				[id, q.id, q.requester, q.digest, s.owner, at, expires, await policyVersion(c), s.id],
+			);
+			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: "approved", digest: q.digest, standing_authorization: s.id });
+			await setState(c, q.id, "pending_approval", "approved");
+			return s.id;
+		}
+		return null;
+	}
+
+	// The owner signs a standing authorization: a kind the registry lets one cover, a business of this entity, caps and
+	// an expiry of at most 90 days.
+	async function signStanding(signed: string): Promise<Result<StandingAuthorizationId>> {
+		const doc = verifyDocument(signed, cfg.ownerKey, STANDING_KEYS);
+		if (!doc.ok) return { ok: false, reason: "owner_signature_required" };
+		const p = parseStanding(doc.value);
+		if (!p.ok) return { ok: false, reason: p.reason };
+		const s = p.value;
+		if (s.entity !== entity) return { ok: false, reason: "wrong_entity" };
+		return run(async (c) => {
+			if ((await titleOf(c, s.owner)).title !== "owner") return refuse("owner_signature_required");
+			if ((await one(c, "select entity from business where id = $1", [s.business]))?.entity !== entity) return refuse("wrong_entity");
+			const id = newId("standing_authorization") as StandingAuthorizationId;
+			await c.query(
+				"insert into standing_authorization (id, entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at, signature) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+				[id, entity, s.owner, s.kind, s.business, s.counterparty, JSON.stringify(s.caps), JSON.stringify(s.conditions), s.signed_at, s.expires_at, JSON.parse(signed).signature],
+			);
+			await append(c, "standing_authorization.signed", s.business, { standing_authorization: id, kind: s.kind, counterparty: s.counterparty, caps: s.caps, expires_at: s.expires_at }, s.owner);
+			return id;
 		});
 	}
 
@@ -641,6 +690,7 @@ export function authority(cfg: Config) {
 		releaseHold,
 		stop,
 		delegate,
+		signStanding,
 		publishPolicy,
 		signOwnerDecisions,
 		startRefusals: startRefusalsFor,
