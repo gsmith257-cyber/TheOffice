@@ -1,0 +1,396 @@
+// The executor (build plan PR-08). It runs one approved action per capability, as office_executor:
+//
+//   verify   the capability's Ed25519 signature, lifetime and expiry, that control stored this payload, and that the
+//            stored action still hashes to the digest it names (docs/spec/07-security.md#capabilities)
+//   recheck  treasury's recheck of the reservation (docs/spec/05-treasury.md#recheck-before-execution)
+//   claim    one transaction appends provider.called, runs blockedBy() on the guards it reads, and sets the
+//            capability's claimed_at once. Only then does the request leave (G-20, G-70).
+//   send     the write, with the capability's idempotency key, through the manifest's allowlist
+//   record   a receipt for every call, and action.executed or action.ambiguous with it
+//   resolve  after a lost answer: look the effect up by its key until it is found, or until the provider's landing
+//            bound has passed and it can no longer land (G-16). The write is never sent again.
+//
+// Every provider call, the lookups included, has its provider.called row committed first, and the owner stop is
+// checked again before each one. Each transaction appends its event before it writes a row, so it takes the chain
+// heads before any row lock, in the order control and treasury take them (docs/spec/17-audit-and-transcripts.md).
+import type { KeyObject } from "node:crypto";
+import type pg from "pg";
+import type { Action } from "../core/authority/action.ts";
+import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, verifyCapability } from "../core/authority/capability.ts";
+import { canonical, digestOf } from "../core/authority/digest.ts";
+import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
+import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
+import { type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
+import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type ReservationId, type RoleId } from "../core/ids.ts";
+import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
+import type { Instant } from "../core/treasury/keys.ts";
+import type { RecheckResult } from "../core/treasury/treasury.ts";
+import { type Adapter, type Call, type Clock, type Effect, NoResponse, type Request, requestFor, requestDigest, type Transport } from "./connector.ts";
+import { type Credential, credentialProblem } from "./credential.ts";
+
+export type Config = {
+	pool: pg.Pool;
+	entity: LegalEntityId;
+	environment: Environment;
+	// control's capability key, public half.
+	controlKey: KeyObject;
+	// One adapter per provider, from signed connector bundles.
+	adapters: ReadonlyMap<string, Adapter>;
+	// The business's vault scope. A secret stays in this process's memory.
+	vault: (connector: ConnectorId, ref: string) => Promise<Credential>;
+	transport: Transport;
+	recheck: (reservation: ReservationId, at: Instant) => Promise<RecheckResult>;
+	clock: Clock;
+	// The pause between lookups while a lost request may still land, and how many unanswered lookups after the
+	// landing bound leave the call to reconciliation.
+	lookupEveryMs?: number;
+	lookupsAfterBound?: number;
+};
+
+export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked";
+
+// The outcome the executor reports. A call stays ambiguous when the owner stop halts its lookups, which makes it
+// residual exposure, or when the provider stops answering them after the landing bound. Reconciliation against the
+// provider's effects feed then settles it (docs/spec/17-audit-and-transcripts.md).
+export type Outcome =
+	| { state: "succeeded"; receipt: ReceiptId; transaction: ExternalTransactionId }
+	| { state: "failed"; receipt: ReceiptId }
+	| { state: "ambiguous"; why: "owner_stop" | "no_answer" };
+
+export type Result = { ok: true; value: Outcome } | { ok: false; reason: Refusal; blockers?: Blocker[]; recheck?: RecheckResult };
+
+// A receipt's result: which call, what was sent, and what came back. Typed fields only (G-25).
+export type ReceiptResult = {
+	call: string;
+	connector: ConnectorId;
+	operation: string;
+	sent_at: Instant;
+	answer: "effect" | "no_effect" | "no_response" | "not_sent";
+	effect: Effect | null;
+	trigger: ActionRequestEvent | null;
+};
+
+type Live = { id: ConnectorId; business: BusinessId; provider: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
+
+class Refused extends Error {
+	readonly reason: Refusal;
+	readonly blockers: Blocker[] | undefined;
+	constructor(reason: Refusal, blockers?: Blocker[]) {
+		super(reason);
+		this.reason = reason;
+		this.blockers = blockers;
+	}
+}
+const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
+	throw new Refused(reason, blockers);
+};
+
+const DONE: readonly ActionRequestEvent[] = ["effect_confirmed", "no_effect_confirmed", "effect_found", "no_effect_found"];
+type Row = Record<string, unknown>;
+
+export function executor(cfg: Config) {
+	const { pool, entity, clock } = cfg;
+	const live = new Map<ConnectorId, Live>();
+	const iso = (ms: number) => new Date(ms).toISOString() as Instant;
+
+	// G-24: load only live connectors whose manifest is valid and may be live here, with credentials for this
+	// environment (G-26). The rest are refused, each with its reasons.
+	async function load(): Promise<{ loaded: ConnectorId[]; refused: { connector: ConnectorId; problems: string[] }[] }> {
+		const rows = (await pool.query("select c.id, c.business, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' order by c.id", [entity])).rows;
+		const refused: { connector: ConnectorId; problems: string[] }[] = [];
+		live.clear();
+		for (const r of rows) {
+			const id = r.id as ConnectorId;
+			const adapter = cfg.adapters.get(String(r.provider));
+			const parsed = adapter ? parseManifest(adapter.manifest) : { ok: false as const, errors: [`no signed adapter for ${r.provider}`] };
+			const problems = parsed.ok ? liveProblems(parsed.value, cfg.environment) : parsed.errors;
+			if (parsed.ok && parsed.value.provider !== r.provider) problems.push(`the manifest is for ${parsed.value.provider}, not ${r.provider}`);
+			const secrets = new Map<string, string>();
+			if (parsed.ok && !problems.length)
+				for (const ref of parsed.value.auth.secrets) {
+					const c = await cfg.vault(id, ref);
+					const p = credentialProblem(c, cfg.environment);
+					if (p) problems.push(p);
+					else secrets.set(ref, c.secret);
+				}
+			if (problems.length || !parsed.ok || !adapter) refused.push({ connector: id, problems });
+			else live.set(id, { id, business: r.business as BusinessId, provider: String(r.provider), manifest: parsed.value, adapter, secrets });
+		}
+		return { loaded: [...live.keys()], refused };
+	}
+
+	// The connector an action runs through: the one it names, or for a purchase the business's live connector for the
+	// vendor. The executor resolves no destination: the adapter sends the action's own fields.
+	function connectorFor(a: Action): Live | undefined {
+		if ("connector" in a) return live.get(a.connector);
+		if (a.kind === "purchase") return [...live.values()].find((c) => c.business === a.business && c.provider === a.vendor);
+		return undefined;
+	}
+
+	async function policyVersion(c: pg.PoolClient): Promise<string> {
+		return String((await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id);
+	}
+
+	async function append(c: pg.PoolClient, type: string, a: Action, payload: object): Promise<string> {
+		const id = newId("event");
+		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [id, type, entity, a.business, await policyVersion(c), payload]);
+		return id;
+	}
+
+	async function tx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+		const c = await pool.connect();
+		try {
+			await c.query("begin");
+			const v = await body(c);
+			await c.query("commit");
+			return v;
+		} catch (e) {
+			await c.query("rollback");
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
+
+	const holdOf = (h: Row): Hold | OwnerStop => {
+		const ref = h.scope_ref as never;
+		const s: Scope =
+			h.scope === "action_class"
+				? { scope: "action_class", business: ref, kind: h.kind as ActionKind }
+				: h.scope === "connector"
+					? { scope: "connector", connector: ref }
+					: h.scope === "business"
+						? { scope: "business", business: ref, except: h.except_kinds as ActionKind[] }
+						: h.scope === "entity"
+							? { scope: "entity", entity: ref }
+							: { scope: "portfolio" };
+		const placed_at = iso(Date.parse(String(h.placed_at)));
+		return h.class === "stop" ? ({ ...s, id: h.id, class: "stop", placed_at } as OwnerStop) : ({ ...s, id: h.id, class: h.class, blocks: h.action_request, placed_at } as Hold);
+	};
+
+	async function holds(c: pg.PoolClient): Promise<(Hold | OwnerStop)[]> {
+		return (await c.query("select * from hold where released_at is null")).rows.map(holdOf);
+	}
+
+	// What blockedBy() checks: the action on the connector it runs through, and each approval of its digest.
+	async function subjectOf(c: pg.PoolClient, p: CapabilityPayload, a: Action, conn: Live): Promise<{ subject: Subject; revoked: Set<RoleId> }> {
+		const rows = (
+			await c.query(
+				`select d.id, d.approver, d.expires_at, r.name as title from decision d join role r on r.id = d.approver
+				where d.action_request = $1 and d.digest = $2 and d.outcome = 'approved'`,
+				[p.request, p.digest],
+			)
+		).rows;
+		const revoked = new Set<RoleId>();
+		for (const d of rows) {
+			if ((d.title as RoleTitle) === "owner") continue;
+			const g = (await c.query("select revoked from delegation where role = $1 and kind = $2 order by version desc limit 1", [d.approver, ACTION_KINDS[a.kind].permission])).rows[0];
+			if (!g || g.revoked !== false) revoked.add(d.approver as RoleId);
+		}
+		const subject: Subject = {
+			entity,
+			business: a.business,
+			kind: a.kind,
+			connector: conn.id,
+			expires_at: a.expires_at,
+			approvals: rows.map((d) => ({ decision: d.id as DecisionId, role: d.approver as RoleId, expires_at: iso(Date.parse(String(d.expires_at))) })),
+		};
+		return { subject, revoked };
+	}
+
+	const stopsOn = (all: readonly (Hold | OwnerStop)[], s: Pick<Subject, "entity" | "business" | "kind" | "connector">): Blocker[] =>
+		ACTION_KINDS[s.kind].stopRunbook ? [] : all.filter((h): h is OwnerStop => h.class === "stop" && covers(h, s)).map((h) => ({ blocker: "owner_stop", hold: h.id }));
+
+	// The request a call sends, with the credential from memory.
+	function request(conn: Live, call: Call): Request {
+		const ref = conn.manifest.auth.secrets[0];
+		return requestFor(conn.manifest, call, (ref && conn.secrets.get(ref)) ?? "");
+	}
+
+	type Running = { p: CapabilityPayload; a: Action; conn: Live };
+
+	// provider.called for one call, committed before it is sent. The write's transaction also checks blockedBy() and
+	// claims the capability's nonce, so a capability runs once.
+	async function called(run: Running, call: Call, req: Request, claim: boolean): Promise<string> {
+		return tx(async (c) => {
+			const { p, a, conn } = run;
+			const id = await append(c, "provider.called", a, {
+				action_request: p.request,
+				capability: p.capability,
+				nonce: p.nonce,
+				connector: conn.id,
+				operation: call.operation,
+				request_sha256: requestDigest(req),
+			});
+			const all = await holds(c);
+			const now = iso(clock.now());
+			if (claim) {
+				const { subject, revoked } = await subjectOf(c, p, a, conn);
+				const guards: Guards = { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
+				const blockers = blockedBy(subject, guards, now);
+				if (blockers.length) refuse("blocked", blockers);
+				const k = await c.query(
+					`update capability k set claimed_at = $3 from action_request q
+					where k.id = $1 and k.nonce = $2 and k.claimed_at is null and q.id = k.action_request and q.state = 'ready'`,
+					[p.capability, p.nonce, now],
+				);
+				if (k.rowCount !== 1) refuse("already_claimed");
+			} else {
+				const stops = stopsOn(all, { entity, business: a.business, kind: a.kind, connector: conn.id });
+				if (stops.length) refuse("blocked", stops);
+			}
+			return id;
+		});
+	}
+
+	// A receipt for one call, with the external transaction its effect is and the outcome event, in one transaction.
+	async function receipt(run: Running, r: ReceiptResult): Promise<{ receipt: ReceiptId; transaction: ExternalTransactionId | null }> {
+		const { p, a, conn } = run;
+		const id = newId("receipt") as ReceiptId;
+		const txn = r.effect && r.answer === "effect" ? (newId("external_transaction") as ExternalTransactionId) : null;
+		await tx(async (c) => {
+			if (r.trigger) {
+				const type = r.trigger === "result_unknown" ? "action.ambiguous" : "action.executed";
+				await append(c, type, a, { action_request: p.request, capability: p.capability, receipt: id, trigger: r.trigger, ...(txn ? { transaction: txn } : {}) });
+			}
+			await c.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, $4, $5)", [id, p.request, p.capability, r, iso(clock.now())]);
+			if (txn && r.effect)
+				await c.query("insert into external_transaction (id, entity, provider, provider_ref, amount_cents, posted_at) values ($1, $2, $3, $4, $5, $6)", [
+					txn,
+					entity,
+					conn.provider,
+					r.effect.provider_ref,
+					-r.effect.amount_cents,
+					r.sent_at,
+				]);
+		});
+		return { receipt: id, transaction: txn };
+	}
+
+	async function send(conn: Live, req: Request): Promise<{ answer: unknown } | null> {
+		try {
+			return { answer: await cfg.transport.send(req) };
+		} catch (e) {
+			if (e instanceof NoResponse) return null;
+			throw e;
+		}
+	}
+
+	const finished = (o: { receipt: ReceiptId; transaction: ExternalTransactionId | null }, found: boolean): Outcome =>
+		found && o.transaction ? { state: "succeeded", receipt: o.receipt, transaction: o.transaction } : { state: "failed", receipt: o.receipt };
+
+	async function execute(signed: SignedCapability): Promise<Result> {
+		try {
+			return { ok: true, value: await run(signed) };
+		} catch (e) {
+			if (e instanceof Refused) return e.blockers ? { ok: false, reason: e.reason, blockers: e.blockers } : { ok: false, reason: e.reason };
+			if (e instanceof RecheckFailed) return { ok: false, reason: "recheck_failed", recheck: e.result };
+			throw e;
+		}
+	}
+
+	async function run(signed: SignedCapability): Promise<Outcome> {
+		const v = verifyCapability(signed, cfg.controlKey, iso(clock.now()));
+		if (!v.ok) return refuse(v.reason ?? "bad_signature");
+		const p = v.value;
+		if (p.entity !== entity) return refuse("wrong_entity");
+		const row = (
+			await pool.query("select q.action, q.digest, q.state, k.payload, k.claimed_at from capability k join action_request q on q.id = k.action_request where k.id = $1 and q.id = $2", [p.capability, p.request])
+		).rows[0];
+		if (!row) return refuse("unknown_capability");
+		if (canonical(row.payload) !== canonical(p)) return refuse("payload_mismatch");
+		const a = row.action as Action;
+		if (digestOf(a) !== p.digest || row.digest !== p.digest || a.kind !== p.kind || a.entity !== p.entity || a.business !== p.business) return refuse("digest_mismatch");
+		const conn = connectorFor(a);
+		if (!conn) return refuse("no_connector");
+		if (row.claimed_at !== null) return refuse("already_claimed");
+		if (row.state !== "ready") return refuse("not_ready");
+		if (p.reservation) {
+			const r = await cfg.recheck(p.reservation, iso(clock.now()));
+			if (r !== "ok") throw new RecheckFailed(r);
+		}
+		const running = { p, a, conn };
+		const call = conn.adapter.write(a, p.idempotency_key);
+		const req = request(conn, call);
+		const callId = await called(running, call, req, true);
+		const sentAt = clock.now();
+		const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
+		// A capability that expired while it was claimed is never sent, so a later lookup can bound the landing time by
+		// the capability's expiry.
+		if (sentAt >= Date.parse(p.expires_at)) return finished(await receipt(running, { ...base, answer: "not_sent", effect: null, trigger: "no_effect_confirmed" }), false);
+		const got = await send(conn, req);
+		if (got) {
+			const effect = conn.adapter.read(call, got.answer);
+			return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
+		}
+		await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
+		return resolve(running, sentAt + conn.manifest.retry.max_landing_seconds * 1000);
+	}
+
+	// Look the effect up by the idempotency key until it is found, or until a lookup sent after the landing bound finds
+	// nothing. Under an owner stop the lookups stop too, and the call stays ambiguous as residual exposure.
+	async function resolve(run: Running, deadline: number): Promise<Outcome> {
+		const { conn, p } = run;
+		const every = cfg.lookupEveryMs ?? 15_000;
+		let unanswered = 0;
+		for (;;) {
+			const call = conn.adapter.lookup(p.idempotency_key);
+			const req = request(conn, call);
+			let callId: string;
+			try {
+				callId = await called(run, call, req, false);
+			} catch (e) {
+				if (e instanceof Refused && e.reason === "blocked") return { state: "ambiguous", why: "owner_stop" };
+				throw e;
+			}
+			const sentAt = clock.now();
+			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
+			const got = await send(conn, req);
+			if (got) {
+				const effect = conn.adapter.read(call, got.answer);
+				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
+				if (sentAt >= deadline) return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
+				await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: null });
+			} else {
+				await receipt(run, { ...base, answer: "no_response", effect: null, trigger: null });
+				if (sentAt >= deadline && ++unanswered >= (cfg.lookupsAfterBound ?? 3)) return { state: "ambiguous", why: "no_answer" };
+			}
+			await clock.sleep(Math.min(every, Math.max(1, deadline - clock.now())));
+		}
+	}
+
+	// After a restart: every capability this executor claimed with no final receipt is resolved by lookup. A write
+	// was sent no later than the capability's expiry, so the landing bound runs from there. Nothing is resent.
+	async function recover(): Promise<{ capability: CapabilityId; outcome: Outcome }[]> {
+		const rows = (
+			await pool.query(
+				`select k.payload, q.action from capability k join action_request q on q.id = k.action_request
+				where k.claimed_at is not null and k.payload ->> 'entity' = $1
+				and not exists (select from receipt r where r.capability = k.id and r.result ->> 'trigger' = any($2))
+				order by k.id`,
+				[entity, DONE],
+			)
+		).rows;
+		const out: { capability: CapabilityId; outcome: Outcome }[] = [];
+		for (const r of rows) {
+			const p = r.payload as CapabilityPayload;
+			const a = r.action as Action;
+			const conn = connectorFor(a);
+			if (!conn) continue;
+			out.push({ capability: p.capability, outcome: await resolve({ p, a, conn }, Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000) });
+		}
+		return out;
+	}
+
+	return { load, execute, recover };
+}
+
+class RecheckFailed extends Error {
+	readonly result: RecheckResult;
+	constructor(result: RecheckResult) {
+		super(result);
+		this.result = result;
+	}
+}
+
+export type Executor = ReturnType<typeof executor>;
