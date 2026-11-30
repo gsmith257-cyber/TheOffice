@@ -119,6 +119,44 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
+  db:
+    name: Database schema
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+        env:
+          POSTGRES_DB: office
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d office"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres@localhost:5432/office
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:migrate
+      - run: pnpm --filter @theoffice/db test:db
+      - run: node packages/db/grants.ts --check
+      - name: Dump, restore into a new database, and migrate again
+        env:
+          PG: docker exec ${{ job.services.postgres.id }}
+        run: |
+          $PG pg_dump -U postgres --format=custom --file=/tmp/office.dump office
+          $PG createdb -U postgres office_restored
+          $PG pg_restore -U postgres --exit-on-error --dbname=office_restored /tmp/office.dump
+          DATABASE_URL=postgresql://postgres@localhost:5432/office_restored pnpm --silent db:migrate | tee /tmp/migrate.out
+          grep -q 'up to date' /tmp/migrate.out
+
   core-treasury-mutations:
     name: Core treasury mutations
     runs-on: ubuntu-24.04

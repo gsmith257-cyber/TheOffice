@@ -1,0 +1,47 @@
+// Apply each pending migration in packages/db/migrations in one transaction, and record it in
+// schema_migration with its SHA-256. A rerun applies nothing, and an applied migration that has
+// changed since is an error.   DATABASE_URL=postgresql://... node packages/db/migrate.ts
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const DEFAULT_URL = "postgresql://postgres@localhost:5432/office";
+const dir = join(dirname(fileURLToPath(import.meta.url)), "migrations");
+
+export type Result = { status: number; stdout: string; stderr: string };
+
+export function psql(url: string, sql: string): Result {
+	const r = spawnSync("psql", ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", url], { input: sql, encoding: "utf8" });
+	if (r.error) throw r.error;
+	return { status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+}
+
+function run(url: string, sql: string): string {
+	const r = psql(url, sql);
+	if (r.status !== 0) throw new Error(r.stderr.trim());
+	return r.stdout;
+}
+
+export function migrate(url: string): string[] {
+	run(url, "create table if not exists schema_migration (version text primary key, sha256 text not null, applied_at timestamptz not null default now());");
+	const applied = new Map(run(url, "select version, sha256 from schema_migration;").split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]));
+	const done: string[] = [];
+	for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
+		const version = file.slice(0, -4);
+		const sql = readFileSync(join(dir, file), "utf8");
+		const sha = createHash("sha256").update(sql).digest("hex");
+		const was = applied.get(version);
+		if (was === sha) continue;
+		if (was) throw new Error(`${file} changed after it was applied`);
+		run(url, `begin;\n${sql}\nreset role;\ninsert into schema_migration (version, sha256) values ('${version}', '${sha}');\ncommit;\n`);
+		done.push(version);
+	}
+	return done;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const done = migrate(process.env.DATABASE_URL ?? DEFAULT_URL);
+	console.log(done.length ? `applied ${done.join(", ")}` : "up to date");
+}

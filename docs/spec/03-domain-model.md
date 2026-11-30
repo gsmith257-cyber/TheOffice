@@ -207,7 +207,7 @@ Every row in `event` has these fields:
 | `chain` | `accounting` or `general`, which decides its retention. See [two chains, two retentions](17-audit-and-transcripts.md#two-chains-two-retentions). |
 | `seq` | gapless position in its chain, assigned by `append_event()` |
 | `type` | dotted name, such as `budget.reserved` |
-| `at` | commit time |
+| `at` | the database clock when `append_event()` runs, to the second |
 | `entity`, `business` | scope. `business` is null for entity-wide events. |
 | `actor` | the role id and the process that wrote it |
 | `correlation` | the task or case this belongs to |

@@ -17,6 +17,8 @@ importers:
 
   packages/core: {}
 
+  packages/db: {}
+
 packages:
 
   '@types/node@22.20.5':
