@@ -123,7 +123,8 @@
 				"docs/spec/05-treasury.md",
 				"docs/spec/07-security.md",
 				"docs/spec/17-audit-and-transcripts.md",
-				"spec/policy/operating.launch.json"
+				"spec/policy/operating.launch.json",
+				"roles/controller/SKILL.md"
 			],
 			"review_gated": true
 		},
