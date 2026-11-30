@@ -46,6 +46,7 @@ const rehashFrom = (l: Event[], from: number) => {
 
 // 1. Canonical form.
 expect("canonical sorts keys", canonical({ b: 1, a: [2, { d: null, c: true }] }) === '{"a":[2,{"c":true,"d":null}],"b":1}');
+expect("canonical sorts keys by code point, as the database does, not by UTF-16 code unit", canonical({ "😀": 1, "！": 2 }) === '{"！":2,"😀":1}');
 for (const bad of [1.5, Number.NaN, undefined, 2 ** 60])
 	expect(`canonical rejects ${String(bad)}`, (() => { try { canonical(bad); return false; } catch { return true; } })());
 {

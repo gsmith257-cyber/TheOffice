@@ -7,7 +7,7 @@ The company keeps two records of what happens:
 
 Within its retention, nobody can rewrite or delete either record: no agent, no builder and not the owner. Azure's locked immutability policies enforce that. What a policy does not cover is an unpaid subscription: Microsoft's documentation says normal data retention terms then apply. The audit store is part of the hosting the company pays for. Code can check the trail at any time, and a daily job does.
 
-`spec/audit/chain.ts` is the reference model for the trail and the retention rule. `node spec/audit/check.ts` checks it against tampering cases and golden hashes, and `node spec/audit/mutations.ts` breaks it 19 ways and checks that each break is caught.
+`spec/audit/chain.ts` is the reference model for the trail and the retention rule. `node spec/audit/check.ts` checks it against tampering cases and golden hashes, and `node spec/audit/mutations.ts` breaks it 20 ways and checks that each break is caught.
 
 ## What the trail records
 

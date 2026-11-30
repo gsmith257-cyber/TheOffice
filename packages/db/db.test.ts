@@ -305,6 +305,29 @@ test("the database's hash function reproduces the two golden hashes of spec/audi
 	assert.deepEqual(hashes, log.map((e) => e.hash));
 });
 
+test("the database sorts keys by code point as chain.ts does, so a key outside the BMP hashes the same", () => {
+	const [e] = append([], {
+		chain: "general",
+		id: "evt_0001",
+		type: "task.created",
+		at: "2026-11-29T10:00:00Z",
+		entity: "ent_launch",
+		business: null,
+		actor: "control",
+		correlation: null,
+		causation: null,
+		policy_version: "pol_0001",
+		external_ref: null,
+		payload: { "😀": 1, "！": 2, nested: { "😀": [3], "！": null } },
+	});
+	const r = sql(`
+		create temp table fx (like event);
+		insert into fx select * from jsonb_populate_recordset(null::fx, '${JSON.stringify([e])}');
+		select canonical_json(payload) || ' ' || event_hash(row(fx.*)::event) from fx;`);
+	ok(r);
+	assert.equal(r.stdout.trim(), `{"nested":{"！":null,"😀":[3]},"！":2,"😀":1} ${e?.hash}`);
+});
+
 test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privilege and by trigger", () => {
 	seed();
 	ok(sql(appendSql("task.created"), as("office_control")));

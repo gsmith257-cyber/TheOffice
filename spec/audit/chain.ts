@@ -44,6 +44,8 @@ export function chainFor(type: string, moneyRail: boolean, accountingTypes: read
 	return moneyRail || accountingTypes.includes(type) ? "accounting" : "general";
 }
 
+const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
 // Canonical JSON: object keys sorted by code point, no whitespace, integers only.
 // Money is integer cents, so a fractional number is a bug, not data.
 export function canonical(v: unknown): string {
@@ -56,7 +58,7 @@ export function canonical(v: unknown): string {
 	}
 	if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
 	if (typeof v === "object") {
-		const keys = Object.keys(v as object).sort();
+		const keys = Object.keys(v as object).sort(byCodePoint);
 		return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(",")}}`;
 	}
 	throw new Error(`canonical: unsupported value of type ${typeof v}`);
