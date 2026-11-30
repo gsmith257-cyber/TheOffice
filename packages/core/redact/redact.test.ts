@@ -16,6 +16,10 @@ const TOKENS: Record<string, string> = {
 	db_password: j("hunt", "er2-", "staple"),
 	password: j("correct", "-horse-", "battery"),
 	azure_key: j("Zm9vYmFy".repeat(11), "=="),
+	azure_client_secret: j("Qx8~kL2m", "N5pR7tV9", "wY1zA3bC"),
+	aws_secret: j("wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYzEXAMPLEKEY"),
+	refresh_token: j("1//0g", "L2mN5pR7tV9wY1zA3bC", "dEfGhIjKlMnOp"),
+	sas_sig: j("Zm9vYmFy".repeat(5), "%3D"),
 };
 
 interface Vector {

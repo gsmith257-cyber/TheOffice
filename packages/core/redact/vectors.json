@@ -179,6 +179,102 @@
 			"input": "extension 555-0142",
 			"store": "extension 555-0142",
 			"transcript": "extension 555-0142"
+		},
+		{
+			"name": "prefixed client secret",
+			"input": "AZURE_CLIENT_SECRET={{azure_client_secret}}",
+			"store": "AZURE_CLIENT_SECRET=[redacted:secret]",
+			"transcript": "AZURE_CLIENT_SECRET=[redacted:secret]"
+		},
+		{
+			"name": "prefixed password",
+			"input": "DB_PASSWORD={{db_password}}",
+			"store": "DB_PASSWORD=[redacted:secret]",
+			"transcript": "DB_PASSWORD=[redacted:secret]"
+		},
+		{
+			"name": "yaml password",
+			"input": "POSTGRES_PASSWORD: {{db_password}}",
+			"store": "POSTGRES_PASSWORD: [redacted:secret]",
+			"transcript": "POSTGRES_PASSWORD: [redacted:secret]"
+		},
+		{
+			"name": "aws secret access key",
+			"input": "aws_secret_access_key = {{aws_secret}}",
+			"store": "aws_secret_access_key = [redacted:secret]",
+			"transcript": "aws_secret_access_key = [redacted:secret]"
+		},
+		{
+			"name": "oauth refresh token",
+			"input": "refresh_token={{refresh_token}}",
+			"store": "refresh_token=[redacted:secret]",
+			"transcript": "refresh_token=[redacted:secret]"
+		},
+		{
+			"name": "lowercase bearer header",
+			"input": "authorization: bearer {{bearer}}",
+			"store": "authorization: bearer [redacted:token]",
+			"transcript": "authorization: bearer [redacted:token]"
+		},
+		{
+			"name": "token scheme header",
+			"input": "Authorization: token {{bearer}}",
+			"store": "Authorization: token [redacted:token]",
+			"transcript": "Authorization: token [redacted:token]"
+		},
+		{
+			"name": "lowercase bearer outside a header",
+			"input": "auth: bearer {{bearer}}",
+			"store": "auth: bearer [redacted:token]",
+			"transcript": "auth: bearer [redacted:token]"
+		},
+		{
+			"name": "card followed by digits",
+			"input": "4111 1111 1111 1111 123",
+			"store": "[redacted:card] 123",
+			"transcript": "[redacted:card] 123"
+		},
+		{
+			"name": "card followed by a digit group",
+			"input": "card 4111 1111 1111 1111 2 items",
+			"store": "card [redacted:card] 2 items",
+			"transcript": "card [redacted:card] 2 items"
+		},
+		{
+			"name": "two cards in one run",
+			"input": "4111 1111 1111 1111 4222 2222 2222 2",
+			"store": "[redacted:card] [redacted:card]",
+			"transcript": "[redacted:card] [redacted:card]"
+		},
+		{
+			"name": "azure sas signature",
+			"input": "https://office.blob.core.windows.net/media/a.png?sv=2022-11-02&sp=r&sig={{sas_sig}}",
+			"store": "https://office.blob.core.windows.net/media/a.png?sv=2022-11-02&sp=r&sig=[redacted:secret]",
+			"transcript": "https://office.blob.core.windows.net/media/a.png?sv=2022-11-02&sp=r&sig=[redacted:secret]"
+		},
+		{
+			"name": "international phone",
+			"input": "call +44 20 7946 0958 today",
+			"store": "call [redacted:phone] today",
+			"transcript": "call +44 20 7946 0958 today"
+		},
+		{
+			"name": "near miss: short sig parameter",
+			"input": "GET /chart?sig=small&signal=on",
+			"store": "GET /chart?sig=small&signal=on",
+			"transcript": "GET /chart?sig=small&signal=on"
+		},
+		{
+			"name": "near miss: plus-prefixed counts",
+			"input": "growth +1234567 users, delta +3.5",
+			"store": "growth +1234567 users, delta +3.5",
+			"transcript": "growth +1234567 users, delta +3.5"
+		},
+		{
+			"name": "near miss: token counts",
+			"input": "input_tokens: 128000",
+			"store": "input_tokens: 128000",
+			"transcript": "input_tokens: 128000"
 		}
 	]
 }
