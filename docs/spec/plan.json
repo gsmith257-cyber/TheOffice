@@ -155,7 +155,8 @@
 				"packages/control/authority/",
 				"packages/db/",
 				"docs/spec/14-operating-loop.md",
-				"roles/ceo/SKILL.md"
+				"roles/ceo/SKILL.md",
+				".github/CODEOWNERS"
 			],
 			"review_gated": true
 		},
