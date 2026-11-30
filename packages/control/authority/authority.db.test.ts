@@ -285,6 +285,7 @@ test("Unit: a request bounced twice for the same field escalates", async () => {
 	const first = ok(await w.submit("worker", w.purchase()));
 	const ret: DecisionOutcome = { outcome: "returned", fields: ["terms"] };
 	assert.equal(reason(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["memo" as never] }, at: T1 })), "free_text_return");
+	assert.equal(reason(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["business" as never] }, at: T1 })), "free_text_return", "the task fixes the business");
 	assert.equal(ok(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: ret, at: T1 })).state, "returned");
 	const again = ok(await w.submit("worker", w.purchase({ account: "5000" }), { resubmits: first.request }));
 	const second = ok(await w.a.decide({ request: again.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["account", "terms"] }, at: T1 }));

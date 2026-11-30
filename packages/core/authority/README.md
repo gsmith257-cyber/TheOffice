@@ -18,7 +18,7 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 | `Action`, `ActionOf<K>` | `DraftOf<K> & Resolved[K]` | What control stores in `action_request.action` and digests. A purchase adds `merchant`, `checkout_domain`, `payment_details`, `quoted_at`, `amount_cents` and `currency`. `action.merchant` and `action.account` are what the ledger matches bank lines on. |
 | `Terms` | `period`, `unit_cents`, `min_term_months`, `fees_cents`, `tax_cents`, `usage_cap_cents` | G-13. Treasury's `commitmentCents(terms, horizon)` derives `amount_cents`. |
 | `parseDraft(raw)` | `Parsed<Draft>` | The boundary parser. It rejects unknown kinds, unknown fields and resolved fields. |
-| `RETURNABLE_FIELDS`, `ReturnableField` | per kind | The only fields a return may name. |
+| `RETURNABLE_FIELDS`, `ReturnableField` | per kind | The only fields a return may name. Never `business`, which the task fixes. |
 | `PAYMENT_DETAILS_DELAY_HOURS` | `72` | G-23. |
 
 ### Digests: `digest.ts`

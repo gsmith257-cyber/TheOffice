@@ -72,22 +72,23 @@ export type Action = { [K in ActionKind]: ActionOf<K> }[ActionKind];
 // G-23: a new payee's details are usable this long after the owner approves them.
 export const PAYMENT_DETAILS_DELAY_HOURS = 72;
 
-// A return names fields of the request schema, never free text (docs/spec/04-authority.md#escalating-a-question).
-export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Drafts[K], "kind" | "entity">[] } = {
-	purchase: ["business", "vendor", "account", "category", "ceilings", "experiment", "terms", "expires_at"],
-	refund: ["business", "charge", "amount_cents", "expires_at"],
-	"mail.send": ["business", "to", "body_sha256", "data", "expires_at"],
-	"connector.grant_scope": ["business", "connector", "scopes", "expires_at"],
-	"connector.set_data_classes": ["business", "connector", "data", "expires_at"],
+// A return names fields of the request schema, never free text (docs/spec/04-authority.md#escalating-a-question). It
+// never names `business`: the task fixes it, and a request for another business is a new task.
+export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Drafts[K], "kind" | "entity" | "business">[] } = {
+	purchase: ["vendor", "account", "category", "ceilings", "experiment", "terms", "expires_at"],
+	refund: ["charge", "amount_cents", "expires_at"],
+	"mail.send": ["to", "body_sha256", "data", "expires_at"],
+	"connector.grant_scope": ["connector", "scopes", "expires_at"],
+	"connector.set_data_classes": ["connector", "data", "expires_at"],
 	"vendor.update_payment_details": ["vendor", "checkout_domain", "payment_ref", "confirmed_via", "expires_at"],
 	"card.create": ["monthly_limit_cents", "expires_at"],
 	"card.raise_limit": ["card", "monthly_limit_cents", "expires_at"],
 	"card.unfreeze": ["card", "expires_at"],
-	"billing.pause": ["business", "connector", "void_open_invoices", "expires_at"],
-	"ads.pause": ["business", "connector", "expires_at"],
-	"mail.cancel_scheduled": ["business", "connector", "expires_at"],
-	"ledger.correction": ["business", "entry", "replacement", "expires_at"],
-	"venture.wind_down": ["business", "reason", "expires_at"],
+	"billing.pause": ["connector", "void_open_invoices", "expires_at"],
+	"ads.pause": ["connector", "expires_at"],
+	"mail.cancel_scheduled": ["connector", "expires_at"],
+	"ledger.correction": ["entry", "replacement", "expires_at"],
+	"venture.wind_down": ["reason", "expires_at"],
 };
 export type ReturnableField = (typeof RETURNABLE_FIELDS)[ActionKind][number];
 
