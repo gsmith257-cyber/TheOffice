@@ -680,6 +680,43 @@ test("Treasury: a subscription's posted charge settles its first open month thro
 	assert.equal(await cleared(b.entity), 50000 - 1000);
 });
 
+// A subscription's forward months, and the treasury inputs treasury rejected, by id.
+const months = async (subscription: SubscriptionId) => (await su.query("select month, state from reservation where subscription = $1 order by month", [subscription])).rows.map((m) => `${m.month}:${m.state}`);
+const rejections = async (entity: string) =>
+	(await su.query("select payload ->> 'id' as id, payload ->> 'input' as input, payload ->> 'reason' as reason from event where entity = $1 and type = 'treasury.rejected' order by seq", [entity])).rows;
+
+test("Treasury: a charge whose forward month treasury rejects records treasury.rejected, and the month is reserved once, when the import's feed sync or the Controller's clearing clears the blocker", async () => {
+	for (const blocker of ["open_suspense", "stale_feed"] as const) {
+		const b = await books();
+		const db = await connect();
+		await funded(b);
+		const subscription = newId("subscription") as SubscriptionId;
+		// A stale feed: the charge posts a week after the last sync. Open suspense: an unknown debit comes first.
+		const day = blocker === "stale_feed" ? "2026-11-10" : "2026-11-04";
+		const actionRequest = await request(b, "Example Hosting", day);
+		assert.deepEqual(await treasury(control, b.entity).subscribe({ ...ordered, key: `${b.entity}/subscribe`, subscription, owner: b.gm as RoleId, actionRequest, business: b.business, vendor: "example-hosting" as VendorKey, terms: { ...terms(1000), period: "month" } }), { kind: "applied" });
+		const lines = statement(`${blocker === "open_suspense" ? `${day},UNKNOWN VENDOR 0142,-12.00,Posted\n` : ""}${day},EXAMPLE HOSTING,-10.00,Posted\n`);
+		const charge = lines.at(-1)?.key;
+		const unknown = blocker === "open_suspense" ? (lines[0]?.key as string as SuspenseKey) : null;
+		const imported = await importStatement(db, b.ctx, lines, AS_OF, b.owner);
+		assert.deepEqual(imported, { matched: 1, suspense: unknown ? 1 : 0, duplicates: 0 });
+		const rejectedForward = { id: `${charge}/4`, input: "reservation.requested", reason: blocker };
+		if (unknown) {
+			// The feed sync tries again and is still blocked, so it records its own rejection.
+			assert.deepEqual(await rejections(b.entity), [rejectedForward, { id: `feed.synced/${AS_OF}/${subscription}/4`, input: "reservation.requested", reason: "open_suspense" }]);
+			assert.deepEqual(await months(subscription), ["1:settled", "2:open", "3:open"]);
+			await clearSuspense(db, b.ctx, unknown, "5400", "2026-11-10" as IsoDate);
+		} else assert.deepEqual(await rejections(b.entity), [rejectedForward]);
+		assert.deepEqual(await months(subscription), ["1:settled", "2:open", "3:open", "4:open"]);
+		const recorded = await events(b.entity);
+		assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 0, duplicates: lines.length });
+		if (unknown) await assert.rejects(clearSuspense(db, b.ctx, unknown, "5400", "2026-11-10" as IsoDate), { message: /is not open/ });
+		assert.deepEqual([await months(subscription), await events(b.entity)], [["1:settled", "2:open", "3:open", "4:open"], recorded]);
+		const { state } = await treasury(control, b.entity).snapshot(AS_OF);
+		assert.deepEqual([state.envelopes.tools, state.cleared], [2000, 50000 - 1000 - (unknown ? 1200 : 0)]);
+	}
+});
+
 test("Treasury: a debit the Controller names as a settled reservation's charge records no cash input, one named as an open reservation's charge settles it with the line's key, and no later line takes either reservation", async () => {
 	const b = await books();
 	const db = await connect();
