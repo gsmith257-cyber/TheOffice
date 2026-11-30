@@ -533,6 +533,19 @@ const scenarios: Scenario[] = [
 			{ event: { type: "envelope.moved", id: id(), from: "unallocated", to: "tools", amount: 0, approver: "ceo", at: t(1) }, outcome: "invalid_amount", expect: { envelopes: { tools: 6_000, unallocated: 6_000 } } },
 		],
 	},
+	{
+		name: "a treasury review waits until suspense is empty",
+		source: "docs/spec/05-treasury.md, treasury review; ledger-verifier-2 probe R",
+		steps: [
+			...opening(),
+			suspend("s-rev", 30_000),
+			{ ...review(1), outcome: "open_suspense", expect: { limits: { gm: 2_000 } } },
+			{ event: { type: "debit.unmatched", id: "bank-txn-90", amount: 30_000, at: t(1) }, expect: { cleared: 20_000, freeCash: 10_000, limits: { gm: 2_000 } } },
+			unsuspend("s-rev"),
+			{ ...review(1), expect: { reserveTarget: 10_000, freeCash: 10_000, limits: { gm: 500, director: 1_500, ceo: 2_500 } } },
+			{ ...reserve("r-rev", "pilot", 1_500, "gm"), outcome: "exceeds_approver_limit" },
+		],
+	},
 ];
 
 type Trace = { scenario: string; source: string; steps: unknown[] };
