@@ -127,14 +127,29 @@ test("Result: a request moves through pending_approval, approved, ready and exec
 	assert.equal(await w.stateOf(sub.request), "ready");
 	const cap = ok(await w.a.issue({ request: sub.request, at: T1 }));
 	assert.equal(cap.payload.idempotency_key, r.reservation);
+	assert.equal(cap.payload.business, w.business);
 	assert.ok(verifyCapability(cap, signing.publicKey, T1).ok, "the capability verifies under control's key");
 	assert.equal(reason(await w.a.claimed({ request: sub.request })), "not_claimed");
+	assert.deepEqual(ok(await w.a.issue({ request: sub.request, at: T1 })), cap, "a retry gets the same capability");
 	await executorClaims(w, sub.request, cap.capability);
+	assert.equal(reason(await w.a.issue({ request: sub.request, at: T1 })), "already_issued");
 	ok(await w.a.claimed({ request: sub.request }));
 	assert.equal(await w.stateOf(sub.request), "executing");
 	assert.deepEqual(await w.events(sub.request), ["action.requested", "approval.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called"]);
 	const digest = await s.admin.query("select digest = encode(sha256(convert_to(canonical_json(action), 'UTF8')), 'hex') as same, action ->> 'merchant' as merchant, action ->> 'account' as account from action_request where id = $1", [sub.request]);
 	assert.deepEqual(digest.rows[0], { same: true, merchant: "Example Hosting", account: "5400" }, "Postgres recomputes the digest, and the ledger finds the merchant and account");
+});
+
+test("G-20: a draft names its task's business, so control and the executor judge a business hold by the same one", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	assert.equal(reason(await w.submit("worker", w.purchase({ business: other }))), "wrong_business");
+	const unfreeze = { kind: "card.unfreeze", entity: w.entity, business: null, card: "card-1", expires_at: WEEK };
+	assert.equal(reason(await w.submit("gm", unfreeze)), "wrong_business", "an entity-wide kind on a business's task");
+	assert.equal(reason(await w.submit("gm", w.purchase(), { task: w.entityTask })), "wrong_business", "a business's kind on an entity-wide task");
+	assert.equal(reason(await w.submit("gm", unfreeze, { task: newId("task") as TaskId })), "wrong_business", "an unknown task");
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request q join task t on t.id = q.task where t.business = $1 or t.id = $2", [w.business, w.entityTask])).rows[0].n, 0);
 });
 
 test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
@@ -156,6 +171,26 @@ test("Unit: a GM's own request routes to the next approver, and an approver is n
 	ok(await w.a.decide({ request: sub.request, approver: w.role.director, outcome: approve(), at: T1 }));
 });
 
+test("Unit: another business's GM neither decides nor escalates a request, and the database refuses its decision", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	const gm2 = newId("role") as RoleId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm2, other]);
+	ok(await w.a.delegate(w.delegation(gm2, "spend")));
+	const sub = ok(await w.submit("worker", w.purchase()));
+	assert.deepEqual(sub.approvers, ["gm"]);
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: gm2, outcome: approve(), at: T1 })), "not_routed");
+	assert.equal(reason(await w.a.escalate({ request: sub.request, by: gm2, at: T1 })), "not_routed");
+	const row = (await s.admin.query("select digest from action_request where id = $1", [sub.request])).rows[0];
+	const pol = (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	await assert.rejects(
+		s.control.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ($1, $2, $3, $4, $5, 'approved', now() + interval '1 day', $6)", [newId("decision"), sub.request, w.role.worker, row.digest, gm2, pol]),
+		{ code: "23514", message: /belongs to business/ },
+	);
+	ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 }));
+});
+
 test("G-13: a $28 a month plan with a 12-month term reserves 33,600 cents, routes to the owner, and is checked against the vendor registry's dated quote", async () => {
 	const w = await world();
 	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "billing page" }));
@@ -172,6 +207,10 @@ test("G-13: a $28 a month plan with a 12-month term reserves 33,600 cents, route
 	ok(await w.a.reserve({ request: sub.request, at }));
 	const held = await s.admin.query("select sum(amount_cents)::int as total, count(*)::int as months, min(approver) as approver from reservation where action_request = $1", [sub.request]);
 	assert.deepEqual(held.rows[0], { total: 33_600, months: 12, approver: "owner" });
+	const unknown = ok(await w.submit("gm", w.purchase({ terms, ceilings: [newId("ceiling")] }), { at }));
+	ok(await w.a.decide({ request: unknown.request, approver: w.role.owner, outcome: approve(), at }));
+	assert.deepEqual(await w.a.reserve({ request: unknown.request, at }), { ok: false, reason: "treasury_rejected", treasury: "unknown_ceiling" }, "treasury's reason comes through");
+	assert.equal(await w.stateOf(unknown.request), "rejected");
 });
 
 test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
@@ -196,6 +235,7 @@ test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {
 		assert.equal(reason(await w.a.releaseHold({ hold, by: w.role.worker, at: T1 })), "blocked_requester");
 		await assert.rejects(s.control.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, w.role.worker]), { code: "23514", constraint: "hold_releaser" });
 		assert.equal(reason(await w.a.releaseHold({ hold, by: w.role.controller, at: T1 })), "not_a_releaser", "a treasury releaser cannot release a compliance hold");
+		await assert.rejects(s.control.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, w.role.controller]), { code: "23514", constraint: "hold_releaser" }, "the database refuses it too");
 		ok(await w.a.releaseHold({ hold, by: w.role.compliance, at: T1 }));
 	} finally {
 		await s.admin.query("update role set name = 'worker' where id = $1", [w.role.worker]);
@@ -265,7 +305,7 @@ test("G-57: a card limit raise approved by the CEO alone is refused, and code ca
 	assert.equal(reason(await w.a.issue({ request: sub.request, at: T1 })), "wrong_state");
 	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.controller, outcome: approve(), at: T1 })).state, "approved");
 	ok(await w.a.reserve({ request: sub.request, at: T1 }));
-	ok(await w.a.issue({ request: sub.request, at: T1 }));
+	assert.equal(ok(await w.a.issue({ request: sub.request, at: T1 })).payload.business, null, "an entity-wide capability names no business");
 });
 
 test("G-23: a payee change needs the owner, and a purchase 71 hours after it resolves to the old details", async () => {
@@ -319,6 +359,15 @@ test("G-20: a hold or stop of every scope, an expired approval and a revoked del
 	assert.deepEqual(await w.a.issue({ request, at: WEEK }), { ok: false, reason: "blocked", blockers: [{ blocker: "action_expired" }, { blocker: "approval_expired", decision: dec }] });
 	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 2, true)));
 	assert.deepEqual(await w.a.issue({ request, at: T1 }), { ok: false, reason: "blocked", blockers: [{ blocker: "delegation_revoked", role: w.role.gm }] });
+	// The executor reads the same guards before its provider call: open holds, the approvals and their roles' latest delegations.
+	const guards = await executor.query(
+		`select d.approver, r.name, (select g.revoked from delegation g where g.role = d.approver and g.kind = 'spend' order by g.version desc limit 1) as revoked,
+		(select count(*)::int from hold where released_at is null) as holds from decision d join role r on r.id = d.approver where d.action_request = $1`,
+		[request],
+	);
+	assert.deepEqual(guards.rows, [{ approver: w.role.gm, name: "gm", revoked: true, holds: 0 }]);
+	const pending = ok(await w.submit("worker", w.purchase()));
+	assert.equal(reason(await w.a.decide({ request: pending.request, approver: w.role.gm, outcome: approve(), at: T1 })), "no_delegation", "a revoked approver cannot decide either");
 	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 3)));
 	await assert.rejects(
 		s.control.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, 'n', $3, $4, '{}', 'x')", [newId("capability"), request, T1, new Date(Date.parse(T1) + 10 * 60_000 + 1).toISOString()]),
@@ -326,6 +375,7 @@ test("G-20: a hold or stop of every scope, an expired approval and a revoked del
 	);
 	const cap = ok(await w.a.issue({ request, at: T1 }));
 	assert.equal(Date.parse(cap.payload.expires_at) - Date.parse(T1), 10 * 60_000);
+	assert.equal(reason(await w.a.issue({ request, at: cap.payload.expires_at })), "already_issued", "an expired capability is not handed out again");
 });
 
 test("G-28: a wind-down with no challenge, or one the proposer challenged, is refused (SOD-01)", async () => {
