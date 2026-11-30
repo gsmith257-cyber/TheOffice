@@ -100,7 +100,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `spec/library/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
 - [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 28 scenarios, 200 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 19 mutations caught.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
