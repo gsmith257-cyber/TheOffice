@@ -55,17 +55,32 @@ create table statement_line (
 );
 
 -- Entries are immutable, and a closed period takes no entry. A posting may join only an entry that
--- its own transaction created, and only while the entry's period is open.
+-- its own transaction created, savepoints included, and only while the entry's period is open.
+--
+-- The entry's xmin is the 32-bit id of the transaction or subtransaction that inserted it, or 2 once
+-- frozen. This transaction's subtransactions have ids at or after its top-level id, so the trigger
+-- widens xmin to the xid8 at or after that id and asks whether it is still in progress. Another
+-- transaction's uncommitted entry is invisible here, so a visible entry still in progress is this
+-- transaction's own. Nothing a session sets changes the answer.
 create function posting_is_allowed() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	j record;
+	top bigint := pg_current_xact_id()::text::bigint;
+	ahead bigint;
+	fresh boolean := false;
 begin
-	select e.entity, e.period, e.xmin::text = pg_current_xact_id()::xid::text as fresh into j from public.journal_entry e where e.id = new.entry;
-	if found and not j.fresh then
-		raise exception 'journal entry % is posted and immutable: a correction is a reversal and a new entry', new.entry using errcode = '55000';
+	select e.entity, e.period, e.xmin::text::bigint as inserter into j from public.journal_entry e where e.id = new.entry;
+	if found then
+		ahead := ((j.inserter - top % 4294967296) % 4294967296 + 4294967296) % 4294967296;
+		if j.inserter >= 3 and ahead < 2147483648 then
+			fresh := pg_xact_status((top + ahead)::text::xid8) = 'in progress';
+		end if;
+		if not fresh then
+			raise exception 'journal entry % is posted and immutable: a correction is a reversal and a new entry', new.entry using errcode = '55000';
+		end if;
 	end if;
 	if exists (select from public.closed_period c where c.entity = j.entity and c.period = j.period) then
-		raise exception 'journal entry %: period % is closed', new.entry, j.period using errcode = '55000';
+		raise exception 'journal entry %: period % is closed', new.entry, j.period using errcode = '55000', table = 'closed_period';
 	end if;
 	return new;
 end $$;

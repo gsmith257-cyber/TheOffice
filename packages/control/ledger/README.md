@@ -25,16 +25,23 @@
 
 ## How a line posts
 
-Each line is keyed by the bank's transaction id when the mapping names one, and otherwise by its content plus its position among identical lines in the file. A second import of a key changes nothing.
+Each line is keyed by the bank's transaction id when the mapping names one, and otherwise by its content plus its position among identical lines in the file. A second import of a key changes nothing. Each line posts in its own transaction, so one line that cannot post leaves the others alone.
+
+A line matches a record only when the amount is equal, the description carries the record's reference, and the date is inside the chain's window. The reference is compared in upper case with only letters and digits kept, so `Example Tools` matches `EXAMPLE TOOLS INC`. `CHAINS` in `match.ts` holds each window.
 
 | The line | Matches | Posts |
 |---|---|---|
-| a credit | the owner's `financing.recorded` of that amount | Dr 1000 Operating cash, Cr 3000 Owner financing |
-| a debit | a settled reservation of that amount, with its receipt and a request that names a chart account in `action.account` | Dr that account, Cr 1000 |
-| a credit | a processor payout whose sales chain is complete. The processor's records arrive with PR-10, so until then a payout goes to suspense. | Dr 1000, Cr 1100 Processor clearing |
+| a credit | the owner's `financing.recorded` of that amount, whose `reference` the description carries, on any date | Dr 1000 Operating cash, Cr 3000 Owner financing |
+| a debit | a settled reservation of that amount, with its receipt, and a request that names a chart account in `action.account` and the merchant's name in `action.merchant`. The description carries the merchant, from 1 day before to 7 days after the receipt's UTC date. | Dr that account, Cr 1000 |
+| a credit | a processor payout whose sales chain is complete, from 1 day before to 5 days after it. The processor's records arrive with PR-10, so until then a payout goes to suspense. | Dr 1000, Cr 1100 Processor clearing |
 | anything else, or a line with two candidates | nothing | Dr or Cr 1900 Suspense against 1000, and `suspense.opened` with the item, amount, owner and deadline |
+| any line dated in a closed period | nothing | the suspense entry, dated the first day of the next open period |
 
 The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names.
+
+## Corrections
+
+`correctEntry` reverses one of the entity's own entries and posts its replacement. It needs the id of an approved `decision` on a request from the preparing role whose `action` is `{ kind: "ledger.correction", entry, replacement }`, with the replacement exactly as posted. Migration 0001 refuses a decision whose approver is its requester. Which roles may approve is PR-07's authority work. Until then `control` can insert a decision row for any approver, so the database proves a second role is named, not that it reviewed.
 
 ## Tests
 

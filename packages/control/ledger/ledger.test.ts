@@ -47,6 +47,15 @@ after(async () => {
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// Hold the chain heads while the imports start, so each reads the database before any of them posts.
+async function race<T>(imports: () => Promise<T>[]): Promise<T[]> {
+	await su.query("begin");
+	await su.query("select from chain_head for update");
+	const racing = Promise.all(imports());
+	await sleep(300);
+	await su.query("rollback");
+	return racing;
+}
 const DEADLINE = "2026-11-12T07:00:00Z" as Instant;
 const statement = (csv: string): StatementLine[] => {
 	const r = parseStatement(`Date,Description,Amount,Status\n${csv}`, "synthetic");
@@ -220,7 +229,7 @@ test("Unit: importing the same statement twice posts once, also when the two imp
 	const c = await books();
 	const [one, two] = [await connect(), await connect()];
 	const unknown = statement("2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n");
-	const results = await Promise.all([importStatement(one, c.ctx, unknown, c.owner), importStatement(two, c.ctx, unknown, c.owner)]);
+	const results = await race(() => [importStatement(one, c.ctx, unknown, c.owner), importStatement(two, c.ctx, unknown, c.owner)]);
 	assert.deepEqual([results.reduce((n, r) => n + r.suspense, 0), results.reduce((n, r) => n + r.duplicates, 0)], [2, 2]);
 	assert.equal(await entries(c.entity), 2);
 	assert.equal((await openSuspense(one, c.entity)).length, 2);
@@ -230,7 +239,7 @@ test("two lines that race for one settled reservation: one matches it, and the o
 	const b = await books();
 	const res = await settledPurchase(b, 4200);
 	const [one, two] = [await connect(), await connect()];
-	const results = await Promise.all([
+	const results = await race(() => [
 		importStatement(one, b.ctx, statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n"), b.owner),
 		importStatement(two, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC REF 2,-42.00,Posted\n"), b.owner),
 	]);
@@ -242,16 +251,11 @@ test("two deposits that race for one financing record: one matches it, and the o
 	const b = await books();
 	const financing = await recordFinancing(await connect(), b.ctx, "equity", 50000 as Cents, "Owner deposit");
 	const [one, two] = [await connect(), await connect()];
-	// Hold the chain heads, so both imports read the financing as unmatched before either posts.
-	await su.query("begin");
-	await su.query("select from chain_head for update");
-	const racing = Promise.all([
+	const results = await race(() => [
 		importStatement(one, b.ctx, statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n"), b.owner),
 		importStatement(two, b.ctx, statement("2026-11-03,OWNER DEPOSIT 2,500.00,Posted\n"), b.owner),
 	]);
-	await sleep(300);
-	await su.query("rollback");
-	assert.deepEqual((await racing).map((r) => r.matched).sort(), [0, 1]);
+	assert.deepEqual(results.map((r) => r.matched).sort(), [0, 1]);
 	assert.deepEqual((await su.query("select financing from statement_line where entity = $1 and financing is not null", [b.entity])).rows, [{ financing }]);
 });
 
@@ -283,6 +287,23 @@ test("G-10: a line dated in a closed period goes to suspense on the first open d
 	);
 	assert.deepEqual(dated.rows.map((r) => [r.posted, r.effective]), [["2026-10-31", "2026-11-01"], ["2026-11-02", "2026-11-02"], ["2026-10-31", "2026-11-01"], ["2026-09-30", "2026-11-01"]]);
 	await assert.rejects(postEntry(db, b.ctx, draft("2026-10-31", "5400", 100)), { code: "55000", message: /period 2026-10 is closed/ });
+});
+
+test("a line whose period closes while it waits for the lock goes to suspense on the next open day", async () => {
+	const b = await books();
+	const [closer, importer] = [await connect(), await connect()];
+	// Hold the chain heads, so the close queues first and the import reads November as open behind it.
+	await su.query("begin");
+	await su.query("select from chain_head for update");
+	const closing = closePeriod(closer, b.ctx, "2026-11");
+	await sleep(200);
+	const importing = importStatement(importer, b.ctx, statement("2026-11-20,UNKNOWN,-5.00,Posted\n"), b.owner);
+	await sleep(200);
+	await su.query("rollback");
+	await closing;
+	assert.deepEqual(await importing, { matched: 0, suspense: 1, duplicates: 0 });
+	const dated = await su.query("select j.effective_on::text as effective from statement_line s join journal_entry j on j.id = s.entry where s.entity = $1", [b.entity]);
+	assert.deepEqual(dated.rows, [{ effective: "2026-12-01" }]);
 });
 
 test("a closed period rejects an entry dated inside it that names another period", async () => {
