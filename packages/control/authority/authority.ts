@@ -27,6 +27,7 @@ export type Refusal =
 	| "invalid_draft"
 	| "wrong_entity"
 	| "wrong_business"
+	| "requester_in_other_business"
 	| "unknown_role"
 	| "unknown_vendor"
 	| "no_quote"
@@ -220,16 +221,22 @@ export function authority(cfg: Config) {
 		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
 		const d = parsed.value;
 		if (d.entity !== entity) return { ok: false, reason: "wrong_entity" };
-		// The digest covers action.business, and routing, holds and the capability judge by it, so it is the task's.
-		const task = await one(pool, "select business from task where id = $1", [r.task]);
+		// The digest covers action.business, and routing, holds and the capability judge by it, so it is the task's, and
+		// the task's business is this entity's.
+		const task = await one(pool, "select t.business, b.entity from task t left join business b on b.id = t.business where t.id = $1", [r.task]);
 		if (!task || task.business !== d.business) return { ok: false, reason: "wrong_business" };
+		if (task.entity !== null && task.entity !== entity) return { ok: false, reason: "wrong_entity" };
 		let action: Action;
 		let requester: RoleTitle;
 		let active: RoleTitle[];
 		let spend: Approver | null = null;
 		try {
+			// A GM or worker acts for its own business alone (docs/spec/04-authority.md), so routing by title never takes
+			// another business's GM for this one's.
+			const who = await titleOf(pool, r.requester);
+			if (who.business !== null && d.business !== null && who.business !== d.business) return { ok: false, reason: "requester_in_other_business" };
+			requester = who.title;
 			action = await resolve(d, r.at);
-			requester = (await titleOf(pool, r.requester)).title;
 			active = await activeTitles(pool);
 			if (action.kind === "purchase")
 				spend = await t.route({

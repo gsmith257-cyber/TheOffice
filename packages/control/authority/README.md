@@ -12,7 +12,7 @@
 
 | Command | State after | Event |
 |---|---|---|
-| `submit` | `pending_approval`, or `approved` for an auto-approved kind | `action.requested`, then `approval.requested` for hop 1 |
+| `submit` | `pending_approval`, or `approved` for an auto-approved kind. A task of another entity is `wrong_entity`, and a GM or worker of another business is `requester_in_other_business` | `action.requested`, then `approval.requested` for hop 1 |
 | `decide` | `approved` once every routed title approved this digest; `rejected`; `returned` | `approval.decided` |
 | `escalate`, or a second return for the same field | unchanged, at the next hop | `approval.requested`, or `owner.exception_opened` at the hop cap |
 | `reserve` | `ready`, or `rejected` when treasury rejects, refused as `treasury_rejected` with treasury's reason | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |

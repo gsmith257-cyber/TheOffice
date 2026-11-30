@@ -152,6 +152,26 @@ test("G-20: a draft names its task's business, so control and the executor judge
 	assert.equal((await s.admin.query("select count(*)::int as n from action_request q join task t on t.id = q.task where t.business = $1 or t.id = $2", [w.business, w.entityTask])).rows[0].n, 0);
 });
 
+test("Unit: another business's role requests nothing on a business's task, nor another entity's task, and the database refuses it", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	for (const title of ["gm", "worker"]) {
+		const r = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, $2, $3)", [r, other, title]);
+		ok(await w.a.delegate(w.delegation(r, "spend")));
+		assert.equal(reason(await w.a.submit({ requester: r, task: w.task, draft: w.purchase(), at: T1 })), "requester_in_other_business", title);
+	}
+	const f = await world();
+	for (const r of [w.role.worker, w.role.director])
+		assert.equal(reason(await w.a.submit({ requester: r, task: f.task, draft: w.purchase({ business: f.business }), at: T1 })), "wrong_entity", "a task of another entity");
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request where task = any($1)", [[w.task, f.task]])).rows[0].n, 0);
+	await assert.rejects(
+		s.control.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, '{}')", [newId("action_request"), w.task, f.role.gm, "0".repeat(64)]),
+		{ code: "23514", constraint: "requester_in_business" },
+	);
+});
+
 test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit("gm", w.purchase()));
