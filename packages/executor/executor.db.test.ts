@@ -35,12 +35,14 @@ after(async () => {
 	await s.drop();
 });
 
+// A property of `o` for a proxy to pass through, with a method bound to `o`.
+const bound = (o: object, k: string | symbol) => {
+	const v = Reflect.get(o, k, o);
+	return typeof v === "function" ? v.bind(o) : v;
+};
+
 // A pool whose transactions run `hook` before each statement they send. Reads outside a transaction pass straight.
 function hooked(pool: pg.Pool, hook: (text: string) => Promise<void> | void): pg.Pool {
-	const bound = (o: object, k: string | symbol) => {
-		const v = Reflect.get(o, k, o);
-		return typeof v === "function" ? v.bind(o) : v;
-	};
 	return new Proxy(pool, {
 		get: (p, k) =>
 			k !== "connect"
@@ -507,10 +509,6 @@ test("Live: a claim between the reaper's claim check and its release waits for t
 			await resume;
 		}
 		return out;
-	};
-	const bound = (o: object, k: string | symbol) => {
-		const v = Reflect.get(o, k, o);
-		return typeof v === "function" ? v.bind(o) : v;
 	};
 	const paused = new Proxy(s.control, {
 		get: (p, k) =>

@@ -75,8 +75,9 @@ function readable(path: string): string | null {
 	if (!s) return null;
 	const out: string[] = [];
 	for (const seg of s) {
-		if (seg === "..") out.splice(Math.max(1, out.length - 1));
-		else if (seg !== ".") out.push(seg);
+		if (seg === "..") {
+			if (out.length > 1) out.pop();
+		} else if (seg !== ".") out.push(seg);
 	}
 	return out.join("/");
 }
