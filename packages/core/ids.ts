@@ -16,6 +16,7 @@ export const ID_PREFIXES = {
 	obl: "obligation",
 	txn: "external_transaction",
 	rcp: "receipt",
+	jnl: "journal_entry",
 	case: "compliance_case",
 	hold: "hold",
 	con: "connector",
@@ -61,6 +62,7 @@ export type CeilingId = Id<"ceiling">;
 export type ObligationId = Id<"obligation">;
 export type ExternalTransactionId = Id<"external_transaction">;
 export type ReceiptId = Id<"receipt">;
+export type JournalEntryId = Id<"journal_entry">;
 export type ComplianceCaseId = Id<"compliance_case">;
 export type HoldId = Id<"hold">;
 export type ConnectorId = Id<"connector">;
