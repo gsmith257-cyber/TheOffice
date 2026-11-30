@@ -18,7 +18,7 @@ Each process has its own Postgres role and its own Entra managed identity. Devel
 
 ### Who writes each table
 
-Each process role writes only what this table says. `packages/db/grants.json` grants it, `packages/db/writes.json` ties each write to its row here, and gate G-21 tests every cell. A process updates only the columns listed. A signed record is never updated, and neither is a column that a signature or an approved digest covers. A change to one is a new row. The console writes nothing. An owner command, such as signing a policy version or a standing authorization, goes to `control`, which writes the row with the owner's signature in the same transaction as its event. A table that nobody updates has no column that a documented change sets yet, and the pull request that adds one adds it here.
+Each process role writes only what this table says. `packages/db/grants.json` grants it. Gate G-21 derives each process's writes from this table, its writer and its "only" columns, and fails unless `grants.json` grants exactly those, on columns the migrations create. It then tests every cell against the database. A process updates only the columns listed. A signed record is never updated, and neither is a column that a signature or an approved digest covers. A change to one is a new row. The console writes nothing. An owner command, such as signing a policy version or a standing authorization, goes to `control`, which writes the row with the owner's signature in the same transaction as its event. A table that nobody updates has no column that a documented change sets yet, and the pull request that adds one adds it here.
 
 | Table | Inserted by | Updated by |
 |---|---|---|

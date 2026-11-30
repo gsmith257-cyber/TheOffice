@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
-import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES } from "./grants.ts";
+import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES, schemaColumns } from "./grants.ts";
 import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
@@ -152,6 +152,11 @@ test("a migrate run with nothing pending takes TEMP back from PUBLIC and every p
 	const r = sql(`select string_agg(r, ' ') from unnest(array['public', ${matrix.roles.map((r) => `'${r}'`).join(", ")}]) r where has_database_privilege(r, current_database(), 'temporary');`);
 	ok(r);
 	assert.equal(r.stdout.trim(), "");
+});
+
+test("G-21: the columns grants.ts reads from the migrations are the columns of every table", () => {
+	const actual = json<Record<string, string[]>>(sql(`select json_object_agg(table_name, cols) from (select table_name, json_agg(column_name::text order by ordinal_position) cols from information_schema.columns where table_schema = 'public' and table_name <> 'schema_migration' group by table_name) t;`));
+	assert.deepEqual(schemaColumns, actual);
 });
 
 test("a temp table named posting does not shadow the balance check, even for a role granted TEMP", () => {
