@@ -39,7 +39,7 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 | `treasuryApprover(by)` | `Approver \| null` | What the reservation's `approver` column records. `standing` for PR-07a's approvals. |
 | `route(input)` | `Route` | `approvers` (every title signs), `owner_exception`, or `refused`. A spend kind takes treasury's `routeApprover` result in `spend`. A route to the owner alone is the one a standing authorization can cover. |
 | `approvalState(titles, digest, decisions)` | `pending`, `approved` with the earliest expiry, `rejected` or `returned` | |
-| `returnOrEscalate(earlier, fields)`, `escalate(hops, from, requester, active)`, `nextUp(...)`, `HOP_CAP` | | A repeated return escalates. At hop 4, or on reaching the owner, the request becomes an owner exception. |
+| `returnOrEscalate(earlier, fields)`, `escalate(hops, from, requester, active)`, `nextUp(...)`, `HOP_CAP` | `escalate` returns an `Escalation`: a `Route` whose `refused` reason is `owner_must_answer` | A repeated return escalates. At hop 4, or on reaching the owner, the request becomes an owner exception. The owner holds it there and answers: an escalation or a repeated return from the owner is refused, so no hop passes 4. |
 
 ### Holds, stops and capabilities: `hold.ts`, `capability.ts`
 

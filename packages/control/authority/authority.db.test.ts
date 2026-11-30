@@ -171,6 +171,7 @@ test("Unit: another business's role requests nothing on a business's task, nor a
 		s.control.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, '{}')", [newId("action_request"), w.task, f.role.gm, "0".repeat(64)]),
 		{ code: "23514", constraint: "requester_in_business" },
 	);
+	for (const title of ["ceo", "director", "controller"] as RoleTitle[]) assert.equal(reason(await w.submit(title, w.purchase())), "ok", `a ${title}, of no business, files on the business's task`);
 });
 
 test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
@@ -243,6 +244,12 @@ test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
 	for (const sql of ["update delegation set limits = '{\"max_cents\": 999999}'", "update policy_version set document = '{}'", "delete from delegation"])
 		await assert.rejects(s.control.query(`${sql} where id is not null`), { code: "42501" }, sql);
 	assert.equal(canonical(JSON.parse(w.delegation(w.role.ceo, "spend"))), w.delegation(w.role.ceo, "spend"), "a delegation is a canonical signed document");
+	const signed = async () => (await s.admin.query("select count(*)::int as n from event where type = 'delegation.signed' and payload ->> 'role' = $1", [w.role.ceo])).rows[0].n;
+	const n = await signed();
+	ok(await w.a.delegate(w.delegation(w.role.ceo, "spend")));
+	assert.equal(await signed(), n, "a replay of the same signed delegation is a no-op");
+	assert.equal(reason(await w.a.delegate(w.delegation(w.role.ceo, "spend", 1, true))), "delegation_version_exists", "another document at a signed version");
+	assert.equal((await s.admin.query("select count(*)::int as n from delegation where role = $1 and kind = 'spend'", [w.role.ceo])).rows[0].n, 1);
 });
 
 test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {
@@ -310,6 +317,28 @@ test("Unit: a request at the hop cap becomes an owner exception", async () => {
 	assert.match(ox.rows[0].act, /hop_cap/);
 	assert.deepEqual(await w.events(request), ["action.requested", "approval.requested", "approval.requested", "approval.requested", "approval.requested", "owner.exception_opened"]);
 	await assert.rejects(s.admin.query("insert into approval_hop values ($1, 5, '{owner}', 'escalated')", [request]), { code: "23514" });
+});
+
+test("Unit: the owner at the hop cap answers: an escalation or a repeated return is refused and changes nothing", async () => {
+	const w = await world();
+	const first = ok(await w.submit("worker", w.purchase()));
+	ok(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["terms"] }, at: T1 }));
+	const { request } = ok(await w.submit("worker", w.purchase({ account: "5000" }), { resubmits: first.request }));
+	for (const by of [w.role.gm, w.role.director, w.role.ceo]) ok(await w.a.escalate({ request, by, at: T1 }));
+	const snapshot = async () => ({
+		state: await w.stateOf(request),
+		hops: (await s.admin.query("select hop, approvers from approval_hop where action_request = $1 order by hop", [request])).rows,
+		exceptions: (await s.admin.query("select count(*)::int as n from owner_exception where action_request = $1", [request])).rows[0].n,
+		decisions: (await s.admin.query("select count(*)::int as n from decision where action_request = $1", [request])).rows[0].n,
+		events: await w.events(request),
+	});
+	const before = await snapshot();
+	assert.deepEqual(before.hops.at(-1), { hop: 4, approvers: ["owner"] });
+	assert.equal(reason(await w.a.escalate({ request, by: w.role.owner, at: T1 })), "owner_must_answer");
+	assert.equal(reason(await w.a.decide({ request, approver: w.role.owner, outcome: { outcome: "returned", fields: ["terms"] }, at: T1 })), "owner_must_answer", "a second return of terms");
+	assert.deepEqual(await snapshot(), before);
+	ok(await w.a.decide({ request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	assert.equal(await w.stateOf(request), "approved", "the owner can still answer");
 });
 
 test("G-57: a card limit raise approved by the CEO alone is refused, and code caps the limit at the envelopes' sum (SOD-12)", async () => {
