@@ -283,6 +283,11 @@ create table event_type (
 	accounting boolean not null
 );
 
+create table action_kind (
+	kind text primary key check (kind ~ '^[a-z_]+(\.[a-z_]+)*$'),
+	money_rail boolean not null
+);
+
 create table write_freeze (
 	only_row boolean primary key default true check (only_row),
 	frozen boolean not null default false
@@ -360,14 +365,16 @@ create function append_event(
 	p_role_id text default null,
 	p_correlation text default null,
 	p_causation text default null,
-	p_external_ref text default null,
-	p_money_rail boolean default false
+	p_external_ref text default null
 ) returns event language plpgsql security definer set search_path = public, pg_temp as $$
 declare
 	t event_type;
 	e event;
 	frozen boolean;
 begin
+	if p_role_id is not null and not is_id(p_role_id, 'role') then
+		raise exception 'append_event: % is not a role id', p_role_id using errcode = '22023';
+	end if;
 	select * into t from event_type where type = p_type;
 	if not found then
 		raise exception 'append_event: unknown event type %', p_type using errcode = '22023';
@@ -379,7 +386,10 @@ begin
 	if frozen then
 		raise exception 'append_event: writes are frozen' using errcode = '55000';
 	end if;
-	e.chain := case when p_money_rail or t.accounting then 'accounting' else 'general' end;
+	e.chain := case when t.accounting or exists (
+		select from action_request r join action_kind k on k.kind = r.action ->> 'kind'
+		where r.id = p_payload ->> 'action_request' and k.money_rail
+	) then 'accounting' else 'general' end;
 	update chain_head set seq = seq + 1 where chain = e.chain returning seq, hash into e.seq, e.prev_hash;
 	e.id := p_id;
 	e.type := p_type;

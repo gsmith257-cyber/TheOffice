@@ -57,7 +57,8 @@ function seed() {
 		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo');
 		insert into task_type values ('${id("tty", 1)}', 'buy', 'manual');
 		insert into task (id, business, task_type, owner_role, deadline) values ('${id("task", 1)}', '${B}', '${id("tty", 1)}', '${REQUESTER}', now());
-		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{}');
+		insert into action_kind values ('refund', true), ('mail.send', false);
+		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}');
 	`));
 	seeded = true;
 }
@@ -163,14 +164,19 @@ test("G-21: as office_runner, inserting an approval.decided event fails, and off
 	ok(sql(appendSql("approval.decided"), as("office_control")));
 });
 
-test("append_event picks the chain as chainFor does and assigns seq, prev_hash, hash, at and actor", () => {
+test("append_event picks the chain as chainFor does for every event type, and assigns seq, prev_hash, hash, at and actor", () => {
 	seed();
-	const cases: [string, boolean][] = [["task.created", false], ["treasury.reviewed", false], ["task.claimed", false], ["action.requested", true], ["reservation.settled", false]];
-	for (const [type, rail] of cases) {
-		const r = sql(appendSql(type, `, p_role_id => '${REQUESTER}', p_money_rail => ${rail}`), as("office_control"));
+	const types = json<{ type: string; inserter: string }[]>(sql("select json_agg(t order by type) from event_type t;"));
+	assert.equal(types.length, inserterOf.size);
+	const payloads: [string, boolean][] = [['{"n": 1}', false], [`{"action_request": "${REQ}"}`, true], [`{"action_request": "${id("req", 2)}"}`, false], ['{"action_request": "req_missing"}', false]];
+	for (const role of matrix.roles) {
+		const mine = types.filter((t) => t.inserter === role);
+		if (!mine.length) continue;
+		const r = sql(mine.flatMap(({ type }) => payloads.map(([payload]) => `select (append_event('${evt()}', '${type}', '${E}', '${B}', '${P}', '${payload}', p_role_id => '${REQUESTER}')).chain;`)).join("\n"), as(role));
 		ok(r);
-		assert.equal(r.stdout.trim(), chainFor(type, rail, accountingTypes), type);
+		assert.deepEqual(r.stdout.trim().split("\n"), mine.flatMap(({ type }) => payloads.map(([, rail]) => chainFor(type, rail, accountingTypes))), role);
 	}
+	refused(sql(appendSql("task.created", ", p_role_id => 'gm'"), as("office_control")), "22023", /gm is not a role id/);
 	ok(sql(appendSql("provider.called"), as("office_executor")));
 	const rows = json<(Event & { fresh: boolean })[]>(sql(`select json_agg(event_json(e) || jsonb_build_object('fresh', e.at > now() - interval '5 minutes') order by chain, seq) from event e;`));
 	for (const chain of ["accounting", "general"]) {
