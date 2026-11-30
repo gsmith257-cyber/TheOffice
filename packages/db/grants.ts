@@ -1,6 +1,6 @@
-// Generate migrations/0002_grants.sql from grants.json (gate G-21).
-//   node packages/db/grants.ts          rewrite the migration
-//   node packages/db/grants.ts --check  fail if the committed migration is stale or the data disagrees with the spec
+// Generate grants.sql from grants.json (gate G-21). migrate.ts applies it after the migrations on every run.
+//   node packages/db/grants.ts          rewrite grants.sql
+//   node packages/db/grants.ts --check  fail if the committed grants.sql is stale or the data disagrees with the spec
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ export type Matrix = {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../..");
-export const OUTPUT = join(here, "migrations/0002_grants.sql");
+export const OUTPUT = join(here, "grants.sql");
 export const matrix: Matrix = JSON.parse(readFileSync(join(here, "grants.json"), "utf8"));
 export const accountingTypes: string[] = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8")).audit.accounting_event_types;
 
@@ -106,7 +106,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const errors = problems();
 	const sql = render();
 	if (process.argv.includes("--check")) {
-		if (readFileSync(OUTPUT, "utf8") !== sql) errors.push("packages/db/migrations/0002_grants.sql is stale: run node packages/db/grants.ts");
+		if (readFileSync(OUTPUT, "utf8") !== sql) errors.push("packages/db/grants.sql is stale: run node packages/db/grants.ts");
 	} else if (!errors.length) writeFileSync(OUTPUT, sql);
 	console.log(errors.length ? errors.join("\n") : `ok: ${Object.keys(matrix.tables).length} tables, ${inserterOf.size} event types`);
 	process.exit(errors.length ? 1 : 0);

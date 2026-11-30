@@ -147,15 +147,18 @@ jobs:
       - run: pnpm db:migrate
       - run: pnpm --filter @theoffice/db test:db
       - run: node packages/db/grants.ts --check
-      - name: Dump, restore into a new database, and migrate again
+      - name: Dump, restore into a new database, migrate again, and check that nobody can create temp tables
         env:
           PG: docker exec ${{ job.services.postgres.id }}
+          RESTORED: postgresql://postgres@localhost:5432/office_restored
         run: |
           $PG pg_dump -U postgres --format=custom --file=/tmp/office.dump office
           $PG createdb -U postgres office_restored
           $PG pg_restore -U postgres --exit-on-error --dbname=office_restored /tmp/office.dump
-          DATABASE_URL=postgresql://postgres@localhost:5432/office_restored pnpm --silent db:migrate | tee /tmp/migrate.out
+          DATABASE_URL=$RESTORED pnpm --silent db:migrate | tee /tmp/migrate.out
           grep -q 'up to date' /tmp/migrate.out
+          psql -X -A -t -v ON_ERROR_STOP=1 "$RESTORED" -c "select r from unnest(array['public'] || array(select rolname::text from pg_roles where rolname like 'office\_%')) r where has_database_privilege(r, current_database(), 'temporary')" > /tmp/temp.out
+          if [ -s /tmp/temp.out ]; then echo 'These roles can create temp tables:'; cat /tmp/temp.out; exit 1; fi
 
   core-treasury-mutations:
     name: Core treasury mutations

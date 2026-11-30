@@ -69,7 +69,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=2,write_freeze=1`);
+	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=3,write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -144,6 +144,14 @@ test("every function in the schema pins its search_path to public, then pg_temp"
 
 test("no process role can create a temp table", () => {
 	for (const role of matrix.roles) refused(sql("create temp table posting (entry text, amount_cents bigint);", as(role)), "42501", /permission denied to create temporary tables/);
+});
+
+test("a migrate run with nothing pending takes TEMP back from PUBLIC and every process role, as a restored dump needs", () => {
+	ok(sql(`do $$ begin execute format('grant temporary on database %I to public, office_runner', current_database()); end $$;`));
+	assert.deepEqual(migrate(url), []);
+	const r = sql(`select string_agg(r, ' ') from unnest(array['public', ${matrix.roles.map((r) => `'${r}'`).join(", ")}]) r where has_database_privilege(r, current_database(), 'temporary');`);
+	ok(r);
+	assert.equal(r.stdout.trim(), "");
 });
 
 test("a temp table named posting does not shadow the balance check, even for a role granted TEMP", () => {
@@ -305,6 +313,29 @@ test("the database's hash function reproduces the two golden hashes of spec/audi
 	assert.deepEqual(hashes, log.map((e) => e.hash));
 });
 
+test("the database sorts keys by code point as chain.ts does, so a key outside the BMP hashes the same", () => {
+	const [e] = append([], {
+		chain: "general",
+		id: "evt_0001",
+		type: "task.created",
+		at: "2026-11-29T10:00:00Z",
+		entity: "ent_launch",
+		business: null,
+		actor: "control",
+		correlation: null,
+		causation: null,
+		policy_version: "pol_0001",
+		external_ref: null,
+		payload: { "😀": 1, "！": 2, nested: { "😀": [3], "！": null } },
+	});
+	const r = sql(`
+		create temp table fx (like event);
+		insert into fx select * from jsonb_populate_recordset(null::fx, '${JSON.stringify([e])}');
+		select canonical_json(payload) || ' ' || event_hash(row(fx.*)::event) from fx;`);
+	ok(r);
+	assert.equal(r.stdout.trim(), `{"nested":{"！":null,"😀":[3]},"！":2,"😀":1} ${e?.hash}`);
+});
+
 test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privilege and by trigger", () => {
 	seed();
 	ok(sql(appendSql("task.created"), as("office_control")));
@@ -314,6 +345,18 @@ test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privile
 	for (const prefix of [OWNER, ""])
 		for (const s of statements) refused(sql(`${s};`, prefix), "55000", /event is append-only/);
 	assert.notEqual(sql("select count(*) from event;").stdout.trim(), "0");
+});
+
+test("G-21: no role can update a signed record, or an action request's digest or action", () => {
+	const statements = [
+		"update policy_version set document = '{}', signature = 'x'",
+		"update delegation set limits = '{}', signature = 'x'",
+		"update standing_authorization set caps = '{}', expires_at = now(), signature = 'x'",
+		"update decision set outcome = 'rejected'",
+		`update action_request set digest = '${"b".repeat(64)}'`,
+		"update action_request set action = '{}'",
+	];
+	for (const role of matrix.roles) for (const s of statements) refused(sql(`${s} where false;`, as(role)), "42501", /permission denied for table/);
 });
 
 test("as office_runner, inserting into reservation fails, and office_control succeeds", () => {
@@ -404,6 +447,17 @@ test("two concurrent appends to one chain commit in order under read committed, 
 	const [c, d] = await pair("repeatable read");
 	ok(c);
 	refused(d, "40001", /could not serialize access/);
+});
+
+test("two transactions that append to both chains in opposite orders both commit, with no deadlock", async () => {
+	seed();
+	const [a, b] = await Promise.all([
+		sqlAsync(`begin; ${appendSql("task.created")} select pg_sleep(0.5); ${appendSql("reservation.settled")} commit;`, as("office_control")),
+		sqlAsync(`begin; ${appendSql("reservation.settled")} select pg_sleep(0.5); ${appendSql("task.created")} commit;`, as("office_control")),
+	]);
+	ok(a);
+	ok(b);
+	assert.deepEqual(`${a.stdout}\n${b.stdout}`.split("\n").filter(Boolean).sort(), ["accounting", "accounting", "general", "general"]);
 });
 
 test("an unbalanced journal entry or one with no postings fails at commit, and a balanced one commits", () => {
