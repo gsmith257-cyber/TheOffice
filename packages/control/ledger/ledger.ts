@@ -24,7 +24,15 @@ export type SuspenseItem = { item: SuspenseKey; amount: Cents; owner: RoleId; de
 // Who owns the suspense items an import opens, and by when.
 type Assignee = Pick<SuspenseItem, "owner" | "deadline">;
 
-export class Refused extends Error {}
+// A refusal a caller can act on names its reason. The message says the rest.
+export type RefusedReason = "cash_or_suspense_account";
+export class Refused extends Error {
+	readonly reason: RefusedReason | undefined;
+	constructor(message: string, reason?: RefusedReason) {
+		super(message);
+		this.reason = reason;
+	}
+}
 // The world changed between the unlocked read and the lock. The import starts over, and a clearing is refused.
 class Stale extends Refused {}
 
@@ -226,7 +234,8 @@ export async function importStatement(db: Db, ctx: Ctx, lines: readonly Statemen
 	await transaction(db, async () => {
 		const t = within(db, ctx.entity, ctx.role);
 		const synced = `feed.synced/${asOf}` as EventKey;
-		if ((await t.post({ type: "feed.synced", id: synced, at: asOf })).outcome.kind === "applied") await t.renew(synced, asOf);
+		await t.post({ type: "feed.synced", id: synced, at: asOf });
+		await t.renew(synced, asOf);
 	});
 	return result;
 }
@@ -308,6 +317,8 @@ export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account
 	if (!row) throw new Refused(`suspense item ${item} is no imported statement line`);
 	const line = { key: item as string as StatementLine["key"], amount: cents(Number(row.amount)), postedOn: row.posted_on };
 	if (reservation && line.amount > 0) throw new Refused(`suspense item ${item} is a credit, and no reservation's charge`);
+	// Cash and suspense say nothing about what the line is.
+	if (account === CASH || account === SUSPENSE) throw new Refused(`suspense item ${item} cannot clear to ${account}, cash or suspense`, "cash_or_suspense_account");
 	return transaction(db, async () => {
 		// Treasury applies the clearing only to an open item.
 		const t = within(db, ctx.entity, ctx.role);

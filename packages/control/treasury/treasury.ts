@@ -229,10 +229,10 @@ async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { r
 
 // The forward months a charge could not reserve. Each subscription of the entity reserves through
 // max(its last settled month + horizon, its term), one input per missing month, keyed by the trigger, the
-// subscription and the month, so a trigger reserves a month once. A month the core rejects records treasury.rejected
-// and ends that subscription's months. The chain heads come first, so the reads hold until the caller commits.
+// subscription and the month, so a trigger reserves a month once. A month the core rejects records treasury.rejected.
+// The caller has already recorded an input in its transaction, so it holds the
+// chain heads, and what this reads holds until it commits.
 async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trigger: string, at: Instant): Promise<void> {
-	await c.query("select lock_chain_heads()");
 	const { policy } = await loadPolicy(c, entity);
 	const short = await c.query(
 		`select s.id, s.monthly_cents, last, through from subscription s join business b on b.id = s.business
@@ -247,8 +247,7 @@ async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trig
 		for (let m = n(s.last) + 1; m <= n(s.through); m++) {
 			const meta = { actionRequest: latest.action_request, subscription: s.id, month: m };
 			const e = requested(base, newId("reservation"), n(s.monthly_cents), `${trigger}/${s.id}/${m}`);
-			const { outcome } = await run(e, latest.business, { action_request: meta.actionRequest, subscription: s.id, month: m }, async (tx) => tx.step({ event: e, meta }));
-			if (outcome.kind !== "applied") break;
+			await run(e, latest.business, { action_request: meta.actionRequest, subscription: s.id, month: m }, async (tx) => tx.step({ event: e, meta }));
 		}
 	}
 }
