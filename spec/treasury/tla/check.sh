@@ -22,7 +22,7 @@ states() { grep -o '[0-9,]* distinct states found' "$1" | tail -1; }
 expect() {
 	local cfg="$1" want="$2" out
 	out="$(mktemp -d)"
-	java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -metadir "$out" -config "$cfg" Reservation.tla >"$out/tlc.log" 2>&1 || true
+	java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -noGenerateSpecTE -workers 1 -metadir "$out" -config "$cfg" Reservation.tla >"$out/tlc.log" 2>&1 || true
 	if [ "$want" = pass ]; then
 		if grep -q "No error has been found" "$out/tlc.log"; then
 			echo "ok   $cfg: every rule holds ($(states "$out/tlc.log"))"
