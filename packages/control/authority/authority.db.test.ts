@@ -127,6 +127,7 @@ test("Result: a request moves through pending_approval, approved, ready and exec
 	assert.equal(await w.stateOf(sub.request), "ready");
 	const cap = ok(await w.a.issue({ request: sub.request, at: T1 }));
 	assert.equal(cap.payload.idempotency_key, r.reservation);
+	assert.equal(cap.payload.business, w.business);
 	assert.ok(verifyCapability(cap, signing.publicKey, T1).ok, "the capability verifies under control's key");
 	assert.equal(reason(await w.a.claimed({ request: sub.request })), "not_claimed");
 	await executorClaims(w, sub.request, cap.capability);
@@ -135,6 +136,18 @@ test("Result: a request moves through pending_approval, approved, ready and exec
 	assert.deepEqual(await w.events(sub.request), ["action.requested", "approval.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called"]);
 	const digest = await s.admin.query("select digest = encode(sha256(convert_to(canonical_json(action), 'UTF8')), 'hex') as same, action ->> 'merchant' as merchant, action ->> 'account' as account from action_request where id = $1", [sub.request]);
 	assert.deepEqual(digest.rows[0], { same: true, merchant: "Example Hosting", account: "5400" }, "Postgres recomputes the digest, and the ledger finds the merchant and account");
+});
+
+test("G-20: a draft names its task's business, so control and the executor judge a business hold by the same one", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	assert.equal(reason(await w.submit("worker", w.purchase({ business: other }))), "wrong_business");
+	const unfreeze = { kind: "card.unfreeze", entity: w.entity, business: null, card: "card-1", expires_at: WEEK };
+	assert.equal(reason(await w.submit("gm", unfreeze)), "wrong_business", "an entity-wide kind on a business's task");
+	assert.equal(reason(await w.submit("gm", w.purchase(), { task: w.entityTask })), "wrong_business", "a business's kind on an entity-wide task");
+	assert.equal(reason(await w.submit("gm", unfreeze, { task: newId("task") as TaskId })), "wrong_business", "an unknown task");
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request q join task t on t.id = q.task where t.business = $1 or t.id = $2", [w.business, w.entityTask])).rows[0].n, 0);
 });
 
 test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
@@ -286,7 +299,7 @@ test("G-57: a card limit raise approved by the CEO alone is refused, and code ca
 	assert.equal(reason(await w.a.issue({ request: sub.request, at: T1 })), "wrong_state");
 	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.controller, outcome: approve(), at: T1 })).state, "approved");
 	ok(await w.a.reserve({ request: sub.request, at: T1 }));
-	ok(await w.a.issue({ request: sub.request, at: T1 }));
+	assert.equal(ok(await w.a.issue({ request: sub.request, at: T1 })).payload.business, null, "an entity-wide capability names no business");
 });
 
 test("G-23: a payee change needs the owner, and a purchase 71 hours after it resolves to the old details", async () => {

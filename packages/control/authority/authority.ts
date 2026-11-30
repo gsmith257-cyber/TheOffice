@@ -26,6 +26,7 @@ import { commitmentCents, type Treasury, treasury } from "../treasury/treasury.t
 export type Refusal =
 	| "invalid_draft"
 	| "wrong_entity"
+	| "wrong_business"
 	| "unknown_role"
 	| "unknown_vendor"
 	| "no_quote"
@@ -215,6 +216,9 @@ export function authority(cfg: Config) {
 		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
 		const d = parsed.value;
 		if (d.entity !== entity) return { ok: false, reason: "wrong_entity" };
+		// The digest covers action.business, and routing, holds and the capability judge by it, so it is the task's.
+		const task = await one(pool, "select business from task where id = $1", [r.task]);
+		if (!task || task.business !== d.business) return { ok: false, reason: "wrong_business" };
 		let action: Action;
 		let requester: RoleTitle;
 		let active: RoleTitle[];
@@ -444,7 +448,7 @@ export function authority(cfg: Config) {
 		return h.class === "stop" ? ({ ...s, id: h.id, class: "stop", placed_at } as OwnerStop) : ({ ...s, id: h.id, class: h.class, blocks: h.action_request, placed_at } as Hold);
 	};
 
-	const subjectOf = (a: Action, business: BusinessId | null) => ({ entity, business, kind: a.kind, connector: "connector" in a ? a.connector : null });
+	const subjectOf = (a: Action) => ({ entity, business: a.business, kind: a.kind, connector: "connector" in a ? a.connector : null });
 
 	async function guards(c: Db, approvals: readonly Decision[], kind: ActionKind): Promise<Guards> {
 		const all = (await c.query("select * from hold where released_at is null")).rows.map(holdOf);
@@ -461,7 +465,7 @@ export function authority(cfg: Config) {
 			if (ACTION_KINDS[q.action.kind].effect === "internal") return refuse("internal_kind");
 			const approvals = await approvalsOf(c, q);
 			const subject = {
-				...subjectOf(q.action, q.business),
+				...subjectOf(q.action),
 				expires_at: q.action.expires_at,
 				approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })),
 			};
@@ -476,7 +480,7 @@ export function authority(cfg: Config) {
 				digest: q.digest as never,
 				kind: q.action.kind,
 				entity,
-				business: q.business,
+				business: q.action.business,
 				reservation,
 				nonce: randomBytes(16).toString("hex"),
 				idempotency_key: reservation ?? q.id,
@@ -534,8 +538,8 @@ export function authority(cfg: Config) {
 			if (!h) return refuse("wrong_state");
 			const by = { role: r.by, ...(await titleOf(c, r.by)) };
 			const hold = holdOf(h);
-			const open = (await c.query("select q.requester, q.action, t.business from action_request q join task t on t.id = q.task where q.state in ('pending_approval', 'approved', 'ready')")).rows;
-			const blocked = open.filter((o) => covers(hold, subjectOf(o.action, o.business))).map((o) => o.requester as RoleId);
+			const open = (await c.query("select requester, action from action_request where state in ('pending_approval', 'approved', 'ready')")).rows;
+			const blocked = open.filter((o) => covers(hold, subjectOf(o.action))).map((o) => o.requester as RoleId);
 			if (h.action_request) blocked.push((await load(c, h.action_request as ActionRequestId, false)).requester);
 			const why = releaseRefusal({ class: h.class as Hold["class"] }, by, blocked);
 			if (why) return refuse(why);
