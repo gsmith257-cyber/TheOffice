@@ -28,7 +28,7 @@ const purchase = (n: number, amount: number, account: Link["account"] = "5400", 
 	link("vendor_invoice", `rcp${n}`, amount, `req${n}`, { business: BIZ }),
 	link("commitment", `req${n}`, amount, null, { account, business: BIZ }),
 ];
-const financing = (amount: number, reference = "Owner deposit") => link("financing", "evt1", amount, null, { reference });
+const financing = (amount: number, reference = "Owner deposit") => link("financing", "evt1", amount, null, { on: "2026-11-04" as IsoDate, reference });
 
 test("a debit matches a settled purchase through its whole chain, and posts to the commitment's account", () => {
 	assert.deepEqual(matchLine(line(-4200), purchase(1, 4200)), {
@@ -52,6 +52,24 @@ test("a line matches only a record whose reference its description carries, igno
 	assert.equal(matchLine(line(-4200, "OTHER VENDOR"), purchase(1, 4200)).kind, "unmatched");
 	assert.equal(matchLine(line(50000, "OWNER DEPOSIT"), [financing(50000, " - ")]).kind, "unmatched");
 	assert.equal(matchLine(line(-4200, "EXAMPLE TOOLS INC"), [link("payment", "res1", 4200, "rcp1", { on: "2026-11-04" as IsoDate }), ...purchase(1, 4200).slice(1)]).kind, "unmatched");
+});
+
+test("a reference matches only whole words of the description, and one of fewer than three letters and digits matches nothing", () => {
+	const merchant = (description: string, name: string) => matchLine(line(-4200, description), purchase(1, 4200, "5400", name)).kind;
+	assert.equal(merchant("PAWS GROOMING SALON", "AWS"), "unmatched");
+	assert.equal(merchant("AWS EMEA 0142", "AWS"), "matched");
+	assert.equal(merchant("EXAMPLETOOLS INC", "Example Tools"), "matched");
+	assert.equal(merchant("PAY*EXAMPLE-TOOLS", "Example Tools"), "matched");
+	assert.equal(merchant("EXAMPLE TOOLSHED", "Example Tools"), "unmatched");
+	assert.equal(merchant("HP STORE", "HP"), "unmatched");
+	assert.equal(matchLine(line(50000, "STRIPE PAYOUT JOB 8812"), [financing(50000, "Jo")]).kind, "unmatched");
+	assert.equal(matchLine(line(50000, "JO SMITH LOAN"), [financing(50000, "Jo")]).kind, "unmatched");
+});
+
+test("owner financing matches only a deposit dated within its chain's window of the day the owner recorded", () => {
+	const at = (postedOn: string) => matchLine(line(50000, "OWNER DEPOSIT", postedOn), [financing(50000)]).kind;
+	assert.deepEqual(["2026-11-02", "2026-11-03", "2026-11-09", "2026-11-10", "2026-12-20"].map(at), ["unmatched", "matched", "matched", "unmatched", "unmatched"]);
+	assert.equal(matchLine(line(50000, "OWNER DEPOSIT"), [{ ...financing(50000), on: null }]).kind, "unmatched");
 });
 
 test("a purchase matches only a debit dated within its chain's window of the payment", () => {
