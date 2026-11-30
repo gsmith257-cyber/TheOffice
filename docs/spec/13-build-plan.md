@@ -149,7 +149,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-03, PR-04.
 - [ ] Files: `packages/control/treasury/`, `packages/db/migrations/`.
-- [ ] Change: `reserve`, `settle`, `release` and `review` as transactions. A reservation is one conditional `UPDATE ... WHERE remaining >= $amount` per envelope and ceiling. Event ids are unique keys, so a replay is a no-op.
+- [ ] Change: `reserve`, `settle`, `release` and `review` as transactions. A reservation is one conditional `UPDATE` per envelope and ceiling, which fails when the amount would overdraw it. A ceiling draws through `used_cents` only. Event ids are unique keys, so a replay is a no-op.
+- [ ] Envelopes: the migration that adds the envelope table also adds its row to [who writes each table](07-security.md#who-writes-each-table) and its grant to `packages/db/grants.json`, and `node packages/db/grants.ts --check` passes.
 - [ ] Lock order: `append_event()` locks both chain heads, accounting first, and holds them until commit, as [audit](17-audit-and-transcripts.md#how-the-trail-resists-tampering) says. A transaction calls it before it locks any envelope, ceiling or reservation row, so it never waits for a chain head while it holds one of those rows. A unit test runs two such transactions that take their rows in opposite orders and gets no `40P01`.
 - [ ] Result: the vectors replay against the database and match the core results.
 - [ ] Unit: 50 runs of two concurrent connections racing for the last $15 with $10 each. Every run commits exactly one. A replayed settlement leaves free cash unchanged and returns `duplicate`. A $25 monthly service reserves `forecast_horizon_months` times $25, and posting a month's charge settles one month and reserves the next. The reference model does not cover this rule, so these tests are its first check.

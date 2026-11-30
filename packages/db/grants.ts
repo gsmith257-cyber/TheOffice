@@ -22,6 +22,10 @@ const root = join(here, "../..");
 export const OUTPUT = join(here, "grants.sql");
 const SECURITY = "docs/spec/07-security.md";
 const CONSTRAINTS = new Set(["primary", "unique", "check", "foreign", "constraint", "exclude"]);
+const PROCESS_TABLES = [
+	["docs/spec/02-architecture.md", "| Process | Package | Postgres role | Writes |"],
+	["docs/spec/07-security.md", "| Process | Network egress | Credentials | Can change |"],
+] as const;
 export const matrix: Matrix = JSON.parse(readFileSync(join(here, "grants.json"), "utf8"));
 export const accountingTypes: string[] = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8")).audit.accounting_event_types;
 
@@ -90,6 +94,20 @@ export function problems(): string[] {
 			if (got.join("; ") !== want.join("; ")) out.push(`${table}.${role}: grants.json writes [${got.join("; ")}], and the who-writes row says [${want.join("; ")}]`);
 		}
 	}
+	for (const [doc, header] of PROCESS_TABLES) {
+		const text = readFileSync(join(root, doc), "utf8");
+		const rows = text.slice(text.indexOf(header)).split("\n\n")[0]?.split("\n") ?? [];
+		for (const role of roles) {
+			const row = rows.find((r) => r.startsWith(`| \`${role.replace("office_", "")}\` |`));
+			const said = row?.slice(row.lastIndexOf(" | ", row.length - 3)).toLowerCase() ?? "";
+			if (said.includes("#who-writes-each-table")) continue;
+			for (const [table, cells] of Object.entries(spec.writes))
+				if (cells[role] && !said.includes(table) && !said.includes(table.replaceAll("_", " "))) out.push(`${doc}: the ${role} row of its process table leaves out ${table}, which ${SECURITY} lets it write`);
+		}
+	}
+	for (const f of readdirSync(join(root, "docs/spec")).filter((f) => f.endsWith(".md")))
+		for (const [, table = "", column = ""] of readFileSync(join(root, "docs/spec", f), "utf8").matchAll(/`UPDATE (\w+) SET (\w+)/g))
+			if (!schemaColumns[table]?.includes(column)) out.push(`docs/spec/${f}: UPDATE ${table} SET ${column} names no column of the migrations`);
 	for (const role of [...Object.keys(m.event_types), ...Object.values(m.functions).flat()]) if (!roles.has(role)) out.push(`unknown role ${role}`);
 	const listed = Object.values(m.event_types).flat();
 	for (const t of new Set(listed.filter((t, i) => listed.indexOf(t) !== i))) out.push(`${t} maps to more than one role`);
