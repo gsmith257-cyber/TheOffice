@@ -1,15 +1,12 @@
 // Check that every relative link in every git-tracked Markdown file resolves.
 //   node tools/check-links.ts              check the repository
 //   node tools/check-links.ts --self-test  plant broken links in memory and require each to fail
-// A link resolves when its path is a tracked file or a folder that holds one, and its #anchor
-// matches a heading in the target under GitHub's slug rules, or an explicit id or name.
-// Links with a scheme (http, https, mailto) or a leading // are external and skipped.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type Repo = Map<string, string>; // tracked path -> contents (Markdown only; other files map to "")
+type Repo = Map<string, string>;
 
 // GitHub's heading slug: render inline Markdown to text, lowercase, drop punctuation, spaces to hyphens.
 function slug(heading: string): string {
@@ -23,7 +20,6 @@ function slug(heading: string): string {
 	return text.replace(/[^\p{L}\p{N}\p{M} _-]/gu, "").replace(/ /g, "-");
 }
 
-// Strip fenced code blocks, keeping line numbers.
 function prose(md: string): string[] {
 	let fence = "";
 	return md.split("\n").map((line) => {

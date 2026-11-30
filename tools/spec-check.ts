@@ -2,9 +2,6 @@
 //   node tools/spec-check.ts              check tools/spec-map.json and every fact in it
 //   node tools/spec-check.ts --pr         the facts, then the PR in PR_BODY, BASE_SHA and HEAD_SHA
 //   node tools/spec-check.ts --self-test  plant defects and fail unless each is caught
-// A fact ties a number in a doc to its source. Every match of `text` in `doc` must equal the source
-// value after `unit`. The source is a JSON `file` and dotted `path`, or a `command` whose output
-// matches `text`. A later PR adds a fact as one more row.
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

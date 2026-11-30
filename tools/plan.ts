@@ -41,7 +41,6 @@ function validatePlan(plan: Plan): string[] {
 	}
 	const byId = new Map(plan.prs.map((pr) => [pr.id, pr]));
 	for (const pr of plan.prs) for (const d of pr.depends_on) if (!byId.has(d)) errors.push(`${pr.id}: depends on unknown ${d}`);
-	// The table is not in topological order (PR-09c and PR-13a list later rows), so require an acyclic graph instead.
 	const state = new Map<string, "open" | "done">();
 	const visit = (id: string, path: string[]): void => {
 		if (state.get(id) === "done" || !byId.has(id)) return;
@@ -94,7 +93,7 @@ function renderCodeowners(plan: Plan): string {
 const glob = (pattern: string) => new RegExp("^" + pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*") + (pattern.endsWith("/") ? "" : "$"));
 const inPath = (file: string, pattern: string) => glob(pattern).test(file);
 
-// Last match wins, as GitHub reads CODEOWNERS. Supports the anchored entries renderCodeowners writes.
+// Last match wins, as GitHub reads CODEOWNERS.
 function ownersOf(codeowners: string, file: string): string[] {
 	let owners: string[] = [];
 	for (const line of codeowners.split("\n")) {
@@ -154,7 +153,6 @@ function gitDiff(plan: Plan): Diff {
 	};
 }
 
-// A dependency has landed when a merged PR into the base branch names it on its Plan: line.
 function githubLanded(): IsLanded {
 	let merged: Promise<Set<string>> | undefined;
 	const load = async () => {

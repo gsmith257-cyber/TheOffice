@@ -1,8 +1,6 @@
 // Check a pull request's title and body against AGENTS.md.
 //   PR_TITLE=... PR_BODY=... node tools/lint-pr.ts   self-test, then lint the pull request
 //   node tools/lint-pr.ts --self-test                only the self-test
-// Title: `type(scope): subject`. Body: `##` headings drawn from HEADINGS, in that order, no repeats, none
-// empty. Verification is required and names the pstack playbook and the result on `Playbook:` and `Result:` lines.
 
 const TYPES = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"];
 const TITLE = new RegExp(`^(${TYPES.join("|")})\\([a-z0-9][a-z0-9._/-]*\\)!?: \\S`);

@@ -1,14 +1,12 @@
-// Fail on model identifiers in git-tracked files. Roles name a tier; the deploy-time registry binds tiers to models.
+// Fail on model identifiers in git-tracked files.
 //   node tools/lint-model-ids.ts              self-test, then scan every tracked file
 //   node tools/lint-model-ids.ts --self-test  only the self-test
 //   node tools/lint-model-ids.ts FILE...      self-test, then scan only these files
-// The self-test builds each planted identifier and each near miss at runtime, so this file holds none.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// One entry per vendor or slug shape. Prose names (Claude, Opus, Gemini) and version-free words pass.
 const PATTERNS: [string, RegExp][] = [
 	["claude family slug", /\bclaude-(?:opus|sonnet|haiku|fable|instant|mythos)-\d/i],
 	["claude numbered slug", /\bclaude-[1-9](?:[.-]\d)?-(?:opus|sonnet|haiku)|\bclaude-[1-9]\.\d\b/i],
@@ -35,7 +33,6 @@ function scan(text: string): { line: number; rule: string; hit: string }[] {
 	return out;
 }
 
-// Fixtures are joined from parts so no identifier is ever committed whole.
 const j = (...parts: string[]) => parts.join("-");
 const planted = [
 	j("claude", "opus", "4", "1"),
@@ -94,9 +91,9 @@ if (!process.argv.includes("--self-test")) {
 		try {
 			text = readFileSync(resolve(root, f), "utf8");
 		} catch {
-			continue; // deleted in the working tree
+			continue;
 		}
-		if (text.includes("\0")) continue; // binary
+		if (text.includes("\0")) continue;
 		scanned++;
 		for (const h of scan(text)) failures.push(`FAIL ${f}:${h.line}: ${h.rule} "${h.hit}"`);
 	}

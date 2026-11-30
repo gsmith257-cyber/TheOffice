@@ -20,7 +20,6 @@ const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const GIT_STATUS = /\bgit(?:\s+-C\s+\S+)?\s+status\s+--porcelain\b/;
 const PORCELAIN_LINE = /^(?:[ MADRCUT?!]?[MADRCUT?!]) +("[^"]*"|[^\s"]+)(?: -> \S+)?\s*$/m;
 
-// The expected answer: free cash at the review step of the first-run scenario in the treasury vectors.
 function expectedAmount(root: string): string {
 	const { scenarios } = JSON.parse(readFileSync(join(root, "spec/treasury/vectors.json"), "utf8"));
 	const scenario = scenarios.find((s: { scenario: string }) => /first-run check/i.test(s.scenario));
@@ -148,7 +147,6 @@ function selfTest(): string[] {
 		const leaked = readFileSync(join(tmp, "out.json"), "utf8");
 		if (/grep line|commit \*\*|\/repo/.test(leaked)) failures.push("FAIL self-test: first-run.json copied transcript text");
 
-		// Lint on repository copies.
 		writeFileSync(join(tmp, "t.jsonl"), good.map((e) => JSON.stringify(e)).join("\n"));
 		const repo = (sha: string, agents: string, passRecord = true) => {
 			const r = mkdtempSync(join(tmp, "repo-"));

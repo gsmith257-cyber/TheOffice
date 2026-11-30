@@ -1,13 +1,8 @@
-# Secret scan for TheOffice (gate G-04). Run it through tools/secret-scan.sh, which pins gitleaks 8.30.1.
-# The default gitleaks rules catch keys and tokens. The two rules below hold test fixtures to reserved
-# contact data: email addresses at reserved domains (RFC 2606) and 555-01xx phone numbers.
 title = "TheOffice secret scan"
 
 [extend]
 useDefault = true
 
-# Commit 53b93b4 put the public SHA-256 of the gitleaks release tarball in a CI cache key.
-# The cache keys now hash the scripts that own the pins, so only that commit needs the exception.
 [[allowlists]]
 description = "Public tarball hash in an early PR-01 commit"
 commits = ["53b93b4552f3d03389fa87814b119eb8e96a2ac1"]

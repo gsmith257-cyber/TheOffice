@@ -5,7 +5,6 @@
 #   tools/secret-scan.sh --staged     scan staged changes (the pre-commit hook in tools/hooks)
 #   tools/secret-scan.sh --self-test  plant a fake key, a non-reserved email and phone; each must fail, reserved data must pass
 # Downloads the pinned release on first run, or set GITLEAKS to a local gitleaks 8.30.1 binary.
-# The tarball must match the SHA-256 below, recorded on 30 November 2026 from the v8.30.1 linux_x64 release asset.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 config="$root/tools/gitleaks.toml"
@@ -30,7 +29,6 @@ else
 	tar -xzf "$tarball" -C "$cache" gitleaks
 fi
 
-# Run one gitleaks scan; print one FAIL line per finding, with the secret redacted.
 scan() {
 	local report status=0
 	report="$(mktemp)"
@@ -49,7 +47,6 @@ case "${1:-}" in
 	dir="$(mktemp -d)"
 	trap 'rm -rf "$dir"' EXIT
 	mkdir "$dir/key" "$dir/email" "$dir/phone" "$dir/good"
-	# Built at runtime so the repository never holds a whole fixture.
 	token="$(head -c 200 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 36)"
 	printf 'const token = "%s%s";\n' "ghp" "_$token" >"$dir/key/config.ts"
 	printf 'owner: %s@%s.com\n' "jordan.lee" "acme-mail$RANDOM" >"$dir/email/fixture.yml"

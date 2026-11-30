@@ -1,5 +1,3 @@
-# PR-01 gates that read the pull request's title or body. A body edit reruns only these.
-# Actions are pinned to the commit of the release named beside them.
 name: pr-body
 
 on:
