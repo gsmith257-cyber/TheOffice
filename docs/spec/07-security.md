@@ -6,8 +6,8 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, action requests and transcripts |
-| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions |
+| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs and transcripts. It submits action requests to `control`. |
+| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts and sync cursors |
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
