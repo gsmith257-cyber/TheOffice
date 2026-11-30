@@ -30,7 +30,8 @@ export function parseKey<K extends string>(raw: unknown, path: string): Parsed<K
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
 export function parseInstant(raw: unknown, path: string): Parsed<Instant> {
-	if (typeof raw !== "string" || !ISO_INSTANT.test(raw) || Number.isNaN(Date.parse(raw)))
+	const ms = typeof raw === "string" && ISO_INSTANT.test(raw) ? Date.parse(raw) : NaN;
+	if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 19) !== (raw as string).slice(0, 19))
 		return { ok: false, errors: [`${path} must be an ISO 8601 UTC time`] };
 	return { ok: true, value: raw as Instant };
 }

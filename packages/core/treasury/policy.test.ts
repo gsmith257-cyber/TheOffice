@@ -63,6 +63,21 @@ test("a policy signed by the owner verifies to the parsed policy", () => {
 	assert.deepEqual(r.value, { policy: p.value, editor: "owner", effective_at: "2026-12-01T00:00:00.000Z" });
 });
 
+test("changing the input after parsing leaves the parsed policy unchanged", () => {
+	const raw = structuredClone(launch) as { shrink_order: string[]; reserve: { floor_cents: number } };
+	const p = parsePolicy(raw);
+	assert.ok(p.ok);
+	const before = structuredClone(p.value);
+	raw.shrink_order.reverse();
+	raw.reserve.floor_cents = 0;
+	assert.deepEqual(p.value, before);
+	assert.throws(() => (p.value.shrink_order as string[]).reverse(), TypeError);
+});
+
+test("a policy whose fields are inherited rather than its own is refused", () => {
+	assert.ok(!parsePolicy(Object.create(launch)).ok);
+});
+
 test("a signature by another key is refused", () => {
 	assert.deepEqual(refusal(signed(body(), stranger.privateKey)), [SIGNED_POLICY_REFUSALS.bad_signature]);
 });
@@ -82,6 +97,7 @@ test("a bad signature is refused", () => {
 	assert.deepEqual(refusal(canonical({ ...doc, signature: randomBytes(64).toString("base64") })), [SIGNED_POLICY_REFUSALS.bad_signature]);
 	assert.deepEqual(refusal(canonical({ ...doc, signature: "c2lnbmF0dXJl" })), [SIGNED_POLICY_REFUSALS.bad_signature_encoding]);
 	assert.deepEqual(refusal(canonical({ ...doc, signature: 7 })), [SIGNED_POLICY_REFUSALS.bad_signature_encoding]);
+	assert.deepEqual(refusal(canonical({ ...doc, signature: (doc.signature as string).replace(/=+$/, "") })), [SIGNED_POLICY_REFUSALS.bad_signature_encoding]);
 });
 
 test("non-canonical input is refused before its signature is checked", () => {

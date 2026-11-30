@@ -27,6 +27,11 @@ export interface Policy {
 
 const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
 
+function deepFreeze<T>(v: T): T {
+	if (typeof v === "object" && v !== null) for (const x of Object.values(v)) deepFreeze(x);
+	return Object.freeze(v);
+}
+
 export function parsePolicy(raw: unknown): Parsed<Policy> {
 	const errors: string[] = [];
 	const at = (path: string) => field(raw, ...path.split("."));
@@ -78,7 +83,7 @@ export function parsePolicy(raw: unknown): Parsed<Policy> {
 		reserve,
 		free_cash_shares_bps: shares,
 		single_action_limits: limits,
-		shrink_order: order as Category[],
+		shrink_order: [...order] as Category[],
 		bank_feed_max_age_hours: positive("bank_feed_max_age_hours"),
 		related_spend_window_hours: positive("related_spend_window_hours"),
 		velocity_cap: { window_hours: positive("velocity_cap.window_hours"), max_cents: nat("velocity_cap.max_cents") },
@@ -90,5 +95,5 @@ export function parsePolicy(raw: unknown): Parsed<Policy> {
 		},
 		paid_inference_overage_cents_per_month: nat("paid_inference_overage_cents_per_month"),
 	};
-	return errors.length ? { ok: false, errors } : { ok: true, value: policy };
+	return errors.length ? { ok: false, errors } : { ok: true, value: deepFreeze(policy) };
 }

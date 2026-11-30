@@ -410,6 +410,10 @@ const paid: Parser<Cents> = (raw, path) => {
 	return r.ok && r.value < 0 ? { ok: false, errors: [`${path} must not be negative`] } : r;
 };
 const key: Parser<string> = parseKey;
+const ceilingList: Parser<string[]> = (raw, path) => {
+	const r = listOf(key)(raw, path);
+	return r.ok && new Set(r.value).size !== r.value.length ? { ok: false, errors: [`${path} must not list a ceiling twice`] } : r;
+};
 const category = oneOf(CATEGORIES);
 const approver = oneOf(APPROVERS);
 const base = { id: key, at: parseInstant };
@@ -426,7 +430,7 @@ const EVENT_FIELDS = {
 	"suspense.opened": { ...base, item: key, amount: claimed },
 	"suspense.cleared": { ...base, item: key },
 	"envelope.moved": { ...base, from: category, to: category, amount: claimed, approver },
-	"reservation.requested": { ...base, reservation: key, category, ceilings: listOf(key), amount: claimed, approver, business: key, vendor: key },
+	"reservation.requested": { ...base, reservation: key, category, ceilings: ceilingList, amount: claimed, approver, business: key, vendor: key },
 	"reservation.settled": { ...base, reservation: key, amount: paid },
 	"reservation.released": { ...base, reservation: key },
 } satisfies Record<EventType, Record<string, Parser<unknown>>>;
