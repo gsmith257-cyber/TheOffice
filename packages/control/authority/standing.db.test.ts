@@ -116,7 +116,43 @@ test("Unit: a request above the per-action or period cap routes to the owner", a
 	const later = (h: number) => v.submit(v.purchase({ expires_at: hoursAfter(T1, h + 24) }), hoursAfter(T1, h));
 	const second = ok(await later(24 * 29));
 	assert.deepEqual([second.state, second.standing], ["pending_approval", null], "the second renewal in 30 days is one cent above the period cap");
+	const exact = ok(await later(24 * 30));
+	assert.deepEqual([exact.state, exact.standing], ["pending_approval", null], "an approval made exactly a period ago still counts");
 	assert.equal(ok(await later(24 * 30 + 1)).standing, sta, "the first one has left the period");
+});
+
+test("Unit: at the launch policy a covered renewal is approved, treasury rejects it on the velocity cap, and the period cap still counts it", async () => {
+	// The launch velocity cap is $100 in 24 hours, below the $336 renewal, so a covered spend over $100 is approved and
+	// then rejected.
+	const w = await world();
+	const sta = ok(await w.a.signStanding(w.standing({ caps: { per_action_cents: 33_600, period_cents: 67_199, period_days: 30 } })));
+	const first = ok(await w.submit(w.purchase()));
+	assert.deepEqual([first.state, first.standing], ["approved", sta]);
+	assert.deepEqual(await w.a.reserve({ request: first.request, at: T1 }), { ok: false, reason: "treasury_rejected", treasury: "velocity_cap" });
+	const second = ok(await w.submit(w.purchase()));
+	assert.deepEqual([second.state, second.standing], ["pending_approval", null], "the rejected renewal still fills the period cap");
+});
+
+test("Unit: when several live authorizations cover a request, the one that expires first approves it", async () => {
+	const w = await world();
+	ok(await w.a.signStanding(w.standing()));
+	const first = ok(await w.a.signStanding(w.standing({ expires_at: hoursAfter(T0, 24 * 30) })));
+	ok(await w.a.signStanding(w.standing({ expires_at: hoursAfter(T0, 24 * 60) })));
+	assert.equal(ok(await w.submit(w.purchase())).standing, first);
+});
+
+test("Unit: a standing authorization covers a request only when its first route is to the owner alone", async () => {
+	// A $20 purchase routes to the GM.
+	const w = await world();
+	ok(await w.a.signStanding(w.standing({ counterparty: "example-mail", conditions: [] })));
+	const small = ok(await w.submit(w.purchase(w.oneOff)));
+	assert.deepEqual([small.state, small.approvers, small.standing], ["pending_approval", ["gm"], null]);
+	// With less free cash than the $336 renewal, nobody is within limits, so it routes to an owner exception.
+	const v = await world({ cents: 30_000 });
+	ok(await v.a.signStanding(v.standing()));
+	const big = ok(await v.submit(v.purchase()));
+	assert.deepEqual([big.state, big.approvers, big.standing], ["pending_approval", ["owner"], null]);
+	assert.match(big.owner_exception ?? "", /^ox_/);
 });
 
 test("Unit: an expired authorization covers nothing", async () => {
