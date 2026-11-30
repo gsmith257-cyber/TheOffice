@@ -13,7 +13,7 @@ begin
 	end loop;
 	for m in select a.rolname as role, b.rolname as member, g.rolname as grantor
 		from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member join pg_roles g on g.oid = x.grantor
-		where a.rolname = any(roles) or b.rolname = any(roles) loop
+		where a.rolname = any(roles || 'office_owner'::text) or b.rolname = any(roles || 'office_owner'::text) loop
 		execute format('revoke %I from %I granted by %I cascade', m.role, m.member, m.grantor);
 	end loop;
 end $$;

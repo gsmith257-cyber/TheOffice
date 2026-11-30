@@ -76,7 +76,7 @@ export function render(): string {
 		"\tend loop;",
 		"\tfor m in select a.rolname as role, b.rolname as member, g.rolname as grantor",
 		"\t\tfrom pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member join pg_roles g on g.oid = x.grantor",
-		"\t\twhere a.rolname = any(roles) or b.rolname = any(roles) loop",
+		`\t\twhere a.rolname = any(roles || '${m.owner}'::text) or b.rolname = any(roles || '${m.owner}'::text) loop`,
 		"\t\texecute format('revoke %I from %I granted by %I cascade', m.role, m.member, m.grantor);",
 		"\tend loop;",
 		"end $$;",

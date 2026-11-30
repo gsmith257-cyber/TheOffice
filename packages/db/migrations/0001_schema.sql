@@ -1,15 +1,9 @@
 do $$
-declare m record;
 begin
 	if not exists (select from pg_roles where rolname = 'office_owner') then
 		create role office_owner;
 	end if;
 	alter role office_owner nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls noinherit;
-	for m in select a.rolname as role, b.rolname as member, g.rolname as grantor
-		from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member join pg_roles g on g.oid = x.grantor
-		where 'office_owner' in (a.rolname, b.rolname) loop
-		execute format('revoke %I from %I granted by %I cascade', m.role, m.member, m.grantor);
-	end loop;
 end $$;
 grant create on schema public to office_owner;
 set role office_owner;
