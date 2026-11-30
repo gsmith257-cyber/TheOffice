@@ -234,20 +234,21 @@ async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { r
 // chain heads, and what this reads holds until it commits.
 async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trigger: string, at: Instant): Promise<void> {
 	const { policy } = await loadPolicy(c, entity);
+	// Each short subscription with its latest month, which the missing months copy.
 	const short = await c.query(
-		`select s.id, s.monthly_cents, last, through from subscription s join business b on b.id = s.business
-		cross join lateral (select max(r.month) as last, greatest(coalesce(max(r.month) filter (where r.state = 'settled'), 0) + $2, s.min_term_months) as through
+		`select l.*, s.monthly_cents, m.through from subscription s join business b on b.id = s.business
+		cross join lateral (select greatest(coalesce(max(r.month) filter (where r.state = 'settled'), 0) + $2, s.min_term_months) as through
 			from reservation r where r.subscription = s.id) m
-		where b.entity = $1 and last < through order by s.id collate "C"`,
+		cross join lateral (select * from reservation r where r.subscription = s.id order by r.month desc limit 1) l
+		where b.entity = $1 and l.month < m.through order by s.id collate "C"`,
 		[entity, policy.forecast_horizon_months],
 	);
-	for (const s of short.rows) {
-		const latest = (await c.query("select * from reservation where subscription = $1 order by month desc limit 1", [s.id])).rows[0];
+	for (const latest of short.rows) {
 		const base = { ...toReservation(latest), business: latest.business, ceilings: latest.ceilings, at };
-		for (let m = n(s.last) + 1; m <= n(s.through); m++) {
-			const meta = { actionRequest: latest.action_request, subscription: s.id, month: m };
-			const e = requested(base, newId("reservation"), n(s.monthly_cents), `${trigger}/${s.id}/${m}`);
-			await run(e, latest.business, { action_request: meta.actionRequest, subscription: s.id, month: m }, async (tx) => tx.step({ event: e, meta }));
+		for (let m = latest.month + 1; m <= n(latest.through); m++) {
+			const e = requested(base, newId("reservation"), n(latest.monthly_cents), `${trigger}/${latest.subscription}/${m}`);
+			const meta = { actionRequest: latest.action_request, subscription: latest.subscription, month: m };
+			await run(e, latest.business, { action_request: meta.actionRequest, subscription: meta.subscription, month: m }, async (tx) => tx.step({ event: e, meta }));
 		}
 	}
 }
