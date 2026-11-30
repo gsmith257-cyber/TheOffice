@@ -32,6 +32,7 @@ const mutations: Mutation[] = [
 	{ name: "the commitment ignores the minimum term", file: "treasury.ts", edits: [["Math.max(horizon, t.min_term_months)", "horizon"]] },
 	{ name: "the approver limit is checked on the month amount", file: "treasury.ts", edits: [["commitmentCents(r.terms, tx.policy.forecast_horizon_months), r.key)", "monthlyCents(r.terms), r.key)"]] },
 	{ name: "required ceilings are not derived", file: "treasury.ts", edits: [["return !capped || required.rows.some((r) => !named.includes(r.id));", "return false;"]] },
+	{ name: "a bank-feed sync skips the accounting chain", file: "treasury.ts", edits: [['\t"feed.synced",\n', ""]] },
 	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["where b.entity = $1 and r.state = 'open' and r.subscription is null", "where b.entity = $1 and r.state = 'released' and r.subscription is null"]] },
 	{ name: "a restart releases a reservation the bank charged", file: "treasury.ts", edits: [["o.txn\n\t\t\t\t\t\t?", "false\n\t\t\t\t\t\t?"]] },
 ];

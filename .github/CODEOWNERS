@@ -18,6 +18,9 @@
 /.github/workflows/ci.yml @gsmith257-cyber
 /.github/CODEOWNERS @gsmith257-cyber
 /docs/spec/07-security.md @gsmith257-cyber
+/docs/spec/03-domain-model.md @gsmith257-cyber
+/docs/spec/17-audit-and-transcripts.md @gsmith257-cyber
+/spec/policy/operating.launch.json @gsmith257-cyber
 /packages/control/ledger/ @gsmith257-cyber
 /packages/core/authority/ @gsmith257-cyber
 /packages/control/authority/ @gsmith257-cyber

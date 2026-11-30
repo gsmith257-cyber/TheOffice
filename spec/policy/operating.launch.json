@@ -93,7 +93,7 @@
 		"reconcile_interval_hours": 24,
 		"accounting_retention_days": 2557,
 		"general_retention_days": 365,
-		"accounting_event_types": ["treasury.reviewed", "reservation.requested", "reservation.settled", "reservation.released", "suspense.opened", "suspense.cleared", "envelope.moved", "action.settled", "subscription.started", "subscription.renewed", "subscription.cancelled", "subscription.ended"],
+		"accounting_event_types": ["treasury.reviewed", "reservation.requested", "reservation.settled", "reservation.released", "suspense.opened", "suspense.cleared", "feed.synced", "deposit.cleared", "debit.unmatched", "obligation.opened", "obligation.paid", "obligation.cancelled", "ceiling.set", "envelope.moved", "action.settled", "subscription.started", "subscription.renewed", "subscription.cancelled", "subscription.ended"],
 		"transcript_retention_days": 30
 	},
 	"provisioning": {

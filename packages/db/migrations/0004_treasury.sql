@@ -48,3 +48,13 @@ alter table reservation add check ((subscription is null) = (month is null));
 alter table reservation add unique (subscription, month);
 alter table reservation drop constraint reservation_action_request_key;
 create unique index reservation_one_per_purchase on reservation (action_request) where subscription is null;
+
+-- The core's bank-feed, obligation and ceiling inputs go on the accounting chain, at the operator's decision.
+insert into event_type (type, inserter, accounting, needs_action_request) values
+	('ceiling.set', 'office_control', true, false),
+	('debit.unmatched', 'office_control', true, false),
+	('deposit.cleared', 'office_control', true, false),
+	('feed.synced', 'office_control', true, false),
+	('obligation.cancelled', 'office_control', true, false),
+	('obligation.opened', 'office_control', true, false),
+	('obligation.paid', 'office_control', true, false);

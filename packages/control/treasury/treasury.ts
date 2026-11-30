@@ -35,8 +35,24 @@ export type Input =
 	| (Of<"obligation.opened"> & { kind: string })
 	| (Of<"ceiling.set"> & { links?: CeilingLinks });
 
-// The treasury event types that go on the audit chain. The bank feed's inputs arrive through its import, which appends its own events.
-const CHAIN_TYPES: ReadonlySet<string> = new Set(["treasury.reviewed", "reservation.requested", "reservation.settled", "reservation.released", "suspense.opened", "suspense.cleared", "envelope.moved"]);
+// The treasury inputs that go on the accounting chain: every core event, the bank feed's inputs included, at the
+// operator's decision. subscription.started is the one head that stays off it, because its month reservations go on instead.
+const CHAIN_TYPES: ReadonlySet<string> = new Set([
+	"treasury.reviewed",
+	"feed.synced",
+	"deposit.cleared",
+	"debit.unmatched",
+	"obligation.opened",
+	"obligation.paid",
+	"obligation.cancelled",
+	"ceiling.set",
+	"reservation.requested",
+	"reservation.settled",
+	"reservation.released",
+	"suspense.opened",
+	"suspense.cleared",
+	"envelope.moved",
+]);
 
 type Meta = { actionRequest: ActionRequestId; subscription?: SubscriptionId; month?: number };
 type Step = { event: Event | Input; meta?: Meta };

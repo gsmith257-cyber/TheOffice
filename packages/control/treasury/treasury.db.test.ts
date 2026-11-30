@@ -61,6 +61,11 @@ async function funded(cents = 50_000) {
 	return { w, biz, prepare, buy, ceiling, freeCash };
 }
 
+// The core's bank-feed, obligation and ceiling inputs go on the accounting chain once, unless the core refuses the amount
+// before it reads any state.
+const FEED_INPUTS: ReadonlySet<string> = new Set(["feed.synced", "deposit.cleared", "debit.unmatched", "obligation.opened", "obligation.paid", "obligation.cancelled", "ceiling.set"]);
+const chained = async (w: World, id: string) => (await s.admin.query("select chain from event where entity = $1 and payload ->> 'id' = $2", [w.entity, id])).rows.map((r) => r.chain);
+
 test("Result: the vectors replay against the database and match the core on every step", async () => {
 	let steps = 0;
 	for (const sc of scenarios) {
@@ -96,6 +101,7 @@ test("Result: the vectors replay against the database and match the core on ever
 				else if (e.type === "reservation.released") outcome = await w.t.release({ key: e.id, reservation: id("reservation", e.reservation) as ReservationId, at: e.at });
 				else outcome = await w.t.post(e);
 				assert.equal(label(outcome), step.outcome, where);
+				if (FEED_INPUTS.has(e.type)) assert.deepEqual(await chained(w, e.id), step.outcome === "invalid_amount" ? [] : ["accounting"], `${where}: chain events`);
 				const { state } = await w.t.snapshot(e.at);
 				const d = derive(state, policy);
 				assert.deepEqual({ ...d, ceilings: Object.fromEntries(Object.entries(d.ceilings).map(([k, v]) => [back(k), v])) }, step.derived, where);
@@ -110,6 +116,14 @@ test("Result: the vectors replay against the database and match the core on ever
 		}
 	}
 	assert.equal(steps, 304);
+});
+
+test("Unit: a replayed bank-feed input returns duplicate and stays one accounting event", async () => {
+	const { w } = await funded();
+	const sync = () => w.t.post({ type: "feed.synced", id: "feed-replayed" as never, at: T1 });
+	assert.equal(label(await sync()), "applied");
+	assert.equal(label(await sync()), "duplicate");
+	assert.deepEqual(await chained(w, "feed-replayed"), ["accounting"]);
 });
 
 test("Unit: in 50 runs of two connections racing $10 each for the last $15, exactly one commits", async () => {
