@@ -158,7 +158,7 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 			do $$
 			declare t text; mine text[] := '{}';
 			begin
-				for t in select type from event_type order by type loop
+				for t in select type from event_type order by type collate "C" loop
 					begin
 						perform append_event('${id("evt", 1)}', t, '${E}', null, '${P}', '{}');
 						raise exception 'undo';
