@@ -197,10 +197,13 @@ Escalating within the due time counts as acting. Only letting a follow-up pass i
 A standing authorization (`sta_`) is a signed owner approval for a class of actions, used instead of an approval for each instance. It names:
 
 - the action class, the business and the counterparty
-- a per-action cap, a period cap and an expiry of at most 90 days
+- a per-action cap, and a period cap over a rolling period of 1 to 90 days. The per-action cap is at most the period cap.
+- an expiry of at most 90 days after the owner signs it
 - any conditions, such as "only on the existing plan" or "only to the original charge"
 
 A request that would route to the owner, and that a live standing authorization covers, is approved under it, and the decision records the `sta_` id. Treasury still checks envelopes, ceilings and the velocity cap. A standing authorization replaces the owner's per-instance approval, never the money checks.
+
+Control checks cover once, when it first routes a request, and only when that route is to the owner alone. A request that reaches the owner by escalation is the owner's to decide in person. When several live authorizations cover a request, the one that expires first approves it. The decision names the owner as approver and expires no later than the authorization. The period cap counts every request approved under the authorization in the rolling period, one approved exactly a period ago included, and one that treasury later rejected included.
 
 A standing authorization never covers the human-only acts in [authority](04-authority.md#the-owner-exceptions-inbox), a policy change, or a hold release.
 
