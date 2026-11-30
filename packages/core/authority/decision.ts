@@ -115,8 +115,12 @@ export function returnOrEscalate(earlier: readonly (readonly ReturnableField[])[
 	return repeated.length ? { kind: "escalate", repeated } : { kind: "return" };
 }
 
+export type Escalation = Exclude<Route, { route: "refused" }> | { route: "refused"; reason: "owner_must_answer" };
+
 // One escalation: the next hop's approver, or an owner exception at the hop cap or when the question reaches the owner.
-export function escalate(hops: number, from: RoleTitle, requester: RoleTitle, active: readonly RoleTitle[]): Route {
+// Nothing is above the owner, so the owner, who holds every request at the cap, answers instead.
+export function escalate(hops: number, from: RoleTitle, requester: RoleTitle, active: readonly RoleTitle[]): Escalation {
+	if (from === "owner" || hops >= HOP_CAP) return { route: "refused", reason: "owner_must_answer" };
 	if (hops + 1 >= HOP_CAP) return { route: "owner_exception", reason: "hop_cap" };
 	const next = nextUp(from, requester, active);
 	return next === "owner" ? { route: "owner_exception", reason: "reached_owner" } : { route: "approvers", titles: [next] };

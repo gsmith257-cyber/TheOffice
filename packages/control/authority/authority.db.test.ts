@@ -312,6 +312,28 @@ test("Unit: a request at the hop cap becomes an owner exception", async () => {
 	await assert.rejects(s.admin.query("insert into approval_hop values ($1, 5, '{owner}', 'escalated')", [request]), { code: "23514" });
 });
 
+test("Unit: the owner at the hop cap answers: an escalation or a repeated return is refused and changes nothing", async () => {
+	const w = await world();
+	const first = ok(await w.submit("worker", w.purchase()));
+	ok(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["terms"] }, at: T1 }));
+	const { request } = ok(await w.submit("worker", w.purchase({ account: "5000" }), { resubmits: first.request }));
+	for (const by of [w.role.gm, w.role.director, w.role.ceo]) ok(await w.a.escalate({ request, by, at: T1 }));
+	const snapshot = async () => ({
+		state: await w.stateOf(request),
+		hops: (await s.admin.query("select hop, approvers from approval_hop where action_request = $1 order by hop", [request])).rows,
+		exceptions: (await s.admin.query("select count(*)::int as n from owner_exception where action_request = $1", [request])).rows[0].n,
+		decisions: (await s.admin.query("select count(*)::int as n from decision where action_request = $1", [request])).rows[0].n,
+		events: await w.events(request),
+	});
+	const before = await snapshot();
+	assert.deepEqual(before.hops.at(-1), { hop: 4, approvers: ["owner"] });
+	assert.equal(reason(await w.a.escalate({ request, by: w.role.owner, at: T1 })), "owner_must_answer");
+	assert.equal(reason(await w.a.decide({ request, approver: w.role.owner, outcome: { outcome: "returned", fields: ["terms"] }, at: T1 })), "owner_must_answer", "a second return of terms");
+	assert.deepEqual(await snapshot(), before);
+	ok(await w.a.decide({ request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	assert.equal(await w.stateOf(request), "approved", "the owner can still answer");
+});
+
 test("G-57: a card limit raise approved by the CEO alone is refused, and code caps the limit at the envelopes' sum (SOD-12)", async () => {
 	const w = await world();
 	const card = (monthly_limit_cents: number) => ({ kind: "card.raise_limit", entity: w.entity, business: null, card: "card-1", monthly_limit_cents, expires_at: WEEK });
