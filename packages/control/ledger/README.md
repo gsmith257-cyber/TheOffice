@@ -34,25 +34,26 @@ A line matches only its own entity's records. A reservation belongs to the entit
 | The line | Matches | Posts |
 |---|---|---|
 | a credit | the owner's `financing.recorded` of that amount, whose `reference` the description carries, from 1 day before to 5 days after its `on`, the day the owner sends the transfer | Dr 1000 Operating cash, Cr 3000 Owner financing |
-| a debit | a settled reservation of that amount, with its receipt, and a request that names a chart account in `action.account` and the merchant's name in `action.merchant`. The description carries the merchant, from 1 day before to 7 days after the receipt's UTC date. | Dr that account, Cr 1000 |
+| a debit | a reservation of that amount, settled or open, with its receipt, and a request that names a chart account in `action.account` and the merchant's name in `action.merchant`. A settled reservation's amount is its actual amount, and an open one's its reserved amount. A subscription offers only its first open month, dated a month after the receipt for each month after the first. The description carries the merchant, from 1 day before to 7 days after that date. A reservation that a line or a clearing already took matches nothing. | Dr that account, Cr 1000 |
 | a credit | a processor payout whose sales chain is complete, from 1 day before to 5 days after it. The processor's records arrive with PR-10, so until then a payout goes to suspense. | Dr 1000, Cr 1100 Processor clearing |
 | anything else, or a line with two candidates | nothing | Dr or Cr 1900 Suspense against 1000, and `suspense.opened` with the item, amount, owner and deadline |
 | any line dated in a closed period | nothing | the suspense entry, dated the first day of the next open period |
 
-The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names.
+The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names. For a debit that pays a reservation, the owner names the reservation too.
 
 ## What a line tells treasury
 
-`importStatement` takes the time the bank exported the statement. Each line records its treasury inputs through `postWithin` from [`packages/control/treasury`](../treasury/treasury.ts), in the line's own transaction, so treasury's key check makes a second import record nothing.
+`importStatement` takes the time the bank exported the statement, and refuses one earlier than the statement's last line or later than the database clock. Each line records its treasury inputs through `within` from [`packages/control/treasury`](../treasury/treasury.ts), in the line's own transaction and as the acting role, so treasury's key check makes a second import record nothing. A line records a cash input only when the ledger can say what it is.
 
-| The line | Records |
-|---|---|
-| a credit | `deposit.cleared`, keyed by the line |
-| a debit that no settled reservation could explain | `debit.unmatched`, keyed by the line |
-| a debit that matches one settled reservation or more | nothing: its `reservation.settled` already lowered cleared cash |
-| any line that goes to suspense | `suspense.opened`, with the line as the item |
+| The line | Import records | `clearSuspense` records |
+|---|---|---|
+| a credit that matches its chain | `deposit.cleared`, keyed by the line | |
+| a debit that matches an open reservation | `reservation.settled`, keyed by the line, or for a subscription's month, `subscription.renewed` keyed by the line, which settles the month | |
+| a debit that matches a settled reservation | nothing: its `reservation.settled` already lowered cleared cash | |
+| a debit in suspense | `suspense.opened` | for a named open reservation, its settlement keyed by the line; for a named settled one, nothing; otherwise `debit.unmatched`, keyed by the line |
+| a credit in suspense | `suspense.opened` | nothing when cleared to a liability, 2000 to 2300; otherwise `deposit.cleared`, keyed by the line |
 
-After the last line, the import records `feed.synced` as of the export time. `clearSuspense` records `suspense.cleared` through treasury, which refuses an item that is not open.
+After the last line, the import records `feed.synced` as of the export time. `clearSuspense` records `suspense.cleared` through treasury, which refuses an item that is not open, and the clearing's `journal.posted` names the reservation it took.
 
 ## Corrections
 
