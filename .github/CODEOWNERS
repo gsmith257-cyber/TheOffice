@@ -26,6 +26,7 @@
 /packages/core/authority/ @gsmith257-cyber
 /packages/control/authority/ @gsmith257-cyber
 /packages/executor/ @gsmith257-cyber
+/packages/core/connector/ @gsmith257-cyber
 /packages/console/ @gsmith257-cyber
 /packages/core/infra/ @gsmith257-cyber
 /packages/control/infra/ @gsmith257-cyber

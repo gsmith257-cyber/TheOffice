@@ -65,5 +65,5 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 ## What is not here yet
 
 - `standing` routing and coverage: PR-07a.
-- The executor's nonce record, recheck and stop mode: PR-08.
+- The executor's nonce record, recheck and stop mode are in [`packages/executor`](../../executor/README.md), PR-08.
 - The refund, mail and connector resolvers: their registries arrive with PR-10 and PR-11.

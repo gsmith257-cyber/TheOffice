@@ -4,7 +4,7 @@
 
 | File | Holds |
 |---|---|
-| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `placeHold`, `releaseHold`, `stop`, `delegate`, `publishPolicy`, `signOwnerDecisions`, `startRefusals`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `delegate`, `publishPolicy`, `signOwnerDecisions`, `startRefusals`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
 
@@ -18,6 +18,7 @@
 | `reserve` | `ready`, or `rejected` when treasury rejects, refused as `treasury_rejected` with treasury's reason | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
 | `issue` | `ready`. A retry returns the same capability until it is claimed or expires, then `already_issued`. | `capability.issued`, once |
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
+| `finish` | `ambiguous`, `succeeded` or `failed`, applying the executor's triggers in order. A failed purchase's reservation is released then. | `action.transitioned` for each step, after the executor's `action.ambiguous` or `action.executed` |
 
 Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
 
@@ -28,6 +29,6 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 ## Left to later pull requests
 
 - Standing authorizations, which approve an owner-routed request under an `sta_` record: PR-07a.
-- The executor's claim, recheck, stop mode and receipts, and its own call to `blockedBy()` before each provider call: PR-08.
+- The executor's claim, recheck, stop mode and receipts, and its own call to `blockedBy()` before each provider call, are in [`packages/executor`](../../executor/README.md), PR-08.
 - The decision deadline, a capability that expires unclaimed, and the 14-day owner-decision review job: PR-09a's loop.
 - The brain's claims behind `ClaimSource`: PR-13.

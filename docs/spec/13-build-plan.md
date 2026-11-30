@@ -26,7 +26,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-06 | Ledger, bank CSV import, reconciliation matcher | PR-04 | `packages/control/ledger/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.github/workflows/ci.yml`, `.github/CODEOWNERS`, `docs/spec/03-domain-model.md`, `docs/spec/05-treasury.md`, `docs/spec/07-security.md`, `docs/spec/17-audit-and-transcripts.md`, `spec/policy/operating.launch.json` | yes |
 | PR-07 | Authority: action requests, digests, decisions, holds, owner stop flag, capabilities | PR-05 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/`, `packages/control/ledger/`, `pnpm-lock.yaml`, `docs/spec/03-domain-model.md`, `docs/spec/07-security.md` | yes |
 | PR-07a | Standing authorizations | PR-07 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/` | yes |
-| PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/` | yes |
+| PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/`, `packages/core/connector/` | yes |
 | PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/` | yes |
 | PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
 | PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |

@@ -164,7 +164,8 @@
 				"PR-07"
 			],
 			"may_touch": [
-				"packages/executor/"
+				"packages/executor/",
+				"packages/core/connector/"
 			],
 			"review_gated": true
 		},
