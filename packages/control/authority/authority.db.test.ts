@@ -243,6 +243,12 @@ test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
 	for (const sql of ["update delegation set limits = '{\"max_cents\": 999999}'", "update policy_version set document = '{}'", "delete from delegation"])
 		await assert.rejects(s.control.query(`${sql} where id is not null`), { code: "42501" }, sql);
 	assert.equal(canonical(JSON.parse(w.delegation(w.role.ceo, "spend"))), w.delegation(w.role.ceo, "spend"), "a delegation is a canonical signed document");
+	const signed = async () => (await s.admin.query("select count(*)::int as n from event where type = 'delegation.signed' and payload ->> 'role' = $1", [w.role.ceo])).rows[0].n;
+	const n = await signed();
+	ok(await w.a.delegate(w.delegation(w.role.ceo, "spend")));
+	assert.equal(await signed(), n, "a replay of the same signed delegation is a no-op");
+	assert.equal(reason(await w.a.delegate(w.delegation(w.role.ceo, "spend", 1, true))), "delegation_version_exists", "another document at a signed version");
+	assert.equal((await s.admin.query("select count(*)::int as n from delegation where role = $1 and kind = 'spend'", [w.role.ceo])).rows[0].n, 1);
 });
 
 test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {

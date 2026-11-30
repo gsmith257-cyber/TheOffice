@@ -56,7 +56,8 @@ export type Refusal =
 	| "not_a_releaser"
 	| "blocked_requester"
 	| "owner_signature_required"
-	| "owner_must_answer";
+	| "owner_must_answer"
+	| "delegation_version_exists";
 
 // Treasury's own reason when it rejects a reservation.
 export type TreasuryRejection = Extract<TreasuryOutcome, { kind: "rejected" }>["reason"];
@@ -604,9 +605,19 @@ export function authority(cfg: Config) {
 		const body = verifyDocument(signed, cfg.ownerKey, ["kind", "limits", "revoked", "role", "scope", "version"]);
 		if (!body.ok) return { ok: false, reason: "owner_signature_required" };
 		const b = body.value as { role: RoleId; kind: string; scope: unknown; limits: unknown; version: number; revoked: boolean };
+		const signature: string = JSON.parse(signed).signature;
 		return run(async (c) => {
 			const id = newId("delegation");
-			await c.query("insert into delegation (id, role, kind, scope, limits, version, signature, revoked) values ($1, $2, $3, $4, $5, $6, $7, $8)", [id, b.role, b.kind, b.scope, b.limits, b.version, JSON.parse(signed).signature, b.revoked]);
+			const added = await one(
+				c,
+				"insert into delegation (id, role, kind, scope, limits, version, signature, revoked) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (role, kind, version) do nothing returning id",
+				[id, b.role, b.kind, b.scope, b.limits, b.version, signature, b.revoked],
+			);
+			// A replay of the same signed delegation changes nothing. Another document at a version already signed is refused.
+			if (!added) {
+				const prior = await one(c, "select signature from delegation where role = $1 and kind = $2 and version = $3", [b.role, b.kind, b.version]);
+				return prior?.signature === signature ? null : refuse("delegation_version_exists");
+			}
 			await append(c, "delegation.signed", null, { delegation: id, role: b.role, kind: b.kind, version: b.version, revoked: b.revoked });
 			return null;
 		});
