@@ -342,7 +342,7 @@ test("two concurrent appends to one chain commit in order under read committed, 
 	refused(d, "40001", /could not serialize access/);
 });
 
-test("an unbalanced journal entry fails at commit, and a balanced one commits", () => {
+test("an unbalanced journal entry or one with no postings fails at commit, and a balanced one commits", () => {
 	seed();
 	const source = sql("select id from event where chain = 'accounting' limit 1;").stdout.trim();
 	const entry = (n: number, amounts: number[]) => `
@@ -357,6 +357,7 @@ test("an unbalanced journal entry fails at commit, and a balanced one commits", 
 	ok(sql(entry(2, [4500, -4000, -500]), as("office_control")));
 	assert.equal(sql(`select count(*) from posting where entry = '${id("jnl", 2)}';`).stdout.trim(), "3");
 	assert.equal(sql(`select count(*) from journal_entry where id = '${id("jnl", 1)}';`).stdout.trim(), "0");
+	refused(sql(`begin; insert into journal_entry values ('${id("jnl", 3)}', '${E}', '2026-11-30', '2026-11', '${source}', '${P}', 'empty'); commit;`, as("office_control")), "23514", /has 0 postings, and needs at least two/);
 });
 
 test("a decision whose approver is its requester fails by check constraint", () => {

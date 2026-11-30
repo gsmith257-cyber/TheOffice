@@ -502,17 +502,24 @@ create table posting (
 
 create function journal_entry_balances() returns trigger language plpgsql as $$
 declare
-	entry_id text := case when tg_op = 'DELETE' then old.entry else new.entry end;
+	entry_id text := coalesce(to_jsonb(new) ->> 'entry', to_jsonb(new) ->> 'id', to_jsonb(old) ->> 'entry');
+	n bigint;
 	total numeric;
 begin
-	select sum(amount_cents) into total from posting where entry = entry_id;
-	if coalesce(total, 0) <> 0 then
+	select count(*), sum(amount_cents) into n, total from posting where entry = entry_id;
+	if n < 2 then
+		raise exception 'journal entry % has % postings, and needs at least two', entry_id, n using errcode = '23514';
+	end if;
+	if total <> 0 then
 		raise exception 'journal entry % does not balance: its postings sum to % cents', entry_id, total using errcode = '23514';
 	end if;
 	return null;
 end $$;
 
 create constraint trigger posting_balances after insert or update or delete on posting
+deferrable initially deferred for each row execute function journal_entry_balances();
+
+create constraint trigger journal_entry_has_postings after insert on journal_entry
 deferrable initially deferred for each row execute function journal_entry_balances();
 
 reset role;
