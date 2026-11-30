@@ -130,7 +130,9 @@ test("Result: a request moves through pending_approval, approved, ready and exec
 	assert.equal(cap.payload.business, w.business);
 	assert.ok(verifyCapability(cap, signing.publicKey, T1).ok, "the capability verifies under control's key");
 	assert.equal(reason(await w.a.claimed({ request: sub.request })), "not_claimed");
+	assert.deepEqual(ok(await w.a.issue({ request: sub.request, at: T1 })), cap, "a retry gets the same capability");
 	await executorClaims(w, sub.request, cap.capability);
+	assert.equal(reason(await w.a.issue({ request: sub.request, at: T1 })), "already_issued");
 	ok(await w.a.claimed({ request: sub.request }));
 	assert.equal(await w.stateOf(sub.request), "executing");
 	assert.deepEqual(await w.events(sub.request), ["action.requested", "approval.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called"]);
@@ -369,6 +371,7 @@ test("G-20: a hold or stop of every scope, an expired approval and a revoked del
 	);
 	const cap = ok(await w.a.issue({ request, at: T1 }));
 	assert.equal(Date.parse(cap.payload.expires_at) - Date.parse(T1), 10 * 60_000);
+	assert.equal(reason(await w.a.issue({ request, at: cap.payload.expires_at })), "already_issued", "an expired capability is not handed out again");
 });
 
 test("G-28: a wind-down with no challenge, or one the proposer challenged, is refused (SOD-01)", async () => {

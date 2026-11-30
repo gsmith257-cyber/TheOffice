@@ -46,6 +46,7 @@ export type Refusal =
 	| "evidence_after_conclusion"
 	| "same_route"
 	| "approval_expired"
+	| "already_issued"
 	| "internal_kind"
 	| "blocked"
 	| "not_claimed"
@@ -472,6 +473,13 @@ export function authority(cfg: Config) {
 			const blockers = blockedBy(subject, await guards(c, approvals, q.action.kind), r.at);
 			if (blockers.length) return refuse("blocked", blockers);
 			await checkCitations([...new Set(approvals.flatMap((d) => d.citations))], r.at);
+			// A request has one capability. A retry gets the one already signed while it is unclaimed and unexpired.
+			const prior = await one(c, "select payload, signature, claimed_at, expires_at from capability where action_request = $1", [q.id]);
+			if (prior) {
+				if (prior.claimed_at !== null || (prior.expires_at as Date).getTime() <= Date.parse(r.at)) return refuse("already_issued");
+				const payload = prior.payload as CapabilityPayload;
+				return { capability: payload.capability, payload, signature: String(prior.signature) };
+			}
 			const reservation = q.action.kind === "purchase" && q.action.terms.period === "once" ? ((await one(c, "select id from reservation where action_request = $1", [q.id]))?.id as ReservationId) : null;
 			const expiry = Math.min(Date.parse(r.at) + CAPABILITY_MAX_MINUTES * 60_000, ...approvals.map((d) => Date.parse(d.expires_at)), Date.parse(q.action.expires_at));
 			const payload: CapabilityPayload = {

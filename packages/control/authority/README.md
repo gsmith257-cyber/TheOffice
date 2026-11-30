@@ -16,7 +16,7 @@
 | `decide` | `approved` once every routed title approved this digest; `rejected`; `returned` | `approval.decided` |
 | `escalate`, or a second return for the same field | unchanged, at the next hop | `approval.requested`, or `owner.exception_opened` at the hop cap |
 | `reserve` | `ready`, or `rejected` when treasury rejects | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
-| `issue` | `ready` | `capability.issued` |
+| `issue` | `ready`. A retry returns the same capability until it is claimed or expires, then `already_issued`. | `capability.issued`, once |
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
 
 Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
