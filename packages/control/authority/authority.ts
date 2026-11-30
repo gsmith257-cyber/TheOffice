@@ -16,7 +16,7 @@ import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { verifyDocument } from "../../core/authority/signed.ts";
-import { coverMiss, isCoverable, parseStanding, periodStart, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
+import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
 import { type ActionRequestId, type BusinessId, type CapabilityId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
@@ -271,10 +271,19 @@ export function authority(cfg: Config) {
 	// the owner who signed it and cites its sta_ id. The chain-head lock run() holds serializes the period cap's sum.
 	async function approveUnderStanding(c: Db, q: Request, at: Instant): Promise<StandingAuthorizationId | null> {
 		if (!isCoverable(q.action.kind)) return null;
-		const rows = (await c.query(`select * from standing_authorization where entity = $1 and kind = $2 and business = $3 order by expires_at, id collate "C"`, [entity, q.action.kind, q.business])).rows;
-		for (const s of rows.map(standingOf)) {
-			const used = await one(c, "select coalesce(sum((q.action ->> 'amount_cents')::bigint), 0)::bigint as cents from decision d join action_request q on q.id = d.action_request where d.standing_authorization = $1 and d.decided_at >= $2", [s.id, periodStart(s, at)]);
-			if (coverMiss(s, q.action, at, Number(used?.cents)) !== null) continue;
+		// Each authorization with what the requests approved under it in its period commit.
+		const rows = (
+			await c.query(
+				`select s.*, (select coalesce(sum((r.action ->> 'amount_cents')::bigint), 0) from decision d join action_request r on r.id = d.action_request
+				where d.standing_authorization = s.id and d.decided_at >= $4::timestamptz - make_interval(days => (s.caps ->> 'period_days')::integer))::bigint as used
+				from standing_authorization s where s.entity = $1 and s.kind = $2 and s.business = $3 order by s.expires_at, s.id collate "C"`,
+				[entity, q.action.kind, q.business, at],
+			)
+		).rows;
+		for (const row of rows) {
+			const { used, ...sta } = row;
+			const s = standingOf(sta);
+			if (coverMiss(s, q.action, at, Number(used)) !== null) continue;
 			const id = newId("decision");
 			const expires = new Date(Math.min(Date.parse(s.expires_at), Date.parse(q.action.expires_at))).toISOString();
 			await c.query(
