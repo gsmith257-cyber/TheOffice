@@ -83,7 +83,11 @@ export function fixedApprovers(k: ActionKind): readonly RoleTitle[] | null {
 export const NEVER_AUTO: readonly PermissionKind[] = ["spend", "data", "scope", "policy", "hold.release", "staff"];
 const CUSTOMER_DATA: readonly DataClass[] = ["customer_personal", "payment_reference", "agent_transcript", "owner_private", "secrets"];
 
-export type RegistryProblem = { kind: string; problem: "bank_transfer_rail" | "empty_approvers" };
+export type RegistryProblem = { kind: string; problem: "bank_transfer_rail" | "empty_approvers" | "standing_cover_excluded" };
+
+// A standing authorization replaces the owner's approval of a repeated spend or data action only, and never a fixed
+// approver's (docs/spec/04-authority.md#the-owner-exceptions-inbox).
+const STANDING_PERMISSIONS: readonly PermissionKind[] = ["spend", "data"];
 
 // Owner-only acts are owner exceptions, never action kinds, so no kind moves money by bank transfer.
 export function checkRegistry(registry: Record<string, KindRule> = ACTION_KINDS): RegistryProblem[] {
@@ -91,6 +95,7 @@ export function checkRegistry(registry: Record<string, KindRule> = ACTION_KINDS)
 	for (const [k, r] of Object.entries(registry)) {
 		if (r.rail === "bank_transfer") out.push({ kind: k, problem: "bank_transfer_rail" });
 		if (r.approval.mode !== "routed" && r.approval.titles.length === 0) out.push({ kind: k, problem: "empty_approvers" });
+		if (r.standingCover && (!STANDING_PERMISSIONS.includes(r.permission) || r.approval.mode !== "routed")) out.push({ kind: k, problem: "standing_cover_excluded" });
 	}
 	return out;
 }
