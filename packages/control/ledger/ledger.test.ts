@@ -744,17 +744,53 @@ test("Treasury: an unmatched credit the Controller clears to a liability leaves 
 	const b = await books();
 	const db = await connect();
 	await funded(b);
-	const lines = statement("2026-11-05,MISDIRECTED WIRE,1000.00,Posted\n2026-11-05,CUSTOMER PAYMENT,20.00,Posted\n2026-11-05,OWNER TOP UP,30.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 3, duplicates: 0 });
-	const [wire, sale, top] = lines.map((l) => l.key as string as SuspenseKey);
-	assert.ok(wire && sale && top);
+	const lines = statement("2026-11-05,MISDIRECTED WIRE,1000.00,Posted\n2026-11-05,CUSTOMER PAYMENT,20.00,Posted\n2026-11-05,OWNER TOP UP,30.00,Posted\n2026-11-05,PREPAID PLAN,40.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 4, duplicates: 0 });
+	const [wire, sale, top, prepaid] = lines.map((l) => l.key as string as SuspenseKey);
+	assert.ok(wire && sale && top && prepaid);
 	assert.equal(await cleared(b.entity), 50000);
+	// The first and the last liability in the chart: accounts payable and deferred revenue.
 	await clearSuspense(db, b.ctx, wire, "2000", "2026-11-06" as IsoDate);
+	await clearSuspense(db, b.ctx, prepaid, "2300", "2026-11-06" as IsoDate);
 	assert.equal(await cleared(b.entity), 50000);
 	await clearSuspense(db, b.ctx, sale, "4000", "2026-11-06" as IsoDate);
 	assert.equal(await cleared(b.entity), 52000);
 	await clearSuspense(db, b.ctx, top, "3000", "2026-11-06" as IsoDate);
 	assert.equal(await cleared(b.entity), 55000);
+});
+
+test("a clearing that names another entity's reservation, open or settled, is refused and records nothing", async () => {
+	const [b, c] = [await books(), await books()];
+	const db = await connect();
+	await funded(b);
+	await funded(c);
+	const open = await reservedPurchase(c, 1000, { merchant: "Example Mail" });
+	const done = await reservedPurchase(c, 2000, { merchant: "Example Hosting" });
+	assert.deepEqual(await treasury(control, c.entity).settle({ key: "receipt-c", reservation: done, amount: 2000, at: "2026-11-04T12:00:00.000Z" as Instant }), { kind: "applied" });
+	const lines = statement("2026-11-05,MAIL THING,-10.00,Posted\n2026-11-05,HOST THING,-20.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	const before = [await events(b.entity), await events(c.entity), await cleared(b.entity), await cleared(c.entity)];
+	for (const [line, theirs] of [[lines[0], open], [lines[1], done]] as const)
+		await assert.rejects(clearSuspense(db, b.ctx, line?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, theirs), { message: /has no reservation/ });
+	assert.deepEqual([await events(b.entity), await events(c.entity), await cleared(b.entity), await cleared(c.entity)], before);
+	assert.equal((await openSuspense(db, b.entity)).length, 2);
+});
+
+test("a clearing is refused, and records nothing, when it names a reservation for a credit or clears a line to cash or suspense", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const done = await reservedPurchase(b, 2000, { merchant: "Example Hosting" });
+	assert.deepEqual(await treasury(control, b.entity).settle({ key: "receipt-b", reservation: done, amount: 2000, at: "2026-11-04T12:00:00.000Z" as Instant }), { kind: "applied" });
+	const lines = statement("2026-11-05,HOSTING REFUND,20.00,Posted\n2026-11-05,UNKNOWN DEBIT,-10.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	const [refund, debit] = lines.map((l) => l.key as string as SuspenseKey);
+	assert.ok(refund && debit);
+	const before = [await events(b.entity), await cleared(b.entity)];
+	await assert.rejects(clearSuspense(db, b.ctx, refund, "5400", "2026-11-07" as IsoDate, done), { message: /is a credit/ });
+	for (const item of [refund, debit])
+		for (const account of ["1000", "1900"] as const) await assert.rejects(clearSuspense(db, b.ctx, item, account, "2026-11-07" as IsoDate), { reason: "cash_or_suspense_account" });
+	assert.deepEqual([await events(b.entity), await cleared(b.entity), (await openSuspense(db, b.entity)).length], [...before, 2]);
 });
 
 test("G-10: every event the import and the clearing record names the Controller as its actor", async () => {
