@@ -3,6 +3,7 @@
 // The URL's user must be a superuser. Each run creates a scratch database and drops it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
 import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES, schemaColumns } from "./grants.ts";
@@ -325,6 +326,7 @@ test("the database's hash function reproduces the two golden hashes of spec/audi
 });
 
 test("the database sorts keys by code point as chain.ts does, so a key outside the BMP hashes the same", () => {
+	assert.match(readFileSync(new URL("../../docs/spec/17-audit-and-transcripts.md", import.meta.url), "utf8"), /Canonical JSON sorts object keys by code point,/);
 	const [e] = append([], {
 		chain: "general",
 		id: "evt_0001",
