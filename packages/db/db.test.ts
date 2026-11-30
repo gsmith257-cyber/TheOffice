@@ -3,7 +3,7 @@
 // The URL's user must be a superuser. Each run creates a scratch database and drops it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
 import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES, schemaColumns } from "./grants.ts";
@@ -70,7 +70,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=3,write_freeze=1`);
+	assert.equal(r.stdout.trim(), `chain_head=2,event_type=${inserterOf.size},schema_migration=${readdirSync(new URL("migrations", import.meta.url)).filter((f) => f.endsWith(".sql")).length},write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -374,7 +374,7 @@ test("G-21: no role can update a signed record, or an action request's digest or
 
 test("as office_runner, inserting into reservation fails, and office_control succeeds", () => {
 	seed();
-	const insert = (n: number) => `insert into reservation (id, action_request, amount_cents) values ('${id("res", n)}', '${n === 1 ? REQ : id("req", 2)}', 4500);`;
+	const insert = (n: number) => `insert into reservation (id, action_request, amount_cents, business, vendor, category, approver, ceilings, requested_at) values ('${id("res", n)}', '${n === 1 ? REQ : id("req", 2)}', 4500, '${B}', 'vendor', 'tools', 'owner', '{}', now());`;
 	refused(sql(insert(1), as("office_runner")), "42501", /permission denied for table reservation/);
 	ok(sql(insert(2), as("office_control")));
 });
