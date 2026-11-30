@@ -22,11 +22,12 @@ import { type ActionRequestId, type BusinessId, type CapabilityId, type Decision
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
-import { commitmentCents, type Treasury, treasury } from "../treasury/treasury.ts";
+import { commitmentCents, type Outcome as TreasuryOutcome, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
 	| "invalid_draft"
 	| "wrong_entity"
+	| "wrong_business"
 	| "unknown_role"
 	| "unknown_vendor"
 	| "no_quote"
@@ -46,6 +47,8 @@ export type Refusal =
 	| "evidence_after_conclusion"
 	| "same_route"
 	| "approval_expired"
+	| "already_issued"
+	| "treasury_rejected"
 	| "internal_kind"
 	| "blocked"
 	| "not_claimed"
@@ -53,7 +56,9 @@ export type Refusal =
 	| "blocked_requester"
 	| "owner_signature_required";
 
-export type Result<T> = { ok: true; value: T } | { ok: false; reason: Refusal; blockers?: Blocker[] };
+// Treasury's own reason when it rejects a reservation.
+export type TreasuryRejection = Extract<TreasuryOutcome, { kind: "rejected" }>["reason"];
+export type Result<T> = { ok: true; value: T } | { ok: false; reason: Refusal; blockers?: Blocker[]; treasury?: TreasuryRejection };
 
 class Refused extends Error {
 	readonly reason: Refusal;
@@ -216,6 +221,9 @@ export function authority(cfg: Config) {
 		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
 		const d = parsed.value;
 		if (d.entity !== entity) return { ok: false, reason: "wrong_entity" };
+		// The digest covers action.business, and routing, holds and the capability judge by it, so it is the task's.
+		const task = await one(pool, "select business from task where id = $1", [r.task]);
+		if (!task || task.business !== d.business) return { ok: false, reason: "wrong_business" };
 		let action: Action;
 		let requester: RoleTitle;
 		let active: RoleTitle[];
@@ -270,6 +278,13 @@ export function authority(cfg: Config) {
 		return h ? { hop: Number(h.hop), approvers: h.approvers as RoleTitle[] } : refuse("not_routed");
 	}
 
+	// The role's title, when the latest hop routed the request to it and the role is not another business's.
+	async function routedTitle(c: Db, q: Request, role: RoleId): Promise<RoleTitle> {
+		const { title, business } = await titleOf(c, role);
+		if (business !== null && business !== q.business) return refuse("not_routed");
+		return (await latestHop(c, q)).approvers.includes(title) ? title : refuse("not_routed");
+	}
+
 	async function delegationActive(c: Db | pg.Pool, role: RoleId, title: RoleTitle, kind: ActionKind): Promise<boolean> {
 		if (title === "owner") return true;
 		const r = await one(c, "select revoked from delegation where role = $1 and kind = $2 order by version desc limit 1", [role, ACTION_KINDS[kind].permission]);
@@ -314,9 +329,7 @@ export function authority(cfg: Config) {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
-			const { title } = await titleOf(c, r.approver);
-			const { approvers } = await latestHop(c, q);
-			if (!approvers.includes(title)) return refuse("not_routed");
+			const title = await routedTitle(c, q, r.approver);
 			if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
 			if (r.outcome.outcome === "returned") {
 				const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
@@ -355,9 +368,7 @@ export function authority(cfg: Config) {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
-			const { title } = await titleOf(c, r.by);
-			if (!(await latestHop(c, q)).approvers.includes(title)) return refuse("not_routed");
-			return escalateIn(c, q, title, "escalated", r.at);
+			return escalateIn(c, q, await routedTitle(c, q, r.by), "escalated", r.at);
 		});
 	}
 
@@ -415,7 +426,7 @@ export function authority(cfg: Config) {
 			const held = await one(pool, "select id from reservation where action_request = $1 order by month nulls first limit 1", [q.id]);
 			if (outcome.kind === "rejected" || !held) {
 				const done = await run(async (c) => setState(c, q.id, "approved", "rejected"));
-				return done.ok ? { ok: false, reason: "wrong_state" } : done;
+				return done.ok ? { ok: false, reason: "treasury_rejected", ...(outcome.kind === "rejected" ? { treasury: outcome.reason } : {}) } : done;
 			}
 			reservation = a.terms.period === "once" ? (held.id as ReservationId) : null;
 		}
@@ -442,7 +453,7 @@ export function authority(cfg: Config) {
 		return h.class === "stop" ? ({ ...s, id: h.id, class: "stop", placed_at } as OwnerStop) : ({ ...s, id: h.id, class: h.class, blocks: h.action_request, placed_at } as Hold);
 	};
 
-	const subjectOf = (a: Action, business: BusinessId | null) => ({ entity, business, kind: a.kind, connector: "connector" in a ? a.connector : null });
+	const subjectOf = (a: Action) => ({ entity, business: a.business, kind: a.kind, connector: "connector" in a ? a.connector : null });
 
 	async function guards(c: Db, approvals: readonly Decision[], kind: ActionKind): Promise<Guards> {
 		const all = (await c.query("select * from hold where released_at is null")).rows.map(holdOf);
@@ -459,13 +470,20 @@ export function authority(cfg: Config) {
 			if (ACTION_KINDS[q.action.kind].effect === "internal") return refuse("internal_kind");
 			const approvals = await approvalsOf(c, q);
 			const subject = {
-				...subjectOf(q.action, q.business),
+				...subjectOf(q.action),
 				expires_at: q.action.expires_at,
 				approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })),
 			};
 			const blockers = blockedBy(subject, await guards(c, approvals, q.action.kind), r.at);
 			if (blockers.length) return refuse("blocked", blockers);
 			await checkCitations([...new Set(approvals.flatMap((d) => d.citations))], r.at);
+			// A request has one capability. A retry gets the one already signed while it is unclaimed and unexpired.
+			const prior = await one(c, "select payload, signature, claimed_at, expires_at from capability where action_request = $1", [q.id]);
+			if (prior) {
+				if (prior.claimed_at !== null || (prior.expires_at as Date).getTime() <= Date.parse(r.at)) return refuse("already_issued");
+				const payload = prior.payload as CapabilityPayload;
+				return { capability: payload.capability, payload, signature: String(prior.signature) };
+			}
 			const reservation = q.action.kind === "purchase" && q.action.terms.period === "once" ? ((await one(c, "select id from reservation where action_request = $1", [q.id]))?.id as ReservationId) : null;
 			const expiry = Math.min(Date.parse(r.at) + CAPABILITY_MAX_MINUTES * 60_000, ...approvals.map((d) => Date.parse(d.expires_at)), Date.parse(q.action.expires_at));
 			const payload: CapabilityPayload = {
@@ -474,7 +492,7 @@ export function authority(cfg: Config) {
 				digest: q.digest as never,
 				kind: q.action.kind,
 				entity,
-				business: q.business,
+				business: q.action.business,
 				reservation,
 				nonce: randomBytes(16).toString("hex"),
 				idempotency_key: reservation ?? q.id,
@@ -553,8 +571,8 @@ export function authority(cfg: Config) {
 			if (!h) return refuse("wrong_state");
 			const by = { role: r.by, ...(await titleOf(c, r.by)) };
 			const hold = holdOf(h);
-			const open = (await c.query("select q.requester, q.action, t.business from action_request q join task t on t.id = q.task where q.state in ('pending_approval', 'approved', 'ready')")).rows;
-			const blocked = open.filter((o) => covers(hold, subjectOf(o.action, o.business))).map((o) => o.requester as RoleId);
+			const open = (await c.query("select requester, action from action_request where state in ('pending_approval', 'approved', 'ready')")).rows;
+			const blocked = open.filter((o) => covers(hold, subjectOf(o.action))).map((o) => o.requester as RoleId);
 			if (h.action_request) blocked.push((await load(c, h.action_request as ActionRequestId, false)).requester);
 			const why = releaseRefusal({ class: h.class as Hold["class"] }, by, blocked);
 			if (why) return refuse(why);
