@@ -196,8 +196,9 @@ async function settleWith(q: Query, run: Run, r: Settle): Promise<Recorded> {
 
 // A posted charge settles the subscription's first open month and reserves forward, so max(horizon, term) months
 // stay reserved. Its head, subscription.renewed, names the subscription and not a month, so the month is picked
-// under the lock and two charges posted together settle two months. A renewal the core rejects leaves the
-// settlement in place and comes back as `renewal`.
+// under the lock and two charges posted together settle two months. A forward month the core rejects leaves the
+// settlement in place, records treasury.rejected, ends the renewal and comes back as `renewal`. renewWith reserves
+// it once the blocker clears.
 async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { renewal: Outcome | null }> {
 	const sub = (await q.query("select * from subscription where id = $1", [r.subscription])).rows[0];
 	const head: Head = { type: "subscription.renewed", id: r.key, subscription: r.subscription, amount: r.amount, at: r.at };
@@ -218,11 +219,38 @@ async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { r
 			const ro = tx.step(next);
 			if (ro.kind === "applied") tx.then.push([next.event, month.business, tags(m)]);
 			else renewal = ro;
+			if (ro.kind === "rejected") tx.then.push([rejection(next.event as unknown as Head, tags(m), ro.reason), month.business, {}]);
 		}
 		renewal ??= { kind: "applied" };
 		return o;
 	});
 	return { ...recorded, renewal };
+}
+
+// The forward months a charge could not reserve. Each subscription of the entity reserves through
+// max(its last settled month + horizon, its term), one input per missing month, keyed by the trigger, the
+// subscription and the month, so a trigger reserves a month once. A month the core rejects records treasury.rejected
+// and ends that subscription's months. The chain heads come first, so the reads hold until the caller commits.
+async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trigger: string, at: Instant): Promise<void> {
+	await c.query("select lock_chain_heads()");
+	const { policy } = await loadPolicy(c, entity);
+	const short = await c.query(
+		`select s.id, s.monthly_cents, last, through from subscription s join business b on b.id = s.business
+		cross join lateral (select max(r.month) as last, greatest(coalesce(max(r.month) filter (where r.state = 'settled'), 0) + $2, s.min_term_months) as through
+			from reservation r where r.subscription = s.id) m
+		where b.entity = $1 and last < through order by s.id collate "C"`,
+		[entity, policy.forecast_horizon_months],
+	);
+	for (const s of short.rows) {
+		const latest = (await c.query("select * from reservation where subscription = $1 order by month desc limit 1", [s.id])).rows[0];
+		const base = { ...toReservation(latest), business: latest.business, ceilings: latest.ceilings, at };
+		for (let m = n(s.last) + 1; m <= n(s.through); m++) {
+			const meta = { actionRequest: latest.action_request, subscription: s.id, month: m };
+			const e = requested(base, newId("reservation"), n(s.monthly_cents), `${trigger}/${s.id}/${m}`);
+			const { outcome } = await run(e, latest.business, { action_request: meta.actionRequest, subscription: s.id, month: m }, async (tx) => tx.step({ event: e, meta }));
+			if (outcome.kind !== "applied") break;
+		}
+	}
 }
 
 // Bank-feed, suspense and settlement inputs inside the caller's open transaction on c, so they commit or roll back
@@ -234,6 +262,7 @@ export function within(c: pg.ClientBase, entity: LegalEntityId, actor: RoleId) {
 		post: (e: Input) => run(e as Event, null, {}, async (tx) => tx.step({ event: e })),
 		settle: (r: Settle) => settleWith(c, run, r),
 		charge: (r: Charge) => chargeWith(c, run, r),
+		renew: (trigger: string, at: Instant) => renewWith(c, run, entity, trigger, at),
 	};
 }
 

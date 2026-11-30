@@ -215,14 +215,19 @@ export type ImportResult = { matched: number; suspense: number; duplicates: numb
 // Each line posts once, in a transaction of its own, so a line that cannot post leaves the rest alone.
 // asOf is the time the bank exported the statement, so it is no earlier than the statement's last line
 // and no later than the database clock. Once every line has posted, the feed is synced as of then, and
-// a second import of the statement syncs nothing.
+// the subscription months a charge could not reserve while the feed was stale are reserved. A second
+// import of the statement syncs and reserves nothing.
 export async function importStatement(db: Db, ctx: Ctx, lines: readonly StatementLine[], asOf: Instant, suspense: Assignee): Promise<ImportResult> {
 	const at = Date.parse(asOf);
 	const now = (await db.query<{ now: Date }>("select now()")).rows[0]?.now.getTime() ?? 0;
 	if (!(at >= Math.max(...lines.map((l) => Date.parse(l.postedOn))) && at <= now)) throw new Refused(`statement export time ${asOf} is before its last line or after the database clock`);
 	const result: ImportResult = { matched: 0, suspense: 0, duplicates: 0 };
 	for (const line of lines) result[await importLine(db, ctx, line, suspense)]++;
-	await transaction(db, () => within(db, ctx.entity, ctx.role).post({ type: "feed.synced", id: `feed.synced/${asOf}` as EventKey, at: asOf }));
+	await transaction(db, async () => {
+		const t = within(db, ctx.entity, ctx.role);
+		const synced = `feed.synced/${asOf}` as EventKey;
+		if ((await t.post({ type: "feed.synced", id: synced, at: asOf })).outcome.kind === "applied") await t.renew(synced, asOf);
+	});
 	return result;
 }
 
@@ -295,7 +300,8 @@ export async function openSuspense(db: Db, entity: LegalEntityId): Promise<Suspe
 // records the cash input the Controller's classification implies, keyed by the line: a debit that
 // pays a reservation the Controller names settles it, or records nothing when it settled already, and
 // any other debit is unmatched; a credit is a deposit, unless the Controller clears it to a liability,
-// money cleared cash excludes.
+// money cleared cash excludes. Then the subscription months a charge could not reserve while the item
+// was open are reserved.
 export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account: AccountCode, on: IsoDate, reservation?: ReservationId): Promise<JournalEntryId> {
 	const found = await db.query<{ amount: string; posted_on: IsoDate }>("select amount_cents::text as amount, to_char(posted_on, 'YYYY-MM-DD') as posted_on from statement_line where entity = $1 and key = $2", [ctx.entity, item]);
 	const row = found.rows[0];
@@ -304,7 +310,9 @@ export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account
 	if (reservation && line.amount > 0) throw new Refused(`suspense item ${item} is a credit, and no reservation's charge`);
 	return transaction(db, async () => {
 		// Treasury applies the clearing only to an open item.
-		const { outcome, event: cleared } = await within(db, ctx.entity, ctx.role).post({ type: "suspense.cleared", id: `${item}/suspense.cleared` as EventKey, item, at: dayOf(on) });
+		const t = within(db, ctx.entity, ctx.role);
+		const clearing = `${item}/suspense.cleared` as EventKey;
+		const { outcome, event: cleared } = await t.post({ type: "suspense.cleared", id: clearing, item, at: dayOf(on) });
 		if (outcome.kind !== "applied" || !cleared) throw new Refused(`suspense item ${item} is not open`);
 		const opened = await db.query<{ owner: RoleId }>("select payload ->> 'owner' as owner from event where entity = $1 and type = 'suspense.opened' and payload ->> 'item' = $2", [ctx.entity, item]);
 		const owner = opened.rows[0]?.owner;
@@ -312,6 +320,7 @@ export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account
 		if (reservation) await settleCharge(db, ctx, reservation, line);
 		else if (line.amount < 0) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });
 		else if (!LIABILITIES.includes(account)) await record(db, ctx, { type: "deposit.cleared", ...cashOf(line) });
+		await t.renew(clearing, dayOf(on));
 		const size = Math.abs(line.amount);
 		const legs = line.amount < 0 ? pair(account, SUSPENSE, size) : pair(SUSPENSE, account, size);
 		return writeEntry(db, ctx, { effectiveOn: on, memo: `cleared from suspense: ${item}`, legs }, { cause: cleared as EventId, ...(reservation ? { reservation } : {}) });
