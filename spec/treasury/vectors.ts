@@ -506,6 +506,33 @@ const scenarios: Scenario[] = [
 			{ ...as(reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), "req-r-retry-2"), expect: { envelopes: { tools: 5_000 } } },
 		],
 	},
+	{
+		name: "every amount type rejects 2^53 and changes no money",
+		source: "docs/spec/05-treasury.md, units; PR-06 verifier finding",
+		steps: [
+			...opening(),
+			reserve("r-big", "tools", 1_000, "gm"),
+			owe("bill-big", 2_000),
+			{ ...sized(reserve("r-huge", "tools", 1, "gm"), 2 ** 53), outcome: "invalid_amount", expect: { envelopes: { tools: 5_000 }, obligations: 3_000 } },
+			{ ...settle("r-big", 2 ** 53, "bank-txn-80"), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ ...pay("bill-big", 2 ** 53), outcome: "invalid_amount", expect: { cleared: 50_000, obligations: 3_000 } },
+			{ event: { type: "debit.unmatched", id: id(), amount: 2 ** 53, at: t(1) }, outcome: "invalid_amount", expect: { cleared: 50_000 } },
+			{ ...owe("bill-huge", 2 ** 53), outcome: "invalid_amount", expect: { obligations: 3_000 } },
+			{ ...suspend("s-huge", 2 ** 53), outcome: "invalid_amount" },
+			{ event: { type: "envelope.moved", id: id(), from: "unallocated", to: "tools", amount: 2 ** 53, approver: "ceo", at: t(1) }, outcome: "invalid_amount", expect: { envelopes: { tools: 5_000, unallocated: 4_000 } } },
+			{ ...reserve("r-after", "tools", 500, "gm"), expect: { envelopes: { tools: 4_500 } } },
+		],
+	},
+	{
+		name: "a zero ceiling blocks every request and a zero move is rejected",
+		source: "docs/spec/05-treasury.md, units and moving authority between envelopes; PR-06 verifier finding",
+		steps: [
+			...opening(),
+			{ ...cap("cap-zero", 0), expect: { ceilings: { "cap-zero": { limit: 0, used: 0 } } } },
+			{ ...reserve("r-capped", "tools", 1, "gm", "vendor-a", 1, ["cap-zero"]), outcome: "ceiling_exhausted", expect: { envelopes: { tools: 6_000 }, ceilings: { "cap-zero": { limit: 0, used: 0 } } } },
+			{ event: { type: "envelope.moved", id: id(), from: "unallocated", to: "tools", amount: 0, approver: "ceo", at: t(1) }, outcome: "invalid_amount", expect: { envelopes: { tools: 6_000, unallocated: 6_000 } } },
+		],
+	},
 ];
 
 type Trace = { scenario: string; source: string; steps: unknown[] };
