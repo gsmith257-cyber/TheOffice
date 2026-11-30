@@ -1,0 +1,280 @@
+{
+	"vectors": [
+		{
+			"name": "github token",
+			"input": "pushed with {{github_token}} today",
+			"store": "pushed with [redacted:github-token] today",
+			"transcript": "pushed with [redacted:github-token] today"
+		},
+		{
+			"name": "aws access key",
+			"input": "key id {{aws_key}} in us-east-1",
+			"store": "key id [redacted:aws-key] in us-east-1",
+			"transcript": "key id [redacted:aws-key] in us-east-1"
+		},
+		{
+			"name": "anthropic key",
+			"input": "ANTHROPIC_KEY {{anthropic_key}}",
+			"store": "ANTHROPIC_KEY [redacted:api-key]",
+			"transcript": "ANTHROPIC_KEY [redacted:api-key]"
+		},
+		{
+			"name": "stripe key",
+			"input": "processor key {{stripe_key}}",
+			"store": "processor key [redacted:api-key]",
+			"transcript": "processor key [redacted:api-key]"
+		},
+		{
+			"name": "slack token",
+			"input": "bot {{slack_token}} posted",
+			"store": "bot [redacted:api-key] posted",
+			"transcript": "bot [redacted:api-key] posted"
+		},
+		{
+			"name": "jwt",
+			"input": "cookie session={{jwt}}; Path=/",
+			"store": "cookie session=[redacted:jwt]; Path=/",
+			"transcript": "cookie session=[redacted:jwt]; Path=/"
+		},
+		{
+			"name": "authorization header",
+			"input": "Authorization: Bearer {{bearer}}",
+			"store": "Authorization: Bearer [redacted:token]",
+			"transcript": "Authorization: Bearer [redacted:token]"
+		},
+		{
+			"name": "private key",
+			"input": "key:\n{{private_key}}\ndone",
+			"store": "key:\n[redacted:private-key]\ndone",
+			"transcript": "key:\n[redacted:private-key]\ndone"
+		},
+		{
+			"name": "url credentials",
+			"input": "DATABASE_URL=postgres://office:{{db_password}}@db.internal:5432/office",
+			"store": "DATABASE_URL=postgres://office:[redacted:password]@db.internal:5432/office",
+			"transcript": "DATABASE_URL=postgres://office:[redacted:password]@db.internal:5432/office"
+		},
+		{
+			"name": "json password",
+			"input": "{\"password\": \"{{password}}\", \"user\": \"ops\"}",
+			"store": "{\"password\": \"[redacted:secret]\", \"user\": \"ops\"}",
+			"transcript": "{\"password\": \"[redacted:secret]\", \"user\": \"ops\"}"
+		},
+		{
+			"name": "azure connection string",
+			"input": "DefaultEndpointsProtocol=https;AccountName=office;AccountKey={{azure_key}};EndpointSuffix=core.windows.net",
+			"store": "DefaultEndpointsProtocol=https;AccountName=office;AccountKey=[redacted:secret];EndpointSuffix=core.windows.net",
+			"transcript": "DefaultEndpointsProtocol=https;AccountName=office;AccountKey=[redacted:secret];EndpointSuffix=core.windows.net"
+		},
+		{
+			"name": "card with spaces",
+			"input": "card 4111 1111 1111 1111 on file",
+			"store": "card [redacted:card] on file",
+			"transcript": "card [redacted:card] on file"
+		},
+		{
+			"name": "amex with dashes",
+			"input": "amex 3782-822463-10005 declined",
+			"store": "amex [redacted:card] declined",
+			"transcript": "amex [redacted:card] declined"
+		},
+		{
+			"name": "13-digit card",
+			"input": "old card 4222222222222.",
+			"store": "old card [redacted:card].",
+			"transcript": "old card [redacted:card]."
+		},
+		{
+			"name": "19-digit card",
+			"input": "card 6222 0200 0000 0000 000 ok",
+			"store": "card [redacted:card] ok",
+			"transcript": "card [redacted:card] ok"
+		},
+		{
+			"name": "security code",
+			"input": "CVC: 123 and cvv2=4321",
+			"store": "CVC: [redacted:cvc] and cvv2=[redacted:cvc]",
+			"transcript": "CVC: [redacted:cvc] and cvv2=[redacted:cvc]"
+		},
+		{
+			"name": "expiry",
+			"input": "exp 04/29, expiry date: 12 / 2031",
+			"store": "exp [redacted:expiry], expiry date: [redacted:expiry]",
+			"transcript": "exp [redacted:expiry], expiry date: [redacted:expiry]"
+		},
+		{
+			"name": "email",
+			"input": "write to jordan.lee@example.com today",
+			"store": "write to [redacted:email] today",
+			"transcript": "write to jordan.lee@example.com today"
+		},
+		{
+			"name": "phone",
+			"input": "call (212) 555-0142 or +1 212-555-0100",
+			"store": "call [redacted:phone] or [redacted:phone]",
+			"transcript": "call (212) 555-0142 or +1 212-555-0100"
+		},
+		{
+			"name": "ssn",
+			"input": "SSN 219-09-9999 on the form",
+			"store": "SSN [redacted:ssn] on the form",
+			"transcript": "SSN 219-09-9999 on the form"
+		},
+		{
+			"name": "mixed",
+			"input": "Customer jordan@example.com paid with 4111-1111-1111-1111 using {{github_token}}",
+			"store": "Customer [redacted:email] paid with [redacted:card] using [redacted:github-token]",
+			"transcript": "Customer jordan@example.com paid with [redacted:card] using [redacted:github-token]"
+		},
+		{
+			"name": "near miss: number that fails Luhn",
+			"input": "card 4111 1111 1111 1112 fails Luhn",
+			"store": "card 4111 1111 1111 1112 fails Luhn",
+			"transcript": "card 4111 1111 1111 1112 fails Luhn"
+		},
+		{
+			"name": "near miss: 12 digits",
+			"input": "invoice 123456789012 has 12 digits",
+			"store": "invoice 123456789012 has 12 digits",
+			"transcript": "invoice 123456789012 has 12 digits"
+		},
+		{
+			"name": "near miss: 20 digits",
+			"input": "trace 41111111111111111111 is too long",
+			"store": "trace 41111111111111111111 is too long",
+			"transcript": "trace 41111111111111111111 is too long"
+		},
+		{
+			"name": "near miss: ids and timestamps",
+			"input": "run task_01ARYZ6S41TSV4RRFFQ69G5FAV at 2026-11-30T12:00:00Z",
+			"store": "run task_01ARYZ6S41TSV4RRFFQ69G5FAV at 2026-11-30T12:00:00Z",
+			"transcript": "run task_01ARYZ6S41TSV4RRFFQ69G5FAV at 2026-11-30T12:00:00Z"
+		},
+		{
+			"name": "near miss: secret words in prose",
+			"input": "the token expires in 3600 seconds; password reset sent; secret santa",
+			"store": "the token expires in 3600 seconds; password reset sent; secret santa",
+			"transcript": "the token expires in 3600 seconds; password reset sent; secret santa"
+		},
+		{
+			"name": "near miss: short token shapes",
+			"input": "Bearer short, sk-short, AKIA123, ghp_short",
+			"store": "Bearer short, sk-short, AKIA123, ghp_short",
+			"transcript": "Bearer short, sk-short, AKIA123, ghp_short"
+		},
+		{
+			"name": "near miss: numbers in prose",
+			"input": "expected 3/4 of runs, port 5432, $1,234.56, version 1.2.3, exp 13/29",
+			"store": "expected 3/4 of runs, port 5432, $1,234.56, version 1.2.3, exp 13/29",
+			"transcript": "expected 3/4 of runs, port 5432, $1,234.56, version 1.2.3, exp 13/29"
+		},
+		{
+			"name": "near miss: addresses without a domain",
+			"input": "mail ops at localhost or user@host",
+			"store": "mail ops at localhost or user@host",
+			"transcript": "mail ops at localhost or user@host"
+		},
+		{
+			"name": "near miss: seven-digit phone",
+			"input": "extension 555-0142",
+			"store": "extension 555-0142",
+			"transcript": "extension 555-0142"
+		},
+		{
+			"name": "prefixed client secret",
+			"input": "AZURE_CLIENT_SECRET={{azure_client_secret}}",
+			"store": "AZURE_CLIENT_SECRET=[redacted:secret]",
+			"transcript": "AZURE_CLIENT_SECRET=[redacted:secret]"
+		},
+		{
+			"name": "prefixed password",
+			"input": "DB_PASSWORD={{db_password}}",
+			"store": "DB_PASSWORD=[redacted:secret]",
+			"transcript": "DB_PASSWORD=[redacted:secret]"
+		},
+		{
+			"name": "yaml password",
+			"input": "POSTGRES_PASSWORD: {{db_password}}",
+			"store": "POSTGRES_PASSWORD: [redacted:secret]",
+			"transcript": "POSTGRES_PASSWORD: [redacted:secret]"
+		},
+		{
+			"name": "aws secret access key",
+			"input": "aws_secret_access_key = {{aws_secret}}",
+			"store": "aws_secret_access_key = [redacted:secret]",
+			"transcript": "aws_secret_access_key = [redacted:secret]"
+		},
+		{
+			"name": "oauth refresh token",
+			"input": "refresh_token={{refresh_token}}",
+			"store": "refresh_token=[redacted:secret]",
+			"transcript": "refresh_token=[redacted:secret]"
+		},
+		{
+			"name": "lowercase bearer header",
+			"input": "authorization: bearer {{bearer}}",
+			"store": "authorization: bearer [redacted:token]",
+			"transcript": "authorization: bearer [redacted:token]"
+		},
+		{
+			"name": "token scheme header",
+			"input": "Authorization: token {{bearer}}",
+			"store": "Authorization: token [redacted:token]",
+			"transcript": "Authorization: token [redacted:token]"
+		},
+		{
+			"name": "lowercase bearer outside a header",
+			"input": "auth: bearer {{bearer}}",
+			"store": "auth: bearer [redacted:token]",
+			"transcript": "auth: bearer [redacted:token]"
+		},
+		{
+			"name": "card followed by digits",
+			"input": "4111 1111 1111 1111 123",
+			"store": "[redacted:card] 123",
+			"transcript": "[redacted:card] 123"
+		},
+		{
+			"name": "card followed by a digit group",
+			"input": "card 4111 1111 1111 1111 2 items",
+			"store": "card [redacted:card] 2 items",
+			"transcript": "card [redacted:card] 2 items"
+		},
+		{
+			"name": "two cards in one run",
+			"input": "4111 1111 1111 1111 4222 2222 2222 2",
+			"store": "[redacted:card] [redacted:card]",
+			"transcript": "[redacted:card] [redacted:card]"
+		},
+		{
+			"name": "azure sas signature",
+			"input": "https://office.blob.core.windows.net/media/a.png?sv=2022-11-02&sp=r&sig={{sas_sig}}",
+			"store": "https://office.blob.core.windows.net/media/a.png?sv=2022-11-02&sp=r&sig=[redacted:secret]",
+			"transcript": "https://office.blob.core.windows.net/media/a.png?sv=2022-11-02&sp=r&sig=[redacted:secret]"
+		},
+		{
+			"name": "international phone",
+			"input": "call +44 20 7946 0958 today",
+			"store": "call [redacted:phone] today",
+			"transcript": "call +44 20 7946 0958 today"
+		},
+		{
+			"name": "near miss: short sig parameter",
+			"input": "GET /chart?sig=small&signal=on",
+			"store": "GET /chart?sig=small&signal=on",
+			"transcript": "GET /chart?sig=small&signal=on"
+		},
+		{
+			"name": "near miss: plus-prefixed counts",
+			"input": "growth +1234567 users, delta +3.5",
+			"store": "growth +1234567 users, delta +3.5",
+			"transcript": "growth +1234567 users, delta +3.5"
+		},
+		{
+			"name": "near miss: token counts",
+			"input": "input_tokens: 128000",
+			"store": "input_tokens: 128000",
+			"transcript": "input_tokens: 128000"
+		}
+	]
+}

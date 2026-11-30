@@ -54,6 +54,8 @@
 				"package.json",
 				"pnpm-workspace.yaml",
 				"tsconfig*.json",
+				"pnpm-lock.yaml",
+				".gitignore",
 				"packages/core/"
 			],
 			"review_gated": false
@@ -77,7 +79,9 @@
 			],
 			"may_touch": [
 				"packages/db/",
-				"compose.yaml"
+				"compose.yaml",
+				"package.json",
+				"pnpm-lock.yaml"
 			],
 			"review_gated": true
 		},

@@ -11,6 +11,8 @@
 /packages/core/treasury/ @gsmith257-cyber
 /packages/db/ @gsmith257-cyber
 /compose.yaml @gsmith257-cyber
+/package.json @gsmith257-cyber
+/pnpm-lock.yaml @gsmith257-cyber
 /packages/control/treasury/ @gsmith257-cyber
 /packages/control/ledger/ @gsmith257-cyber
 /packages/core/authority/ @gsmith257-cyber
