@@ -58,12 +58,19 @@ if (!Array.isArray(prov.open_source_allowed) || !prov.open_source_allowed.length
 for (const k of ["legal_update_days", "update_days"]) positive(`library.${k}`, p.library?.[k]);
 if (p.library?.legal_update_days > p.library?.update_days) errors.push("library.legal_update_days must not exceed library.update_days");
 const audit = p.audit ?? {};
-for (const k of ["segment_minutes", "verify_interval_hours", "reconcile_interval_hours", "event_retention_days", "transcript_retention_days"]) positive(`audit.${k}`, audit[k]);
-// Azure blob immutability allows 1 to 146,000 days. Events outlive transcripts, and an
-// anchor interval longer than the verify interval would leave a verify with nothing new.
-if (audit.event_retention_days > 146_000) errors.push("audit.event_retention_days exceeds the 146,000-day immutability maximum");
-if (audit.transcript_retention_days > audit.event_retention_days) errors.push("audit.transcript_retention_days must not exceed audit.event_retention_days");
+for (const k of ["segment_minutes", "verify_interval_hours", "reconcile_interval_hours", "accounting_retention_days", "general_retention_days", "transcript_retention_days"]) positive(`audit.${k}`, audit[k]);
+// Azure blob immutability allows 1 to 146,000 days. Accounting records outlive the general
+// trail, which outlives transcripts. A segment interval longer than the verify interval would
+// leave a verification with nothing new to check.
+if (audit.accounting_retention_days > 146_000) errors.push("audit.accounting_retention_days exceeds the 146,000-day immutability maximum");
+if (!(audit.transcript_retention_days <= audit.general_retention_days && audit.general_retention_days <= audit.accounting_retention_days))
+	errors.push("audit retention must run transcripts <= general <= accounting");
 if (audit.segment_minutes > audit.verify_interval_hours * 60) errors.push("audit.segment_minutes must not exceed the verify interval");
+if (!Array.isArray(audit.accounting_event_types) || !audit.accounting_event_types.length) errors.push("audit.accounting_event_types must list the event types kept as accounting records");
+else {
+	const domain = read("../../docs/spec/03-domain-model.md");
+	for (const t of audit.accounting_event_types) if (!domain.includes(`\`${t}\``)) errors.push(`audit.accounting_event_types: ${t} is not an event type in docs/spec/03-domain-model.md`);
+}
 bps("accountability.kr_grace_bps", acc.kr_grace_bps);
 bps("accountability.kr_pace_tolerance_bps", acc.kr_pace_tolerance_bps);
 const team = p.research_team ?? {};

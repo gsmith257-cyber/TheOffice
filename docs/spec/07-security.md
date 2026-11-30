@@ -12,7 +12,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
 | GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
-| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`. | segments, its own events, legal holds, transcript purges, and rows rebuilt from segments |
+| `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`, and when general segments expire, `purge_general_events()`. | segments, its own events, legal holds, transcript purges, general-chain purges, and rows rebuilt from segments |
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
 

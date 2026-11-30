@@ -203,7 +203,8 @@ Every row in `event` has these fields:
 | Field | Meaning |
 |---|---|
 | `id` | `evt_` ULID |
-| `seq` | gapless position in the chain, assigned by `append_event()` |
+| `chain` | `accounting` or `general`, which decides its retention. See [two chains, two retentions](17-audit-and-transcripts.md#two-chains-two-retentions). |
+| `seq` | gapless position in its chain, assigned by `append_event()` |
 | `type` | dotted name, such as `budget.reserved` |
 | `at` | commit time |
 | `entity`, `business` | scope. `business` is null for entity-wide events. |

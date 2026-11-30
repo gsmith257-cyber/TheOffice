@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { append, canonical, deleteAllowed, GENESIS, hashOf, restore, segments, transcriptAction, verify, type Event } from "./chain.ts";
+import { append, canonical, chainFor, deleteAllowed, GENESIS, hashOf, purge, restore, segments, transcriptAction, verify, type Event } from "./chain.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const policy = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8"));
@@ -20,6 +20,7 @@ let log: Event[] = [];
 const types = ["action.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called", "action.executed", "agent.tool_called", "reservation.settled", "agent_run.finished", "audit.segment_written"];
 for (let i = 0; i < 20; i++)
 	log = append(log, {
+		chain: "accounting",
 		id: `evt_${String(i).padStart(4, "0")}`,
 		type: types[i % types.length],
 		at: `2026-11-29T10:${String(i).padStart(2, "0")}:00Z`,
@@ -55,8 +56,8 @@ for (const bad of [1.5, Number.NaN, undefined, 2 ** 60])
 // Golden vector: any implementation of the chain must reproduce these two hashes for the
 // fixture log above, every envelope field included. A second implementation in Python matched
 // them on 29 November 2026. The database test hashes stored fixture rows with these values.
-expect("golden hash of event 1", log[0].hash === "9de624ff72167b08807a54fad9fb059098c347c2d5d7f8cec0cc78a9279de2bd", log[0].hash);
-expect("golden head after event 20", log[19].hash === "12aeb9f776f3cc3e71e0d771880807afe07c56826c12ec8aa1b019c02cac11a4", log[19].hash);
+expect("golden hash of event 1", log[0].hash === "7efd5f9c69af3077a67648da97ccec339eab2588a546b185fa19199fbcce5bac", log[0].hash);
+expect("golden head after event 20", log[19].hash === "42835bc8d0e6ac054c04124d9f6b46bba5a6a78532efb327e9772d2171b58e2c", log[19].hash);
 
 // 2. An intact log verifies.
 expect("intact log verifies", verify(log, segs) === null, JSON.stringify(verify(log, segs)));
@@ -101,7 +102,33 @@ rehashFrom(tail, 17);
 expect("the unanchored-tail blind spot is still a blind spot, so the spec's claim stays true", verify(tail, segs) === null);
 expect("the next segment anchors whatever the log holds then", verify(tail, segments(tail, 5)) === null && verify(log, segments(tail, 5))?.reason === "segment_mismatch");
 
-// 7. Transcript retention follows the policy.
+// 7. Retention: the general chain drops old events at a segment boundary and verifies on
+// from the anchored checkpoint, with or without the expired segments.
+{
+	const { log: kept, checkpoint } = purge(log, segs, 10);
+	expect("a purged chain verifies from its checkpoint", kept.length === 10 && verify(kept, segs, checkpoint) === null, JSON.stringify(verify(kept, segs, checkpoint)));
+	expect("it still verifies after the purged segments expire", verify(kept, segs.slice(2), checkpoint) === null, JSON.stringify(verify(kept, segs.slice(2), checkpoint)));
+	const wrong = { seq: 10, hash: log[3].hash };
+	expect("a checkpoint that disagrees with its segment is caught", verify(kept, segs, wrong)?.reason === "checkpoint_mismatch");
+	expect("a checkpoint the retained log does not follow is caught", verify(kept, segs.slice(2), wrong)?.reason === "prev_mismatch");
+	const edited = copy(kept);
+	(edited[2].payload as any).amount_cents = 1;
+	expect("tampering after a purge is still caught", verify(edited, segs, checkpoint)?.reason === "hash_mismatch");
+	expect("a purge can only cut at a segment boundary", (() => { try { purge(log, segs, 12); return false; } catch (e) { return /not the end of a segment/.test(String(e)); } })());
+	const inside = { seq: 12, hash: log[11].hash };
+	expect("a checkpoint inside a segment is caught", verify(log.slice(12), segs, inside)?.reason === "checkpoint_mismatch", JSON.stringify(verify(log.slice(12), segs, inside)));
+	expect("a restore rebuilds a purged chain from its checkpoint", verify(restore(kept.slice(0, 2), segs, checkpoint), segs, checkpoint) === null && restore(kept.slice(0, 2), segs, checkpoint).length === 5);
+}
+{
+	const types: string[] = policy.audit.accounting_event_types;
+	expect("a listed type goes to the accounting chain", chainFor("reservation.settled", false, types) === "accounting");
+	expect("a provider call with a money rail goes to the accounting chain", chainFor("provider.called", true, types) === "accounting");
+	expect("a tool call goes to the general chain", chainFor("agent.tool_called", false, types) === "general");
+	expect("a provider call with no money rail goes to the general chain", chainFor("provider.called", false, types) === "general");
+	expect("retention runs transcripts, general, accounting", policy.audit.transcript_retention_days <= policy.audit.general_retention_days && policy.audit.general_retention_days <= policy.audit.accounting_retention_days);
+}
+
+// 8. Transcript retention follows the policy.
 expect("policy transcript retention is 30 days", retention === 30, String(retention));
 expect("a 10-day-old transcript cannot be deleted", !deleteAllowed(10, false, retention));
 expect(`a transcript is purged on day ${retention}`, transcriptAction(retention, false, retention) === "purge");

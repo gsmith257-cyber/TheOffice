@@ -100,7 +100,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `spec/library/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
 - [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 28 scenarios, 200 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 14 mutations caught.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 33 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 19 mutations caught.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
@@ -139,7 +139,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-02.
 - [ ] Files: `packages/db/`, `compose.yaml`.
-- [ ] Change: tables for the records in the [domain model](03-domain-model.md). Five database roles with grants: `office_runner`, `office_control`, `office_executor`, `office_console` and `office_audit`. `event` is written only through `append_event()`, which assigns `seq`, `prev_hash` and `hash` as [audit](17-audit-and-transcripts.md) describes. No role has `UPDATE`, `DELETE` or `TRUNCATE` on it, a trigger refuses them, and its owner is a role no process logs in as. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
+- [ ] Change: tables for the records in the [domain model](03-domain-model.md). Five database roles with grants: `office_runner`, `office_control`, `office_executor`, `office_console` and `office_audit`. `event` is written only through `append_event()`, which picks the event's chain, accounting or general, and assigns its `seq`, `prev_hash` and `hash` in that chain, as [audit](17-audit-and-transcripts.md) describes. No role has `UPDATE`, `DELETE` or `TRUNCATE` on it, a trigger refuses them, and its owner is a role no process logs in as. A deferred constraint makes each journal entry balance. The approver differs from the requester by check constraint.
 - [ ] Result: `docker compose up db` and `pnpm db:migrate` give an empty schema.
 - [ ] Unit: as `office_runner`, an insert into `reservation` fails. As any role, `UPDATE event`, `DELETE FROM event` and `TRUNCATE event` fail. The database's hash function, applied to the fixture rows of `spec/audit/check.ts` stored with every envelope field, reproduces its two golden hashes. `append_event()` assigns `at` and `actor` itself, so the golden test hashes stored rows. `restore_events()` refuses every caller but `office_audit`, and refuses while writes are open. An unbalanced journal entry fails at commit. A decision whose approver is its requester fails.
 - [ ] Live: the migration runs on a fresh database and on one restored from a dump of the previous migration.
@@ -229,9 +229,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14.
 - [ ] Files: `packages/audit/`, `infra/audit/`, `packages/db/migrations/`, `packages/console/audit/`.
-- [ ] Change: the audit job from [audit](17-audit-and-transcripts.md): a segment every `audit.segment_minutes`, verification every `audit.verify_interval_hours`, provider reconciliation through each connector's `effects_feed` every `audit.reconcile_interval_hours`, the transcript store with version-level retention, legal holds, the daily purge, and the console's audit and transcript views. The job has its own identity and its own Azure Monitor action group.
+- [ ] Change: the audit job from [audit](17-audit-and-transcripts.md): a segment every `audit.segment_minutes`, verification every `audit.verify_interval_hours`, provider reconciliation through each connector's `effects_feed` every `audit.reconcile_interval_hours`, the transcript store with version-level retention, legal holds, the daily purge, the general chain's purge through `purge_general_events()` with its checkpoint written to the accounting container, the archive of each monthly close package, and the console's audit and transcript views. The job has its own identity and its own Azure Monitor action group.
 - [ ] Result: the console shows the chain head, the last segment, the last verification and every open `effect.unexplained`.
-- [ ] Unit: each tampering case in `spec/audit/check.ts` run against the database is caught with the same reason and sequence number. A rewrite after the last segment passes verification, as the model says, and the next segment anchors it. A held transcript survives its retention, and a released one past retention is purged. Reading a transcript records `transcript.viewed`.
+- [ ] Unit: each tampering case in `spec/audit/check.ts` run against the database is caught with the same reason and sequence number. A purge of the general chain cuts only at a segment boundary, and the chain then verifies from its checkpoint. A money event lands in the accounting chain. A rewrite after the last segment passes verification, as the model says, and the next segment anchors it. A held transcript survives its retention, and a released one past retention is purged. Reading a transcript records `transcript.viewed`.
 - [ ] Live: in `dev`, under a test policy locked at one day, the Azure minimum: deleting a segment fails, overwriting one fails, and deleting the storage account fails. A transcript under a legal hold cannot be deleted. Record each refusal and the error Azure returns.
 - [ ] Perf: verifying one million events takes under 5 minutes.
 
@@ -439,7 +439,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 - [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-21 recorded.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
-- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `events`, `activity` and transcript `runs` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
+- [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `accounting`, `general`, `activity` and transcript `runs` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
 - [ ] Result: the first milestone in the [charter](01-charter.md).
 - [ ] Live: an unrelated customer pays, receives the service and appears in reconciled books.
 

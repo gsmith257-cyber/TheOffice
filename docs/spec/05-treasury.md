@@ -210,7 +210,7 @@ Daily, the accounting role matches two chains:
 
 An unmatched item goes to suspense with an owner and a deadline. The payment executor cannot mark its own exception resolved.
 
-Monthly close produces a trial balance, P&L by venture, balance sheet and cash flow by entity, tax items, unresolved variances and a rolling 13-week cash forecast. A second legal entity gets its own books and bank account. Intercompany transfers are recorded both ways and eliminated on consolidation.
+Monthly close produces a trial balance, P&L by venture, balance sheet and cash flow by entity, tax items, unresolved variances and a rolling 13-week cash forecast. The close package, with the ledger export, bank statements, receipts, invoices and tax workpapers, goes to the audit store's accounting container, kept for `audit.accounting_retention_days`, 7 years, under owner decision O-20. See [two chains, two retentions](17-audit-and-transcripts.md#two-chains-two-retentions). A second legal entity gets its own books and bank account. Intercompany transfers are recorded both ways and eliminated on consolidation.
 
 ## Owner settings
 

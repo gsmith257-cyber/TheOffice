@@ -44,7 +44,7 @@ node spec/loop/check.ts                # the accountability chain: who must act 
 node spec/research/simulate.ts --check # the pilot simulation against exact answers
 node spec/roles/lint.ts                # every role skill against its contract
 node spec/audit/check.ts               # the audit chain: tampering cases, golden hashes, retention
-node spec/audit/mutations.ts           # 14 broken audit rules, each must fail the check
+node spec/audit/mutations.ts           # 19 broken audit rules, each must fail the check
 node spec/provisioning/check.ts        # launch and internal-tool plans: both examples pass, 28 broken plans are refused
 node spec/library/check.ts             # the company library: item checks, reuse before create, update tasks
 spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
@@ -57,7 +57,7 @@ Node 22.18 or later runs the `.ts` files directly.
 | Part | State |
 |---|---|
 | Company library | reuse before create, item checks and update tasks are executable in `spec/library/library.ts`, checked on fixtures. |
-| Audit trail | the hash chain, segments, verification and transcript retention are executable in `spec/audit/chain.ts`. The check catches 9 tampering cases and pins two golden hashes that a second implementation reproduced, and each of 14 mutations fails it. Azure's immutability behavior is from Microsoft's documentation, read on 29 November 2026, and PR-09c tests it in `dev`. |
+| Audit trail | the hash chain, segments, verification and transcript retention are executable in `spec/audit/chain.ts`. The check catches 9 tampering cases and pins two golden hashes that a second implementation reproduced, and each of 19 mutations fails it. Azure's immutability behavior is from Microsoft's documentation, read on 29 November 2026, and PR-09c tests it in `dev`. |
 | Role skills | 24 skills, one per job, in [`roles/`](../../roles/README.md). `node spec/roles/lint.ts` checks each against the contract, and its self-test breaks a good skill 14 ways. No skill has run yet. Each gets its evaluation set with its task types in build plan PR-12a. |
 | Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 33 mutations in `spec/treasury/mutations.ts` fails them. Holdback and recurring-cost amounts are prose only. The model takes those obligations as given events, and PR-05 and PR-10 add their first tests. |
 | Reservation protocol | modeled in TLA+. Not yet model-checked. |

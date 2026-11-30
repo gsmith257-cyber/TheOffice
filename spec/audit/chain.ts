@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 // Every field of the event envelope in docs/spec/03-domain-model.md, except the chain's
 // own fields. The database assigns `at` and `actor`, so a golden test hashes stored rows.
 export type EventBody = {
+	chain: "accounting" | "general";
 	id: string;
 	type: string;
 	at: string;
@@ -26,10 +27,22 @@ export type Segment = { from_seq: number; to_seq: number; head_hash: string; eve
 
 export type Break = {
 	seq: number;
-	reason: "seq_gap" | "prev_mismatch" | "hash_mismatch" | "segment_gap" | "segment_mismatch" | "missing_after_anchor";
+	reason: "seq_gap" | "prev_mismatch" | "hash_mismatch" | "segment_gap" | "segment_mismatch" | "missing_after_anchor" | "checkpoint_mismatch";
 };
 
 export const GENESIS = "0".repeat(64);
+
+// Where a chain's retained log starts. After old general events are purged, verification
+// starts from the head of the last purged segment instead of from the genesis hash.
+export type Checkpoint = { seq: number; hash: string };
+export const ORIGIN: Checkpoint = { seq: 0, hash: GENESIS };
+
+// Accounting events are kept for audit.accounting_retention_days, everything else for
+// audit.general_retention_days. An event belongs to the accounting chain when its type is
+// listed in policy, or when its action request's action kind has a money rail.
+export function chainFor(type: string, moneyRail: boolean, accountingTypes: readonly string[]): "accounting" | "general" {
+	return moneyRail || accountingTypes.includes(type) ? "accounting" : "general";
+}
 
 // Canonical JSON: object keys sorted by code point, no whitespace, integers only.
 // Money is integer cents, so a fractional number is a bug, not data.
@@ -72,37 +85,55 @@ export function segments(log: readonly Event[], size: number): Segment[] {
 	return out;
 }
 
-// Verify the database log against itself and against the write-once segments.
-// Returns the first break, or null. A log can extend past the last segment:
-// those events are not yet anchored.
-export function verify(log: readonly Event[], segs: readonly Segment[]): Break | null {
+// Verify one chain's database log against itself and against the write-once segments.
+// Returns the first break, or null. A log can extend past the last segment: those events
+// are not yet anchored. `start` is the checkpoint the retained log begins after.
+export function verify(log: readonly Event[], segs: readonly Segment[], start: Checkpoint = ORIGIN): Break | null {
+	// The checkpoint is the root the retained log hangs from, so it is checked first, against
+	// the anchored head of the segment it ends while that segment still exists.
+	const anchor = segs.find((s) => s.to_seq === start.seq);
+	if (anchor && anchor.head_hash !== start.hash) return { seq: start.seq, reason: "checkpoint_mismatch" };
 	for (let i = 0; i < log.length; i++) {
 		const e = log[i];
-		if (e.seq !== i + 1) return { seq: i + 1, reason: "seq_gap" };
-		if (e.prev_hash !== (i === 0 ? GENESIS : log[i - 1].hash)) return { seq: e.seq, reason: "prev_mismatch" };
+		if (e.seq !== start.seq + i + 1) return { seq: start.seq + i + 1, reason: "seq_gap" };
+		if (e.prev_hash !== (i === 0 ? start.hash : log[i - 1].hash)) return { seq: e.seq, reason: "prev_mismatch" };
 		const { hash, ...unsigned } = e;
 		if (hashOf(unsigned) !== hash) return { seq: e.seq, reason: "hash_mismatch" };
 	}
-	let next = 1;
+	const last = start.seq + log.length;
+	const at = (seq: number) => log[seq - start.seq - 1];
+	// Segments of a purged prefix may have expired too, so the first one present may start later.
+	let next = segs.length && segs[0].from_seq <= start.seq + 1 ? segs[0].from_seq : 1;
 	for (const s of segs) {
 		if (s.from_seq !== next || s.events.length !== s.to_seq - s.from_seq + 1) return { seq: next, reason: "segment_gap" };
-		if (log.length < s.to_seq) return { seq: log.length + 1, reason: "missing_after_anchor" };
+		next = s.to_seq + 1;
+		if (s.to_seq <= start.seq) continue;
+		if (s.from_seq <= start.seq) return { seq: start.seq, reason: "checkpoint_mismatch" };
+		if (last < s.to_seq) return { seq: last + 1, reason: "missing_after_anchor" };
 		for (const a of s.events) {
-			const b = log[a.seq - 1];
+			const b = at(a.seq);
 			if (canonical(a) !== canonical(b)) return { seq: a.seq, reason: "segment_mismatch" };
 		}
-		if (log[s.to_seq - 1].hash !== s.head_hash) return { seq: s.to_seq, reason: "segment_mismatch" };
-		next = s.to_seq + 1;
+		if (at(s.to_seq).hash !== s.head_hash) return { seq: s.to_seq, reason: "segment_mismatch" };
 	}
 	return null;
 }
 
 // After a point-in-time restore the database can end before the last anchored
 // event. Rebuild the missing tail from the segments before writes resume.
-export function restore(log: readonly Event[], segs: readonly Segment[]): Event[] {
+export function restore(log: readonly Event[], segs: readonly Segment[], start: Checkpoint = ORIGIN): Event[] {
 	const out = log.map((e) => ({ ...e }));
-	for (const s of segs) for (const e of s.events) if (e.seq === out.length + 1) out.push({ ...e });
+	for (const s of segs) for (const e of s.events) if (e.seq === start.seq + out.length + 1) out.push({ ...e });
 	return out;
+}
+
+// Drop a chain's events up to the end of a segment, as the retention job does for the
+// general chain, and return the checkpoint the rest verifies from. The checkpoint is the
+// anchored segment head, never a hash read from the database.
+export function purge(log: readonly Event[], segs: readonly Segment[], upTo: number): { log: Event[]; checkpoint: Checkpoint } {
+	const seg = segs.find((s) => s.to_seq === upTo);
+	if (!seg) throw new Error(`purge: ${upTo} is not the end of a segment`);
+	return { log: log.filter((e) => e.seq > upTo).map((e) => ({ ...e })), checkpoint: { seq: upTo, hash: seg.head_hash } };
 }
 
 // Transcript retention: a transcript is write-once until `retentionDays`, then the

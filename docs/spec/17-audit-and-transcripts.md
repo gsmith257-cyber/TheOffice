@@ -2,12 +2,12 @@
 
 The company keeps two records of what happens:
 
-- **The audit trail** records every action: every agent tool call, request, decision, provider call, owner command, deploy and hosting change. It is kept for `audit.event_retention_days`, 2,557 days (7 years) at launch. That is owner decision O-20.
+- **The audit trail** records every action: every agent tool call, request, decision, provider call, owner command, deploy and hosting change. The owner decided its retention on 30 November 2026, under O-20. Accounting records are kept for `audit.accounting_retention_days`, 2,557 days or 7 years. The rest of the trail is kept for `audit.general_retention_days`, 365 days or 1 year.
 - **Agent transcripts** record every agent session in full: what the agent was given, what it wrote, every tool call and every result. Each is kept for `audit.transcript_retention_days`, 30 days, which the owner decided on 29 November 2026 under O-19. Legal holds can keep it longer.
 
 Within its retention, nobody can rewrite or delete either record: no agent, no builder and not the owner. Azure's locked immutability policies enforce that. What a policy does not cover is an unpaid subscription: Microsoft's documentation says normal data retention terms then apply. The audit store is part of the hosting the company pays for. Code can check the trail at any time, and a daily job does.
 
-`spec/audit/chain.ts` is the reference model for the trail and the retention rule. `node spec/audit/check.ts` checks it against tampering cases and golden hashes, and `node spec/audit/mutations.ts` breaks it 14 ways and checks that each break is caught.
+`spec/audit/chain.ts` is the reference model for the trail and the retention rule. `node spec/audit/check.ts` checks it against tampering cases and golden hashes, and `node spec/audit/mutations.ts` breaks it 19 ways and checks that each break is caught.
 
 ## What the trail records
 
@@ -31,12 +31,22 @@ The `runner` does not parse tool calls out of the transcript. `control` and the 
 
 1. **Append-only.** Every event goes through one database function, `append_event()`. No process role has `UPDATE`, `DELETE` or `TRUNCATE` on `event`, a trigger refuses those statements anyway, and the table's owner is a role that no process logs in as. Gate G-21 already maps each event type to the one role that may write it.
 2. **Hash chain.** Each event has a gapless `seq`, the previous event's hash in `prev_hash`, and its own `hash`. The hash is the SHA-256 of `prev_hash`, a newline, and the canonical JSON of the rest of the event. Canonical JSON sorts object keys, has no whitespace and allows integers only, since money is integer cents. Changing, removing, inserting or reordering any event breaks every hash after it. One writer at a time holds the chain's lock, which the launch volume allows.
-3. **Anchored outside the database.** Every `audit.segment_minutes`, 15 at launch, the audit job writes every event since the last segment, with the chain head, as one blob in the audit store. The store's container has a locked time-based retention policy of `audit.event_retention_days`. Azure documents that a locked policy cannot be deleted or shortened, that its blobs cannot be modified or deleted until their retention ends, and that a storage account holding them cannot be deleted. See [immutable storage](https://learn.microsoft.com/azure/storage/blobs/immutable-storage-overview) and [container-level WORM policies](https://learn.microsoft.com/azure/storage/blobs/immutable-container-level-worm-policies#scenarios), read on 29 November 2026.
+3. **Anchored outside the database.** Every `audit.segment_minutes`, 15 at launch, the audit job writes every event since the last segment, with the chain head, as one blob in the audit store. Each chain's segments go to its own container, under a locked time-based retention policy of that chain's retention. Azure documents that a locked policy cannot be deleted or shortened, that its blobs cannot be modified or deleted until their retention ends, and that a storage account holding them cannot be deleted. See [immutable storage](https://learn.microsoft.com/azure/storage/blobs/immutable-storage-overview) and [container-level WORM policies](https://learn.microsoft.com/azure/storage/blobs/immutable-container-level-worm-policies#scenarios), read on 29 November 2026.
 4. **Verified every day.** Every `audit.verify_interval_hours`, 24 at launch, the audit job recomputes the whole chain and compares every event with its copy in the segments. A difference records `audit.chain_broken`. `control` then places an `audit` hold on new commitments, which only the owner can release. The job also emails the owner through its own Azure Monitor action group, not through `control`.
 
 The segments matter because someone with database administrator rights can rewrite an event and recompute every hash after it. The chain alone cannot show that. The segments can, because they were written before the rewrite and cannot be changed. The window this leaves is the events newer than the last segment, at most 15 minutes of them. `spec/audit/check.ts` keeps that blind spot as a passing case, so nobody can claim more than the design gives. Reconciliation against the providers, below, covers the window: an effect at a provider that the trail does not explain is found within a day, whatever the database says.
 
 After a point-in-time restore, the database can end before the last segment. The audit job rebuilds the missing events from the segments with `restore_events()`, a function owned by the event table's owner that inserts the anchored rows exactly as they were. Only `office_audit` may call it, and only while writes are frozen. Verification must pass before any write resumes. That joins the restore rules in [security](07-security.md#backups-restore-and-replay).
+
+### Two chains, two retentions
+
+Accounting records must outlive the rest of the trail, but deleting old general events from a single chain would break the verification of every later accounting event. So the trail is two hash chains, each with its own `seq`, its own segments and its own container. Each is verified on its own.
+
+- **Accounting.** An event belongs to the accounting chain when its type is in `audit.accounting_event_types`, or when it belongs to an action request whose action kind has a money rail in the action-kind registry under gate G-19. That covers reservations, settlements, suspense, envelope moves, subscriptions, and every request, approval, provider call and receipt for a purchase, a refund or a payout. `chainFor` in the model decides it.
+- **General.** Everything else: agent runs and tool calls, tasks, cases, tickets, deploys, owner commands that move no money, and Activity Log changes.
+- **The books themselves.** The monthly close package goes to the accounting container under the same 7-year retention: the ledger export, bank statements, receipts and invoices, and the tax workpapers. See [reconciliation and close](05-treasury.md#reconciliation-and-close).
+- **Purging general events.** When a general segment passes `audit.general_retention_days`, the audit job deletes its events from the database through `purge_general_events()`, a function owned by the event table's owner. It cuts only at a segment boundary. It writes the checkpoint, the head of the last purged segment, to the accounting container, so the checkpoint cannot be changed later. Verification of the general chain then starts from that checkpoint. The model's `purge` and `verify` show this. The accounting chain is never purged within its retention.
+- **Lengthening.** The accountant may ask for longer. Azure lets a locked container policy be extended, though never shortened, so 7 years can grow later.
 
 ## Reconciling against the providers
 
@@ -71,11 +81,12 @@ Two storage accounts sit in their own resource group. The owner creates them at 
 
 | Account and container | Immutability | Retention | Written by | Read by |
 |---|---|---|---|---|
-| audit, `events` | container-level time-based policy, locked | `audit.event_retention_days` | the audit job, which can only create blobs | the audit job, the owner |
-| audit, `activity` | the same | the same | the Activity Log diagnostic setting | the audit job, the owner |
+| audit, `accounting` | container-level time-based policy, locked | `audit.accounting_retention_days` | the audit job, which can only create blobs: accounting segments, general-chain checkpoints and monthly close packages | the audit job, the Controller's close, the owner |
+| audit, `general` | the same | `audit.general_retention_days` | the audit job, which can only create blobs | the audit job, the owner |
+| audit, `activity` | the same | `audit.general_retention_days` | the Activity Log diagnostic setting | the audit job, the owner |
 | transcripts, `runs` | version-level, a locked 30-day default for every version, legal holds per version | `audit.transcript_retention_days` | the `runner`, through its own identity, which can only create blobs | `control` for permitted reads, the fixture job and the owner. The audit job sets and clears legal holds and purges. |
 
-Every policy is locked, because an unlocked one can be shortened or deleted, and its blobs with it. Locking cannot be undone. Once the `events` policy is locked, those blobs and their account stay for the full retention. That is the point of locking, and it is why the retention is an owner decision. Microsoft recommends locking a policy within 24 hours of testing it. PR-09c tests the behavior in `dev` under a policy locked at one day, the minimum. PR-18 creates the production policies and locks them before the first live pilot.
+Every policy is locked, because an unlocked one can be shortened or deleted, and its blobs with it. Locking cannot be undone. Once the `accounting` policy is locked, those blobs and their account stay for the full 7 years. That is the point of locking, and it is why the retention is an owner decision. Microsoft recommends locking a policy within 24 hours of testing it. PR-09c tests the behavior in `dev` under a policy locked at one day, the minimum. PR-18 creates the production policies and locks them before the first live pilot.
 
 ## Cost
 
@@ -84,7 +95,7 @@ East US list prices from the Azure Retail Prices API, read on 29 November 2026: 
 | Item | Launch estimate | Monthly cost |
 |---|---|---|
 | Segments | 96 writes a day, about 2,900 a month | about $0.02 |
-| Events | 50,000 events a month at 1 KB, about 4.2 GB after seven years | under $0.10, at year seven |
+| Events | 50,000 events a month at 1 KB: the general chain holds about 0.6 GB at a time, and the accounting chain, the smaller one, at most about 4.2 GB after seven years | under $0.10 |
 | Transcripts | 3,000 runs a month at 200 KB compressed, about 0.6 GB held at a time | about $0.03, writes included |
 | Activity Log export | hourly blobs | a few cents |
 
@@ -99,9 +110,11 @@ The `audit` section of `spec/policy/operating.launch.json`:
 | `segment_minutes` | 15 | how often events are anchored, and so the longest stretch reconciliation alone covers |
 | `verify_interval_hours` | 24 | how often the whole chain is checked against the segments |
 | `reconcile_interval_hours` | 24 | how often provider records are matched against the trail |
-| `event_retention_days` | 2557 | how long the trail is kept. Owner decision O-20, with the accountant's advice. |
+| `accounting_retention_days` | 2557 | how long accounting events and the monthly close packages are kept. Owner decision O-20. |
+| `general_retention_days` | 365 | how long the rest of the trail and the Activity Log export are kept. Owner decision O-20. |
+| `accounting_event_types` | treasury, reservation, suspense, envelope, settlement and subscription events | the event types kept as accounting records, besides every event of a money action |
 | `transcript_retention_days` | 30 | how long transcripts are kept. Owner decision O-19. |
 
-`node spec/policy/check.ts` refuses an event retention above Azure's 146,000-day maximum, a transcript retention longer than the event retention, and a segment interval longer than the verify interval.
+`node spec/policy/check.ts` refuses an accounting retention above Azure's 146,000-day maximum, retentions that do not run transcripts, then general, then accounting, a segment interval longer than the verify interval, and an accounting event type that the domain model does not define.
 
 The rules in this document are gates G-68 to G-73 in the [gate register](15-gates.md).
