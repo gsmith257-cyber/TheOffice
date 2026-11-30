@@ -407,17 +407,23 @@ test("only an eligible role approves a correction, and the database refuses a re
 	const expired = await approve(b, wrong, right);
 	await su.query("update decision set expires_at = now() - interval '1 second' where id = $1", [expired]);
 	await assert.rejects(correctEntry(db, b.ctx, wrong, right, expired), Refused);
-	// control skipping its own check: a reversing entry whose event names no decision, or an expired one.
-	for (const decision of [null, expired]) {
-		await db.query("begin");
-		const reversal = db.query(
+	// control skipping its own check: a reversing entry whose event names no decision or an expired one, a valid
+	// decision used on another entry, or one posted by a role other than its requester.
+	const other = await postEntry(db, b.ctx, draft("2026-11-03", "5300", 500));
+	const valid = await approve(b, wrong, right);
+	const sneak = (decision: string | null, reverses: JournalEntryId, poster: string) =>
+		db.query(
 			`with e as (select (append_event($1, 'journal.posted', $2, null, $3, jsonb_build_object('decision', $5::text), $4)).id)
 			insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo, reverses) select $6, $2, '2026-11-04', '2026-11', e.id, $3, 'sneaky', $7 from e`,
-			[newId("event"), b.entity, b.policy, b.controller, decision, newId("journal_entry"), wrong],
+			[newId("event"), b.entity, b.policy, poster, decision, newId("journal_entry"), reverses],
 		);
-		await assert.rejects(reversal, { code: "23514", constraint: "reviewed_correction" }).finally(() => db.query("rollback"));
+	for (const [decision, reverses, poster] of [[null, wrong, b.controller], [expired, wrong, b.controller], [valid, other, b.controller], [valid, wrong, b.gm]] as const) {
+		await db.query("begin");
+		await assert.rejects(sneak(decision, reverses, poster), { code: "23514", constraint: "reviewed_correction" }, `${decision} ${reverses} ${poster}`).finally(() => db.query("rollback"));
 	}
-	assert.equal(await entries(b.entity), 1);
+	await db.query("begin");
+	await sneak(valid, wrong, b.controller).finally(() => db.query("rollback"));
+	assert.equal(await entries(b.entity), 2);
 });
 
 test("a correction cannot reverse another entity's entry", async () => {
