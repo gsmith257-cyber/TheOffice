@@ -10,11 +10,13 @@ alter table standing_authorization add column counterparty text not null check (
 alter table standing_authorization add column conditions jsonb not null check (jsonb_typeof(conditions) = 'array');
 alter table standing_authorization add column signed_at timestamptz(3) not null;
 alter table standing_authorization add constraint standing_lifetime check (expires_at > signed_at and expires_at <= signed_at + interval '90 days');
-alter table standing_authorization add constraint standing_caps check (
+-- A missing or null cap makes the comparisons null, which a check would pass, so null fails.
+alter table standing_authorization add constraint standing_caps check (coalesce(
 	(caps ->> 'per_action_cents')::bigint > 0
 	and (caps ->> 'per_action_cents')::bigint <= (caps ->> 'period_cents')::bigint
-	and (caps ->> 'period_days')::integer between 1 and 90
-);
+	and (caps ->> 'period_days')::integer between 1 and 90,
+	false
+));
 
 -- The owner signs it, for a business of its entity, and for a kind whose registry row allows standing cover. A
 -- human-only act, a policy change and a hold release have no such row.

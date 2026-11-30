@@ -186,6 +186,11 @@ test("Unit: signing an authorization for an excluded act, such as account creati
 	await assert.rejects(insert({ owner: w.role.ceo }), { code: "23514", constraint: "standing_signer" });
 	await assert.rejects(insert({ expires_at: hoursAfter(T0, 24 * 90 + 1) }), { code: "23514", constraint: "standing_lifetime" });
 	await assert.rejects(insert({ caps: { per_action_cents: 2, period_cents: 1, period_days: 1 } }), { code: "23514", constraint: "standing_caps" });
+	for (const missing of ["per_action_cents", "period_cents", "period_days"]) {
+		const { [missing]: _, ...caps } = { per_action_cents: 1, period_cents: 1, period_days: 1 };
+		await assert.rejects(insert({ caps }), { code: "23514", constraint: "standing_caps" }, `caps without ${missing}`);
+		await assert.rejects(insert({ caps: { ...caps, [missing]: null } }), { code: "23514", constraint: "standing_caps" }, `caps with a null ${missing}`);
+	}
 	await insert({});
 	await assert.rejects(s.control.query("update standing_authorization set expires_at = expires_at + interval '1 day'"), { code: "42501" }, "a change is a new authorization");
 });
