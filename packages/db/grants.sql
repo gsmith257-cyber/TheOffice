@@ -19,7 +19,7 @@ begin
 end $$;
 revoke create on schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
 revoke all on all tables in schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
-revoke all on all functions in schema public from public;
+revoke all on all functions in schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
 do $$ begin execute format('revoke temporary on database %I from public, office_audit, office_console, office_control, office_executor, office_runner', current_database()); end $$;
 grant execute on function is_id, canonical_json, event_json, event_hash to public;
 grant select on table action_request to office_audit;

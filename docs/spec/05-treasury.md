@@ -151,7 +151,7 @@ Seats that the owner pays for, such as the supplied subscriptions, are not commi
 1. A worker, GM or other role submits a typed `ActionRequest` (see [authority](04-authority.md)).
 2. `control` computes the action digest, routes the approver, and records the decision request.
 3. The approver signs a decision bound to the digest. An approval never covers a different digest.
-4. `control` reserves atomically. In Postgres this is one transaction with a conditional `UPDATE envelope SET remaining = remaining - $1 WHERE id = $2 AND remaining >= $1`, plus the same for each ceiling. A zero row count is a rejection.
+4. `control` reserves atomically. In Postgres this is one transaction with a conditional `UPDATE ceiling SET used_cents = used_cents + $1 WHERE id = $2 AND used_cents + $1 <= limit_cents` for each ceiling, and the same conditional draw on each envelope. A zero row count is a rejection. The envelope rows arrive with [PR-05](13-build-plan.md#pr-05-treasury-on-postgres), which adds their [who-writes row](07-security.md#who-writes-each-table) and their grant.
 5. `control` issues a capability that names the digest, the reservation and an expiry.
 6. The executor rechecks, then calls the provider with the reservation id as the idempotency key.
 7. On a timeout, the executor looks the purchase up by that key before doing anything else. It never sends a second request while the first may still land.

@@ -3,9 +3,10 @@
 // The URL's user must be a superuser. Each run creates a scratch database and drops it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
-import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES } from "./grants.ts";
+import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES, schemaColumns } from "./grants.ts";
 import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
@@ -152,6 +153,17 @@ test("a migrate run with nothing pending takes TEMP back from PUBLIC and every p
 	const r = sql(`select string_agg(r, ' ') from unnest(array['public', ${matrix.roles.map((r) => `'${r}'`).join(", ")}]) r where has_database_privilege(r, current_database(), 'temporary');`);
 	ok(r);
 	assert.equal(r.stdout.trim(), "");
+});
+
+test("a migrate run with nothing pending takes back a function grant that grants.json does not give", () => {
+	ok(sql("grant execute on function restore_events to office_control;"));
+	assert.deepEqual(migrate(url), []);
+	assert.equal(sql("select has_function_privilege('office_control', 'restore_events'::regproc, 'execute');").stdout.trim(), "f");
+});
+
+test("G-21: the columns grants.ts reads from the migrations are the columns of every table", () => {
+	const actual = json<Record<string, string[]>>(sql(`select json_object_agg(table_name, cols) from (select table_name, json_agg(column_name::text order by ordinal_position) cols from information_schema.columns where table_schema = 'public' and table_name <> 'schema_migration' group by table_name) t;`));
+	assert.deepEqual(schemaColumns, actual);
 });
 
 test("a temp table named posting does not shadow the balance check, even for a role granted TEMP", () => {
@@ -314,6 +326,7 @@ test("the database's hash function reproduces the two golden hashes of spec/audi
 });
 
 test("the database sorts keys by code point as chain.ts does, so a key outside the BMP hashes the same", () => {
+	assert.match(readFileSync(new URL("../../docs/spec/17-audit-and-transcripts.md", import.meta.url), "utf8"), /Canonical JSON sorts object keys by code point,/);
 	const [e] = append([], {
 		chain: "general",
 		id: "evt_0001",
