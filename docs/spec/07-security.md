@@ -16,7 +16,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
 
-The executor runs treasury's [recheck](05-treasury.md#recheck-before-execution) inside the transaction that claims a capability, so it reads what treasury's state loader reads: `treasury`, `envelope`, `ceiling`, `obligation`, `reservation`, `business` and `policy_version`, and of `event` only `seq`, `type`, `entity` and `payload`, which the loader needs to find open suspense items. It also calls `lock_chain_heads()` before it writes a receipt that has no event of its own.
+The executor runs treasury's [recheck](05-treasury.md#recheck-before-execution) inside the transaction that claims a capability, so it reads what treasury's state loader reads: `treasury`, `envelope`, `ceiling`, `obligation`, `reservation`, `business` and `policy_version`, and of `event` only `seq`, `type`, `entity` and `payload` of `suspense.opened` and `suspense.cleared` events, which the loader needs to find open suspense items. A column grant limits the columns, and row-level security on `event` limits the rows: `office_executor`'s policy admits those two types, and `office_control`, `office_console` and `office_audit` each read every row. A role with no policy reads no row of `event`. The owner is exempt, so the owner's functions, such as `append_event()` and `restore_events()`, read the whole log, and row security is never forced on the owner. It also calls `lock_chain_heads()` before it writes a receipt that has no event of its own.
 
 ### Who writes each table
 

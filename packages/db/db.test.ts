@@ -216,6 +216,21 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 	}
 });
 
+test("G-21: office_executor reads only suspense events, and every other reader of event reads every row", () => {
+	seed();
+	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created"]) ok(sql(appendSql(type), as("office_control")));
+	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
+	const seen = (role: string, columns = "type") =>
+		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
+	const all = seen("");
+	assert.ok(all.types.length > 2, "the log holds more than suspense events");
+	for (const role of ["office_control", "office_console", "office_audit"]) assert.deepEqual(seen(role), all, role);
+	const suspense = all.types.filter((t) => t.startsWith("suspense."));
+	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared');"));
+	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: suspense, rows });
+	refused(sql("select from event;", as("office_runner")), "42501", /permission denied for table event/);
+});
+
 test("G-21: as office_runner, inserting an approval.decided event fails, and office_control succeeds", () => {
 	seed();
 	refused(sql(appendSql("approval.decided"), as("office_runner")), "42501", /office_runner may not insert approval\.decided/);
