@@ -159,7 +159,8 @@ function githubLanded(): IsLanded {
 		const token = process.env.GITHUB_TOKEN;
 		const repo = process.env.GITHUB_REPOSITORY;
 		if (!token || !repo) throw new Error("GITHUB_TOKEN or GITHUB_REPOSITORY is not set, so merged PRs cannot be read");
-		const base = process.env.GITHUB_BASE_REF || "main";
+		// A dependency lands when it merges into main. A stacked PR's base branch is not where its dependencies land.
+		const base = "main";
 		const ids = new Set<string>();
 		for (let page = 1; ; page++) {
 			const res = await fetch(`https://api.github.com/repos/${repo}/pulls?state=closed&base=${encodeURIComponent(base)}&per_page=100&page=${page}`, {
