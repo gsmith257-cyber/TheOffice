@@ -1,0 +1,88 @@
+// Where inbound mail lands. The executor records a completed delta round: its messages and the new cursor, in one
+// transaction, so a crash between them repeats the round and adds nothing. control then opens one task per message.
+//
+// The task system is build plan PR-12a. Until it lands, openTasks is its smallest seam: a `mail.inbound` task owned
+// by the business's GM, due a day after the mail arrived, with its `task.created` event.
+import type pg from "pg";
+import type { BusinessId, ConnectorId, LegalEntityId, TaskId } from "../../core/ids.ts";
+import { newId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import type { Cursor, InboundMessage } from "./mail.ts";
+
+export const TASK_TYPE = "mail.inbound";
+export const TASK_DUE_HOURS = 24;
+
+async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+	const c = await pool.connect();
+	try {
+		await c.query("begin");
+		const v = await body(c);
+		await c.query("commit");
+		return v;
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+
+// As office_executor. Returns how many messages were new.
+export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; business: BusinessId; messages: readonly InboundMessage[]; cursor: Cursor; at: Instant }): Promise<number> {
+	return tx(pool, async (c) => {
+		await c.query("select lock_chain_heads()");
+		let added = 0;
+		for (const m of r.messages)
+			added += (
+				await c.query(
+					`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+					values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
+					[r.connector, r.business, m.mailbox, m.folder, m.graph_id, m.internet_message_id, m.from, m.reply_to, m.subject, m.body, m.body_sha256, m.received_at],
+				)
+			).rowCount ?? 0;
+		if (r.cursor.deltatoken !== null)
+			await c.query(
+				`insert into mail_cursor (connector, mailbox, folder, deltatoken, updated_at) values ($1, $2, $3, $4, $5)
+				on conflict (connector, mailbox, folder) do update set deltatoken = excluded.deltatoken, updated_at = excluded.updated_at`,
+				[r.connector, r.cursor.mailbox, r.cursor.folder, r.cursor.deltatoken, r.at],
+			);
+		return added;
+	});
+}
+
+export async function cursorOf(pool: pg.Pool, connector: ConnectorId, mailbox: string, folder: string): Promise<Cursor> {
+	const row = (await pool.query("select deltatoken from mail_cursor where connector = $1 and mailbox = $2 and folder = $3", [connector, mailbox, folder])).rows[0];
+	return { mailbox, folder, deltatoken: row ? String(row.deltatoken) : null };
+}
+
+// As office_control: a task for each inbound message of the entity that has none.
+export async function openTasks(pool: pg.Pool, entity: LegalEntityId): Promise<TaskId[]> {
+	return tx(pool, async (c) => {
+		await c.query("select lock_chain_heads()");
+		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
+		const open = (
+			await c.query(
+				`select m.connector, m.graph_id, m.business, m.received_at from mail_message m join business b on b.id = m.business
+				where b.entity = $1 and m.task is null order by m.received_at, m.graph_id for update of m`,
+				[entity],
+			)
+		).rows;
+		const out: TaskId[] = [];
+		for (const m of open) {
+			const task = newId("task") as TaskId;
+			await c.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), "task.created", entity, m.business, policy, { task, task_type: TASK_TYPE, mail: { connector: m.connector, graph_id: m.graph_id } }, null]);
+			let type = (await c.query("select id from task_type where name = $1", [TASK_TYPE])).rows[0]?.id;
+			if (!type) {
+				type = newId("task_type");
+				await c.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual')", [type, TASK_TYPE]);
+			}
+			const gm = (await c.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [m.business])).rows[0]?.id;
+			if (!gm) throw new Error(`business ${m.business} has no GM to own its mail`);
+			const due = new Date(new Date(m.received_at).getTime() + TASK_DUE_HOURS * 3_600_000).toISOString();
+			await c.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, m.business, type, gm, due]);
+			await c.query("update mail_message set task = $3 where connector = $1 and graph_id = $2", [m.connector, m.graph_id, task]);
+			out.push(task);
+		}
+		return out;
+	});
+}

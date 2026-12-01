@@ -25,7 +25,7 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 ## Registries
 
-`resolve` turns a draft's registry ids into the destination the digest covers. The vendor registry is here: `vendor`, its dated `vendor_quote` (G-13), and `payment_details`, which the resolver reads only once `usable_from` has passed (G-23). The customer, charge and connector registries arrive with PR-10 and PR-11. Until then a `refund`, `mail.send` or connector draft is refused with `registry_unavailable`.
+`resolve` turns a draft's registry ids into the destination the digest covers. The vendor registry is here: `vendor`, its dated `vendor_quote` (G-13), and `payment_details`, which the resolver reads only once `usable_from` has passed (G-23). A `mail.send` resolves here too (PR-11): a lead is an inbound `mail_message` of the same business, whose recipient is its sender and never its Reply-To, and which gets public and business-internal data only; a customer is the latest `customer_contact`, and a pending one gets no customer data (G-23). Refusals: `unknown_lead`, `unknown_customer`, `data_flow`, `contact_pending`. The charge and connector registries arrive with PR-10. Until then a `refund` or connector draft is refused with `registry_unavailable`.
 
 ## Standing authorizations
 
@@ -35,7 +35,7 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 - A request that reaches the owner by escalation, rather than by its first routing, is the owner's to decide in person.
 - The `standing_authorization.expired` event and the owner's editor: PR-09a's loop and PR-09's console.
-- A `mail.send` commits no money, so its caps never bind. Its registry, and any count cap it needs, arrive with PR-11.
+- A `mail.send` commits no money, so its caps never bind. A count cap, if one is needed, is not built.
 - The executor's claim, recheck, stop mode and receipts, and its own call to `blockedBy()` before each provider call, are in [`packages/executor`](../../executor/README.md), PR-08.
 - The decision deadline, a sweep of capabilities that expired unclaimed and nobody retried, and the 14-day owner-decision review job: PR-09a's loop.
 - The brain's claims behind `ClaimSource`: PR-13.

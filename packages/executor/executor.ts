@@ -49,7 +49,7 @@ export type Config = {
 	lookupsAfterBound?: number;
 };
 
-export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked";
+export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "suppressed";
 
 // The outcome the executor reports. A call stays ambiguous when the owner stop halts its lookups, which makes it
 // residual exposure, or when the provider stops answering them after the landing bound. Reconciliation against the
@@ -243,6 +243,8 @@ export function executor(cfg: Config) {
 				const guards: Guards = { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
 				const blockers = blockedBy(subject, guards, now);
 				if (blockers.length) refuse("blocked", blockers);
+				// G-50: a recipient who unsubscribed after the approval is refused here, before the provider call.
+				if (a.kind === "mail.send" && (await c.query("select from mail_suppression where business = $1 and address = any($2)", [a.business, a.recipients.map((r) => r.toLowerCase())])).rowCount) refuse("suppressed");
 				if (p.reservation) {
 					const r = await treasury(within(c), entity).recheck(p.reservation, now);
 					if (r !== "ok") throw new Refused({ ok: false, reason: "recheck_failed", recheck: r });

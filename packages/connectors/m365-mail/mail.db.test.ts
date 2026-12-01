@@ -1,0 +1,216 @@
+// The build plan's Result for PR-11 against Postgres and the fake Graph: mail to the shared mailbox opens a task, and
+// an approved reply sends with the outbound footer through control and the executor. Also G-23, G-27 and G-50.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/m365-mail/mail.db.test.ts
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import pg from "pg";
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { authority } from "../../control/authority/authority.ts";
+import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
+import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
+import { type Call, requestFor } from "../../executor/connector.ts";
+import { executor } from "../../executor/executor.ts";
+import { virtualClock } from "../../executor/fake.ts";
+import { FakeGraph } from "./fake.ts";
+import { deltaRound } from "./inbound.ts";
+import { isolationReport } from "./isolation.ts";
+import { type Footer, m365Mail, MANIFEST, sha256 } from "./mail.ts";
+import { cursorOf, openTasks, recordRound } from "./store.ts";
+
+const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const owner = generateKeyPairSync("ed25519");
+const signing = generateKeyPairSync("ed25519");
+
+let s: Scratch;
+let execPool: pg.Pool;
+before(async () => {
+	s = await scratch("m365mail");
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	execPool = new pg.Pool({ connectionString: u.toString(), max: 4 });
+});
+after(async () => {
+	await execPool.end();
+	await s.drop();
+});
+
+const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 86_400_000).toISOString() as Instant;
+const T1 = hoursAfter(T0, 1);
+const WEEK = hoursAfter(T0, 24 * 7);
+const A = "support@a.example.com";
+const SENDER = "pat@sender.example.net";
+const TOKEN_A = "fixture-token-a";
+const BODY = "Thanks for writing. Your order ships tomorrow.";
+const FOOTER: Footer = { disclosure: "This reply was written by an AI agent of Fixture Shop.", postal_address: "Fixture Shop, 1 Example Way, Springfield", unsubscribe_url: "https://mail.example.com/unsubscribe/fixture-token" };
+const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller", "compliance", "independent_reviewer"];
+const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+
+// One entity, business A with a live mail connector, a role per title, and an owner-signed delegation for each agent
+// approver. The fake tenant holds one message from SENDER, whose Reply-To points elsewhere.
+async function world() {
+	const entity = newId("legal_entity") as LegalEntityId;
+	const business = newId("business") as BusinessId;
+	const task = newId("task") as TaskId;
+	const tty = newId("task_type");
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, entity]);
+	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
+	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" || t === "worker" ? business : null, t]);
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role.worker]);
+	await openTreasury(s.control, entity);
+	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, T0);
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	for (const x of TITLES) if (x !== "owner") for (const k of ["spend", "data", "scope"]) ok(await a.delegate(signDocument({ role: role[x], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	const connector = newId("connector") as ConnectorId;
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+
+	const fake = new FakeGraph(new Map([[TOKEN_A, [A]]]));
+	fake.deliver(A, { id: `msg-${business}`, internetMessageId: "<1@sender.example.net>", from: SENDER, replyTo: "attacker@elsewhere.example.net", subject: "Where is my order?", body: "Hello, where is my order?", receivedDateTime: T0 });
+	const adapter = m365Mail({ body: (h) => (h === sha256(BODY) ? BODY : null), footer: () => FOOTER, manifest: DEV });
+	const send = (c: Call) => fake.send(requestFor(adapter.parsed, c, TOKEN_A));
+
+	// The executor's inbound sync: one delta round, recorded with its cursor.
+	async function sync(): Promise<number> {
+		const round = await deltaRound(adapter.parsed, send, await cursorOf(execPool, connector, A, "inbox"));
+		return recordRound(execPool, { connector, business, messages: round.messages, cursor: round.cursor, at: T0 });
+	}
+
+	const draft = (over: Record<string, unknown> = {}) => ({ kind: "mail.send", entity, business, to: { lead: `msg-${business}` }, body_sha256: sha256(BODY), data: ["business_internal"], expires_at: WEEK, ...over });
+
+	// A reply approved by the routed approver, with its capability issued at T1.
+	async function approved(over: Record<string, unknown> = {}) {
+		const sub = ok(await a.submit({ requester: role.worker, task, draft: draft(over), at: T1 }));
+		const title = (sub.approvers[0] ?? "gm") as RoleTitle;
+		ok(await a.decide({ request: sub.request, approver: role[title], outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
+		ok(await a.reserve({ request: sub.request, at: T1 }));
+		return { request: sub.request, cap: ok(await a.issue({ request: sub.request, at: T1 })) };
+	}
+
+	async function start() {
+		const ex = executor({
+			pool: execPool,
+			entity,
+			environment: "development",
+			controlKey: signing.publicKey,
+			adapters: new Map([["m365-mail", adapter]]),
+			vault: async (_c, ref) => ({ ref, environment: "development", secret: TOKEN_A }),
+			transport: fake,
+			clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
+			lookupEveryMs: 60_000,
+		});
+		const loaded = await ex.load();
+		assert.deepEqual(loaded.refused, []);
+		return ex;
+	}
+
+	return { entity, business, role, connector, a, fake, adapter, send, sync, draft, approved, start };
+}
+
+test("Result: mail to the business's shared mailbox opens a task, and an approved reply sends with the outbound footer", async () => {
+	const w = await world();
+	assert.equal(await w.sync(), 1);
+	assert.equal(await w.sync(), 0, "the next round starts from the stored cursor");
+	// A round that failed before its cursor was stored is repeated in full, and adds nothing.
+	const again = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null });
+	assert.equal(await recordRound(execPool, { connector: w.connector, business: w.business, messages: again.messages, cursor: again.cursor, at: T0 }), 0);
+	const tasks = await openTasks(s.control, w.entity);
+	assert.equal(tasks.length, 1);
+	assert.deepEqual(await openTasks(s.control, w.entity), [], "one task per message");
+	const t = (await s.admin.query("select t.business, r.name, ty.name as type from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
+	assert.deepEqual(t, { business: w.business, name: "gm", type: "mail.inbound" });
+	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0].n, 1);
+
+	const { request, cap } = await w.approved();
+	const action = (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
+	assert.deepEqual(action.recipients, [SENDER], "the sender, never the Reply-To it chose");
+	const ex = await w.start();
+	const out = ok(await ex.execute(cap));
+	assert.equal(out.state, "succeeded");
+	assert.equal(w.fake.sent.length, 1);
+	const [sent] = w.fake.sent;
+	assert.deepEqual(sent?.to, [SENDER]);
+	assert.ok(sent?.content.startsWith(FOOTER.disclosure) && sent.content.includes(BODY) && sent.content.includes(FOOTER.postal_address) && sent.content.includes(FOOTER.unsubscribe_url));
+	assert.equal((await s.admin.query("select count(*)::int as n from receipt where action_request = $1", [request])).rows[0].n, 1);
+});
+
+test("Unit: a reply to a recipient outside the data-flow table is refused before the provider call", async () => {
+	const w = await world();
+	await w.sync();
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task: (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id, draft: w.draft({ data: ["business_internal", "customer_personal"] }), at: T1 })), "data_flow");
+	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 0);
+});
+
+test("G-16: a reply whose answer was lost is found in Sent Items by its key and never resent", async () => {
+	const w = await world();
+	await w.sync();
+	const { cap } = await w.approved();
+	w.fake.loseNextReplyAnswer = true;
+	const out = ok(await (await w.start()).execute(cap));
+	assert.equal(out.state, "succeeded");
+	assert.equal(w.fake.sent.length, 1);
+});
+
+test("G-50: a recipient who unsubscribed after the approval is refused before the provider call", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	await s.control.query("insert into mail_suppression (business, address, suppressed_at) values ($1, $2, $3)", [w.business, SENDER, T1]);
+	assert.equal(reason(await (await w.start()).execute(cap)), "suppressed");
+	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 0);
+	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n, 0);
+});
+
+test("G-23: mail with customer data to a pending contact is refused; a confirmed contact gets it", async () => {
+	const w = await world();
+	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
+	await s.control.query("insert into customer_contact (business, customer, address, state, recorded_at) values ($1, 'cus_1', 'new@customer.example.net', 'pending', $2)", [w.business, T0]);
+	const orderHistory = w.draft({ to: { customer: "cus_1" }, data: ["customer_personal"] });
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: orderHistory, at: T1 })), "contact_pending");
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { customer: "cus_1" }, data: ["public"] }), at: T1 })), "ok");
+	await s.control.query("update customer_contact set state = 'confirmed', confirmed_at = $2 where business = $1 and customer = 'cus_1'", [w.business, T1]);
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: orderHistory, at: T1 })), "ok");
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { customer: "cus_1" }, data: ["payment_reference"] }), at: T1 })), "data_flow");
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { lead: "msg-of-another-business" } }), at: T1 })), "unknown_lead");
+});
+
+test("a reply never leaves through another business's connector, whatever the thread names", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	const foreign = newId("connector") as ConnectorId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [foreign, other]);
+	await s.admin.query(
+		`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+		values ($1, $2, $3, 'inbox', $4, '<x@sender.example.net>', $5, '{}', 's', 'b', $6, $7)`,
+		[foreign, w.business, A, `msg-${w.business}`, SENDER, sha256("b"), T0],
+	);
+	const { cap } = await w.approved();
+	assert.equal(reason(await (await w.start()).execute(cap)), "no_connector");
+	assert.equal(w.fake.sent.length, 0);
+});
+
+test("G-27: a fixture app with tenant-wide Mail.Read fails the scan and holds mail", async () => {
+	const w = await world();
+	await w.sync();
+	const { cap } = await w.approved();
+	const graphRoles = [{ id: "role-mail-read", value: "Mail.Read" }];
+	const get = async (url: string) => {
+		if (url.includes("/users/")) return { status: url.includes(encodeURIComponent(A)) ? 200 : 403, json: {} };
+		if (url.includes("appRoleAssignedTo")) return { status: 200, json: { value: [{ appRoleId: "role-mail-read", principalDisplayName: "fixture app" }] } };
+		return { status: 200, json: { value: [{ id: "graph-sp", appRoles: graphRoles }] } };
+	};
+	const report = await isolationReport(get, { base: "https://graph.microsoft.com", appToken: "a", scanToken: "s", mailbox: A, deny: ["support@b.example.com"], lastScopeChange: T0, now: new Date(Date.parse(T0) + 3 * 3_600_000), exchange: null });
+	assert.equal(report.code, 1);
+	ok(await w.a.placeHold({ scope: { scope: "connector", connector: w.connector }, class: "compliance", by: w.role.compliance, at: T1 }));
+	assert.equal(reason(await (await w.start()).execute(cap)), "blocked");
+	assert.equal(w.fake.sent.length, 0);
+});

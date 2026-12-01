@@ -8,7 +8,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 |---|---|---|---|
 | `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs and transcripts. It submits action requests to `control`. |
 | `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
-| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts, external transactions from provider answers and feeds, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
+| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business | receipts, external transactions from provider answers and feeds, inbound mail with its delta cursors and subscriptions, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
 | `console` | `control` only | the owner's session | nothing directly |
 | `brain` | none | none | its own index directory |
 | GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
@@ -45,6 +45,11 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `obligation` | `control` | `control`, only `closed_at` |
 | `external_transaction` | `executor`, from a provider's answer to a call or from its feed | nobody |
 | `receipt` | `executor`, after each provider call | nobody |
+| `mail_message` | `executor`, from a mail connector's delta answers | `control`, only `task`, when it opens the message's task |
+| `mail_cursor` | `executor`, when a delta round completes | `executor`, only `deltatoken` and `updated_at`, when the next round completes |
+| `mail_subscription` | `executor`, from Graph's answer when it creates a subscription | `executor`, only `expires_at`, when it renews one |
+| `mail_suppression` | `control`, when a recipient follows an unsubscribe link | nobody. G-50 refuses a send to it. |
+| `customer_contact` | `control`, when a customer gives a contact | `control`, only `state` and `confirmed_at`, when the customer confirms it through the old contact |
 | `compliance_case` | `control` | `control`, only `state` and `review_on` |
 | `hold` | `control` | `control`, only `released_at` and `released_by`, when a role with `hold.release` for its class releases it. A trigger refuses the role whose request it blocks. |
 | `approval_hop` | `control`, when it routes or escalates a request | nobody. An escalation is a new hop, and the hop cap is 4. |
