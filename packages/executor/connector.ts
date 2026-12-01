@@ -82,6 +82,10 @@ export function guard(m: Manifest, r: Request): Request {
 const fits = (declared: Operation["query"], query: Request["query"]): boolean =>
 	Object.keys(query).every((k) => Object.hasOwn(declared, k)) && Object.entries(declared).every(([k, v]) => v === null || query[k] === v);
 
+export function callFromLink(_m: Manifest, _operation: string, _params: Readonly<Record<string, string>>, _link: string): Call {
+	throw new Error("not implemented");
+}
+
 // The one place a URL is built. Transports call it.
 export function urlOf(r: Request): string {
 	const q = Object.keys(r.query)
