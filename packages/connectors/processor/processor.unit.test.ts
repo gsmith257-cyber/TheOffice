@@ -74,9 +74,9 @@ test("a lost refund is found by its key among the recent refunds, and an error o
 
 test("a list continues from its last item until Stripe says it has no more, and never through a URL Stripe sent", async () => {
 	const first: Call = { operation: "balance_transactions", params: {}, query: { payout: "po_1" }, body: null, key: null };
-	assert.deepEqual(nextPage(first, { object: "list", url: "https://evil.example/v1/x", has_more: true, data: [{ id: "txn_1" }, { id: "txn_2" }] })?.query, { payout: "po_1", starting_after: "txn_2" });
-	assert.equal(nextPage(first, { object: "list", has_more: false, data: [{ id: "txn_2" }] }), null);
-	assert.equal(nextPage(first, { object: "list", has_more: true, data: [{ id: "txn_2&limit=1" }] }), null);
+	assert.deepEqual(nextPage(m, first, { object: "list", url: "https://evil.example/v1/x", has_more: true, data: [{ id: "txn_1" }, { id: "txn_2" }] })?.query, { payout: "po_1", starting_after: "txn_2" });
+	assert.equal(nextPage(m, first, { object: "list", has_more: false, data: [{ id: "txn_2" }] }), null);
+	assert.equal(nextPage(m, first, { object: "list", has_more: true, data: [{ id: "txn_2&limit=1" }] }), null);
 	const fake = new FakeStripe("whsec_test", () => Date.parse("2026-12-01T00:00:00Z"));
 	fake.pageSize = 2;
 	for (const amount of [1000, 2000, 3000, 4000, 5000]) fake.pay(amount);

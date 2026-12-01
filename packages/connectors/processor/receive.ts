@@ -42,7 +42,7 @@ export async function list(r: Receiver, first: Call): Promise<Record<string, unk
 		const data = (answer as { data?: unknown }).data;
 		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
 		out.push(...(data as Record<string, unknown>[]));
-		call = nextPage(call, answer);
+		call = nextPage(r.manifest, call, answer);
 	}
 	return out;
 }

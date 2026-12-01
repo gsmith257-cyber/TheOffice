@@ -2,7 +2,8 @@
 // is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
 import { readFileSync } from "node:fs";
 import type { Action } from "@theoffice/core/authority/action.ts";
-import { type Adapter, type Call, Disallowed, type Effect } from "@theoffice/executor/connector.ts";
+import type { Manifest } from "@theoffice/core/connector/manifest.ts";
+import { type Adapter, type Call, callFromLink, Disallowed, type Effect } from "@theoffice/executor/connector.ts";
 
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
 export const HOST = "api.stripe.com";
@@ -31,13 +32,14 @@ const rows = (answer: unknown): Record<string, unknown>[] => {
 	return l?.object === "list" && Array.isArray(l.data) ? (l.data as Record<string, unknown>[]) : [];
 };
 
-// The one place a list continues. Stripe's lists page by the last item's id, and their `url` is never read. The
-// fix-up's callFromLink replaces this for providers whose answer carries a next-page link.
-export function nextPage(call: Call, answer: unknown): Call | null {
-	const data = rows(answer);
-	const last = data.at(-1)?.id;
+// The one place a list continues. A Stripe list answers `has_more` and no next-page link, and its `url` is never read.
+// The continuation is the same call from the last item's id on, written as a link on the operation's own host and
+// parsed by callFromLink, so it passes the checks every provider's next-page link passes before requestFor builds it.
+export function nextPage(m: Manifest, call: Call, answer: unknown): Call | null {
+	const last = rows(answer).at(-1)?.id;
 	if ((answer as Listed)?.has_more !== true || typeof last !== "string" || !PROVIDER_ID.test(last)) return null;
-	return { ...call, query: { ...call.query, starting_after: last } };
+	const query = Object.entries({ ...call.query, starting_after: last }).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+	return callFromLink(m, call.operation, call.params, `https://${HOST}/?${query.join("&")}`);
 }
 
 export class Stripe implements Adapter {
