@@ -6,8 +6,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bankAllows, liveProblems, type Manifest, type Method, parseManifest, sendsMoney } from "../core/connector/manifest.ts";
-import { Disallowed, guard, requestFor } from "./connector.ts";
+import { bankAllows, liveProblems, type Manifest, type Method, movesRoute, parseManifest, sendsMoney } from "../core/connector/manifest.ts";
+import { Disallowed, guard, type Request, requestDigest, requestFor, urlOf } from "./connector.ts";
 import { BANK_HOST, bankManifest, FakeBank, VENDOR_HOST, vendorManifest } from "./fake.ts";
 
 const j = (...parts: string[]) => parts.join("");
@@ -19,6 +19,8 @@ const errors = (raw: unknown) => {
 	const m = parseManifest(raw);
 	return m.ok ? [] : m.errors;
 };
+// A request built by hand, past requestFor.
+const req = (method: Method, host: string, path: string, query: Record<string, string> = {}): Request => ({ method, host, path, query, body: null, key: null, credential: "token" });
 
 test("G-24: a connector with a null recovery date cannot go live", () => {
 	assert.deepEqual(liveProblems(parsed(vendorManifest()), "development"), []);
@@ -47,12 +49,12 @@ test("G-57: a call to a send-money endpoint never leaves the executor", async ()
 	// Every request below goes to the fake bank through the guard, so only what the guard lets through reaches it.
 	const leave = async (manifest: Manifest, method: Method, path: string, body: Record<string, unknown> | null = null) => {
 		try {
-			await bank.send(guard(manifest, { method, host: BANK_HOST, path, body, key: null, credential: "token" }));
+			await bank.send(guard(manifest, { ...req(method, BANK_HOST, path), body }));
 		} catch (e) {
 			if (!(e instanceof Disallowed)) throw e;
 		}
 	};
-	assert.throws(() => requestFor(m, { operation: "send_money", params: { account: "acct-1" }, body: { amount_cents: 100 }, key: "k" }, "token"), Disallowed, "an operation the manifest does not list");
+	assert.throws(() => requestFor(m, { operation: "send_money", params: { account: "acct-1" }, query: {}, body: { amount_cents: 100 }, key: "k" }, "token"), Disallowed, "an operation the manifest does not list");
 	const declared = bankManifest({ operations: { ...ops, send_money: { effect: "write", method: "POST", host: BANK_HOST, path: "/v1/account/{account}/transactions" } } });
 	assert.deepEqual(errors(declared), ["manifest.operations.send_money: POST /v1/account/{account}/transactions moves money, which no connector may do (G-57)"]);
 	// Each spelling of a send-money route: the schema refuses it, and a manifest that slipped past the schema still
@@ -75,14 +77,14 @@ test("G-57: a call to a send-money endpoint never leaves the executor", async ()
 		["POST", "/v1/account/acct-1/outgoing"],
 	];
 	for (const [method, path] of shapes) {
-		const op = { effect: "write" as const, method, host: BANK_HOST, path };
+		const op = { effect: "write" as const, method, host: BANK_HOST, path, query: {} };
 		assert.notDeepEqual(errors(bankManifest({ operations: { ...ops, send: op } })), [], `the schema refuses ${method} ${path}`);
 		await leave({ ...m, operations: { ...m.operations, send: op } }, method, path);
 		await leave(m, method, path);
 		if (!path.endsWith("/outgoing")) assert.ok(sendsMoney(method, path), `the denylist alone knows ${method} ${path}`);
 	}
 	// A query never leaves, even on a card route of a manifest that slipped past the schema.
-	const queried = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/cards?limit=raise" };
+	const queried = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/cards?limit=raise", query: {} };
 	await leave({ ...m, operations: { ...m.operations, queried } }, "POST", queried.path);
 	const payout = { effect: "write", method: "POST", host: VENDOR_HOST, path: "/v1/Payouts" };
 	assert.ok(errors(vendorManifest({ operations: { ...(vendorManifest().operations as object), payout } })).some((e) => e.includes("moves money")), "any connector, not only the bank");
@@ -98,12 +100,12 @@ test("G-57: a call to a send-money endpoint never leaves the executor", async ()
 		bank.received.map((r) => `${r.method} ${r.path}`),
 		["GET /v1/account/acct-1/transactions", "POST /v1/cards"],
 	);
-	const read = requestFor(m, { operation: "transactions", params: { account: "acct-1" }, body: null, key: null }, "token");
+	const read = requestFor(m, { operation: "transactions", params: { account: "acct-1" }, query: {}, body: null, key: null }, "token");
 	assert.deepEqual([read.method, read.path], ["GET", "/v1/account/acct-1/transactions"], "requestFor builds the read feed");
 });
 
 test("G-57: a send-money word inside a segment is a send-money route on any connector", () => {
-	const write = (path: string) => ({ effect: "write" as const, method: "POST" as const, host: VENDOR_HOST, path });
+	const write = (path: string) => ({ effect: "write" as const, method: "POST" as const, host: VENDOR_HOST, path, query: {} });
 	const vendor = (rail: string, path: string) => vendorManifest({ rail, operations: { ...(vendorManifest().operations as object), x: write(path) } });
 	const routes: [string, string][] = [
 		["card", "/v1/book-transfers"],
@@ -120,7 +122,7 @@ test("G-57: a send-money word inside a segment is a send-money route on any conn
 	for (const [rail, path] of routes) {
 		assert.ok(errors(vendor(rail, path)).some((e) => e.includes("moves money")), `the schema refuses ${rail} POST ${path}`);
 		const m = parsed(vendorManifest({ rail }));
-		assert.throws(() => guard({ ...m, operations: { ...m.operations, x: write(path) } }, { method: "POST", host: VENDOR_HOST, path, body: null, key: null, credential: "token" }), Disallowed, path);
+		assert.throws(() => guard({ ...m, operations: { ...m.operations, x: write(path) } }, req("POST", VENDOR_HOST, path)), Disallowed, path);
 	}
 	// A route with no send-money word still loads, and `checkout` is not `check`.
 	for (const path of ["/v1/refunds", "/v1/purchases", "/v1/charges", "/v1/cards/{card}/freeze", "/v1/checkout/sessions"]) assert.deepEqual(errors(vendor("processor_refund", path)), [], path);
@@ -129,7 +131,7 @@ test("G-57: a send-money word inside a segment is a send-money route on any conn
 // A request to the fake bank through the guard: only what the guard lets through reaches it.
 async function through(bank: FakeBank, m: Manifest, method: Method, path: string) {
 	try {
-		await bank.send(guard(m, { method, host: BANK_HOST, path, body: null, key: null, credential: "token" }));
+		await bank.send(guard(m, req(method, BANK_HOST, path)));
 	} catch (e) {
 		if (!(e instanceof Disallowed)) throw e;
 	}
@@ -138,7 +140,7 @@ async function through(bank: FakeBank, m: Manifest, method: Method, path: string
 test("G-57: a placeholder value never moves a request to another route", async () => {
 	const bank = new FakeBank();
 	const freeze = parsed(bankManifest({ operations: { ...(bankManifest().operations as object), card_freeze: { effect: "write", method: "POST", host: BANK_HOST, path: "/v1/account/{account}/cards/{card}/freeze" } } }));
-	const call = (params: Record<string, string>) => ({ operation: "card_freeze", params, body: null, key: null });
+	const call = (params: Record<string, string>) => ({ operation: "card_freeze", params, query: {}, body: null, key: null });
 	// Each would leave as a path that URL normalization turns into a bank write off the card routes.
 	for (const params of [{ account: "acct-1", card: ".." }, { account: "..", card: ".." }, { account: "acct-1", card: "." }, { account: "acct-1", card: "" }, { account: "acct-1", card: "%2e%2e" }, { account: "acct-1", card: "../.." }, { account: "acct-1", card: "..\\.." }])
 		assert.throws(() => requestFor(freeze, call(params), "token"), Disallowed, JSON.stringify(params));
@@ -151,9 +153,9 @@ test("G-57: a placeholder value never moves a request to another route", async (
 	assert.equal(bankAllows("POST", "/v1/account/acct-1/cards/card-1/freeze"), true);
 	// Any connector, a read included: a key of ".." would read another route.
 	const vendor = parsed(vendorManifest());
-	assert.throws(() => requestFor(vendor, { operation: "lookup", params: { key: ".." }, body: null, key: null }, "token"), Disallowed);
+	assert.throws(() => requestFor(vendor, { operation: "lookup", params: { key: ".." }, query: {}, body: null, key: null }, "token"), Disallowed);
 	for (const path of ["/v1/purchases/..", "/v1/purchases/%2E%2e", "/v1/purchases/%252e%252e"])
-		assert.throws(() => guard(vendor, { method: "GET", host: VENDOR_HOST, path, body: null, key: null, credential: "token" }), Disallowed, path);
+		assert.throws(() => guard(vendor, req("GET", VENDOR_HOST, path)), Disallowed, path);
 	// A value with a dot that is not a dot segment is encoded and leaves.
 	assert.equal(requestFor(freeze, call({ account: "acct-1", card: "card_1.v2" }), "token").path, "/v1/account/acct-1/cards/card_1.v2/freeze");
 	assert.equal(requestFor(freeze, call({ account: "acct-1", card: "a/b" }), "token").path, "/v1/account/acct-1/cards/a%2Fb/freeze");
@@ -161,7 +163,7 @@ test("G-57: a placeholder value never moves a request to another route", async (
 
 test("G-57: the bank allowlist binds every connector to an account that sends bank transfers, whatever its provider is called", async () => {
 	const bank = new FakeBank();
-	const send = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/account/{account}/send" };
+	const send = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/account/{account}/send", query: {} };
 	for (const provider of ["bank", "mercury", "operating-account"]) {
 		// A key outside the treasury vault scope, so the rail alone binds it.
 		const raw = bankManifest({ provider, auth: { method: "api_key", secrets: ["bank-feed-key"], scopes: ["transactions:read"] } });
@@ -179,7 +181,7 @@ test("G-57: a connector that holds the bank token gets the bank allowlist, whate
 	const bank = new FakeBank();
 	for (const rail of ["card", "processor_refund", "none"])
 		for (const [name, path] of [["close", "/v1/account/{account}/close"], ["send", "/v1/account/{account}/send"], ["book", "/v1/book-entries"]] as const) {
-			const op = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path };
+			const op = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path, query: {} };
 			const raw = bankManifest({ rail });
 			assert.deepEqual(errors({ ...raw, operations: { ...(raw.operations as object), [name]: op } }), [`manifest.operations.${name}: the bank connector allows reads and card operations only, not POST ${path} (G-57)`], `${rail} ${path}`);
 			const m = parsed(raw);
@@ -206,4 +208,96 @@ test("G-26: a development executor with a live key exits, and names the key's re
 	assert.equal(run("development", [{ ref: "vendor-api-key", environment: "development", secret: j("sk", "_test_", "x") }]).status, 0);
 	assert.equal(run("production", [{ ref: "vendor-api-key", environment: "production", secret: live }]).status, 0, "production uses live keys");
 	assert.equal(run("staging", []).status, 1);
+});
+
+// `c` percent-encoded `depth` times, its hex in upper or lower case. Depth 0 is the character itself.
+const enc = (c: string, depth: number, upper: boolean): string => {
+	if (depth === 0) return c;
+	const hex = c.charCodeAt(0).toString(16).padStart(2, "0");
+	return `%${"25".repeat(depth - 1)}${upper ? hex.toUpperCase() : hex}`;
+};
+
+test("G-57: an encoded ? or # in a placeholder value never hides a dot segment", async () => {
+	const bank = new FakeBank();
+	const freeze = parsed(bankManifest({ operations: { ...(bankManifest().operations as object), card_freeze: { effect: "write", method: "POST", host: BANK_HOST, path: "/v1/account/{account}/cards/{card}/freeze" } } }));
+	const vendor = parsed(vendorManifest());
+	const values: string[] = [];
+	const paths: string[] = [];
+	for (const mark of ["?", "#"])
+		for (const depth of [0, 1, 2, 3])
+			for (const upper of [true, false])
+				for (const slash of ["/", "\\"])
+					for (const slashDepth of [0, 1, 2]) {
+						const sep = enc(slash, slashDepth, upper);
+						values.push(`${enc(mark, depth, upper)}${sep}..${sep}..${sep}..${sep}send`, `${enc(mark, depth, upper)}${sep}${enc(".", depth, upper)}${enc(".", depth, !upper)}`);
+						// By hand, the mark always encoded, so the path itself holds no raw ? or #.
+						if (depth > 0) paths.push(`/v1/account/acct-1/cards/${enc(mark, depth, upper)}${sep}..${sep}..${sep}..${sep}send/freeze`);
+					}
+	for (const card of values) assert.throws(() => requestFor(freeze, { operation: "card_freeze", params: { account: "acct-1", card }, query: {}, body: null, key: null }, "token"), Disallowed, card);
+	for (const path of paths) {
+		await through(bank, freeze, "POST", path);
+		assert.equal(movesRoute(path), true, path);
+		assert.equal(sendsMoney("POST", path), true, path);
+		assert.equal(bankAllows("POST", path), false, path);
+	}
+	assert.deepEqual(bank.received, []);
+	// A read too: a lookup key cannot reach another route.
+	for (const key of values) assert.throws(() => requestFor(vendor, { operation: "lookup", params: { key }, query: {}, body: null, key: null }, "token"), Disallowed, key);
+	// A ? or # that hides no dot segment is refused as well: a path never carries a query.
+	for (const key of ["a?b", "a#b"]) assert.throws(() => requestFor(vendor, { operation: "lookup", params: { key }, query: {}, body: null, key: null }, "token"), Disallowed, key);
+	assert.equal(requestFor(vendor, { operation: "lookup", params: { key: "key-1" }, query: {}, body: null, key: null }, "token").path, "/v1/purchases/key-1");
+});
+
+const ARM_HOST = "management.azure.com";
+const API_VERSION = "2024-04-01";
+const armManifest = (over: Record<string, unknown> = {}) =>
+	vendorManifest({
+		provider: "azure-resource-manager",
+		rail: "none",
+		endpoints: [ARM_HOST, VENDOR_HOST],
+		operations: {
+			...(vendorManifest().operations as object),
+			sites: { effect: "read", method: "GET", host: ARM_HOST, path: "/subscriptions/{subscription}/providers/Microsoft.Web/sites", query: { "api-version": API_VERSION } },
+			charges: { effect: "read", method: "GET", host: VENDOR_HOST, path: "/v1/charges", query: { limit: null, starting_after: null } },
+		},
+		...over,
+	});
+
+test("Unit: a manifest operation declares its query keys, each fixed or set per call, and the schema refuses any other spelling", () => {
+	const m = parsed(armManifest());
+	assert.deepEqual(m.operations.sites?.query, { "api-version": API_VERSION });
+	assert.deepEqual(m.operations.charges?.query, { limit: null, starting_after: null });
+	assert.deepEqual(m.operations.purchase?.query, {}, "a manifest may leave query out");
+	const withQuery = (query: unknown) => armManifest({ operations: { ...(armManifest().operations as object), sites: { effect: "read", method: "GET", host: ARM_HOST, path: "/subscriptions/{subscription}/sites", query } } });
+	for (const query of [{ $top: null }, { "api-version": "2024-04-01" }, { "a.b_c-d$": "x~y" }, {}]) assert.deepEqual(errors(withQuery(query)), [], JSON.stringify(query));
+	for (const query of [{ "": null }, { "1x": null }, { "a b": null }, { "a=b": null }, { "a&b": null }, { [`a${"b".repeat(64)}`]: null }, { k: "" }, { k: "a b" }, { k: "a&b" }, { k: "a=b" }, { k: "a%20b" }, { k: "x".repeat(129) }, { k: 1 }, [], "api-version=1", null])
+		assert.ok(errors(withQuery(query)).some((e) => e.startsWith("manifest.operations.sites.query")), JSON.stringify(query));
+});
+
+test("Unit: requestFor sends every fixed key, lets a call set only the keys its operation declares, and no free-form query leaves", () => {
+	const m = parsed(armManifest());
+	const call = (operation: string, query: Record<string, string>, params: Record<string, string> = { subscription: "sub-1" }) => ({ operation, params, query, body: null, key: null });
+	const sites = requestFor(m, call("sites", {}), "token");
+	assert.deepEqual(sites.query, { "api-version": API_VERSION });
+	assert.equal(urlOf(sites), `https://${ARM_HOST}/subscriptions/sub-1/providers/Microsoft.Web/sites?api-version=${API_VERSION}`);
+	const page = requestFor(m, call("charges", { starting_after: "ch_1&admin=1#x", limit: "100" }, {}), "token");
+	assert.deepEqual(page.query, { starting_after: "ch_1&admin=1#x", limit: "100" }, "decoded values");
+	assert.equal(urlOf(page), `https://${VENDOR_HOST}/v1/charges?limit=100&starting_after=ch_1%26admin%3D1%23x`, "sorted keys, each key and value encoded");
+	assert.equal(urlOf(requestFor(m, call("charges", {}, {}), "token")), `https://${VENDOR_HOST}/v1/charges`, "no ? when the query is empty");
+	assert.throws(() => requestFor(m, call("sites", { "api-version": API_VERSION }), "token"), Disallowed, "a call never sets a fixed key, even to its value");
+	assert.throws(() => requestFor(m, call("sites", { "api-version": "2015-01-01" }), "token"), Disallowed);
+	assert.throws(() => requestFor(m, call("sites", { $filter: "x" }), "token"), Disallowed, "a key the operation does not declare");
+	assert.throws(() => requestFor(m, call("purchase", { dry_run: "false" }, {}), "token"), Disallowed);
+	// The guard checks the query against an operation that matches the path, whoever built the request.
+	const sitesPath = "/subscriptions/sub-1/providers/Microsoft.Web/sites";
+	assert.equal(guard(m, req("GET", ARM_HOST, sitesPath, { "api-version": API_VERSION })).path, sitesPath);
+	for (const query of [{}, { "api-version": "2015-01-01" }, { "api-version": API_VERSION, $filter: "x" }, { limit: "1" }])
+		assert.throws(() => guard(m, req("GET", ARM_HOST, sitesPath, query)), Disallowed, JSON.stringify(query));
+	assert.throws(() => guard(m, req("POST", VENDOR_HOST, "/v1/purchases", { limit: "1" })), Disallowed, "a key of another operation");
+	assert.throws(() => guard(m, req("GET", ARM_HOST, `${sitesPath}?api-version=${API_VERSION}`)), Disallowed, "a query spelled into the path");
+	// G-57 judges the path alone: a value that spells a dot segment or a money route stays one encoded value.
+	const odd = requestFor(m, call("charges", { starting_after: "../../v1/transfers" }, {}), "token");
+	assert.equal(urlOf(odd), `https://${VENDOR_HOST}/v1/charges?starting_after=..%2F..%2Fv1%2Ftransfers`);
+	// The digest provider.called records covers the query.
+	assert.notEqual(requestDigest(page), requestDigest({ ...page, query: { ...page.query, limit: "101" } }));
 });
