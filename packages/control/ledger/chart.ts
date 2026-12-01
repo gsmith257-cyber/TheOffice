@@ -26,3 +26,5 @@ export const isAccountCode = (raw: unknown): raw is AccountCode => typeof raw ==
 export const CASH: AccountCode = "1000";
 export const SUSPENSE: AccountCode = "1900";
 export const OWNER_FINANCING: AccountCode = "3000";
+// The liabilities: money the entity owes or holds for others, which cleared cash excludes.
+export const LIABILITIES: readonly AccountCode[] = ["2000", "2100", "2200", "2300"];

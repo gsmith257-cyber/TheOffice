@@ -126,7 +126,7 @@ test("Result: the vectors replay against the database and match the core on ever
 			steps++;
 		}
 	}
-	assert.equal(steps, 304);
+	assert.equal(steps, 313);
 	assert.deepEqual([...applied].sort(), [...EVENT_TYPES].sort(), "every input type the core accepts is applied at least once");
 });
 

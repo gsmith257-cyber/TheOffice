@@ -292,7 +292,9 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 			s = { ...s, feedAsOf: e.at };
 			break;
 		case "treasury.reviewed": {
-			// The scheduled review is the only event that lowers the reserve or moves agent limits.
+			// The scheduled review is the only event that lowers the reserve or moves agent limits. B is not
+			// reconciled while an item is open in suspense, so the review waits until suspense is empty.
+			if (Object.keys(s.suspense).length > 0) return reject("open_suspense");
 			s = rebalance({ ...s, reserveShare: shareOf(s.cleared, p) }, p);
 			return { state: { ...s, limitBasis: freeCash(s, p) }, outcome: { kind: "applied" } };
 		}

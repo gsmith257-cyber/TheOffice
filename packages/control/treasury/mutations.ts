@@ -17,8 +17,8 @@ const db = "../../db/";
 type Mutation = { name: string; file: string; edits: Edit[]; by?: "tsc" };
 
 const heads = 'await c.query("select lock_chain_heads()");';
-const lock = "const tx = new Tx(c, entity, p.policy, p.policyId);\n\t\t\tawait tx.lock(input.id, input.at);";
-const headsFirst: Edit = [`${heads}\n\t\t\t${lock}`, `${lock}\n\t\t\t${heads}`];
+const lock = "const tx = new Tx(c, entity, p.policy, p.policyId, actor);\n\t\tawait tx.lock(input.id, input.at);";
+const headsFirst: Edit = [`${heads}\n\t\t${lock}`, `${lock}\n\t\t${heads}`];
 const ownEvent = "event = await this.append(input);";
 const offChain = (type: string): Edit => [ownEvent, `event = input[0].type === "${type}" ? (null as never) : await this.append(input);`];
 const rejected = "event = await this.append([rejection(head as Head, own ? extra : { ...extra, business }, outcome.reason), own ? business : null, {}]);";
@@ -26,7 +26,7 @@ const reserved = "exists (select from reservation where action_request = $1) as 
 
 const all: Mutation[] = [
 	{ name: "the chain heads are locked after the treasury row", file: "treasury.ts", edits: [headsFirst] },
-	{ name: "the chain heads are not locked first", file: "treasury.ts", edits: [[heads, ""]] },
+	{ name: "the chain heads are not locked first", file: "treasury.ts", edits: [[`${heads}\n\t\t${lock}`, lock]] },
 	{
 		name: "read-then-write: the state is read before any lock, and the envelope draw has no guard",
 		file: "treasury.ts",
@@ -55,7 +55,7 @@ const all: Mutation[] = [
 		name: "a charge picks its month before the lock",
 		file: "treasury.ts",
 		edits: [
-			["const head: Head = { type: \"subscription.renewed\"", "const early = await openMonth(pool, r.subscription);\n\t\tconst head: Head = { type: \"subscription.renewed\""],
+			["const head: Head = { type: \"subscription.renewed\"", "const early = await openMonth(q, r.subscription);\n\t\tconst head: Head = { type: \"subscription.renewed\""],
 			["const month = await openMonth(tx.c, r.subscription);", "const month = early;"],
 		],
 	},
