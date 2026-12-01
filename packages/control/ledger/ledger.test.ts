@@ -717,6 +717,37 @@ test("Treasury: a charge whose forward month treasury rejects records treasury.r
 	}
 });
 
+test("Treasury: an older export imported after a newer one leaves the feed time where it was, so spending stays open", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	await settledPurchase(b, 1000);
+	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-10.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	const recorded = await events(b.entity);
+	// The same period, exported earlier that week, imported late as a backfill.
+	assert.deepEqual(await importStatement(db, b.ctx, lines, "2026-11-05T18:00:00.000Z" as Instant, b.owner), { matched: 0, suspense: 0, duplicates: 1 });
+	assert.deepEqual([(await treasury(control, b.entity).snapshot(AS_OF)).state.feedAsOf, await events(b.entity)], [AS_OF, recorded]);
+	assert.deepEqual(await (await purchase(b, "after-backfill"))(), { kind: "applied" });
+});
+
+test("Treasury: a subscription whose open months were all released gets no new month when a blocker clears", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const subscription = newId("subscription") as SubscriptionId;
+	const actionRequest = await request(b, "Example Hosting", "2026-11-04");
+	assert.deepEqual(await treasury(control, b.entity).subscribe({ ...ordered, key: `${b.entity}/subscribe`, subscription, owner: b.gm as RoleId, actionRequest, business: b.business, vendor: "example-hosting" as VendorKey, terms: { ...terms(1000), period: "month" } }), { kind: "applied" });
+	const lines = statement("2026-11-04,UNKNOWN VENDOR 0142,-12.00,Posted\n2026-11-04,EXAMPLE HOSTING,-10.00,Posted\n");
+	await importStatement(db, b.ctx, lines, AS_OF, b.owner);
+	assert.deepEqual(await months(subscription), ["1:settled", "2:open", "3:open"]);
+	const t = treasury(control, b.entity);
+	for (const { id } of (await su.query("select id from reservation where subscription = $1 and state = 'open'", [subscription])).rows)
+		assert.deepEqual(await t.release({ key: `cancel/${id}`, reservation: id, at: AS_OF }), { kind: "applied" });
+	await clearSuspense(db, b.ctx, lines[0]?.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.deepEqual(await months(subscription), ["1:settled", "2:released", "3:released"]);
+});
+
 test("Treasury: a debit the Controller names as a settled reservation's charge records no cash input, one named as an open reservation's charge settles it with the line's key, and no later line takes either reservation", async () => {
 	const b = await books();
 	const db = await connect();
@@ -843,6 +874,18 @@ test("Lock order: a treasury input that rolls back to its savepoint leaves the c
 	await db.query("begin");
 	try {
 		assert.equal((await within(db, b.entity, b.controller as RoleId).post(feed)).outcome.kind, "duplicate");
+		await assert.rejects(su.query("select from chain_head for update nowait"), { code: "55P03" });
+	} finally {
+		await db.query("rollback");
+	}
+});
+
+test("Lock order: a renewal with nothing to reserve still holds the chain heads until the caller's transaction ends", async () => {
+	const b = await books();
+	const db = await connect();
+	await db.query("begin");
+	try {
+		await within(db, b.entity, b.controller as RoleId).renew(`${b.entity}/renew`, AS_OF);
 		await assert.rejects(su.query("select from chain_head for update nowait"), { code: "55P03" });
 	} finally {
 		await db.query("rollback");
