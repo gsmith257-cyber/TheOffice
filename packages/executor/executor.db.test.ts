@@ -592,7 +592,8 @@ test("Unit: a claim racing control's expiry or treasury's release loses cleanly,
 	assert.equal(reason(await ex.execute(late.cap)), "expired");
 	// Treasury's reaper released the reservation of a capability nobody had claimed.
 	const released = await w.ready();
-	assert.deepEqual((await w.t.recover(T1)).map((r) => [r.reservation, r.as]), [[late.reservation, "released"], [released.reservation, "released"]]);
+	// recover() returns its releases in no set order.
+	assert.deepEqual((await w.t.recover(T1)).map((r) => `${r.reservation} ${r.as}`).sort(), [`${late.reservation} released`, `${released.reservation} released`].sort());
 	const r = await ex.execute(released.cap);
 	assert.deepEqual([reason(r), !r.ok && r.recheck], ["recheck_failed", "unknown_reservation"]);
 	// The same release after the executor read the capability and before its claim: the claim's recheck sees it.
