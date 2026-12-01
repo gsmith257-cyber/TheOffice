@@ -38,8 +38,11 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 
 	const req = await w.submit();
 	assert.deepEqual(req.approvers, ["owner"]);
+	const small = await w.submitOnce();
+	assert.notDeepEqual(small.approvers, ["owner"], "a $20 purchase routes below the owner");
 	const inbox = await c.get("/approvals");
 	assert.match(inbox.html, new RegExp(`id="${req.request}"`));
+	assert.doesNotMatch(inbox.html, new RegExp(small.request), "a request routed to another role is not the owner's");
 	const approved = await c.post("/approvals/decide", { request: req.request, outcome: "approved" });
 	assert.match(approved.html, /Approved purchase for Ledgerline Templates/);
 	const dec = await w.s.admin.query("select approver, outcome from decision where action_request = $1", [req.request]);
@@ -139,9 +142,9 @@ test("The weekly batch lists open owner exceptions by the value each blocks, and
 	const large = await w.submit("example-analytics");
 	const ox = async (req: string, act: string, opened: string) =>
 		(await w.s.admin.query("insert into owner_exception (id, business, deadline, act, action_request, opened_at) values ($5, $1, now() + interval '7 days', $2, $3, $4) returning id", [w.businesses[0], act, req, opened, newId("owner_exception")])).rows[0].id;
-	const recent = new Date().toISOString();
-	const oxSmall = await ox(small.request, "Decide the $26 plan renewal", recent);
-	const oxLarge = await ox(large.request, "Decide the $31 plan renewal", recent);
+	// The smaller one is older, so only the blocked value puts the larger one first.
+	const oxSmall = await ox(small.request, "Decide the $26 plan renewal", new Date(Date.now() - 2 * 86_400_000).toISOString());
+	const oxLarge = await ox(large.request, "Decide the $31 plan renewal", new Date().toISOString());
 	const batch = await c.get("/batch");
 	assert.ok(batch.html.indexOf(oxLarge) < batch.html.indexOf(oxSmall), "the larger blocked value comes first");
 	assert.match(batch.html, /class="timer" data-started="/);

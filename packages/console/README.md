@@ -49,6 +49,7 @@ A policy version or a standing authorization carries the owner's Ed25519 signatu
 |---|---|
 | `pnpm --filter @theoffice/console test` | `tsc`, then `entra.unit.test.ts` and `preview.unit.test.ts` |
 | `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | `console.db.test.ts`: the Result, the preview against a real state, G-08, G-10, G-70, the weekly batch, the standing editor, and the Perf item |
+| `DATABASE_URL=... node packages/console/perf.ts` | the inbox load at 500, 2,000 and 5,000 open requests, split into the HTTP load, the query and the render |
 | `DATABASE_URL=... node packages/console/live/console.live.ts` | the Live item: Playwright drives the console through sign-in, approve, stop and resume, and a policy change, and writes `live/screenshots/` |
 
 `harness.ts` builds a whole console on a throwaway database with a fake Entra tenant (`fake-entra.ts`). No real tenant or credential is used.

@@ -16,8 +16,7 @@ export type StopRow = { hold: HoldId; scope: string; ref: string | null; label: 
 export type StandingRow = { id: StandingAuthorizationId; kind: string; businessName: string; counterparty: string; caps: { per_action_cents: number; period_cents: number; period_days: number }; signedAt: Instant; expiresAt: Instant; live: boolean };
 export type PolicyRow = { id: string; version: number; document: unknown };
 
-const iso = (d: Date | string | null): Instant | null => (d === null ? null : (new Date(d).toISOString() as Instant));
-const at = (d: Date | string) => iso(d) as Instant;
+const at = (d: Date | string) => new Date(d).toISOString() as Instant;
 const WEEK_MS = 7 * 24 * 3_600_000;
 
 export function reads(pool: pg.Pool, entity: LegalEntityId) {

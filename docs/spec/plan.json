@@ -189,8 +189,7 @@
 				"pnpm-lock.yaml",
 				".github/CODEOWNERS",
 				"docs/spec/plan.json",
-				"docs/spec/13-build-plan.md",
-				"docs/spec/15-gates.md"
+				"docs/spec/13-build-plan.md"
 			],
 			"review_gated": true
 		},

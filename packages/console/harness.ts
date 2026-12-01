@@ -89,6 +89,11 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 
 	// A purchase the owner must approve: the hosting plan's renewal, $336 over its term.
 	const purchase = (over: Record<string, unknown> = {}) => ({ kind: "purchase", entity, business: biz, vendor: hosting, account: "5400", category: "tools", ceilings: [], experiment: null, terms: PLAN, expires_at: hoursAfter(new Date().toISOString() as Instant, 24 * 7), ...over });
+	// A $20 one-off purchase, which routes to an agent approver.
+	ok(await a.registerVendor({ vendor: "example-domains" as VendorKey, merchant: "Example Domains", checkout_domain: "pay.example.org", payment_ref: "card-on-file-d", at: T0 }));
+	ok(await a.recordQuote({ vendor: "example-domains" as VendorKey, quoted_at: T0, period: "once", unit_cents: 2000, min_term_months: 0, source: "price API" }));
+	const submitOnce = async () =>
+		ok(await a.submit({ requester: role.worker, task, draft: purchase({ vendor: "example-domains", terms: { ...PLAN, period: "once", unit_cents: 2000, min_term_months: 0 } }), at: new Date().toISOString() as Instant }));
 	const submit = async (vendor: Vendor = "example-hosting") =>
 		ok(await a.submit({ requester: role.worker, task, draft: purchase({ vendor, terms: { ...PLAN, unit_cents: VENDORS[vendor] } }), at: new Date().toISOString() as Instant }));
 
@@ -101,7 +106,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		await s.admin.query(
 			`with src as (select * from action_request where id = $1), made as (
 				insert into action_request (id, task, requester, digest, action, state)
-				select 'req_' || lpad(i::text, 26, '0'), src.task, src.requester, encode(sha256(convert_to(src.digest || i, 'UTF8')), 'hex'),
+				select 'req_' || lpad((i + (select count(*) from action_request))::text, 26, '0'), src.task, src.requester, encode(sha256(convert_to(src.digest || i, 'UTF8')), 'hex'),
 					jsonb_set(src.action, '{expires_at}', to_jsonb(to_char((now() + make_interval(mins => 60 * 24 + i)) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))), 'pending_approval'
 				from src, generate_series(1, $2::int) i returning id)
 			insert into approval_hop (action_request, hop, approvers, reason) select id, 1, '{owner}', 'routed' from made`,
@@ -128,6 +133,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 			return base;
 		},
 		submit,
+		submitOnce,
 		purchase,
 		signBody: (body: string, key: KeyObject = owner.privateKey) => sign(null, Buffer.from(body), key).toString("base64"),
 		async close() {
