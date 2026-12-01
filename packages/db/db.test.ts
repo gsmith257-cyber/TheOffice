@@ -224,8 +224,8 @@ test("G-21: office_executor reads only suspense events, and every other reader o
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
 	const all = seen("");
 	assert.ok(all.types.length > 2, "the log holds more than suspense events");
-	// Every role grants.json lets read `event`, so a reader granted SELECT without a select policy fails here instead of
-	// reading no rows.
+	// The readers come from grants.json, so a role granted SELECT on event without a select policy fails here instead
+	// of reading no rows.
 	const readers = matrix.tables.event ?? {};
 	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
 		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
