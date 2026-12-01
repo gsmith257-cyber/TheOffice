@@ -163,7 +163,8 @@ test("G-57: the bank allowlist binds every connector to an account that sends ba
 	const bank = new FakeBank();
 	const send = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path: "/v1/account/{account}/send" };
 	for (const provider of ["bank", "mercury", "operating-account"]) {
-		const raw = bankManifest({ provider });
+		// A key outside the treasury vault scope, so the rail alone binds it.
+		const raw = bankManifest({ provider, auth: { method: "api_key", secrets: ["bank-feed-key"], scopes: ["transactions:read"] } });
 		assert.deepEqual(errors({ ...raw, operations: { ...(raw.operations as object), send } }), ["manifest.operations.send: the bank connector allows reads and card operations only, not POST /v1/account/{account}/send (G-57)"], provider);
 		const m = parsed(raw);
 		await through(bank, { ...m, operations: { ...m.operations, send } }, "POST", "/v1/account/acct-1/send");
