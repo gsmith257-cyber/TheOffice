@@ -15,6 +15,22 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  packages/connectors/processor:
+    dependencies:
+      '@theoffice/core':
+        specifier: workspace:*
+        version: link:../../core
+      '@theoffice/executor':
+        specifier: workspace:*
+        version: link:../../executor
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/control/authority:
     dependencies:
       pg:

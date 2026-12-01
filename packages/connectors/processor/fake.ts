@@ -1,0 +1,128 @@
+// A fake Stripe in test mode, for the processor's tests and for proving live.ts without a sandbox key. It answers the
+// manifest's operations as Stripe's API reference describes them, keeps charges, refunds, payouts and balance
+// transactions, and signs webhook deliveries with the endpoint secret. It honors idempotency keys on a POST, as Stripe
+// does for 24 hours.
+import { type Request, type Transport, urlOf } from "@theoffice/executor/connector.ts";
+import { signature } from "./webhook.ts";
+
+type Charge = { id: string; amount: number; refunded: number; country: string; order: string; created: number };
+type Refund = { id: string; object: "refund"; amount: number; charge: string; currency: "usd"; status: "succeeded"; metadata: Record<string, string>; created: number };
+type Txn = { id: string; object: "balance_transaction"; type: string; amount: number; fee: number; net: number; source: string; payout: string | null };
+
+export const fee = (amount: number) => Math.round(amount * 0.029) + 30;
+
+export class FakeStripe implements Transport {
+	readonly received: Request[] = [];
+	readonly charges: Charge[] = [];
+	readonly refunds: Refund[] = [];
+	readonly txns: Txn[] = [];
+	readonly subscriptions = new Map<string, { status: string; paused: string | null }>();
+	readonly invoices = new Map<string, string>();
+	private readonly byKey = new Map<string, unknown>();
+	private n = 0;
+	// Items per page of a list, which a test lowers to make lists span pages.
+	pageSize = 100;
+	readonly secret: string;
+	private readonly clock: () => number;
+
+	constructor(secret: string, clock: () => number) {
+		this.secret = secret;
+		this.clock = clock;
+	}
+
+	private id(prefix: string): string {
+		return `${prefix}_fake${String(++this.n).padStart(8, "0")}`;
+	}
+	private seconds(): number {
+		return Math.floor(this.clock() / 1000);
+	}
+
+	// A webhook delivery as Stripe sends it: the raw body and its Stripe-Signature header.
+	delivery(type: string, object: Record<string, unknown>, id = this.id("evt")): { header: string; body: string } {
+		const t = this.seconds();
+		const body = JSON.stringify({ id, object: "event", type, created: t, livemode: false, data: { object } });
+		return { header: `t=${t},v1=${signature(this.secret, t, body)}`, body };
+	}
+
+	// A customer pays at checkout: the charge, its balance transaction, and the charge.succeeded delivery.
+	pay(amount: number, country = "US", order = `ord_${this.n + 1}`) {
+		const c: Charge = { id: this.id("ch"), amount, refunded: 0, country, order, created: this.seconds() };
+		this.charges.push(c);
+		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "charge", amount, fee: fee(amount), net: amount - fee(amount), source: c.id, payout: null });
+		return { charge: c.id, ...this.delivery("charge.succeeded", this.chargeObject(c)) };
+	}
+
+	private chargeObject(c: Charge) {
+		return { id: c.id, object: "charge", amount: c.amount, amount_refunded: c.refunded, currency: "usd", paid: true, billing_details: { address: { country: c.country } }, metadata: { order: c.order } };
+	}
+
+	refundedDelivery(charge: string) {
+		const c = this.charges.find((x) => x.id === charge);
+		if (!c) throw new Error(`no charge ${charge}`);
+		return this.delivery("charge.refunded", this.chargeObject(c));
+	}
+
+	// An automatic payout of everything not yet paid out, arriving `days` later.
+	payout(days = 2) {
+		const open = this.txns.filter((t) => t.payout === null && t.type !== "payout");
+		const amount = open.reduce((s, t) => s + t.net, 0);
+		const id = this.id("po");
+		for (const t of open) t.payout = id;
+		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "payout", amount: -amount, fee: 0, net: -amount, source: id, payout: id });
+		const arrival = Math.floor(this.clock() / 86_400_000 + days) * 86_400;
+		return { payout: id, amount, ...this.delivery("payout.paid", { id, object: "payout", amount, currency: "usd", arrival_date: arrival, status: "paid" }) };
+	}
+
+	private list(data: { id: string }[], query: Record<string, string>) {
+		const after = query.starting_after;
+		const start = after ? data.findIndex((d) => d.id === after) + 1 : 0;
+		const page = data.slice(start, start + this.pageSize);
+		return { object: "list", url: "/v1/ignored-by-the-adapter", has_more: start + this.pageSize < data.length, data: page };
+	}
+
+	async send(r: Request): Promise<unknown> {
+		this.received.push(r);
+		const url = new URL(urlOf(r));
+		if (r.method === "POST" && r.key && this.byKey.has(r.key)) return this.byKey.get(r.key);
+		const answer = this.answer(r, url);
+		if (r.method === "POST" && r.key) this.byKey.set(r.key, answer);
+		return answer;
+	}
+
+	private answer(r: Request, url: URL): unknown {
+		const q = Object.fromEntries(url.searchParams);
+		const b = (r.body ?? {}) as Record<string, unknown>;
+		const route = `${r.method} ${url.pathname}`;
+		if (route === "POST /v1/refunds") {
+			const c = this.charges.find((x) => x.id === b.charge);
+			const amount = Number(b.amount);
+			if (!c || !Number.isSafeInteger(amount) || amount <= 0 || c.refunded + amount > c.amount) return { error: { type: "invalid_request_error", code: "charge_already_refunded" } };
+			c.refunded += amount;
+			const refund: Refund = { id: this.id("re"), object: "refund", amount, charge: c.id, currency: "usd", status: "succeeded", metadata: (b.metadata ?? {}) as Record<string, string>, created: this.seconds() };
+			this.refunds.unshift(refund);
+			this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "refund", amount: -amount, fee: 0, net: -amount, source: refund.id, payout: null });
+			return refund;
+		}
+		if (route === "GET /v1/refunds") return this.list(this.refunds.slice(0, Number(q.limit)), {});
+		if (route === "GET /v1/balance_transactions") return this.list(q.payout ? this.txns.filter((t) => t.payout === q.payout) : this.txns, q);
+		if (route === "GET /v1/payouts") return this.list([], q);
+		if (route === "POST /v1/checkout/sessions") {
+			const id = this.id("cs_test");
+			return { id, object: "checkout.session", url: `https://checkout.stripe.com/c/pay/${id}`, payment_method_types: b.payment_method_types };
+		}
+		if (route === "GET /v1/subscriptions") return this.list([...this.subscriptions].filter(([, s]) => s.status === q.status && s.paused === null).map(([id]) => ({ id })), q);
+		if (route === "GET /v1/invoices") return this.list([...this.invoices].filter(([, s]) => s === q.status).map(([id]) => ({ id })), q);
+		const pause = /^POST \/v1\/subscriptions\/([^/]+)$/.exec(route);
+		if (pause?.[1] && this.subscriptions.has(pause[1])) {
+			const s = this.subscriptions.get(pause[1]);
+			if (s) s.paused = String((b.pause_collection as Record<string, unknown> | undefined)?.behavior);
+			return { id: pause[1], object: "subscription", pause_collection: b.pause_collection };
+		}
+		const voided = /^POST \/v1\/invoices\/([^/]+)\/void$/.exec(route);
+		if (voided?.[1] && this.invoices.get(voided[1]) === "open") {
+			this.invoices.set(voided[1], "void");
+			return { id: voided[1], object: "invoice", status: "void" };
+		}
+		throw new Error(`the fake Stripe has no route ${route}`);
+	}
+}

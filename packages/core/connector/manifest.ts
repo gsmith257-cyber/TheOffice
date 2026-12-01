@@ -47,6 +47,10 @@ export type Manifest = {
 	expiry: string;
 	revocation: string;
 	recovery: string;
+	// G-14: a processor's dispute window for the payment methods its checkout accepts, and its fee per dispute. A
+	// connector on the `processor_refund` rail must record it, and the treasury policy may not hold a dispute holdback
+	// for fewer days. A manifest may leave it out, and it parses to null.
+	disputes: { window_days: number; fee_cents: number } | null;
 };
 
 // G-57: the words of a money-movement route. No manifest may declare a route with one in any segment, and the executor
@@ -120,6 +124,8 @@ const nullable =
 	<T>(p: Parser<T>): Parser<T | null> =>
 	(raw, path) =>
 		raw === null ? ok(null) : p(raw, path);
+const days: Parser<number> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) > 0 ? ok(raw as number) : fail(path, "a positive whole number of days"));
+const cents: Parser<number> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw as number) : fail(path, "a nonnegative whole number of cents"));
 
 function object<T>(spec: { [K in keyof T]: Parser<T[K]> }): Parser<T> {
 	return (raw, path) => {
@@ -192,6 +198,7 @@ const MANIFEST = object<Manifest>({
 	expiry: text,
 	revocation: text,
 	recovery: text,
+	disputes: (raw, path) => (raw === undefined ? ok(null) : nullable(object({ window_days: days, fee_cents: cents }))(raw, path)),
 });
 
 // The schema, and the rules any manifest must keep whether or not it is live.
@@ -209,6 +216,7 @@ export function parseManifest(raw: unknown): Parsed<Manifest> {
 	const lookup = m.retry.lookup === null ? undefined : m.operations[m.retry.lookup];
 	if (writes && !(m.retry.idempotency && lookup?.effect === "read")) errors.push("manifest.retry: a connector that writes needs an idempotency key and a read operation that looks an effect up by it (G-16)");
 	if (m.retry.key_lifetime_seconds < m.retry.max_landing_seconds) errors.push("manifest.retry: the idempotency key must outlive the landing bound, or a late request could land as a new one (G-16)");
+	if (m.rail === "processor_refund" && m.disputes === null) errors.push("manifest.disputes: a processor records its dispute window and fee (G-14)");
 	for (const f of [m.usage_feed, m.effects_feed]) if ("operation" in f && m.operations[f.operation]?.effect !== "read") errors.push(`manifest: feed operation ${f.operation} is not a read operation`);
 	return errors.length ? { ok: false, errors } : parsed;
 }

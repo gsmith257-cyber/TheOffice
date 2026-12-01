@@ -104,9 +104,18 @@ test("G-57: a call to a send-money endpoint never leaves the executor", async ()
 	assert.deepEqual([read.method, read.path], ["GET", "/v1/account/acct-1/transactions"], "requestFor builds the read feed");
 });
 
+// G-14: a processor manifest records its dispute window, and no other rail needs one.
+const disputesOf = (rail: string) => (rail === "processor_refund" ? { disputes: { window_days: 120, fee_cents: 1500 } } : {});
+
+test("G-14: a processor manifest without its dispute window is refused", () => {
+	assert.deepEqual(errors(vendorManifest({ rail: "processor_refund" })), ["manifest.disputes: a processor records its dispute window and fee (G-14)"]);
+	assert.deepEqual(errors(vendorManifest({ rail: "processor_refund", disputes: { window_days: 0, fee_cents: -1 } })), ["manifest.disputes.window_days must be a positive whole number of days", "manifest.disputes.fee_cents must be a nonnegative whole number of cents"]);
+	assert.deepEqual(errors(vendorManifest({ rail: "card" })), []);
+});
+
 test("G-57: a send-money word inside a segment is a send-money route on any connector", () => {
 	const write = (path: string) => ({ effect: "write" as const, method: "POST" as const, host: VENDOR_HOST, path, query: {} });
-	const vendor = (rail: string, path: string) => vendorManifest({ rail, operations: { ...(vendorManifest().operations as object), x: write(path) } });
+	const vendor = (rail: string, path: string) => vendorManifest({ rail, ...disputesOf(rail), operations: { ...(vendorManifest().operations as object), x: write(path) } });
 	const routes: [string, string][] = [
 		["card", "/v1/book-transfers"],
 		["card", "/v1/wire-transfers"],
@@ -121,7 +130,7 @@ test("G-57: a send-money word inside a segment is a send-money route on any conn
 	];
 	for (const [rail, path] of routes) {
 		assert.ok(errors(vendor(rail, path)).some((e) => e.includes("moves money")), `the schema refuses ${rail} POST ${path}`);
-		const m = parsed(vendorManifest({ rail }));
+		const m = parsed(vendorManifest({ rail, ...disputesOf(rail) }));
 		assert.throws(() => guard({ ...m, operations: { ...m.operations, x: write(path) } }, req("POST", VENDOR_HOST, path)), Disallowed, path);
 	}
 	// A route with no send-money word still loads, and `checkout` is not `check`.
@@ -182,7 +191,7 @@ test("G-57: a connector that holds the bank token gets the bank allowlist, whate
 	for (const rail of ["card", "processor_refund", "none"])
 		for (const [name, path] of [["close", "/v1/account/{account}/close"], ["send", "/v1/account/{account}/send"], ["book", "/v1/book-entries"]] as const) {
 			const op = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path, query: {} };
-			const raw = bankManifest({ rail });
+			const raw = bankManifest({ rail, ...disputesOf(rail) });
 			assert.deepEqual(errors({ ...raw, operations: { ...(raw.operations as object), [name]: op } }), [`manifest.operations.${name}: the bank connector allows reads and card operations only, not POST ${path} (G-57)`], `${rail} ${path}`);
 			const m = parsed(raw);
 			await through(bank, { ...m, operations: { ...m.operations, [name]: op } }, "POST", path.replace("{account}", "acct-1"));

@@ -31,7 +31,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
 | PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
 | PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14 | `packages/audit/`, `infra/audit/`, `packages/db/`, `packages/console/audit/` | yes |
-| PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/` | yes |
+| PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/`, `packages/core/connector/`, `packages/executor/`, `packages/control/ledger/`, `packages/control/authority/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.github/CODEOWNERS`, `docs/spec/02-architecture.md`, `docs/spec/05-treasury.md`, `docs/spec/07-security.md`, `docs/spec/08-connectors.md`, `docs/spec/13-build-plan.md`, `docs/spec/15-gates.md`, `docs/spec/plan.json` | yes |
 | PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/` | yes |
 | PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner | PR-07 | `packages/runner/`, `packages/control/tools/`, `roles/`, `evals/` | no |
 | PR-12a | Task-type registry and the automation ladder | PR-12 | `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/` | no |
@@ -243,7 +243,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-10: Merchant processor connector
 
 - [ ] Depends on: PR-08, PR-06.
-- [ ] Files: `packages/connectors/processor/`.
+- [ ] Files: `packages/connectors/processor/`; `pnpm-workspace.yaml` and `pnpm-lock.yaml` for the new package; the processor's dispute window in `packages/core/connector/`; the refund's connector and refusal in `packages/executor/`; the refund's charge registry in `packages/control/authority/`; the processor's postings, payout links and holdbacks in `packages/control/ledger/`; migration 0013 and its grants in `packages/db/`; its who-writes rows in `docs/spec/07-security.md` and `docs/spec/02-architecture.md`; the holdback rules in `docs/spec/05-treasury.md`, `docs/spec/08-connectors.md` and `docs/spec/15-gates.md`; and this entry in `docs/spec/plan.json`, this file and the generated `.github/CODEOWNERS`.
 - [ ] Change: hosted checkout, webhook verification and deduplication, refunds to the original charge only, payouts, billing pause, and holdback obligations on each sale.
 - [ ] Result: in test mode, a sale, a payout and a refund appear in the ledger and reconcile.
 - [ ] Unit: a duplicated webhook posts once. A refund request naming any destination other than the original charge is rejected before the provider call. A sale opens a refund holdback at `holdbacks.refund_window_share_bps` and a dispute holdback at `holdbacks.dispute_share_bps`, and each releases on its date. The reference model takes holdbacks as given obligations, so these tests are the first check of their amounts.

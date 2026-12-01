@@ -1,0 +1,101 @@
+// The Stripe adapter (build plan PR-10): the calls each action maps to, and how to read Stripe's answers. Every call
+// is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
+import { readFileSync } from "node:fs";
+import type { Action } from "@theoffice/core/authority/action.ts";
+import { type Adapter, type Call, Disallowed, type Effect } from "@theoffice/executor/connector.ts";
+
+export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
+export const HOST = "api.stripe.com";
+
+// A refund carries exactly these fields. Anything else could name a destination (Stripe's `origin`,
+// `instructions_email`, a customer balance) and is refused before the call.
+const REFUND_FIELDS = ["kind", "entity", "business", "charge", "amount_cents", "expires_at", "original_charge", "currency"].sort().join();
+const CHARGE = /^(ch|py)_[A-Za-z0-9]{1,64}$/;
+const PROVIDER_ID = /^[a-z]{2,4}_[A-Za-z0-9]{1,64}$/;
+
+// The metadata key that carries the capability's idempotency key, so a lookup finds the refund it made.
+export const KEY_FIELD = "office_key";
+
+// G-57: a refund goes only to the charge control resolved from the processor's own records. The draft's charge and
+// the resolved charge must agree, and the request names nothing else.
+function refundCall(a: Extract<Action, { kind: "refund" }>, key: string): Call {
+	if (Object.keys(a).sort().join() !== REFUND_FIELDS) throw new Disallowed(`stripe: a refund names exactly its original charge and amount, not ${Object.keys(a).sort().join(", ")}`);
+	if (a.charge !== a.original_charge || !CHARGE.test(a.original_charge)) throw new Disallowed(`stripe: a refund goes only to its original charge, not ${a.charge}`);
+	if (a.currency !== "USD" || !Number.isSafeInteger(a.amount_cents) || a.amount_cents <= 0) throw new Disallowed("stripe: a refund is a positive amount of US cents");
+	return { operation: "refund", params: {}, query: {}, body: { charge: a.original_charge, amount: a.amount_cents, metadata: { [KEY_FIELD]: key } }, key };
+}
+
+type Listed = { object?: unknown; data?: unknown; has_more?: unknown };
+const rows = (answer: unknown): Record<string, unknown>[] => {
+	const l = answer as Listed;
+	return l?.object === "list" && Array.isArray(l.data) ? (l.data as Record<string, unknown>[]) : [];
+};
+
+// The one place a list continues. Stripe's lists page by the last item's id, and their `url` is never read. The
+// fix-up's callFromLink replaces this for providers whose answer carries a next-page link.
+export function nextPage(call: Call, answer: unknown): Call | null {
+	const data = rows(answer);
+	const last = data.at(-1)?.id;
+	if ((answer as Listed)?.has_more !== true || typeof last !== "string" || !PROVIDER_ID.test(last)) return null;
+	return { ...call, query: { ...call.query, starting_after: last } };
+}
+
+export class Stripe implements Adapter {
+	readonly manifest: unknown = MANIFEST;
+
+	write(action: Action, key: string): Call {
+		if (action.kind === "refund") return refundCall(action, key);
+		throw new Disallowed(`stripe: ${action.kind} is not one call; the stop runbook pauses each subscription with pauseCalls`);
+	}
+
+	// A lost refund is found by the key its metadata carries, among the most recent refunds. The call carries the key so
+	// read() can match it; the transport sends an idempotency key only on a POST.
+	lookup(key: string): Call {
+		return { operation: "refunds", params: {}, query: {}, body: null, key };
+	}
+
+	// A refund Stripe made, pending or done, is an effect. An error answer, or a refund that failed, is none.
+	read(call: Call, answer: unknown): Effect | null {
+		const effect = (r: Record<string, unknown> | undefined): Effect | null =>
+			r?.object === "refund" && typeof r.id === "string" && Number.isSafeInteger(r.amount) && r.status !== "failed" && r.status !== "canceled" ? { provider_ref: r.id, amount_cents: r.amount as number } : null;
+		if (call.operation === "refund") return effect(answer as Record<string, unknown>);
+		if (call.operation === "refunds") return effect(rows(answer).find((r) => (r.metadata as Record<string, unknown> | undefined)?.[KEY_FIELD] === call.key));
+		throw new Error(`stripe: unexpected answer to ${call.operation}`);
+	}
+}
+
+// Hosted checkout for one order of an offer. Cards only, so the manifest's 120-day dispute window holds (G-14), and
+// the billing address is required, so the sale event carries its country (G-51). The card never reaches the system.
+export type Offer = { order: string; name: string; amount_cents: number; success_url: string; cancel_url: string };
+export function checkoutCall(o: Offer, key: string): Call {
+	return {
+		operation: "checkout",
+		params: {},
+		query: {},
+		body: {
+			mode: "payment",
+			payment_method_types: ["card"],
+			billing_address_collection: "required",
+			line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: o.amount_cents, product_data: { name: o.name } } }],
+			payment_intent_data: { metadata: { order: o.order } },
+			metadata: { order: o.order },
+			success_url: o.success_url,
+			cancel_url: o.cancel_url,
+		},
+		key,
+	};
+}
+
+// The stop runbook's billing pause (docs/spec/07-security.md#the-owner-stop): pause collection on every active
+// subscription, voiding the invoices the pause creates or keeping them as drafts, and void each open invoice when the
+// owner chose to, because a paused subscription still retries an open invoice.
+export const listCall = (operation: "subscriptions" | "open_invoices"): Call => ({ operation, params: {}, query: {}, body: null, key: null });
+export function pauseCalls(subscriptions: readonly string[], invoices: readonly string[], voidOpen: boolean, key: string): Call[] {
+	const behavior = voidOpen ? "void" : "keep_as_draft";
+	return [
+		...subscriptions.map((s): Call => ({ operation: "pause", params: { subscription: s }, query: {}, body: { pause_collection: { behavior } }, key: `${key}/pause/${s}` })),
+		...(voidOpen ? invoices.map((i): Call => ({ operation: "void_invoice", params: { invoice: i }, query: {}, body: null, key: `${key}/void/${i}` })) : []),
+	];
+}
+
+export const idsOf = (answer: unknown): string[] => rows(answer).flatMap((r) => (typeof r.id === "string" && PROVIDER_ID.test(r.id) ? [r.id] : []));

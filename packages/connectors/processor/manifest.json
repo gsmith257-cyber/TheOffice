@@ -1,0 +1,44 @@
+{
+	"provider": "stripe",
+	"rail": "processor_refund",
+	"owner": "controller",
+	"vendor": "Stripe",
+	"endpoints": ["api.stripe.com"],
+	"sdk_version": "none: plain HTTPS with form-encoded bodies, and the Stripe-Version header the transport sets",
+	"environment": "development",
+	"operations": {
+		"refund": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/refunds" },
+		"refunds": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/refunds", "query": { "limit": "100" } },
+		"checkout": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/checkout/sessions" },
+		"pause": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/subscriptions/{subscription}" },
+		"subscriptions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/subscriptions", "query": { "status": "active", "limit": "100", "starting_after": null } },
+		"void_invoice": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/invoices/{invoice}/void" },
+		"open_invoices": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/invoices", "query": { "status": "open", "limit": "100", "starting_after": null } },
+		"balance_transactions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/balance_transactions", "query": { "limit": "100", "payout": null, "starting_after": null } },
+		"payouts": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/payouts", "query": { "limit": "100", "starting_after": null } }
+	},
+	"data_classes": ["business_internal", "payment_reference", "customer_personal"],
+	"auth": {
+		"method": "a restricted API key, and the webhook endpoint's signing secret",
+		"secrets": ["stripe-restricted-key", "stripe-webhook-secret"],
+		"scopes": ["checkout_sessions:write", "refunds:write", "subscriptions:write", "invoices:write", "balance:read", "payouts:read"]
+	},
+	"automated_access": { "allowed": true, "clause": "https://stripe.com/legal/ssa", "checked_on": "not yet: the operator reads the clause on the sandbox run, build plan PR-10 Live" },
+	"price": "Stripe's standard US card pricing and its 15-dollar dispute fee, not read in this session. The operator confirms both on stripe.com/pricing on the sandbox run.",
+	"rate_limits": "Stripe's documented test-mode limits, confirmed on the sandbox run",
+	"retry": { "idempotency": true, "lookup": "refunds", "max_landing_seconds": 120, "key_lifetime_seconds": 86400 },
+	"approvals": ["refund", "billing.pause"],
+	"audit_fields": ["provider_ref", "amount_cents"],
+	"usage_feed": { "none": "a processor charges per sale, and the ledger records each sale from its own events" },
+	"effects_feed": { "operation": "balance_transactions" },
+	"account": { "owner_login": "the owner's Stripe login", "recovery_email": "the owner's recovery address", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": [
+		"the owner creates the Stripe account, passes KYC and connects the business checking account for automatic payouts",
+		"the owner creates a restricted key with only the scopes above, and a webhook endpoint for charge.succeeded, charge.refunded and payout.paid",
+		"the owner stores both secrets in the business's vault scope and runs the recovery check"
+	],
+	"expiry": "a restricted key does not expire, and the owner rolls it yearly",
+	"revocation": "the owner deletes the restricted key and the webhook endpoint in the Stripe dashboard",
+	"recovery": "the owner's Stripe login with its two-factor recovery codes",
+	"disputes": { "window_days": 120, "fee_cents": 1500 }
+}
