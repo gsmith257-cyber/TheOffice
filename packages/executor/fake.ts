@@ -3,7 +3,7 @@
 // proves the executor never sent a purchase twice. A fake bank stands for the bank adapter's allowlist (G-57).
 import type { Action } from "../core/authority/action.ts";
 import type { Clock, Request, Transport } from "./connector.ts";
-import { type Adapter, type Call, type Effect, NoResponse } from "./connector.ts";
+import { type Adapter, type Call, type Effect, NoResponse, urlOf } from "./connector.ts";
 
 // A virtual clock. sleep() moves time on at once, so a test waits out a landing bound in no real time.
 export function virtualClock(start: string): Clock & { advance(ms: number): void } {
@@ -83,11 +83,11 @@ export class FakeVendor implements Adapter, Transport {
 
 	write(action: Action, key: string): Call {
 		if (action.kind !== "purchase") throw new Error(`the fake vendor sells, and cannot run ${action.kind}`);
-		return { operation: "purchase", params: {}, body: { amount_cents: action.amount_cents, currency: action.currency, merchant: action.merchant }, key };
+		return { operation: "purchase", params: {}, query: {}, body: { amount_cents: action.amount_cents, currency: action.currency, merchant: action.merchant }, key };
 	}
 
 	lookup(key: string): Call {
-		return { operation: "lookup", params: { key }, body: null, key: null };
+		return { operation: "lookup", params: { key }, query: {}, body: null, key: null };
 	}
 
 	read(call: Call, answer: unknown): Effect | null {
@@ -114,16 +114,17 @@ export class FakeVendor implements Adapter, Transport {
 		this.land();
 		const fate = this.chaos(r);
 		const now = this.clock.now();
-		if (r.method === "POST" && r.path === "/v1/purchases") {
+		const url = new URL(urlOf(r));
+		if (r.method === "POST" && url.pathname === "/v1/purchases") {
 			const charge = { ref: String(r.key), amount_cents: Number(r.body?.amount_cents), at: now };
 			if (fate.land === "now") this.charges.push(charge);
 			else if (fate.land !== "never") this.pending.push({ ...charge, lands: now + fate.land.late });
 			if (fate.land !== "now" || fate.response === "lost") throw new NoResponse("no response from the fake vendor");
 			return { charge, note: this.echo };
 		}
-		if (r.method === "GET" && r.path.startsWith("/v1/purchases/")) {
+		if (r.method === "GET" && url.pathname.startsWith("/v1/purchases/")) {
 			if (fate.response === "lost") throw new NoResponse("no response from the fake vendor");
-			const ref = decodeURIComponent(r.path.slice("/v1/purchases/".length));
+			const ref = decodeURIComponent(url.pathname.slice("/v1/purchases/".length));
 			return { charge: this.charges.find((c) => c.ref === ref) ?? null, note: this.echo };
 		}
 		throw new Error(`the fake vendor has no route ${r.method} ${r.path}`);
