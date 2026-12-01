@@ -148,6 +148,8 @@ export function bankManifest(over: Record<string, unknown> = {}): Record<string,
 		rail: "bank_transfer",
 		vendor: "Fake Bank",
 		endpoints: [BANK_HOST],
+		// The bank token's reference in the treasury vault scope.
+		auth: { method: "api_key", secrets: ["treasury/bank-token"], scopes: ["cards", "transactions:read"] },
 		operations: {
 			transactions: { effect: "read", method: "GET", host: BANK_HOST, path: "/v1/account/{account}/transactions" },
 			card_create: { effect: "write", method: "POST", host: BANK_HOST, path: "/v1/cards" },

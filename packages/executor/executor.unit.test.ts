@@ -173,6 +173,21 @@ test("G-57: the bank allowlist binds every connector to an account that sends ba
 	assert.deepEqual(errors(unnamed), ["manifest.rail must be one of card, processor_refund, bank_transfer, none"]);
 });
 
+test("G-57: a connector that holds the bank token gets the bank allowlist, whatever rail it declares", async () => {
+	const bank = new FakeBank();
+	for (const rail of ["card", "processor_refund", "none"])
+		for (const [name, path] of [["close", "/v1/account/{account}/close"], ["send", "/v1/account/{account}/send"], ["book", "/v1/book-entries"]] as const) {
+			const op = { effect: "write" as const, method: "POST" as const, host: BANK_HOST, path };
+			const raw = bankManifest({ rail });
+			assert.deepEqual(errors({ ...raw, operations: { ...(raw.operations as object), [name]: op } }), [`manifest.operations.${name}: the bank connector allows reads and card operations only, not POST ${path} (G-57)`], `${rail} ${path}`);
+			const m = parsed(raw);
+			await through(bank, { ...m, operations: { ...m.operations, [name]: op } }, "POST", path.replace("{account}", "acct-1"));
+		}
+	// Only the bank's own card operation leaves.
+	await through(bank, parsed(bankManifest({ rail: "card" })), "POST", "/v1/cards");
+	assert.deepEqual(bank.received.map((r) => `${r.method} ${r.path}`), ["POST /v1/cards"]);
+});
+
 test("G-26: a development executor with a live key exits, and names the key's reference, never the key", () => {
 	const dir = mkdtempSync(join(tmpdir(), "executor-start-"));
 	const live = j("sk", "_live_", "fixture0000000000000000");

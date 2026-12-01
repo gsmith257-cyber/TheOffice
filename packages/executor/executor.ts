@@ -38,7 +38,8 @@ export type Config = {
 	controlKey: KeyObject;
 	// One adapter per provider, from signed connector bundles.
 	adapters: ReadonlyMap<string, Adapter>;
-	// The business's vault scope. A secret stays in this process's memory.
+	// The business's vault scope, or the treasury vault scope for a `treasury/` reference. A secret stays in this
+	// process's memory.
 	vault: (connector: ConnectorId, ref: string) => Promise<Credential>;
 	transport: Transport;
 	clock: Clock;

@@ -95,8 +95,9 @@ export function sendsMoney(method: string, path: string): boolean {
 
 // G-57: the bank connector exposes card operations and the read-only feed, and nothing else
 // (docs/spec/05-treasury.md#payment-rails). It binds every connector whose account sends bank transfers, whatever its
-// provider is called. Its allowlist: a GET, or a write to a card route.
-export const isBank = (m: Pick<Manifest, "rail">): boolean => m.rail === "bank_transfer";
+// provider is called, and every connector that holds a secret from the treasury vault scope, where the bank token
+// lives, whatever rail it declares. Its allowlist: a GET, or a write to a card route.
+export const isBank = (m: Pick<Manifest, "rail" | "auth">): boolean => m.rail === "bank_transfer" || m.auth.secrets.some((ref) => ref.startsWith("treasury/"));
 export const bankAllows = (method: string, path: string): boolean => method === "GET" || /\/cards?(\/|$)/.test(readable(path) ?? "");
 
 // An operation's path: plain segments and {placeholders}. No query, fragment or percent-encoding, so one route has
