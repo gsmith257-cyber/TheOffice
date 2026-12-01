@@ -516,6 +516,8 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		// Run when control starts. A one-off reservation whose capability no executor has claimed has no task left
 		// to finish it. Settle it when the bank shows the charge, keyed by the bank transaction, and otherwise release
 		// it. A claimed capability belongs to the executor, which waits out the provider's landing bound (G-16).
+		// The read takes no lock, so an executor can claim a capability after it. Each release checks the claim again
+		// under the chain heads, which the executor's claim takes first too, and leaves a claimed one alone.
 		async recover(at: Instant): Promise<{ reservation: string; as: "settled" | "released"; outcome: Outcome }[]> {
 			const orphans = await pool.query(
 				`select r.id, t.id as txn, abs(t.amount_cents) as amount from reservation r
@@ -525,13 +527,24 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 				and not exists (select from capability k where k.action_request = r.action_request and k.claimed_at is not null)`,
 				[entity],
 			);
+			const claimed = new Error("claimed since the read");
 			const out = [];
-			for (const o of orphans.rows)
-				out.push(
-					o.txn
-						? { reservation: o.id, as: "settled" as const, outcome: await settle({ key: o.txn, reservation: o.id, amount: n(o.amount), at }) }
-						: { reservation: o.id, as: "released" as const, outcome: await release({ key: `recover/${o.id}`, reservation: o.id, at }) },
-				);
+			for (const o of orphans.rows) {
+				if (o.txn) {
+					out.push({ reservation: o.id, as: "settled" as const, outcome: await settle({ key: o.txn, reservation: o.id, amount: n(o.amount), at }) });
+					continue;
+				}
+				const e: Of<"reservation.released"> = { type: "reservation.released", id: key(`recover/${o.id}`), reservation: key(o.id), at };
+				const outcome = await own(e, await businessOf(pool, o.id), {}, async (tx) => {
+					const k = await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [o.id]);
+					if (k.rowCount) throw claimed;
+					return tx.step({ event: e });
+				}).catch((err) => {
+					if (err === claimed) return null;
+					throw err;
+				});
+				if (outcome) out.push({ reservation: o.id, as: "released" as const, outcome });
+			}
 			return out;
 		},
 	};

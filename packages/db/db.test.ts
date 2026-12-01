@@ -108,9 +108,9 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 			foreach r in array array[${matrix.roles.map((r) => `'${r}'`).join(",")}] loop
 				for t in select tablename from pg_tables where schemaname = 'public' loop
 					foreach p in array array[${PRIVILEGES.map((p) => `'${p}'`).join(",")}] loop
-						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('INSERT', 'UPDATE') or attnum = 1) loop
+						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('SELECT', 'INSERT', 'UPDATE') or attnum = 1) loop
 							stmt := case p
-								when 'SELECT' then format('select from %I limit 0', t)
+								when 'SELECT' then format('select %I from %I limit 0', col, t)
 								when 'INSERT' then format('insert into %I (%I) select null where false', t, col)
 								when 'UPDATE' then format('update %I set %I = null where false', t, col)
 								when 'DELETE' then format('delete from %I where false', t)
@@ -123,7 +123,7 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 								when insufficient_privilege then allowed := false;
 								when others then allowed := true;
 							end;
-							insert into cell values (r, t, p, case when p in ('INSERT', 'UPDATE') then col end, allowed);
+							insert into cell values (r, t, p, case when p in ('SELECT', 'INSERT', 'UPDATE') then col end, allowed);
 						end loop;
 					end loop;
 				end loop;
@@ -214,6 +214,25 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 		const allowed = (/allowed=(.*)/.exec(r.stderr)?.[1] ?? "").split(" ").filter(Boolean);
 		assert.deepEqual(allowed, [...inserterOf].filter(([, who]) => who === role).map(([t]) => t).sort(), role);
 	}
+});
+
+test("G-21: office_executor reads only suspense events, and every other reader of event reads every row", () => {
+	seed();
+	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created"]) ok(sql(appendSql(type), as("office_control")));
+	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
+	const seen = (role: string, columns = "type") =>
+		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
+	const all = seen("");
+	assert.ok(all.types.length > 2, "the log holds more than suspense events");
+	// The readers come from grants.json, so a role granted SELECT on event without a select policy fails here instead
+	// of reading no rows.
+	const readers = matrix.tables.event ?? {};
+	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
+		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
+		else refused(sql("select from event;", as(role)), "42501", /permission denied for table event/);
+	const suspense = all.types.filter((t) => t.startsWith("suspense."));
+	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared');"));
+	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: suspense, rows });
 });
 
 test("G-21: as office_runner, inserting an approval.decided event fails, and office_control succeeds", () => {

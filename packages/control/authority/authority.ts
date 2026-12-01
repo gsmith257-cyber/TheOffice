@@ -15,6 +15,7 @@ import { digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
+import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
 import { verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
@@ -611,6 +612,31 @@ export function authority(cfg: Config) {
 		});
 	}
 
+	// executing -> the states the executor's outcome events report, in order (PR-08): ambiguous on a lost answer, then
+	// succeeded or failed. A failed purchase releases its reservation. The executor reports failed only once a lookup
+	// shows the request can no longer land (G-16), so nothing that may still land is released. A rerun applies nothing
+	// new and finds the release spent.
+	async function finish(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ state: string }>> {
+		const done = await run(async (c) => {
+			const q = await load(c, r.request);
+			if (!["executing", "ambiguous", "succeeded", "failed"].includes(q.state)) return refuse("wrong_state");
+			const triggers = (await c.query("select payload ->> 'trigger' as trigger from event where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1 order by seq", [q.id])).rows;
+			let state = q.state;
+			for (const { trigger } of triggers) {
+				const row = actionRequestLifecycle.rows.find((x) => x.event === trigger && x.from === state);
+				if (!row) continue;
+				await setState(c, q.id, state, row.to);
+				await append(c, "action.transitioned", q.business, { action_request: q.id, from: state, to: row.to, trigger });
+				state = row.to;
+			}
+			const reservation = state === "failed" ? ((await one(c, "select id from reservation where action_request = $1 and state = 'open' and subscription is null", [q.id]))?.id as ReservationId | undefined) : undefined;
+			return { state, reservation };
+		});
+		if (!done.ok) return done;
+		if (done.value.reservation) await t.release({ key: `${r.request}/release`, reservation: done.value.reservation, at: r.at });
+		return { ok: true, value: { state: done.value.state } };
+	}
+
 	const scopeRef = (s: Scope): string | null => (s.scope === "action_class" || s.scope === "business" ? s.business : s.scope === "connector" ? s.connector : s.scope === "entity" ? s.entity : null);
 
 	async function insertHold(c: Db, s: Scope, cls: string, by: RoleId, blocks: ActionRequestId | null, at: Instant): Promise<HoldId> {
@@ -760,6 +786,7 @@ export function authority(cfg: Config) {
 		reserve,
 		issue,
 		claimed,
+		finish,
 		placeHold,
 		releaseHold,
 		stop,
