@@ -224,11 +224,15 @@ test("G-21: office_executor reads only suspense events, and every other reader o
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
 	const all = seen("");
 	assert.ok(all.types.length > 2, "the log holds more than suspense events");
-	for (const role of ["office_control", "office_console", "office_audit"]) assert.deepEqual(seen(role), all, role);
+	// Every role grants.json lets read `event`, so a reader granted SELECT without a select policy fails here instead of
+	// reading no rows.
+	const readers = matrix.tables.event ?? {};
+	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
+		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
+		else refused(sql("select from event;", as(role)), "42501", /permission denied for table event/);
 	const suspense = all.types.filter((t) => t.startsWith("suspense."));
 	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared');"));
 	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: suspense, rows });
-	refused(sql("select from event;", as("office_runner")), "42501", /permission denied for table event/);
 });
 
 test("G-21: as office_runner, inserting an approval.decided event fails, and office_control succeeds", () => {
