@@ -5,7 +5,7 @@ Mode: Operate. The owner comes to finish a task, so the layout, navigation and c
 | Element | Choice | Why |
 |---|---|---|
 | Type | The platform sans (Segoe UI on Windows), one family, tabular figures everywhere | Operate mode permits the platform face, and money in columns has to line up. Nothing downloads a font. |
-| Palette | Warm paper ground, an ink-green rail, ink text. Reserve blue, committed amber, free green. Red only for a stop and a refusal. | A ledger read in daylight at a desk. Colour marks money's state and the stop, nothing else. |
+| Palette | A pale sage ground tinted from the rail's green, an ink-green rail, ink text. Reserve blue, committed amber, free green. Red only for a stop and a refusal. | A ledger read in daylight at a desk; the ground takes the rail's hue rather than a stock warm off-white. Colour marks money's state and the stop, nothing else. |
 | Density | Compact tables, 15 px base, generous space between sections | The inbox holds hundreds of rows. |
 | Signature move | The cash strip: cleared cash as one bar split into reserve, committed and free, with the four figures keyed to it below | Free cash is cleared minus reserve minus committed. The strip shows that rule at a glance. |
 

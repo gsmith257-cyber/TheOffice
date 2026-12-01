@@ -19,6 +19,7 @@ export function h(strings: TemplateStringsArray, ...values: unknown[]): Html {
 
 export const money = (cents: number) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const when = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+export const TITLE: Record<string, string> = { gm: "GM", director: "Director", ceo: "CEO", owner: "Owner", tools: "Tools", research: "Research", pilot: "Pilot", unallocated: "Unallocated" };
 const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
 export type Shell = { title: string; path: string; owner: string; csrf: string; notice: { kind: "done" | "refused"; text: string } | null; stops: number };
@@ -77,17 +78,17 @@ export function cashPage(c: Cash, stops: StopRow[], csrf: string): Html {
 <p class="meta">Policy version ${c.policy.version}. Bank feed as of ${c.feedAsOf ? when(c.feedAsOf) : "never"}. ${c.openSuspense ? h`<strong class="warn">${c.openSuspense} open reconciliation ${c.openSuspense === 1 ? "difference" : "differences"}: commitments and resumes wait.</strong>` : "No open reconciliation differences."}</p>
 ${strip(d)}${figures(d)}</section>
 <section class="panel" aria-labelledby="env"><h2 id="env">Envelopes</h2><table class="num"><thead><tr><th scope="col">Envelope</th><th scope="col">Remaining</th></tr></thead><tbody>
-${CATEGORIES.map((k) => h`<tr><td>${k}</td><td data-envelope="${k}">${money(d.envelopes[k])}</td></tr>`)}</tbody></table>
+${CATEGORIES.map((k) => h`<tr><td>${TITLE[k]}</td><td data-envelope="${k}">${money(d.envelopes[k])}</td></tr>`)}</tbody></table>
 <h3>Approval limits</h3><table class="num"><thead><tr><th scope="col">Approver</th><th scope="col">Up to</th></tr></thead><tbody>
-${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${r === "gm" ? "GM" : r === "ceo" ? "CEO" : r}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>
+${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>
 <section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<table><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
-<section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button>Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
+<section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button aria-label="${`Resume ${s.label}`}">Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
 <p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</section>`;
 }
 
 export function inboxPage(rows: InboxRow[], csrf: string, ms: number): Html {
 	const line = (r: InboxRow) => h`<tr id="${r.request}"><td><span class="kind">${r.kind}</span><div class="sub">${r.counterparty ?? ""}</div></td><td>${r.businessName ?? "entity"}</td><td class="n">${r.amountCents === null ? "" : money(r.amountCents)}</td><td>${r.requester}${r.hop > 1 ? h` <span class="pill">hop ${r.hop}</span>` : ""}</td><td>${when(r.expiresAt)}</td>
-<td class="act"><form method="post" action="/approvals/decide" class="inline">${csrfField(csrf)}<input type="hidden" name="request" value="${r.request}"><button name="outcome" value="approved" class="primary">Approve</button> <button name="outcome" value="rejected">Reject</button></form></td></tr>`;
+<td class="act"><form method="post" action="/approvals/decide" class="inline">${csrfField(csrf)}<input type="hidden" name="request" value="${r.request}"><button name="outcome" value="approved" class="primary" aria-label="${`Approve ${r.kind} from ${r.counterparty ?? "its requester"}`}">Approve</button> <button name="outcome" value="rejected" aria-label="${`Reject ${r.kind} from ${r.counterparty ?? "its requester"}`}">Reject</button></form></td></tr>`;
 	return h`<p class="meta">${rows.length} ${rows.length === 1 ? "request waits" : "requests wait"} on the owner, soonest to expire first. Each approval covers the exact request digest shown to control.</p>
 ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><th scope="col">Business</th><th scope="col" class="n">Amount</th><th scope="col">Requested by</th><th scope="col">Expires</th><th scope="col"><span class="sr">Decide</span></th></tr></thead><tbody>${rows.map(line)}</tbody></table>` : h`<p class="empty">Nothing waits on you. Requests the owner must decide land here.</p>`}
 <p class="meta" data-load-ms="${ms}">Loaded in ${ms} ms.</p>`;
@@ -98,7 +99,7 @@ export function batchPage(items: BatchItem[], csrf: string, timerStartedAt: stri
 	return h`<div class="timer" data-started="${timerStartedAt}"><span>Owner minutes on this item</span> <output id="elapsed">0:00</output></div>
 <p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first. Clearing an item records the minutes since you opened the batch or cleared the last item.</p>
 ${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}"><div class="what"><strong>${x.act}</strong><div class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</div></div><div class="n">${money(x.blockedCents)}</div>
-<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><button class="primary">Done</button></form></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
+<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
 }
 
 export function standingPage(rows: StandingRow[], businesses: { id: string; name: string }[], kinds: readonly string[], csrf: string): Html {
@@ -130,8 +131,8 @@ const ROWS: [string, (d: Derived) => number][] = [
 	["Committed", (d) => d.obligations],
 	["Free cash", (d) => d.freeCash],
 	["Shortfall", (d) => d.shortfall],
-	...CATEGORIES.map((k): [string, (d: Derived) => number] => [`Envelope: ${k}`, (d) => d.envelopes[k]]),
-	...(["gm", "director", "ceo", "owner"] as const).map((r): [string, (d: Derived) => number] => [`Limit: ${r}`, (d) => d.limits[r]]),
+	...CATEGORIES.map((k): [string, (d: Derived) => number] => [`Envelope: ${TITLE[k]}`, (d) => d.envelopes[k]]),
+	...(["gm", "director", "ceo", "owner"] as const).map((r): [string, (d: Derived) => number] => [`Limit: ${TITLE[r]}`, (d) => d.limits[r]]),
 ];
 export const PREVIEW_ROWS = ROWS.map(([label]) => label);
 

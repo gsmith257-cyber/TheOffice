@@ -112,7 +112,7 @@ test("Unit: the preview page shows derive() of the treasury state control reads"
 	const now = derive(state, current);
 	const next = derive(state, { ...current, single_action_limits: { ...current.single_action_limits, ceo: { share_of_free_cash_bps: 3000, max_cents: 40_000 as never } } });
 	assert.deepEqual(rows.get("Free cash"), [money(now.freeCash), money(next.freeCash)]);
-	assert.deepEqual(rows.get("Limit: ceo"), [money(now.limits.ceo), money(next.limits.ceo)]);
+	assert.deepEqual(rows.get("Limit: CEO"), [money(now.limits.ceo), money(next.limits.ceo)]);
 	assert.notEqual(now.limits.ceo, next.limits.ceo, "the proposal moves the CEO's limit");
 });
 
