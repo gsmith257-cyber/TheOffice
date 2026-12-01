@@ -43,14 +43,16 @@ export interface Transport {
 export class Disallowed extends Error {}
 
 // The one way a request is built. It refuses an operation the manifest does not list, a missing placeholder, a query
-// key the operation does not declare or fixes, a host outside its endpoints, and any money-movement route, whatever the
-// manifest says. It adds every fixed query key with its value.
+// key the operation does not declare or fixes, a value that is not well-formed Unicode, a host outside its endpoints,
+// and any money-movement route, whatever the manifest says, all before provider.called commits. It adds every fixed
+// query key with its value.
 export function requestFor(m: Manifest, c: Call, credential: string): Request {
 	const op = m.operations[c.operation];
 	if (!op) throw new Disallowed(`${m.provider}: ${c.operation} is not an operation of the manifest`);
 	const path = op.path.replace(/\{(\w+)\}/g, (_, k: string) => {
 		const v = c.params[k];
 		if (v === undefined) throw new Disallowed(`${m.provider}: ${c.operation} needs ${k}`);
+		if (!wellFormed(v)) throw new Disallowed(`${m.provider}: ${c.operation}'s ${k} is not well-formed Unicode`);
 		return encodeURIComponent(v);
 	});
 	const query: Record<string, string> = {};
@@ -62,13 +64,16 @@ export function requestFor(m: Manifest, c: Call, credential: string): Request {
 	return guard(m, { method: op.method, host: op.host, path, query, body: c.body, key: c.key, credential });
 }
 
-// The allowlist every request passes. The path alone: an endpoint of the manifest, no query or fragment, no dot
-// segment a server reads as another route, the method and path of one of its operations, never a money-movement route,
-// and on the bank only a read or a card operation (G-57). Then the query: it fits an operation that matches the
-// request, with only keys that operation declares and each fixed key at its value. No free-form query leaves.
+// The allowlist every request passes. Every part well-formed Unicode, so urlOf can encode it, and the query an object
+// of strings. The path alone: an endpoint of the manifest, no query or fragment, no dot segment a server reads as
+// another route, the method and path of one of its operations, never a money-movement route, and on the bank only a
+// read or a card operation (G-57). Then the query: it fits an operation that matches the request, with only keys that
+// operation declares and each fixed key at its value. No free-form query leaves.
 export function guard(m: Manifest, r: Request): Request {
 	if (!m.endpoints.includes(r.host)) throw new Disallowed(`${m.provider}: ${r.host} is not an endpoint of the manifest`);
-	if (/[?#]/.test(r.path)) throw new Disallowed(`${m.provider}: ${r.path} carries a query or a fragment`);
+	if (!wellFormed(r.path)) throw new Disallowed(`${m.provider}: ${JSON.stringify(r.path)} is not well-formed Unicode`);
+	if (typeof r.query !== "object" || r.query === null || !Object.entries(r.query).every(([k, v]) => typeof v === "string" && wellFormed(k) && wellFormed(v)))
+		throw new Disallowed(`${m.provider}: the query ${JSON.stringify(r.query)} is not an object of well-formed strings`);
 	if (movesRoute(r.path)) throw new Disallowed(`${m.provider}: ${r.path} has a dot segment, or a ? or # in some spelling, which a server reads as another route`);
 	const ops = Object.values(m.operations).filter((op) => op.method === r.method && op.host === r.host && route(op.path).test(r.path));
 	if (!ops.length) throw new Disallowed(`${m.provider}: ${r.method} ${r.path} is not an operation of the manifest`);
@@ -78,9 +83,48 @@ export function guard(m: Manifest, r: Request): Request {
 	return r;
 }
 
-// Every key is declared, and every fixed key is present at its value.
+// Every key is declared, and every fixed key is the query's own, at its value.
 const fits = (declared: Operation["query"], query: Request["query"]): boolean =>
-	Object.keys(query).every((k) => Object.hasOwn(declared, k)) && Object.entries(declared).every(([k, v]) => v === null || query[k] === v);
+	Object.keys(query).every((k) => Object.hasOwn(declared, k)) && Object.entries(declared).every(([k, v]) => v === null || (Object.hasOwn(query, k) && query[k] === v));
+
+// No lone surrogate, which encodeURIComponent cannot encode.
+const wellFormed = (s: string): boolean => !/\p{Cs}/u.test(s);
+
+// A provider's next-page link as a Call to `operation`, with the path params the adapter already holds. Only the
+// link's scheme, host and query are read, never its path. Keys and values are percent-decoded per RFC 3986, so `+`
+// stays `+`. A fixed key at its own value is dropped, since requestFor adds it, and every other key is kept, so
+// requestFor refuses one the operation does not declare.
+export function callFromLink(m: Manifest, operation: string, params: Readonly<Record<string, string>>, link: string): Call {
+	const op = m.operations[operation];
+	if (!op) throw new Disallowed(`${m.provider}: ${operation} is not an operation of the manifest`);
+	const refuse = (why: string) => new Disallowed(`${m.provider}: the link for ${operation} ${why}`);
+	let url: URL;
+	try {
+		url = new URL(link);
+	} catch {
+		throw refuse("is not a URL");
+	}
+	if (url.protocol !== "https:") throw refuse("is not https");
+	if (url.host !== op.host) throw refuse(`is not on ${op.host}`);
+	if (link.includes("#")) throw refuse("has a fragment");
+	const query = new Map<string, string>();
+	for (const pair of url.search.slice(1).split("&").filter(Boolean)) {
+		const at = pair.includes("=") ? pair.indexOf("=") : pair.length;
+		let k: string, v: string;
+		try {
+			k = decodeURIComponent(pair.slice(0, at));
+			v = decodeURIComponent(pair.slice(at + 1));
+		} catch {
+			throw refuse("holds a key or value that does not decode");
+		}
+		if (query.has(k)) throw refuse(`repeats ${k}`);
+		const fixed = op.query[k];
+		if (typeof fixed === "string" && v !== fixed) throw refuse(`sets ${k}, which the operation fixes at ${fixed}`);
+		query.set(k, v);
+	}
+	for (const [k, v] of Object.entries(op.query)) if (v !== null) query.delete(k);
+	return { operation, params, query: Object.fromEntries(query), body: null, key: null };
+}
 
 // The one place a URL is built. Transports call it.
 export function urlOf(r: Request): string {

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bankAllows, liveProblems, type Manifest, type Method, movesRoute, parseManifest, sendsMoney } from "../core/connector/manifest.ts";
-import { Disallowed, guard, type Request, requestDigest, requestFor, urlOf } from "./connector.ts";
+import { callFromLink, Disallowed, guard, type Request, requestDigest, requestFor, urlOf } from "./connector.ts";
 import { BANK_HOST, bankManifest, FakeBank, VENDOR_HOST, vendorManifest } from "./fake.ts";
 
 const j = (...parts: string[]) => parts.join("");
@@ -279,8 +279,13 @@ test("Unit: a manifest operation declares its query keys, each fixed or set per 
 	assert.deepEqual(m.operations.purchase?.query, {}, "a manifest may leave query out");
 	const withQuery = (query: unknown) => armManifest({ operations: { ...(armManifest().operations as object), sites: { effect: "read", method: "GET", host: ARM_HOST, path: "/subscriptions/{subscription}/sites", query } } });
 	for (const query of [{ $top: null }, { "api-version": "2024-04-01" }, { "a.b_c-d$": "x~y" }, {}]) assert.deepEqual(errors(withQuery(query)), [], JSON.stringify(query));
-	for (const query of [{ "": null }, { "1x": null }, { "a b": null }, { "a=b": null }, { "a&b": null }, { [`a${"b".repeat(64)}`]: null }, { k: "" }, { k: "a b" }, { k: "a&b" }, { k: "a=b" }, { k: "a%20b" }, { k: "x".repeat(129) }, { k: 1 }, [], "api-version=1", null])
+	for (const query of [{ "": null }, { "1x": null }, { "a b": null }, { "a=b": null }, { "a&b": null }, { "created[gte]": null }, { "expand[]": null }, { [`a${"b".repeat(64)}`]: null }, { k: "" }, { k: "a b" }, { k: "a&b" }, { k: "a=b" }, { k: "a%20b" }, { k: "x".repeat(129) }, { k: 1 }, [], "api-version=1", null])
 		assert.ok(errors(withQuery(query)).some((e) => e.startsWith("manifest.operations.sites.query")), JSON.stringify(query));
+	// The parsed query is a copy: a change to the raw manifest after it loaded changes nothing.
+	const raw = armManifest();
+	const loaded = parsed(raw);
+	(raw.operations as Record<string, { query: Record<string, unknown> }>).charges!.query.offset = null;
+	assert.deepEqual(loaded.operations.charges?.query, { limit: null, starting_after: null });
 });
 
 test("Unit: requestFor sends every fixed key, lets a call set only the keys its operation declares, and no free-form query leaves", () => {
@@ -307,6 +312,100 @@ test("Unit: requestFor sends every fixed key, lets a call set only the keys its 
 	// G-57 judges the path alone: a value that spells a dot segment or a money route stays one encoded value.
 	const odd = requestFor(m, call("charges", { starting_after: "../../v1/transfers" }, {}), "token");
 	assert.equal(urlOf(odd), `https://${VENDOR_HOST}/v1/charges?starting_after=..%2F..%2Fv1%2Ftransfers`);
+	// Keys are encoded like values, so `$top` leaves as `%24top`, and unreserved characters leave as they are.
+	assert.equal(urlOf(req("GET", ARM_HOST, "/x", { $top: "5", "a.b_c-d": "-_.~" })), `https://${ARM_HOST}/x?%24top=5&a.b_c-d=-_.~`);
 	// The digest provider.called records covers the query.
 	assert.notEqual(requestDigest(page), requestDigest({ ...page, query: { ...page.query, limit: "101" } }));
+});
+
+test("Unit: a path param, query key or query value that is not well-formed Unicode is refused before provider.called", () => {
+	const m = parsed(armManifest());
+	const lone = "\uD800";
+	const charges = (query: Record<string, string>) => ({ operation: "charges", params: {}, query, body: null, key: null });
+	// urlOf would throw on each after provider.called had committed and the nonce was claimed.
+	assert.throws(() => requestFor(m, charges({ starting_after: lone }), "token"), Disallowed, "a query value");
+	assert.throws(() => requestFor(m, charges({ limit: "1\uDC00" }), "token"), Disallowed, "a trailing low surrogate");
+	assert.throws(() => requestFor(m, { operation: "lookup", params: { key: `a${lone}` }, query: {}, body: null, key: null }, "token"), Disallowed, "a path param");
+	assert.throws(() => guard(m, req("GET", VENDOR_HOST, "/v1/charges", { starting_after: lone })), Disallowed, "a query value past requestFor");
+	assert.throws(() => guard(m, req("GET", VENDOR_HOST, `/v1/purchases/a${lone}`)), Disallowed, "a path past requestFor");
+	const odd = { effect: "read" as const, method: "GET" as const, host: VENDOR_HOST, path: "/v1/odd", query: { [`k${lone}`]: null } };
+	assert.throws(() => guard({ ...m, operations: { ...m.operations, odd } }, req("GET", VENDOR_HOST, "/v1/odd", { [`k${lone}`]: "v" })), Disallowed, "a key of a manifest that slipped past the schema");
+	// A surrogate pair is one character, and leaves.
+	assert.equal(urlOf(requestFor(m, charges({ starting_after: "ch_\u{1F600}" }), "token")), `https://${VENDOR_HOST}/v1/charges?starting_after=ch_%F0%9F%98%80`);
+	assert.equal(requestFor(m, { operation: "lookup", params: { key: "k\u{1F600}" }, query: {}, body: null, key: null }, "token").path, "/v1/purchases/k%F0%9F%98%80");
+});
+
+test("Unit: guard reads only a query's own keys and string values, and tries every operation on the route", () => {
+	const { charges: _, ...ops } = vendorManifest().operations as Record<string, unknown>;
+	const list = (query: Record<string, string | null>) => ({ effect: "read", method: "GET", host: VENDOR_HOST, path: "/v1/charges", query });
+	// Two operations on one route, each with its own keys and its own fixed value.
+	const m = parsed(vendorManifest({ operations: { ...ops, list: list({ limit: null, "api-version": "2024-01-01" }), list2: list({ starting_after: null, "api-version": "2024-02-02" }) }, effects_feed: { operation: "list" } }));
+	const at = (query: unknown) => guard(m, req("GET", VENDOR_HOST, "/v1/charges", query as Record<string, string>));
+	assert.deepEqual(at({ "api-version": "2024-01-01", limit: "1" }).query, { "api-version": "2024-01-01", limit: "1" });
+	assert.deepEqual(at({ "api-version": "2024-02-02", starting_after: "ch_1" }).query, { "api-version": "2024-02-02", starting_after: "ch_1" }, "the second operation on the route");
+	const refused: [string, unknown][] = [
+		["the keys of both operations", { "api-version": "2024-01-01", starting_after: "x" }],
+		["one operation's key with the other's fixed value", { "api-version": "2024-02-02", limit: "1" }],
+		["constructor", { "api-version": "2024-01-01", constructor: "x" }],
+		["an own __proto__", JSON.parse('{"api-version":"2024-01-01","__proto__":"x"}')],
+		["a fixed key inherited through the prototype", Object.create({ "api-version": "2024-01-01" })],
+		["a number", { "api-version": "2024-01-01", limit: 5 }],
+		["an array", { "api-version": "2024-01-01", limit: ["1", "2"] }],
+		["undefined", { "api-version": "2024-01-01", limit: undefined }],
+		["a null query", null],
+		["an array query", ["2024-01-01"]],
+	];
+	for (const [what, query] of refused) assert.throws(() => at(query), Disallowed, what);
+	// requestFor refuses the same keys from a call.
+	const call = (query: unknown) => ({ operation: "list", params: {}, query: query as Record<string, string>, body: null, key: null });
+	for (const query of [{ constructor: "x" }, JSON.parse('{"__proto__":"x"}'), { limit: 5 }]) assert.throws(() => requestFor(m, call(query), "token"), Disallowed, JSON.stringify(query));
+});
+
+test("Unit: callFromLink turns a provider's next-page link into a Call, and requestFor checks it like any other", () => {
+	const sites = { effect: "read", method: "GET", host: ARM_HOST, path: "/subscriptions/{subscription}/providers/Microsoft.Web/sites", query: { "api-version": API_VERSION, $skiptoken: null } };
+	const GRAPH = "graph.microsoft.com";
+	const delta = { effect: "read", method: "GET", host: GRAPH, path: "/v1.0/users/{user}/mailFolders/{folder}/messages/delta", query: { $select: null, $skiptoken: null, $deltatoken: null } };
+	const m = parsed(armManifest({ endpoints: [ARM_HOST, VENDOR_HOST, GRAPH], operations: { ...(armManifest().operations as object), sites, delta } }));
+	const sent = (operation: string, params: Record<string, string>, link: string) => urlOf(requestFor(m, callFromLink(m, operation, params, link), "token"));
+	const sub = { subscription: "sub-1" };
+
+	// Azure Resource Manager: the fixed api-version at its own value is dropped and added back, and a + in the token
+	// stays a +.
+	const armNext = `https://${ARM_HOST}/subscriptions/sub-1/providers/Microsoft.Web/sites?api-version=${API_VERSION}&%24skiptoken=eyJ+abc%3D%3D`;
+	assert.deepEqual(callFromLink(m, "sites", sub, armNext), { operation: "sites", params: sub, query: { $skiptoken: "eyJ+abc==" }, body: null, key: null });
+	assert.equal(sent("sites", sub, armNext), `https://${ARM_HOST}/subscriptions/sub-1/providers/Microsoft.Web/sites?%24skiptoken=eyJ%2Babc%3D%3D&api-version=${API_VERSION}`);
+
+	// Microsoft Graph delta: the link's own path, here `me` and a lowercase `mailfolders`, is never read.
+	const mail = { user: "biz-a@contoso.example", folder: "AAMkAGUwNc4LTMzAAA=" };
+	const base = `https://${GRAPH}/v1.0/users/biz-a%40contoso.example/mailFolders/AAMkAGUwNc4LTMzAAA%3D/messages/delta`;
+	for (const [link, query] of [
+		[`https://${GRAPH}/v1.0/me/mailfolders/AAMkAGUwNc4LTMzAAA=/messages/delta?%24skiptoken=page-2`, "%24skiptoken=page-2"],
+		[`https://${GRAPH}/v1.0/me/mailfolders/AAMkAGUwNc4LTMzAAA=/messages/delta?$deltatoken=round_1`, "%24deltatoken=round_1"],
+		[`https://${GRAPH}/v1.0/users/x/mailFolders/y/messages/delta?%24deltatoken=a-b_c`, "%24deltatoken=a-b_c"],
+	] as const)
+		assert.equal(sent("delta", mail, link), `${base}?${query}`, link);
+
+	// A Stripe-style cursor.
+	assert.equal(sent("charges", {}, `https://${VENDOR_HOST}/v1/charges?limit=100&starting_after=ch_1Nz`), `https://${VENDOR_HOST}/v1/charges?limit=100&starting_after=ch_1Nz`);
+	// A key the operation does not declare is kept, so requestFor refuses it.
+	assert.deepEqual(callFromLink(m, "charges", {}, `https://${VENDOR_HOST}/v1/charges?ending_before=ch_0`).query, { ending_before: "ch_0" });
+	assert.throws(() => sent("charges", {}, `https://${VENDOR_HOST}/v1/charges?ending_before=ch_0`), Disallowed);
+
+	const refused: [string, string, Record<string, string>, string][] = [
+		["not https", "charges", {}, `http://${VENDOR_HOST}/v1/charges?limit=1`],
+		["another host", "charges", {}, "https://api.elsewhere.example/v1/charges?limit=1"],
+		["another endpoint of the manifest", "charges", {}, `https://${ARM_HOST}/v1/charges?limit=1`],
+		["another port", "charges", {}, `https://${VENDOR_HOST}:8443/v1/charges?limit=1`],
+		["a fragment", "charges", {}, `https://${VENDOR_HOST}/v1/charges?limit=1#x`],
+		["an empty fragment", "charges", {}, `https://${VENDOR_HOST}/v1/charges?limit=1#`],
+		["a repeated key", "charges", {}, `https://${VENDOR_HOST}/v1/charges?limit=1&limit=2`],
+		["a key repeated in another spelling", "sites", sub, `https://${ARM_HOST}/s?%24skiptoken=a&$skiptoken=b`],
+		["a fixed key repeated at its value", "sites", sub, `https://${ARM_HOST}/s?api-version=${API_VERSION}&api-version=${API_VERSION}`],
+		["a fixed key at another value", "sites", sub, `https://${ARM_HOST}/s?api-version=2015-01-01&%24skiptoken=x`],
+		["a value that does not decode", "charges", {}, `https://${VENDOR_HOST}/v1/charges?limit=%E0%A4%A`],
+		["an encoded lone surrogate", "charges", {}, `https://${VENDOR_HOST}/v1/charges?limit=%ED%A0%80`],
+		["not a URL", "charges", {}, "charges?limit=1"],
+		["an operation the manifest does not list", "nope", {}, `https://${VENDOR_HOST}/v1/charges?limit=1`],
+	];
+	for (const [what, operation, params, link] of refused) assert.throws(() => callFromLink(m, operation, params, link), Disallowed, what);
 });
