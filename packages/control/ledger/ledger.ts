@@ -222,9 +222,9 @@ export type ImportResult = { matched: number; suspense: number; duplicates: numb
 
 // Each line posts once, in a transaction of its own, so a line that cannot post leaves the rest alone.
 // asOf is the time the bank exported the statement, so it is no earlier than the statement's last line
-// and no later than the database clock. Once every line has posted, the feed is synced as of then, and
-// the subscription months a charge could not reserve while the feed was stale are reserved. A second
-// import of the statement syncs and reserves nothing.
+// and no later than the database clock. Once every line has posted, the feed is synced as of then, unless
+// an export at least as late synced it already, and the subscription months a charge could not reserve
+// while the feed was stale are reserved. A second import of the statement syncs and reserves nothing.
 export async function importStatement(db: Db, ctx: Ctx, lines: readonly StatementLine[], asOf: Instant, suspense: Assignee): Promise<ImportResult> {
 	const at = Date.parse(asOf);
 	const now = (await db.query<{ now: Date }>("select now()")).rows[0]?.now.getTime() ?? 0;
@@ -232,9 +232,11 @@ export async function importStatement(db: Db, ctx: Ctx, lines: readonly Statemen
 	const result: ImportResult = { matched: 0, suspense: 0, duplicates: 0 };
 	for (const line of lines) result[await importLine(db, ctx, line, suspense)]++;
 	await transaction(db, async () => {
+		await db.query("select lock_chain_heads()");
 		const t = within(db, ctx.entity, ctx.role);
 		const synced = `feed.synced/${asOf}` as EventKey;
-		await t.post({ type: "feed.synced", id: synced, at: asOf });
+		const later = await db.query("select from treasury where entity = $1 and (feed_as_of is null or feed_as_of < $2)", [ctx.entity, asOf]);
+		if (later.rowCount) await t.post({ type: "feed.synced", id: synced, at: asOf });
 		await t.renew(synced, asOf);
 	});
 	return result;

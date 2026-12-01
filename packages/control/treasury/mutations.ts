@@ -26,7 +26,7 @@ const reserved = "exists (select from reservation where action_request = $1) as 
 
 const all: Mutation[] = [
 	{ name: "the chain heads are locked after the treasury row", file: "treasury.ts", edits: [headsFirst] },
-	{ name: "the chain heads are not locked first", file: "treasury.ts", edits: [[heads, ""]] },
+	{ name: "the chain heads are not locked first", file: "treasury.ts", edits: [[`${heads}\n\t\t${lock}`, lock]] },
 	{
 		name: "read-then-write: the state is read before any lock, and the envelope draw has no guard",
 		file: "treasury.ts",

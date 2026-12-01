@@ -230,9 +230,10 @@ async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { r
 // The forward months a charge could not reserve. Each subscription of the entity reserves through
 // max(its last settled month + horizon, its term), one input per missing month, keyed by the trigger, the
 // subscription and the month, so a trigger reserves a month once. A month the core rejects records treasury.rejected.
-// The caller has already recorded an input in its transaction, so it holds the
-// chain heads, and what this reads holds until it commits.
+// A subscription whose latest month was released is stopped and gets no month. It takes the chain heads first, so
+// what it reads holds until the caller's transaction commits.
 async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trigger: string, at: Instant): Promise<void> {
+	await c.query("select lock_chain_heads()");
 	const { policy } = await loadPolicy(c, entity);
 	// Each short subscription with its latest month, which the missing months copy.
 	const short = await c.query(
@@ -240,7 +241,7 @@ async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trig
 		cross join lateral (select greatest(coalesce(max(r.month) filter (where r.state = 'settled'), 0) + $2, s.min_term_months) as through
 			from reservation r where r.subscription = s.id) m
 		cross join lateral (select * from reservation r where r.subscription = s.id order by r.month desc limit 1) l
-		where b.entity = $1 and l.month < m.through order by s.id collate "C"`,
+		where b.entity = $1 and l.state <> 'released' and l.month < m.through order by s.id collate "C"`,
 		[entity, policy.forecast_horizon_months],
 	);
 	for (const latest of short.rows) {

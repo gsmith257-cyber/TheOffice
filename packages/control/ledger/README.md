@@ -53,9 +53,9 @@ The owner of a suspense item clears it with `clearSuspense`, which records `susp
 | a debit in suspense | `suspense.opened` | for a named open reservation, its settlement keyed by the line; for a named settled one, nothing; otherwise `debit.unmatched`, keyed by the line |
 | a credit in suspense | `suspense.opened` | nothing when cleared to a liability, 2000 to 2300; otherwise `deposit.cleared`, keyed by the line |
 
-After the last line, the import records `feed.synced` as of the export time. `clearSuspense` records `suspense.cleared` through treasury, which refuses an item that is not open, and the clearing's `journal.posted` names the reservation it took.
+After the last line, the import records `feed.synced` as of the export time, unless the feed is already synced as of that time or later, so a backfill of an older export never moves the feed time back. `clearSuspense` records `suspense.cleared` through treasury, which refuses an item that is not open, and the clearing's `journal.posted` names the reservation it took.
 
-A subscription's charge reserves the month past the horizon. While the feed is stale or an item is open, treasury rejects that month and records `treasury.rejected` for it. So after its `feed.synced`, and after a clearing's cash input, the ledger calls treasury's `renew`, which reserves each subscription's missing months, keyed by that event, the subscription and the month. A month still blocked records `treasury.rejected` again.
+A subscription's charge reserves the month past the horizon. While the feed is stale or an item is open, treasury rejects that month and records `treasury.rejected` for it. So after its `feed.synced`, and after a clearing's cash input, the ledger calls treasury's `renew`, which reserves each subscription's missing months, keyed by that event, the subscription and the month. A month still blocked records `treasury.rejected` again. `renew` skips a subscription whose latest month was released, because releasing its open months is the only way to stop one today. Cancellation, in [subscriptions and licenses](../../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses), is the real owner of that rule.
 
 ## Corrections
 
