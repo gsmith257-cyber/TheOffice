@@ -15,6 +15,16 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  packages/control/authority:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/control/ledger:
     dependencies:
       '@theoffice/core':
@@ -41,6 +51,16 @@ importers:
   packages/core: {}
 
   packages/db: {}
+
+  packages/executor:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
 
 packages:
 

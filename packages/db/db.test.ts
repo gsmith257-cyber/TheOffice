@@ -57,11 +57,11 @@ function seed() {
 		insert into entity values ('${E}', 'Launch LLC');
 		insert into business (id, entity, name) values ('${B}', '${E}', 'A'), ('${B2}', '${E}', 'B');
 		insert into policy_version values ('${P}', '${E}', 1, '{}', 'sig');
-		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo');
+		insert into role values ('${REQUESTER}', '${B}', 'gm'), ('${APPROVER}', null, 'ceo'), ('${id("role", 3)}', '${B2}', 'gm');
 		insert into task_type values ('${id("tty", 1)}', 'buy', 'manual');
 		insert into task (id, business, task_type, owner_role, deadline) values ('${id("task", 1)}', '${B}', '${id("tty", 1)}', '${REQUESTER}', now()), ('${id("task", 2)}', '${B2}', '${id("tty", 1)}', '${REQUESTER}', now());
-		insert into action_kind values ('refund', true), ('mail.send', false);
-		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}'), ('${OTHER_REQ}', '${id("task", 2)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}');
+		insert into action_request (id, task, requester, digest, action) values ('${REQ}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "refund"}'), ('${id("req", 2)}', '${id("task", 1)}', '${REQUESTER}', '${DIGEST}', '{"kind": "mail.send"}'), ('${OTHER_REQ}', '${id("task", 2)}', '${id("role", 3)}', '${DIGEST}', '{"kind": "refund"}');
+		insert into approval_hop values ('${REQ}', 1, '{ceo}', 'routed');
 	`));
 	seeded = true;
 }
@@ -71,7 +71,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `account=16,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
+	assert.equal(r.stdout.trim(), `account=16,action_kind=14,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -108,9 +108,9 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 			foreach r in array array[${matrix.roles.map((r) => `'${r}'`).join(",")}] loop
 				for t in select tablename from pg_tables where schemaname = 'public' loop
 					foreach p in array array[${PRIVILEGES.map((p) => `'${p}'`).join(",")}] loop
-						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('INSERT', 'UPDATE') or attnum = 1) loop
+						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('SELECT', 'INSERT', 'UPDATE') or attnum = 1) loop
 							stmt := case p
-								when 'SELECT' then format('select from %I limit 0', t)
+								when 'SELECT' then format('select %I from %I limit 0', col, t)
 								when 'INSERT' then format('insert into %I (%I) select null where false', t, col)
 								when 'UPDATE' then format('update %I set %I = null where false', t, col)
 								when 'DELETE' then format('delete from %I where false', t)
@@ -123,7 +123,7 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 								when insufficient_privilege then allowed := false;
 								when others then allowed := true;
 							end;
-							insert into cell values (r, t, p, case when p in ('INSERT', 'UPDATE') then col end, allowed);
+							insert into cell values (r, t, p, case when p in ('SELECT', 'INSERT', 'UPDATE') then col end, allowed);
 						end loop;
 					end loop;
 				end loop;
@@ -214,6 +214,25 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 		const allowed = (/allowed=(.*)/.exec(r.stderr)?.[1] ?? "").split(" ").filter(Boolean);
 		assert.deepEqual(allowed, [...inserterOf].filter(([, who]) => who === role).map(([t]) => t).sort(), role);
 	}
+});
+
+test("G-21: office_executor reads only suspense events, and every other reader of event reads every row", () => {
+	seed();
+	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created"]) ok(sql(appendSql(type), as("office_control")));
+	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
+	const seen = (role: string, columns = "type") =>
+		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
+	const all = seen("");
+	assert.ok(all.types.length > 2, "the log holds more than suspense events");
+	// The readers come from grants.json, so a role granted SELECT on event without a select policy fails here instead
+	// of reading no rows.
+	const readers = matrix.tables.event ?? {};
+	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
+		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
+		else refused(sql("select from event;", as(role)), "42501", /permission denied for table event/);
+	const suspense = all.types.filter((t) => t.startsWith("suspense."));
+	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared');"));
+	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: suspense, rows });
 });
 
 test("G-21: as office_runner, inserting an approval.decided event fails, and office_control succeeds", () => {
@@ -494,7 +513,7 @@ test("an unbalanced journal entry or one with no postings fails at commit, and a
 
 test("a decision whose approver is its requester fails by check constraint", () => {
 	seed();
-	const decide = (n: number, approver: string) => `insert into decision (id, action_request, requester, digest, approver, outcome) values ('${id("dec", n)}', '${REQ}', '${REQUESTER}', '${DIGEST}', '${approver}', 'approved');`;
+	const decide = (n: number, approver: string) => `insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ('${id("dec", n)}', '${REQ}', '${REQUESTER}', '${DIGEST}', '${approver}', 'approved', now() + interval '1 day', '${P}');`;
 	refused(sql(decide(1, REQUESTER), as("office_control")), "23514", /approver_is_not_requester/);
 	ok(sql(decide(2, APPROVER), as("office_control")));
 });

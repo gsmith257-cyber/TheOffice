@@ -123,7 +123,10 @@
 				"docs/spec/05-treasury.md",
 				"docs/spec/07-security.md",
 				"docs/spec/17-audit-and-transcripts.md",
-				"spec/policy/operating.launch.json"
+				"spec/policy/operating.launch.json",
+				"roles/controller/SKILL.md",
+				"docs/spec/14-operating-loop.md",
+				"roles/ceo/SKILL.md"
 			],
 			"review_gated": true
 		},
@@ -135,7 +138,12 @@
 			],
 			"may_touch": [
 				"packages/core/authority/",
-				"packages/control/authority/"
+				"packages/control/authority/",
+				"packages/db/",
+				"packages/control/ledger/",
+				"pnpm-lock.yaml",
+				"docs/spec/03-domain-model.md",
+				"docs/spec/07-security.md"
 			],
 			"review_gated": true
 		},
@@ -148,7 +156,10 @@
 			"may_touch": [
 				"packages/core/authority/",
 				"packages/control/authority/",
-				"packages/db/"
+				"packages/db/",
+				"docs/spec/14-operating-loop.md",
+				"roles/ceo/SKILL.md",
+				".github/CODEOWNERS"
 			],
 			"review_gated": true
 		},
@@ -159,7 +170,9 @@
 				"PR-07"
 			],
 			"may_touch": [
-				"packages/executor/"
+				"packages/executor/",
+				"packages/core/connector/",
+				"packages/control/treasury/"
 			],
 			"review_gated": true
 		},

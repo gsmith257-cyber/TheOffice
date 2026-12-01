@@ -1,0 +1,804 @@
+// Authority on Postgres (build plan PR-07). packages/core/authority decides every rule. This module loads what a rule
+// needs, runs it, and writes the outcome and its event in one transaction, as office_control.
+//
+// Lock order (docs/spec/17-audit-and-transcripts.md): every transaction calls lock_chain_heads() before it locks or
+// writes any row, so it never waits for a chain head while holding an authority row. Treasury runs its own
+// transactions with the same order, so reserve() calls it between two of ours, never inside one.
+import { type KeyObject, randomBytes } from "node:crypto";
+import type pg from "pg";
+import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField } from "../../core/authority/action.ts";
+import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
+import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
+import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
+import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrEscalate, route, treasuryApprover } from "../../core/authority/decision.ts";
+import { digestOf } from "../../core/authority/digest.ts";
+import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope } from "../../core/authority/hold.ts";
+import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
+import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
+import { verifyDocument } from "../../core/authority/signed.ts";
+import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
+import type { Cents } from "../../core/cents.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
+import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
+import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
+import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
+import { commitmentCents, type Outcome as TreasuryOutcome, type Treasury, treasury } from "../treasury/treasury.ts";
+
+export type Refusal =
+	| "invalid_draft"
+	| "wrong_entity"
+	| "wrong_business"
+	| "requester_in_other_business"
+	| "unknown_role"
+	| "unknown_vendor"
+	| "no_quote"
+	| "quote_mismatch"
+	| "no_payment_details"
+	| "registry_unavailable"
+	| "card_limit_above_envelopes"
+	| "requester_is_fixed_approver"
+	| "wrong_state"
+	| "not_routed"
+	| "no_delegation"
+	| "free_text_return"
+	| "stale_citation"
+	| "challenge_missing"
+	| "challenger_is_proposer"
+	| "challenger_is_approver"
+	| "evidence_after_conclusion"
+	| "same_route"
+	| "approval_expired"
+	| "already_issued"
+	| "capability_expired"
+	| "treasury_rejected"
+	| "internal_kind"
+	| "blocked"
+	| "not_claimed"
+	| "not_a_releaser"
+	| "blocked_requester"
+	| "owner_signature_required"
+	| "owner_must_answer"
+	| "delegation_version_exists"
+	| StandingRefusal;
+
+// Treasury's own reason when it rejects a reservation.
+export type TreasuryRejection = Extract<TreasuryOutcome, { kind: "rejected" }>["reason"];
+export type Result<T> = { ok: true; value: T } | { ok: false; reason: Refusal; blockers?: Blocker[]; treasury?: TreasuryRejection };
+
+class Refused extends Error {
+	readonly reason: Refusal;
+	readonly blockers: Blocker[] | undefined;
+	constructor(reason: Refusal, blockers?: Blocker[]) {
+		super(reason);
+		this.reason = reason;
+		this.blockers = blockers;
+	}
+}
+const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
+	throw new Refused(reason, blockers);
+};
+
+// The brain's claims, by id (PR-13). A claim it does not know is not current.
+export type ClaimSource = (ids: readonly MemoryClaimId[]) => Promise<ReadonlyMap<MemoryClaimId, Claim>>;
+
+export type Config = {
+	pool: pg.Pool;
+	entity: LegalEntityId;
+	ownerKey: KeyObject;
+	// control's capability signing key, Ed25519.
+	signingKey: KeyObject;
+	operating: { challenge: ChallengePolicy; auto_approve_action_kinds: readonly string[] };
+	claims: ClaimSource;
+};
+
+type Row = Record<string, unknown>;
+type Db = pg.PoolClient;
+type Request = { id: ActionRequestId; task: TaskId; requester: RoleId; digest: string; action: Action; state: string; business: BusinessId | null; resubmits: ActionRequestId | null };
+
+const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
+const plusHours = (at: Instant, h: number) => new Date(Date.parse(at) + h * 3_600_000).toISOString() as Instant;
+const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
+
+export function authority(cfg: Config) {
+	const { pool, entity } = cfg;
+	const t: Treasury = treasury(pool, entity);
+
+	async function run<T>(body: (c: Db) => Promise<T>): Promise<Result<T>> {
+		const c = await pool.connect();
+		try {
+			await c.query("begin");
+			await c.query("select lock_chain_heads()");
+			const value = await body(c);
+			await c.query("commit");
+			return { ok: true, value };
+		} catch (e) {
+			await c.query("rollback");
+			if (e instanceof Refused) return e.blockers ? { ok: false, reason: e.reason, blockers: e.blockers } : { ok: false, reason: e.reason };
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
+
+	const one = async (c: Db | pg.Pool, sql: string, values: unknown[]): Promise<Row | undefined> => (await c.query(sql, values)).rows[0];
+
+	async function policyVersion(c: Db): Promise<string> {
+		const r = await one(c, "select id from policy_version where entity = $1 order by version desc limit 1", [entity]);
+		return r ? String(r.id) : refuse("wrong_entity");
+	}
+
+	async function append(c: Db, type: string, business: BusinessId | null, payload: object, role: RoleId | null = null): Promise<string> {
+		const id = newId("event");
+		await c.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [id, type, entity, business, await policyVersion(c), payload, role]);
+		return id;
+	}
+
+	async function titleOf(c: Db | pg.Pool, role: RoleId): Promise<{ title: RoleTitle; business: BusinessId | null }> {
+		const r = await one(c, "select name, business from role where id = $1", [role]);
+		if (!r || !(ROLE_TITLES as readonly unknown[]).includes(r.name)) return refuse("unknown_role");
+		return { title: r.name as RoleTitle, business: (r.business as BusinessId | null) ?? null };
+	}
+
+	async function activeTitles(c: Db | pg.Pool): Promise<RoleTitle[]> {
+		const rows = (await c.query("select distinct name from role")).rows.map((r) => r.name);
+		return ROLE_TITLES.filter((x) => x === "owner" || rows.includes(x));
+	}
+
+	async function load(c: Db, id: ActionRequestId, lock = true): Promise<Request> {
+		const r = await one(c, `select q.*, t.business from action_request q join task t on t.id = q.task where q.id = $1${lock ? " for update of q" : ""}`, [id]);
+		if (!r) return refuse("wrong_state");
+		return { id, task: r.task as TaskId, requester: r.requester as RoleId, digest: String(r.digest), action: r.action as Action, state: String(r.state), business: (r.business as BusinessId | null) ?? null, resubmits: (r.resubmits as ActionRequestId | null) ?? null };
+	}
+
+	async function setState(c: Db, id: ActionRequestId, from: string, to: string): Promise<void> {
+		const r = await c.query("update action_request set state = $3 where id = $1 and state = $2", [id, from, to]);
+		if (r.rowCount !== 1) refuse("wrong_state");
+	}
+
+	// Resolve a draft from the registries no agent can write (docs/spec/07-security.md#untrusted-input).
+	async function resolve(d: Draft, at: Instant): Promise<Action> {
+		switch (d.kind) {
+			case "purchase":
+				return resolvePurchase(d, at);
+			case "vendor.update_payment_details": {
+				const v = await one(pool, "select merchant from vendor where entity = $1 and key = $2", [entity, d.vendor]);
+				return v ? { ...d, merchant: String(v.merchant), usable_after_hours: PAYMENT_DETAILS_DELAY_HOURS } : refuse("unknown_vendor");
+			}
+			case "card.create":
+			case "card.raise_limit": {
+				// G-57: code caps a card's monthly limit at the sum of the tools, research and pilot envelopes.
+				const { state } = await t.snapshot(at);
+				const cap = state.envelopes.tools + state.envelopes.research + state.envelopes.pilot;
+				return d.monthly_limit_cents > cap ? refuse("card_limit_above_envelopes") : d;
+			}
+			case "card.unfreeze":
+			case "ledger.correction":
+			case "venture.wind_down":
+				return d;
+			default:
+				// The customer, charge and connector registries arrive with PR-10 and PR-11.
+				return refuse("registry_unavailable");
+		}
+	}
+
+	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details
+	// are the latest row already usable.
+	async function resolvePurchase(d: DraftOf<"purchase">, at: Instant): Promise<ActionOf<"purchase">> {
+		const v = await one(pool, "select merchant from vendor where entity = $1 and key = $2", [entity, d.vendor]);
+		if (!v) return refuse("unknown_vendor");
+		const q = await one(pool, "select * from vendor_quote where entity = $1 and vendor = $2 and quoted_at <= $3 order by quoted_at desc limit 1", [entity, d.vendor, at]);
+		if (!q) return refuse("no_quote");
+		if (Number(q.unit_cents) !== d.terms.unit_cents || q.period !== d.terms.period || Number(q.min_term_months) !== d.terms.min_term_months) return refuse("quote_mismatch");
+		const p = await one(pool, "select * from payment_details where entity = $1 and vendor = $2 and usable_from <= $3 order by usable_from desc limit 1", [entity, d.vendor, at]);
+		if (!p) return refuse("no_payment_details");
+		const { policy } = await t.snapshot(at);
+		return {
+			...d,
+			merchant: String(v.merchant),
+			checkout_domain: String(p.checkout_domain),
+			payment_details: String(p.payment_ref),
+			quoted_at: iso(q.quoted_at as Date),
+			amount_cents: commitmentCents(d.terms, policy.forecast_horizon_months) as Cents,
+			currency: "USD",
+		};
+	}
+
+	// The amount routing and materiality judge. A refund joins with its charge registry in PR-10.
+	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" ? a.amount_cents : null);
+
+	async function openException(c: Db, q: Request, act: string, at: Instant): Promise<OwnerExceptionId> {
+		const ox = newId("owner_exception");
+		await c.query("insert into owner_exception (id, business, deadline, act, action_request) values ($1, $2, $3, $4, $5)", [ox, q.business, plusHours(at, 7 * 24), act, q.id]);
+		await append(c, "owner.exception_opened", q.business, { action_request: q.id, owner_exception: ox, act });
+		return ox;
+	}
+
+	async function addHop(c: Db, q: Request, hop: number, approvers: readonly RoleTitle[], reason: string): Promise<void> {
+		await c.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, $2, $3, $4)", [q.id, hop, approvers, reason]);
+		await append(c, "approval.requested", q.business, { action_request: q.id, hop, approvers, reason });
+	}
+
+	type Submitted = { request: ActionRequestId; digest: string; state: "pending_approval" | "approved"; approvers: readonly RoleTitle[]; owner_exception: OwnerExceptionId | null; standing: StandingAuthorizationId | null };
+
+	// Submit a draft: resolve it, digest it, route it, and record the request, its first hop and their events.
+	async function submit(r: { requester: RoleId; task: TaskId; draft: unknown; at: Instant; resubmits?: ActionRequestId }): Promise<Result<Submitted>> {
+		const parsed = parseDraft(r.draft);
+		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
+		const d = parsed.value;
+		if (d.entity !== entity) return { ok: false, reason: "wrong_entity" };
+		// The digest covers action.business, and routing, holds and the capability judge by it, so it is the task's, and
+		// the task's business is this entity's.
+		const task = await one(pool, "select t.business, b.entity from task t left join business b on b.id = t.business where t.id = $1", [r.task]);
+		if (!task || task.business !== d.business) return { ok: false, reason: "wrong_business" };
+		if (task.entity !== null && task.entity !== entity) return { ok: false, reason: "wrong_entity" };
+		let action: Action;
+		let requester: RoleTitle;
+		let active: RoleTitle[];
+		let spend: Approver | null = null;
+		try {
+			// A GM or worker acts for its own business alone (docs/spec/04-authority.md), so routing by title never takes
+			// another business's GM for this one's.
+			const who = await titleOf(pool, r.requester);
+			if (who.business !== null && d.business !== null && who.business !== d.business) return { ok: false, reason: "requester_in_other_business" };
+			requester = who.title;
+			action = await resolve(d, r.at);
+			active = await activeTitles(pool);
+			if (action.kind === "purchase")
+				spend = await t.route({
+					amount: action.amount_cents,
+					business: action.business as never,
+					vendor: action.vendor,
+					at: r.at,
+					...(LADDER.includes(requester as Approver) ? { requester: requester as Approver } : {}),
+					active: APPROVERS.filter((a) => active.includes(a as RoleTitle)),
+				});
+		} catch (e) {
+			if (e instanceof Refused) return { ok: false, reason: e.reason };
+			throw e;
+		}
+		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
+		if (routed.route === "refused") return { ok: false, reason: routed.reason };
+		const digest = digestOf(action);
+		const auto = cfg.operating.auto_approve_action_kinds.includes(action.kind) && checkAutoApprove([action.kind]).length === 0;
+		const id = newId("action_request");
+		return run(async (c) => {
+			const state = auto ? "approved" : "pending_approval";
+			await c.query("insert into action_request (id, task, requester, digest, action, state, resubmits) values ($1, $2, $3, $4, $5, $6, $7)", [id, r.task, r.requester, digest, action, state, r.resubmits ?? null]);
+			const q = await load(c, id);
+			await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester }, r.requester);
+			if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
+			const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
+			await addHop(c, q, 1, approvers, "routed");
+			const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: nobody below the owner can approve it`, r.at) : null;
+			const standing = routed.route === "approvers" && approvers.length === 1 && approvers[0] === "owner" ? await approveUnderStanding(c, q, r.at) : null;
+			return { request: id, digest, state: standing ? "approved" : state, approvers, owner_exception: ox, standing };
+		});
+	}
+
+	const standingOf = (row: Row): StandingAuthorization => ({ ...(row as StandingAuthorization), signed_at: iso(row.signed_at as Date), expires_at: iso(row.expires_at as Date) });
+
+	// A request routed to the owner that a live standing authorization covers is approved under it: the decision names
+	// the owner who signed it and cites its sta_ id. The chain-head lock run() holds serializes the period cap's sum.
+	async function approveUnderStanding(c: Db, q: Request, at: Instant): Promise<StandingAuthorizationId | null> {
+		if (!isCoverable(q.action.kind)) return null;
+		// Each authorization with what the requests approved under it in its period commit.
+		const rows = (
+			await c.query(
+				`select s.*, (select coalesce(sum((r.action ->> 'amount_cents')::bigint), 0) from decision d join action_request r on r.id = d.action_request
+				where d.standing_authorization = s.id and d.decided_at >= $4::timestamptz - make_interval(days => (s.caps ->> 'period_days')::integer))::bigint as used
+				from standing_authorization s where s.entity = $1 and s.kind = $2 and s.business = $3 order by s.expires_at, s.id collate "C"`,
+				[entity, q.action.kind, q.business, at],
+			)
+		).rows;
+		for (const row of rows) {
+			const { used, ...sta } = row;
+			const s = standingOf(sta);
+			if (coverMiss(s, q.action, at, Number(used)) !== null) continue;
+			const id = newId("decision");
+			const expires = new Date(Math.min(Date.parse(s.expires_at), Date.parse(q.action.expires_at))).toISOString();
+			await c.query(
+				`insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, policy_version, standing_authorization)
+				values ($1, $2, $3, $4, $5, 'approved', $6, $7, $8, $9)`,
+				[id, q.id, q.requester, q.digest, s.owner, at, expires, await policyVersion(c), s.id],
+			);
+			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: "approved", digest: q.digest, standing_authorization: s.id });
+			await setState(c, q.id, "pending_approval", "approved");
+			return s.id;
+		}
+		return null;
+	}
+
+	// The owner signs a standing authorization: a kind the registry lets one cover, a business of this entity, caps and
+	// an expiry of at most 90 days.
+	async function signStanding(signed: string): Promise<Result<StandingAuthorizationId>> {
+		const doc = verifyDocument(signed, cfg.ownerKey, STANDING_KEYS);
+		if (!doc.ok) return { ok: false, reason: "owner_signature_required" };
+		const p = parseStanding(doc.value);
+		if (!p.ok) return { ok: false, reason: p.reason };
+		const s = p.value;
+		if (s.entity !== entity) return { ok: false, reason: "wrong_entity" };
+		return run(async (c) => {
+			if ((await titleOf(c, s.owner)).title !== "owner") return refuse("owner_signature_required");
+			if ((await one(c, "select entity from business where id = $1", [s.business]))?.entity !== entity) return refuse("wrong_entity");
+			const id = newId("standing_authorization") as StandingAuthorizationId;
+			const terms = [entity, s.owner, s.kind, s.business, s.counterparty, JSON.stringify(s.caps), JSON.stringify(s.conditions), s.signed_at, s.expires_at];
+			const added = await one(
+				c,
+				"insert into standing_authorization (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at, id, signature) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict on constraint standing_terms do nothing returning id",
+				[...terms, id, JSON.parse(signed).signature],
+			);
+			// A replay of the same signed terms changes nothing and returns the authorization they already made.
+			if (!added) {
+				const prior = await one(c, "select id from standing_authorization where (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at) = ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9)", terms);
+				return (prior as Row).id as StandingAuthorizationId;
+			}
+			await append(c, "standing_authorization.signed", s.business, { standing_authorization: id, kind: s.kind, counterparty: s.counterparty, caps: s.caps, expires_at: s.expires_at }, s.owner);
+			return id;
+		});
+	}
+
+	async function decisionsOf(c: Db, q: Request): Promise<Decision[]> {
+		const rows = (await c.query("select d.*, r.name as title, array(select claim from decision_citation x where x.decision = d.id order by claim) as citations from decision d join role r on r.id = d.approver where d.action_request = $1 order by d.decided_at, d.id", [q.id])).rows;
+		return rows.map((d) => {
+			const base = { id: d.id, request: q.id, requester: d.requester, digest: d.digest, policy_version: d.policy_version, decided_at: iso(d.decided_at), challenger: d.challenger, citations: d.citations };
+			const by = d.standing_authorization ? { via: "standing" as const, role: d.approver, standing: d.standing_authorization } : { via: "role" as const, role: d.approver, title: d.title };
+			const outcome: DecisionOutcome = d.outcome === "approved" ? { outcome: "approved", expires_at: iso(d.expires_at) } : d.outcome === "returned" ? { outcome: "returned", fields: d.fields } : { outcome: "rejected", reason: d.reason ?? "" };
+			return { ...base, by, ...outcome } as Decision;
+		});
+	}
+
+	async function latestHop(c: Db, q: Request): Promise<{ hop: number; approvers: RoleTitle[] }> {
+		const h = await one(c, "select hop, approvers from approval_hop where action_request = $1 order by hop desc limit 1", [q.id]);
+		return h ? { hop: Number(h.hop), approvers: h.approvers as RoleTitle[] } : refuse("not_routed");
+	}
+
+	// The role's title, when the latest hop routed the request to it and the role is not another business's.
+	async function routedTitle(c: Db, q: Request, role: RoleId): Promise<RoleTitle> {
+		const { title, business } = await titleOf(c, role);
+		if (business !== null && business !== q.business) return refuse("not_routed");
+		return (await latestHop(c, q)).approvers.includes(title) ? title : refuse("not_routed");
+	}
+
+	async function delegationActive(c: Db | pg.Pool, role: RoleId, title: RoleTitle, kind: ActionKind): Promise<boolean> {
+		if (title === "owner") return true;
+		const r = await one(c, "select revoked from delegation where role = $1 and kind = $2 order by version desc limit 1", [role, ACTION_KINDS[kind].permission]);
+		return r !== undefined && r.revoked === false;
+	}
+
+	async function checkCitations(ids: readonly MemoryClaimId[], at: Instant): Promise<void> {
+		if (!ids.length) return;
+		const claims = await cfg.claims(ids);
+		if (ids.some((id) => !isCurrentClaim(claims.get(id), at))) refuse("stale_citation");
+	}
+
+	async function earlierReturns(c: Db, q: Request): Promise<ReturnableField[][]> {
+		const r = await c.query(
+			`with recursive chain(id) as (select resubmits from action_request where id = $1 union all select q.resubmits from action_request q join chain on q.id = chain.id where q.resubmits is not null)
+			select d.fields from decision d join chain on d.action_request = chain.id where d.outcome = 'returned'`,
+			[q.id],
+		);
+		return r.rows.map((x) => x.fields);
+	}
+
+	// Escalate the request one hop: to the next approver, or to an owner exception at the hop cap or the owner. The owner
+	// answers instead.
+	async function escalateIn(c: Db, q: Request, from: RoleTitle, reason: "returned_again" | "escalated", at: Instant) {
+		const { hop } = await latestHop(c, q);
+		const next = escalate(hop, from, (await titleOf(c, q.requester)).title, await activeTitles(c));
+		if (next.route === "approvers") {
+			await addHop(c, q, hop + 1, next.titles, reason);
+			return { escalated: next.titles, owner_exception: null };
+		}
+		if (next.route === "owner_exception") {
+			await addHop(c, q, hop + 1, ["owner"], reason);
+			return { escalated: ["owner"] as RoleTitle[], owner_exception: await openException(c, q, `decide ${q.action.kind} ${q.id}: ${next.reason}`, at) };
+		}
+		return refuse(next.reason);
+	}
+
+	type Decided = { decision: DecisionId | null; state: string; escalated: readonly RoleTitle[] | null; owner_exception: OwnerExceptionId | null };
+
+	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
+	// second return for the same field escalates instead.
+	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant }): Promise<Result<Decided>> {
+		return run(async (c) => {
+			const q = await load(c, r.request);
+			if (q.state !== "pending_approval") return refuse("wrong_state");
+			const title = await routedTitle(c, q, r.approver);
+			if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
+			if (r.outcome.outcome === "returned") {
+				const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
+				if (!r.outcome.fields.every((f) => allowed.includes(f))) return refuse("free_text_return");
+				const next = returnOrEscalate(await earlierReturns(c, q), r.outcome.fields);
+				if (next.kind === "escalate") return { decision: null, state: q.state, ...(await escalateIn(c, q, title, "returned_again", r.at)) };
+			}
+			if (r.outcome.outcome === "approved") {
+				const { state } = await t.snapshot(r.at);
+				if (requiresChallenge({ kind: q.action.kind, amount_cents: spendOf(q.action), limit_basis_cents: state.limitBasis }, cfg.operating.challenge)) {
+					const ch = r.challenger ? await one(c, "select * from challenge where action_request = $1 and challenger = $2", [q.id, r.challenger]) : undefined;
+					const challenge: Challenge | null = ch ? { ...(ch as Challenge), evidence_at: iso(ch.evidence_at as Date), conclusion_at: iso(ch.conclusion_at as Date) } : null;
+					const why = challengeRefusal(challenge, q.requester, r.approver);
+					if (why) return refuse(why);
+				}
+				await checkCitations(r.citations ?? [], r.at);
+			}
+			const id = newId("decision");
+			const o = r.outcome;
+			await c.query(
+				`insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, fields, reason, policy_version, challenger)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				[id, q.id, q.requester, q.digest, r.approver, o.outcome, r.at, o.outcome === "approved" ? o.expires_at : null, o.outcome === "returned" ? o.fields : null, o.outcome === "rejected" ? o.reason : null, await policyVersion(c), r.challenger ?? null],
+			);
+			for (const claim of r.citations ?? []) await c.query("insert into decision_citation (decision, claim) values ($1, $2)", [id, claim]);
+			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: o.outcome, digest: q.digest, ...(o.outcome === "returned" ? { fields: o.fields } : {}) }, r.approver);
+			const s = approvalState((await latestHop(c, q)).approvers, q.digest as never, await decisionsOf(c, q));
+			const to = s.state === "pending" ? "pending_approval" : s.state;
+			if (to !== q.state) await setState(c, q.id, q.state, to);
+			return { decision: id, state: to, escalated: null, owner_exception: null };
+		});
+	}
+
+	// The approver passes the decision up a level instead of deciding.
+	async function escalateRequest(r: { request: ActionRequestId; by: RoleId; at: Instant }) {
+		return run(async (c) => {
+			const q = await load(c, r.request);
+			if (q.state !== "pending_approval") return refuse("wrong_state");
+			return escalateIn(c, q, await routedTitle(c, q, r.by), "escalated", r.at);
+		});
+	}
+
+	async function recordChallenge(r: { request: ActionRequestId; challenge: Challenge }): Promise<Result<null>> {
+		return run(async (c) => {
+			const q = await load(c, r.request, false);
+			const x = r.challenge;
+			await c.query(
+				"insert into challenge (action_request, challenger, evidence_at, conclusion_at, challenger_route, proposer_route, routes_available, changed_outcome) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+				[q.id, x.challenger, x.evidence_at, x.conclusion_at, x.challenger_route, x.proposer_route, x.routes_available, x.changed_outcome],
+			);
+			await append(c, "challenge.recorded", q.business, { action_request: q.id, challenger: x.challenger, changed_outcome: x.changed_outcome }, x.challenger);
+			return null;
+		});
+	}
+
+	async function approvalsOf(c: Db, q: Request): Promise<(Decision & { outcome: "approved" })[]> {
+		return (await decisionsOf(c, q)).filter((d): d is Decision & { outcome: "approved" } => d.outcome === "approved" && d.digest === q.digest);
+	}
+
+	// approved -> ready: treasury reserves a purchase's money, and a kind with no spend is ready at once. A retry after
+	// a crash finds the treasury key spent and the reservation in place.
+	async function reserve(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ state: string; reservation: ReservationId | null }>> {
+		const c0 = await pool.connect();
+		let q: Request;
+		let approvals: Decision[];
+		try {
+			q = await load(c0, r.request, false);
+			approvals = await approvalsOf(c0, q);
+		} finally {
+			c0.release();
+		}
+		if (q.state !== "approved") return { ok: false, reason: "wrong_state" };
+		if (ACTION_KINDS[q.action.kind].effect === "internal") return { ok: false, reason: "internal_kind" };
+		const expired = approvals.some((d) => d.outcome === "approved" && Date.parse(d.expires_at) <= Date.parse(r.at));
+		if (expired) {
+			const done = await run(async (c) => {
+				await setState(c, q.id, "approved", "expired");
+				await append(c, "action.transitioned", q.business, { action_request: q.id, from: "approved", to: "expired", trigger: "approval_expired" });
+				return null;
+			});
+			return done.ok ? { ok: false, reason: "approval_expired" } : done;
+		}
+		let reservation: ReservationId | null = null;
+		if (q.action.kind === "purchase") {
+			const a = q.action;
+			const by = approvals[0]?.by;
+			const approver = by ? treasuryApprover(by) : null;
+			if (!approver) return { ok: false, reason: "not_routed" };
+			const common = { key: `${q.id}/reserve`, actionRequest: q.id, business: a.business, vendor: a.vendor, category: a.category, ceilings: a.ceilings, approver, at: r.at, ...(a.experiment ? { experiment: a.experiment } : {}) };
+			const outcome =
+				a.terms.period === "once"
+					? await t.reserve({ ...common, reservation: (reservation = newId("reservation") as ReservationId), terms: { ...a.terms, period: "once" } })
+					: await t.subscribe({ ...common, subscription: newId("subscription"), owner: q.requester, terms: { ...a.terms, period: "month" } });
+			const held = await one(pool, "select id from reservation where action_request = $1 order by month nulls first limit 1", [q.id]);
+			if (outcome.kind === "rejected" || !held) {
+				const done = await run(async (c) => setState(c, q.id, "approved", "rejected"));
+				return done.ok ? { ok: false, reason: "treasury_rejected", ...(outcome.kind === "rejected" ? { treasury: outcome.reason } : {}) } : done;
+			}
+			reservation = a.terms.period === "once" ? (held.id as ReservationId) : null;
+		}
+		return run(async (c) => {
+			await setState(c, q.id, "approved", "ready");
+			if (q.action.kind !== "purchase") await append(c, "action.transitioned", q.business, { action_request: q.id, from: "approved", to: "ready", trigger: "reserved" });
+			return { state: "ready", reservation };
+		});
+	}
+
+	const holdOf = (h: Row): Hold | OwnerStop => {
+		const ref = h.scope_ref as never;
+		const s: Scope =
+			h.scope === "action_class"
+				? { scope: "action_class", business: ref, kind: h.kind as ActionKind }
+				: h.scope === "connector"
+					? { scope: "connector", connector: ref }
+					: h.scope === "business"
+						? { scope: "business", business: ref, except: h.except_kinds as ActionKind[] }
+						: h.scope === "entity"
+							? { scope: "entity", entity: ref }
+							: { scope: "portfolio" };
+		const placed_at = iso(h.placed_at as Date);
+		return h.class === "stop" ? ({ ...s, id: h.id, class: "stop", placed_at } as OwnerStop) : ({ ...s, id: h.id, class: h.class, blocks: h.action_request, placed_at } as Hold);
+	};
+
+	const subjectOf = (a: Action) => ({ entity, business: a.business, kind: a.kind, connector: "connector" in a ? a.connector : null });
+
+	async function guards(c: Db, approvals: readonly Decision[], kind: ActionKind): Promise<Guards> {
+		const all = (await c.query("select * from hold where released_at is null")).rows.map(holdOf);
+		const revoked = new Set<RoleId>();
+		for (const d of approvals) if (!(await delegationActive(c, d.by.role, d.by.via === "role" ? d.by.title : "owner", kind))) revoked.add(d.by.role);
+		return { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
+	}
+
+	type Issued = { capability: CapabilityId; payload: CapabilityPayload; signature: string };
+
+	// ready: control signs a capability for at most 10 minutes, after blockedBy() and the citations pass (G-20, G-29).
+	// A request has one capability, and a retry gets it back while it is unclaimed and unexpired. Once it expires
+	// unclaimed, the request moves to expired, then treasury releases each reservation in its own transaction under its
+	// own key, so a retry after a crash releases what is left (docs/spec/03-domain-model.md).
+	async function issue(r: { request: ActionRequestId; at: Instant }): Promise<Result<Issued>> {
+		const out = await run(async (c): Promise<Issued | "expired"> => {
+			const q = await load(c, r.request);
+			if (q.state !== "ready" && q.state !== "expired") return refuse("wrong_state");
+			if (ACTION_KINDS[q.action.kind].effect === "internal") return refuse("internal_kind");
+			const prior = await one(c, "select payload, signature, claimed_at, expires_at from capability where action_request = $1", [q.id]);
+			if (prior && prior.claimed_at !== null) return refuse("already_issued");
+			if (prior && (prior.expires_at as Date).getTime() <= Date.parse(r.at)) {
+				if (q.state === "ready") {
+					await setState(c, q.id, "ready", "expired");
+					await append(c, "action.transitioned", q.business, { action_request: q.id, from: "ready", to: "expired", trigger: "capability_expired" });
+				}
+				return "expired";
+			}
+			if (q.state !== "ready") return refuse("wrong_state");
+			const approvals = await approvalsOf(c, q);
+			const subject = {
+				...subjectOf(q.action),
+				expires_at: q.action.expires_at,
+				approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })),
+			};
+			const blockers = blockedBy(subject, await guards(c, approvals, q.action.kind), r.at);
+			if (blockers.length) return refuse("blocked", blockers);
+			await checkCitations([...new Set(approvals.flatMap((d) => d.citations))], r.at);
+			if (prior) {
+				const payload = prior.payload as CapabilityPayload;
+				return { capability: payload.capability, payload, signature: String(prior.signature) };
+			}
+			const reservation = q.action.kind === "purchase" && q.action.terms.period === "once" ? ((await one(c, "select id from reservation where action_request = $1", [q.id]))?.id as ReservationId) : null;
+			const expiry = Math.min(Date.parse(r.at) + CAPABILITY_MAX_MINUTES * 60_000, ...approvals.map((d) => Date.parse(d.expires_at)), Date.parse(q.action.expires_at));
+			const payload: CapabilityPayload = {
+				capability: newId("capability"),
+				request: q.id,
+				digest: q.digest as never,
+				kind: q.action.kind,
+				entity,
+				business: q.action.business,
+				reservation,
+				nonce: randomBytes(16).toString("hex"),
+				idempotency_key: reservation ?? q.id,
+				issued_at: r.at,
+				expires_at: new Date(expiry).toISOString() as Instant,
+			};
+			const signed = signCapability(payload, cfg.signingKey);
+			await c.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, $3, $4, $5, $6, $7)", [payload.capability, q.id, payload.nonce, payload.issued_at, payload.expires_at, payload, signed.signature]);
+			await append(c, "capability.issued", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });
+			return { capability: payload.capability, ...signed };
+		});
+		if (!out.ok || out.value !== "expired") return out as Result<Issued>;
+		const open = (await pool.query("select id from reservation where action_request = $1 and state = 'open'", [r.request])).rows;
+		for (const { id } of open) {
+			const o = await t.release({ key: `${r.request}/expired/${id}`, reservation: id, at: r.at });
+			if (o.kind === "rejected") return { ok: false, reason: "treasury_rejected", treasury: o.reason };
+		}
+		return { ok: false, reason: "capability_expired" };
+	}
+
+	// ready -> executing, once the executor has claimed the capability in the transaction that recorded provider.called.
+	async function claimed(r: { request: ActionRequestId }): Promise<Result<null>> {
+		return run(async (c) => {
+			const q = await load(c, r.request);
+			const k = await one(c, "select claimed_at from capability where action_request = $1", [q.id]);
+			if (!k?.claimed_at) return refuse("not_claimed");
+			await setState(c, q.id, "ready", "executing");
+			return null;
+		});
+	}
+
+	// executing -> the states the executor's outcome events report, in order (PR-08): ambiguous on a lost answer, then
+	// succeeded or failed. A failed purchase releases its reservation. The executor reports failed only once a lookup
+	// shows the request can no longer land (G-16), so nothing that may still land is released. A rerun applies nothing
+	// new and finds the release spent.
+	async function finish(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ state: string }>> {
+		const done = await run(async (c) => {
+			const q = await load(c, r.request);
+			if (!["executing", "ambiguous", "succeeded", "failed"].includes(q.state)) return refuse("wrong_state");
+			const triggers = (await c.query("select payload ->> 'trigger' as trigger from event where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1 order by seq", [q.id])).rows;
+			let state = q.state;
+			for (const { trigger } of triggers) {
+				const row = actionRequestLifecycle.rows.find((x) => x.event === trigger && x.from === state);
+				if (!row) continue;
+				await setState(c, q.id, state, row.to);
+				await append(c, "action.transitioned", q.business, { action_request: q.id, from: state, to: row.to, trigger });
+				state = row.to;
+			}
+			const reservation = state === "failed" ? ((await one(c, "select id from reservation where action_request = $1 and state = 'open' and subscription is null", [q.id]))?.id as ReservationId | undefined) : undefined;
+			return { state, reservation };
+		});
+		if (!done.ok) return done;
+		if (done.value.reservation) await t.release({ key: `${r.request}/release`, reservation: done.value.reservation, at: r.at });
+		return { ok: true, value: { state: done.value.state } };
+	}
+
+	const scopeRef = (s: Scope): string | null => (s.scope === "action_class" || s.scope === "business" ? s.business : s.scope === "connector" ? s.connector : s.scope === "entity" ? s.entity : null);
+
+	async function insertHold(c: Db, s: Scope, cls: string, by: RoleId, blocks: ActionRequestId | null, at: Instant): Promise<HoldId> {
+		const id = newId("hold");
+		await c.query("insert into hold (id, scope, scope_ref, class, placed_by, kind, except_kinds, action_request, placed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
+			id,
+			s.scope,
+			scopeRef(s),
+			cls,
+			by,
+			s.scope === "action_class" ? s.kind : null,
+			s.scope === "business" ? s.except : [],
+			blocks,
+			at,
+		]);
+		return id;
+	}
+
+	async function placeHold(r: { scope: Scope; class: Hold["class"]; by: RoleId; blocks?: ActionRequestId; at: Instant }): Promise<Result<HoldId>> {
+		return run(async (c) => {
+			const id = await insertHold(c, r.scope, r.class, r.by, r.blocks ?? null, r.at);
+			await append(c, "hold.placed", null, { hold: id, scope: r.scope, class: r.class }, r.by);
+			return id;
+		});
+	}
+
+	// Only a releaser of the hold's class, and never a role whose open request the hold covers (SOD-03).
+	async function releaseHold(r: { hold: HoldId; by: RoleId; at: Instant }): Promise<Result<null>> {
+		return run(async (c) => {
+			const h = await one(c, "select * from hold where id = $1 and released_at is null for update", [r.hold]);
+			if (!h) return refuse("wrong_state");
+			const by = { role: r.by, ...(await titleOf(c, r.by)) };
+			const hold = holdOf(h);
+			const open = (await c.query("select requester, action from action_request where state in ('pending_approval', 'approved', 'ready')")).rows;
+			const blocked = open.filter((o) => covers(hold, subjectOf(o.action))).map((o) => o.requester as RoleId);
+			if (h.action_request) blocked.push((await load(c, h.action_request as ActionRequestId, false)).requester);
+			const why = releaseRefusal({ class: h.class as Hold["class"] }, by, blocked);
+			if (why) return refuse(why);
+			await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [r.hold, r.at, r.by]);
+			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold }, r.by);
+			return null;
+		});
+	}
+
+	// The owner stop: records owner.stop, and from then on no capability in scope is issued.
+	async function stop(r: { scope: Exclude<Scope, { scope: "connector" }>; owner: RoleId; at: Instant }): Promise<Result<HoldId>> {
+		return run(async (c) => {
+			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
+			const id = await insertHold(c, r.scope, "stop", r.owner, null, r.at);
+			await append(c, "owner.stop", null, { hold: id, scope: r.scope }, r.owner);
+			return id;
+		});
+	}
+
+	// Only the owner changes a delegation or the policy: each is a new row the owner signed (SOD-13).
+	async function delegate(signed: string): Promise<Result<null>> {
+		const body = verifyDocument(signed, cfg.ownerKey, ["kind", "limits", "revoked", "role", "scope", "version"]);
+		if (!body.ok) return { ok: false, reason: "owner_signature_required" };
+		const b = body.value as { role: RoleId; kind: string; scope: unknown; limits: unknown; version: number; revoked: boolean };
+		const signature: string = JSON.parse(signed).signature;
+		return run(async (c) => {
+			const id = newId("delegation");
+			const added = await one(
+				c,
+				"insert into delegation (id, role, kind, scope, limits, version, signature, revoked) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (role, kind, version) do nothing returning id",
+				[id, b.role, b.kind, b.scope, b.limits, b.version, signature, b.revoked],
+			);
+			// A replay of the same signed delegation changes nothing. Another document at a version already signed is refused.
+			if (!added) {
+				const prior = await one(c, "select signature from delegation where role = $1 and kind = $2 and version = $3", [b.role, b.kind, b.version]);
+				return prior?.signature === signature ? null : refuse("delegation_version_exists");
+			}
+			await append(c, "delegation.signed", null, { delegation: id, role: b.role, kind: b.kind, version: b.version, revoked: b.revoked });
+			return null;
+		});
+	}
+
+	async function publishPolicy(signed: string): Promise<Result<string>> {
+		const p = verifySignedPolicy(signed, cfg.ownerKey);
+		if (!p.ok) return { ok: false, reason: "owner_signature_required" };
+		return run(async (c) => {
+			const id = newId("policy_version");
+			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from policy_version where entity = $1", [entity]))?.v);
+			await c.query("insert into policy_version (id, entity, version, document, signature) values ($1, $2, $3, $4, $5)", [id, entity, v, p.value.policy, JSON.parse(signed).signature]);
+			await append(c, "policy.published", null, { policy_version: id, version: v });
+			return id;
+		});
+	}
+
+	async function signOwnerDecisions(signed: string): Promise<Result<number>> {
+		if (!verifyOwnerDecisions(signed, cfg.ownerKey).ok) return { ok: false, reason: "owner_signature_required" };
+		return run(async (c) => {
+			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from owner_decision_record where entity = $1", [entity]))?.v);
+			await c.query("insert into owner_decision_record (entity, version, document) values ($1, $2, $3)", [entity, v, signed]);
+			await append(c, "owner.decisions_signed", null, { version: v });
+			return v;
+		});
+	}
+
+	// G-31: why control may not start. Outside production nothing blocks it.
+	async function startRefusalsFor(env: string, today: IsoDay): Promise<string[]> {
+		if (env !== "production") return [];
+		const r = await one(pool, "select document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
+		const signed = r ? verifyOwnerDecisions(String(r.document), cfg.ownerKey) : null;
+		return startRefusals(signed?.ok ? signed.value.decisions : {}, today);
+	}
+
+	// The vendor registry: the owner's account creation, the dated quote, and approved payment details (G-13, G-23).
+	async function registerVendor(r: { vendor: VendorKey; merchant: string; checkout_domain: string; payment_ref: string; at: Instant }): Promise<Result<null>> {
+		return run(async (c) => {
+			await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3)", [entity, r.vendor, r.merchant]);
+			await c.query("insert into payment_details (entity, vendor, checkout_domain, payment_ref, usable_from) values ($1, $2, $3, $4, $5)", [entity, r.vendor, r.checkout_domain, r.payment_ref, r.at]);
+			await append(c, "vendor.recorded", null, { vendor: r.vendor, merchant: r.merchant, usable_from: r.at });
+			return null;
+		});
+	}
+
+	async function recordQuote(r: { vendor: VendorKey; quoted_at: Instant; period: "once" | "month"; unit_cents: number; min_term_months: number; source: string }): Promise<Result<null>> {
+		return run(async (c) => {
+			await c.query("insert into vendor_quote (entity, vendor, quoted_at, period, unit_cents, min_term_months, source) values ($1, $2, $3, $4, $5, $6, $7)", [entity, r.vendor, r.quoted_at, r.period, r.unit_cents, r.min_term_months, r.source]);
+			await append(c, "vendor.recorded", null, { vendor: r.vendor, quoted_at: r.quoted_at, unit_cents: r.unit_cents, period: r.period, min_term_months: r.min_term_months });
+			return null;
+		});
+	}
+
+	// The owner approved vendor.update_payment_details: the new details are usable 72 hours after the approval.
+	async function applyPaymentDetails(r: { request: ActionRequestId }): Promise<Result<Instant>> {
+		return run(async (c) => {
+			const q = await load(c, r.request);
+			if (q.state !== "approved" || q.action.kind !== "vendor.update_payment_details") return refuse("wrong_state");
+			const [d] = await approvalsOf(c, q);
+			if (!d) return refuse("wrong_state");
+			const from = plusHours(d.decided_at, PAYMENT_DETAILS_DELAY_HOURS);
+			const a = q.action;
+			await c.query("insert into payment_details (entity, vendor, checkout_domain, payment_ref, usable_from, decision) values ($1, $2, $3, $4, $5, $6)", [entity, a.vendor, a.checkout_domain, a.payment_ref, from, d.id]);
+			await append(c, "vendor.recorded", null, { vendor: a.vendor, decision: d.id, usable_from: from });
+			return from;
+		});
+	}
+
+	return {
+		resolve: (d: Draft, at: Instant) => resolve(d, at).then((value): Result<Action> => ({ ok: true, value }), (e): Result<Action> | Promise<never> => (e instanceof Refused ? { ok: false, reason: e.reason } : Promise.reject(e))),
+		submit,
+		decide,
+		escalate: escalateRequest,
+		recordChallenge,
+		reserve,
+		issue,
+		claimed,
+		finish,
+		placeHold,
+		releaseHold,
+		stop,
+		delegate,
+		signStanding,
+		publishPolicy,
+		signOwnerDecisions,
+		startRefusals: startRefusalsFor,
+		registerVendor,
+		recordQuote,
+		applyPaymentDetails,
+	};
+}
+
+export type Authority = ReturnType<typeof authority>;

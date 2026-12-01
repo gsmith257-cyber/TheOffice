@@ -3,13 +3,15 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node --test packages/control/ledger/ledger.test.ts
 // The ledger runs as office_control, the role that writes it in production.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { Cents } from "@theoffice/core/cents.ts";
-import { type BusinessId, type DecisionId, type JournalEntryId, newId, type ReservationId, type RoleId } from "@theoffice/core/ids.ts";
-import type { Instant, SuspenseKey } from "@theoffice/core/treasury/keys.ts";
+import { type ActionRequestId, type BusinessId, type DecisionId, type JournalEntryId, type LegalEntityId, newId, type ReservationId, type RoleId, type SubscriptionId } from "@theoffice/core/ids.ts";
+import type { EventKey, Instant, SuspenseKey, VendorKey } from "@theoffice/core/treasury/keys.ts";
 import pg from "pg";
 import { DEFAULT_URL, migrate } from "../../db/migrate.ts";
+import { openTreasury, treasury, within } from "../treasury/treasury.ts";
 import { type AccountCode, CHART } from "./chart.ts";
 import { closePeriod, correctEntry, type Ctx, clearSuspense, type Draft, importStatement, openSuspense, postEntry, recordFinancing, Refused } from "./ledger.ts";
 import { type IsoDate, parseStatement, type StatementLine } from "./statement.ts";
@@ -25,6 +27,8 @@ const connect = async (user = "office_control") => {
 	return c;
 };
 let su: pg.Client;
+// office_control's pool, for the treasury calls a test makes beside the import.
+let control: pg.Pool;
 
 async function onAdmin(sql: string) {
 	const c = new pg.Client({ connectionString: admin });
@@ -40,9 +44,10 @@ before(async () => {
 	await onAdmin(`create database ${name}`);
 	migrate(urlAs());
 	su = await connect("");
+	control = new pg.Pool({ connectionString: urlAs("office_control") });
 });
 after(async () => {
-	await Promise.all(clients.map((c) => c.end()));
+	await Promise.all([...clients.map((c) => c.end()), control.end()]);
 	await onAdmin(`drop database if exists ${name} with (force)`);
 });
 
@@ -57,6 +62,11 @@ async function race<T>(imports: () => Promise<T>[]): Promise<T[]> {
 	return racing;
 }
 const DEADLINE = "2026-11-12T07:00:00Z" as Instant;
+// When the bank exported the test statements.
+const AS_OF = "2026-11-10T12:00:00.000Z" as Instant;
+// When the bank exported a statement whose lines run to 20 November.
+const LATE_AS_OF = "2026-11-21T12:00:00.000Z" as Instant;
+const LAUNCH_POLICY = readFileSync(new URL("../../../spec/treasury/policy.launch.json", import.meta.url), "utf8");
 const statement = (csv: string): StatementLine[] => {
 	const r = parseStatement(`Date,Description,Amount,Status\n${csv}`, "synthetic");
 	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
@@ -86,10 +96,11 @@ async function books() {
 	const taskType = newId("task_type");
 	await su.query("insert into entity values ($1, 'Example LLC')", [b.entity]);
 	await su.query("insert into business (id, entity, name) values ($1, $2, 'Example venture')", [b.business, b.entity]);
-	await su.query("insert into policy_version values ($1, $2, 1, '{}', 'sig')", [b.policy, b.entity]);
-	await su.query("insert into role values ($1, null, 'controller'), ($2, $4, 'gm'), ($3, null, 'reviewer')", [b.controller, b.gm, b.reviewer, b.business]);
+	await su.query("insert into policy_version values ($1, $2, 1, $3, 'sig')", [b.policy, b.entity, LAUNCH_POLICY]);
+	await su.query("insert into role values ($1, null, 'controller'), ($2, $4, 'gm'), ($3, null, 'independent_reviewer')", [b.controller, b.gm, b.reviewer, b.business]);
 	await su.query("insert into task_type values ($1, $1, 'manual')", [taskType]);
 	await su.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now())", [b.task, b.business, taskType, b.gm]);
+	await openTreasury(control, b.entity);
 	const ctx: Ctx = { entity: b.entity, policyVersion: b.policy, role: b.controller };
 	return { ...b, ctx, owner: { owner: b.controller, deadline: DEADLINE } };
 }
@@ -101,7 +112,7 @@ type Books = Awaited<ReturnType<typeof books>>;
 async function settledPurchase(b: Books, amount: number, { account = "5400", merchant = "Example Tools", on = "2026-11-04" } = {}): Promise<ReservationId> {
 	const [req, cap, rcp, res] = [newId("action_request"), newId("capability"), newId("receipt"), newId("reservation")];
 	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, b.gm, "a".repeat(64), { kind: "purchase", account, merchant }]);
-	await su.query("insert into capability (id, action_request, nonce, expires_at) values ($1, $2, $1, now() + interval '1 day')", [cap, req]);
+	await su.query("insert into capability (id, action_request, nonce, expires_at, payload, signature) values ($1, $2, $1, now() + interval '10 minutes', '{}', 'fixture')", [cap, req]);
 	await su.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [rcp, req, cap, `${on}T12:00:00Z`]);
 	await su.query(
 		"insert into reservation (id, action_request, amount_cents, state, settled_cents, business, vendor, category, approver, ceilings, requested_at) values ($1, $2, $3, 'settled', $3, $4, $5, 'tools', 'gm', '{}', $6)",
@@ -118,6 +129,34 @@ const balances = async (entity: string) =>
 		)).rows.map((r) => [r.account, r.total]),
 	);
 const count = async (sql: string, entity: string) => Number((await su.query(sql, [entity])).rows[0].n);
+// Each treasury input type the import records, with how many times, and the treasury's cleared cash.
+const inputs = async (entity: string) =>
+	Object.fromEntries(
+		(await su.query<{ type: string; n: number }>(
+			`select type, count(*)::int as n from event where entity = $1 and type in ('feed.synced', 'deposit.cleared', 'debit.unmatched', 'suspense.opened', 'suspense.cleared', 'treasury.rejected') group by type order by type collate "C"`,
+			[entity],
+		)).rows.map((r) => [r.type, r.n]),
+	);
+const cleared = async (entity: LegalEntityId) => (await treasury(control, entity).snapshot(AS_OF)).state.cleared;
+// An owner-approved $10 tools purchase under a new action request of b's business. The request's row
+// goes in first, and the returned call reserves it through treasury.
+async function purchase(b: Books, key: string) {
+	const req = newId("action_request") as ActionRequestId;
+	await su.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, '{}', 'approved')", [req, b.task, b.gm, randomBytes(32).toString("hex")]);
+	const terms = { period: "once" as const, unit_cents: 1000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	return () => treasury(control, b.entity).reserve({
+		key: `${b.entity}/${key}`,
+		reservation: newId("reservation") as ReservationId,
+		actionRequest: req,
+		business: b.business,
+		vendor: "example-vendor" as VendorKey,
+		category: "tools",
+		ceilings: [],
+		approver: "owner",
+		at: "2026-11-10T13:00:00.000Z" as Instant,
+		terms,
+	});
+}
 const entries = (entity: string) => count("select count(*) as n from journal_entry where entity = $1", entity);
 const events = (entity: string) => count("select count(*) as n from event where entity = $1", entity);
 // Statements in one transaction on db, rolled back if any fails.
@@ -136,7 +175,7 @@ async function attempt(db: pg.Client, statements: [string, unknown[]][]) {
 async function approve(b: Books, original: JournalEntryId, replacement: Draft, { outcome = "approved", approver = b.reviewer, requester = b.controller } = {}) {
 	const [req, dec, digest] = [newId("action_request"), newId("decision"), "c".repeat(64)];
 	await su.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, b.task, requester, digest, { kind: "ledger.correction", entry: original, replacement }]);
-	await su.query("insert into decision (id, action_request, requester, digest, approver, outcome) values ($1, $2, $3, $4, $5, $6)", [dec, req, requester, digest, approver, outcome]);
+	await su.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ($1, $2, $3, $4, $5, $6, $7, $8)", [dec, req, requester, digest, approver, outcome, outcome === "approved" ? new Date(Date.now() + 86_400_000) : null, b.policy]);
 	return dec as DecisionId;
 }
 const postings = async (entry: JournalEntryId) =>
@@ -155,7 +194,7 @@ test("Result: importing the fixture statement posts the opening deposit as owner
 	const financing = await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	const res = await settledPurchase(b, 4200);
 	const lines = fixture();
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 2, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 2, suspense: 1, duplicates: 0 });
 	assert.deepEqual(await balances(b.entity), { "1000": 44600, "1900": 1200, "3000": -50000, "5400": 4200 });
 	const imported = await su.query(`select key, reservation, financing from statement_line where entity = $1 order by posted_on`, [b.entity]);
 	assert.deepEqual(imported.rows, [
@@ -168,7 +207,7 @@ test("Result: importing the fixture statement posts the opening deposit as owner
 	assert.deepEqual(purchase.rows, [{ business: b.business }]);
 	const trail = await su.query<{ type: string; chain: string }>("select type, chain from event where entity = $1 order by seq", [b.entity]);
 	assert.deepEqual(trail.rows.map((r) => r.chain), trail.rows.map(() => "accounting"));
-	assert.deepEqual(trail.rows.map((r) => r.type), ["financing.recorded", "journal.posted", "journal.posted", "suspense.opened", "journal.posted"]);
+	assert.deepEqual(trail.rows.map((r) => r.type), ["financing.recorded", "deposit.cleared", "journal.posted", "journal.posted", "suspense.opened", "journal.posted", "feed.synced"]);
 	const posted = await su.query(
 		`select e.payload -> 'postings' as payload, (select json_agg(json_build_object('account', p.account, 'business', p.business, 'amount', p.amount_cents) order by p.line) from posting p where p.entry = j.id) as rows
 		from journal_entry j join event e on e.id = j.source_event where j.entity = $1`,
@@ -183,7 +222,7 @@ test("a payout of the financing's amount does not take it, and the deposit that 
 	const db = await connect();
 	const financing = await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	const lines = statement("2026-11-02,STRIPE PAYOUT,500.00,Posted\n2026-11-03,OWNER DEPOSIT,500.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
 	const imported = await su.query("select key, financing from statement_line where entity = $1 order by posted_on", [b.entity]);
 	assert.deepEqual(imported.rows, [{ key: lines[0]?.key, financing: null }, { key: lines[1]?.key, financing }]);
 	assert.deepEqual((await openSuspense(db, b.entity)).map((i) => i.item), [lines[0]?.key]);
@@ -194,9 +233,9 @@ test("a debit of a settled purchase's amount that names another merchant, or pos
 	const b = await books();
 	const db = await connect();
 	const res = await settledPurchase(b, 4200);
-	const stray = statement("2026-11-05,OTHER VENDOR,-42.00,Posted\n2026-12-20,EXAMPLE TOOLS INC,-42.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, stray, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n"), b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	const stray = statement("2026-11-05,OTHER VENDOR,-42.00,Posted\n2026-11-20,EXAMPLE TOOLS INC,-42.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, stray, LATE_AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n"), AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1 and reservation is not null", [b.entity])).rows, [{ reservation: res }]);
 });
 
@@ -206,8 +245,8 @@ test("a reference too short to identify a deposit is refused, and a merchant ins
 	await assert.rejects(recordFinancing(db, b.ctx, "loan", 50000 as Cents, "Jo", "2026-11-02" as IsoDate), Refused);
 	assert.equal(await events(b.entity), 0);
 	const res = await settledPurchase(b, 4200, { merchant: "AWS" });
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,PAWS GROOMING SALON,-42.00,Posted\n"), b.owner), { matched: 0, suspense: 1, duplicates: 0 });
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,AWS EMEA,-42.00,Posted\n"), b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,PAWS GROOMING SALON,-42.00,Posted\n"), AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-05,AWS EMEA,-42.00,Posted\n"), AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual((await su.query("select description from statement_line where entity = $1 and reservation = $2", [b.entity, res])).rows, [{ description: "AWS EMEA" }]);
 });
 
@@ -215,7 +254,7 @@ test("two lines in one statement for one settled purchase: the first matches it,
 	const b = await books();
 	await settledPurchase(b, 4200);
 	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-06,EXAMPLE TOOLS INC,-42.00,Posted\n");
-	assert.deepEqual(await importStatement(await connect(), b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(await connect(), b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
 });
 
 test("an unmatched credit posts Dr 1000 against Cr 1900 Suspense, and clearing it moves it to the account the Controller names", async () => {
@@ -223,7 +262,7 @@ test("an unmatched credit posts Dr 1000 against Cr 1900 Suspense, and clearing i
 	const db = await connect();
 	const [line] = statement("2026-11-04,UNKNOWN CREDIT,3.00,Posted\n");
 	assert.ok(line);
-	assert.deepEqual(await importStatement(db, b.ctx, [line], b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, [line], AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
 	assert.deepEqual(await balances(b.entity), { "1000": 300, "1900": -300 });
 	await clearSuspense(db, b.ctx, line.key as string as SuspenseKey, "1100", "2026-11-05" as IsoDate);
 	assert.deepEqual(await balances(b.entity), { "1000": 300, "1100": -300, "1900": 0 });
@@ -234,19 +273,29 @@ test("Unit: importing the same statement twice posts once, also when the two imp
 	const db = await connect();
 	await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	await settledPurchase(b, 4200);
-	await importStatement(db, b.ctx, fixture(), b.owner);
+	await importStatement(db, b.ctx, fixture(), AS_OF, b.owner);
 	const [n, e] = [await entries(b.entity), await events(b.entity)];
-	assert.deepEqual(await importStatement(db, b.ctx, fixture(), b.owner), { matched: 0, suspense: 0, duplicates: 3 });
+	assert.deepEqual(await importStatement(db, b.ctx, fixture(), AS_OF, b.owner), { matched: 0, suspense: 0, duplicates: 3 });
 	assert.deepEqual([await entries(b.entity), await events(b.entity)], [n, e]);
+	assert.deepEqual(await inputs(b.entity), { "deposit.cleared": 1, "feed.synced": 1, "suspense.opened": 1 });
+	assert.equal(await count("select count(*) as n from treasury_key where entity = $1", b.entity), 3);
+	// The line's key stops a second row even where no treasury key would.
+	const other = await postEntry(db, b.ctx, draft("2026-11-05", "5400", 4200));
+	const again = db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry) select entity, key, posted_on, amount_cents, description, $2 from statement_line where entity = $1 and reservation is not null", [b.entity, other]);
+	await assert.rejects(again, { code: "23505", constraint: "statement_line_pkey" });
+	// And the reservation's own key stops a second line for it, whatever that line's key.
+	const twice = db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry, reservation) select entity, $3, posted_on, amount_cents, description, $2, reservation from statement_line where entity = $1 and reservation is not null", [b.entity, other, "f".repeat(64)]);
+	await assert.rejects(twice, { code: "23505", constraint: "statement_line_reservation_key" });
 
-	// Unmatched lines only, so the line key alone stops the second import.
+	// Unmatched lines only, so the line key and the treasury keys stop the second import.
 	const c = await books();
 	const [one, two] = [await connect(), await connect()];
 	const unknown = statement("2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n");
-	const results = await race(() => [importStatement(one, c.ctx, unknown, c.owner), importStatement(two, c.ctx, unknown, c.owner)]);
+	const results = await race(() => [importStatement(one, c.ctx, unknown, AS_OF, c.owner), importStatement(two, c.ctx, unknown, AS_OF, c.owner)]);
 	assert.deepEqual([results.reduce((n, r) => n + r.suspense, 0), results.reduce((n, r) => n + r.duplicates, 0)], [2, 2]);
 	assert.equal(await entries(c.entity), 2);
 	assert.equal((await openSuspense(one, c.entity)).length, 2);
+	assert.deepEqual(await inputs(c.entity), { "feed.synced": 1, "suspense.opened": 2 });
 });
 
 test("two lines that race for one settled reservation: one matches it, and the other goes to suspense", async () => {
@@ -254,8 +303,8 @@ test("two lines that race for one settled reservation: one matches it, and the o
 	const res = await settledPurchase(b, 4200);
 	const [one, two] = [await connect(), await connect()];
 	const results = await race(() => [
-		importStatement(one, b.ctx, statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n"), b.owner),
-		importStatement(two, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC REF 2,-42.00,Posted\n"), b.owner),
+		importStatement(one, b.ctx, statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n"), AS_OF, b.owner),
+		importStatement(two, b.ctx, statement("2026-11-06,EXAMPLE TOOLS INC REF 2,-42.00,Posted\n"), AS_OF, b.owner),
 	]);
 	assert.deepEqual(results.map((r) => r.matched).sort(), [0, 1]);
 	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1 and reservation is not null", [b.entity])).rows, [{ reservation: res }]);
@@ -266,8 +315,8 @@ test("two deposits that race for one financing record: one matches it, and the o
 	const financing = await recordFinancing(await connect(), b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
 	const [one, two] = [await connect(), await connect()];
 	const results = await race(() => [
-		importStatement(one, b.ctx, statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n"), b.owner),
-		importStatement(two, b.ctx, statement("2026-11-03,OWNER DEPOSIT 2,500.00,Posted\n"), b.owner),
+		importStatement(one, b.ctx, statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n"), AS_OF, b.owner),
+		importStatement(two, b.ctx, statement("2026-11-03,OWNER DEPOSIT 2,500.00,Posted\n"), AS_OF, b.owner),
 	]);
 	assert.deepEqual(results.map((r) => r.matched).sort(), [0, 1]);
 	assert.deepEqual((await su.query("select financing from statement_line where entity = $1 and financing is not null", [b.entity])).rows, [{ financing }]);
@@ -293,7 +342,7 @@ test("G-10: a line dated in a closed period goes to suspense on the first open d
 	await closePeriod(db, b.ctx, "2026-09");
 	await closePeriod(db, b.ctx, "2026-10");
 	const lines = statement("2026-09-30,BANK FEE,-1.00,Posted\n2026-10-31,LATE FEE,-3.00,Posted\n2026-10-31,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-02,UNKNOWN,-7.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 0, suspense: 4, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 4, duplicates: 0 });
 	assert.deepEqual((await openSuspense(db, b.entity)).map((i) => i.item), lines.map((l) => l.key));
 	const dated = await su.query(
 		"select s.posted_on::text as posted, j.effective_on::text as effective from statement_line s join journal_entry j on j.id = s.entry where s.entity = $1 order by s.amount_cents",
@@ -306,10 +355,10 @@ test("G-10: a line dated in a closed period goes to suspense on the first open d
 test("a line dated in a closed December goes to suspense on the first of January of the next year", async () => {
 	const b = await books();
 	const db = await connect();
-	await closePeriod(db, b.ctx, "2026-12");
-	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-12-31,BANK FEE,-1.00,Posted\n"), b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	await closePeriod(db, b.ctx, "2025-12");
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2025-12-31,BANK FEE,-1.00,Posted\n"), AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
 	const dated = await su.query("select j.effective_on::text as effective from statement_line s join journal_entry j on j.id = s.entry where s.entity = $1", [b.entity]);
-	assert.deepEqual(dated.rows, [{ effective: "2027-01-01" }]);
+	assert.deepEqual(dated.rows, [{ effective: "2026-01-01" }]);
 });
 
 test("a line whose period closes while it waits for the lock goes to suspense on the next open day", async () => {
@@ -320,7 +369,7 @@ test("a line whose period closes while it waits for the lock goes to suspense on
 	await su.query("select from chain_head for update");
 	const closing = closePeriod(closer, b.ctx, "2026-11");
 	await sleep(200);
-	const importing = importStatement(importer, b.ctx, statement("2026-11-20,UNKNOWN,-5.00,Posted\n"), b.owner);
+	const importing = importStatement(importer, b.ctx, statement("2026-11-20,UNKNOWN,-5.00,Posted\n"), LATE_AS_OF, b.owner);
 	await sleep(200);
 	await su.query("rollback");
 	await closing;
@@ -394,6 +443,38 @@ test("Unit: a correction is a reversal plus a new entry, under an approved decis
 	await assert.rejects(db.query("delete from journal_entry where id = $1", [wrong]), { code: "42501" });
 });
 
+test("only an eligible role approves a correction, and the database refuses a reversal without its approval", async () => {
+	const b = await books();
+	const db = await connect();
+	const wrong = await postEntry(db, b.ctx, draft("2026-11-03", "5300", 1000));
+	const right = draft("2026-11-04", "5400", 1000);
+	await assert.rejects(approve(b, wrong, right, { approver: b.gm }), { code: "23514", constraint: "eligible_approver" });
+	// control refuses an ineligible approval on its own too: seed one with the database's triggers off.
+	await su.query("set session_replication_role = replica");
+	const ineligible = await approve(b, wrong, right, { approver: b.gm }).finally(() => su.query("set session_replication_role = origin"));
+	await assert.rejects(correctEntry(db, b.ctx, wrong, right, ineligible), Refused);
+	const expired = await approve(b, wrong, right);
+	await su.query("update decision set expires_at = now() - interval '1 second' where id = $1", [expired]);
+	await assert.rejects(correctEntry(db, b.ctx, wrong, right, expired), Refused);
+	// control skipping its own check: a reversing entry whose event names no decision or an expired one, a valid
+	// decision used on another entry, or one posted by a role other than its requester.
+	const other = await postEntry(db, b.ctx, draft("2026-11-03", "5300", 500));
+	const valid = await approve(b, wrong, right);
+	const sneak = (decision: string | null, reverses: JournalEntryId, poster: string) =>
+		db.query(
+			`with e as (select (append_event($1, 'journal.posted', $2, null, $3, jsonb_build_object('decision', $5::text), $4)).id)
+			insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo, reverses) select $6, $2, '2026-11-04', '2026-11', e.id, $3, 'sneaky', $7 from e`,
+			[newId("event"), b.entity, b.policy, poster, decision, newId("journal_entry"), reverses],
+		);
+	for (const [decision, reverses, poster] of [[null, wrong, b.controller], [expired, wrong, b.controller], [valid, other, b.controller], [valid, wrong, b.gm]] as const) {
+		await db.query("begin");
+		await assert.rejects(sneak(decision, reverses, poster), { code: "23514", constraint: "reviewed_correction" }, `${decision} ${reverses} ${poster}`).finally(() => db.query("rollback"));
+	}
+	await db.query("begin");
+	await sneak(valid, wrong, b.controller).finally(() => db.query("rollback"));
+	assert.equal(await entries(b.entity), 2);
+});
+
 test("a correction cannot reverse another entity's entry", async () => {
 	const [b, c] = [await books(), await books()];
 	const db = await connect();
@@ -405,18 +486,21 @@ test("a correction cannot reverse another entity's entry", async () => {
 	assert.deepEqual(await postings(theirs), [["5300", 1000], ["1000", -1000]]);
 });
 
-test("a settled reservation matches only its own entity's lines, and one whose task names no business matches none", async () => {
+test("a settled reservation whose task names no business matches its own entity's line through reservation.business, and no other entity's", async () => {
 	const [b, c] = [await books(), await books()];
 	const db = await connect();
-	const ours = await settledPurchase(b, 4200);
 	const loose = newId("task");
 	await su.query("insert into task (id, business, task_type, owner_role, deadline) select $1, null, task_type, owner_role, deadline from task where id = $2", [loose, b.task]);
-	await settledPurchase({ ...b, task: loose }, 4300, { merchant: "Example Hosting" });
-	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-05,EXAMPLE HOSTING,-43.00,Posted\n");
-	assert.deepEqual(await importStatement(db, c.ctx, lines, c.owner), { matched: 0, suspense: 2, duplicates: 0 });
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	const ours = await settledPurchase({ ...b, task: loose }, 4300, { merchant: "Example Hosting" });
+	const [line] = statement("2026-11-05,EXAMPLE HOSTING,-43.00,Posted\n");
+	assert.ok(line);
+	assert.deepEqual(await importStatement(db, c.ctx, [line], AS_OF, c.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, [line], AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
 	const taken = await su.query("select entity, reservation from statement_line where reservation is not null and entity in ($1, $2)", [b.entity, c.entity]);
 	assert.deepEqual(taken.rows, [{ entity: b.entity, reservation: ours }]);
+	const purchase = await su.query("select p.business from posting p join statement_line s on s.entry = p.entry where s.reservation = $1 and p.account = '5400'", [ours]);
+	assert.deepEqual(purchase.rows, [{ business: b.business }]);
+	assert.deepEqual(await openSuspense(db, b.entity), []);
 });
 
 // The settlement-shaped transaction PR-05's settle will run: append_event, then the reservation
@@ -442,7 +526,7 @@ test("Lock order: an import and a settlement that take their rows in opposite or
 		const b = await books();
 		const res = await settledPurchase(b, 4200);
 		const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n");
-		const result = await settle(b, res, 4200, async () => importStatement(await connect(), b.ctx, lines, b.owner));
+		const result = await settle(b, res, 4200, async () => importStatement(await connect(), b.ctx, lines, AS_OF, b.owner));
 		assert.deepEqual(result, { matched: 1, suspense: 0, duplicates: 0 });
 		assert.deepEqual((await su.query("select reservation from statement_line where entity = $1", [b.entity])).rows, [{ reservation: res }]);
 	}
@@ -452,7 +536,7 @@ test("a reservation that changes between the import's read and its lock is match
 	const b = await books();
 	const res = await settledPurchase(b, 4200);
 	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-42.00,Posted\n");
-	const result = await settle(b, res, 4300, async () => importStatement(await connect(), b.ctx, lines, b.owner));
+	const result = await settle(b, res, 4300, async () => importStatement(await connect(), b.ctx, lines, AS_OF, b.owner));
 	assert.deepEqual(result, { matched: 0, suspense: 1, duplicates: 0 });
 	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1", [b.entity])).rows, [{ reservation: null }]);
 });
@@ -462,10 +546,10 @@ test("G-75: an unmatched $12 card charge opens a suspense item for the Controlle
 	const db = await connect();
 	await settledPurchase(b, 2500, { merchant: "Example Hosting", on: "2026-11-06" });
 	const lines = statement("2026-11-07,EXAMPLE HOSTING,-25.00,Posted\n2026-11-08,EXAMPLE SAAS,-12.00,Posted\n");
-	assert.deepEqual(await importStatement(db, b.ctx, lines, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 1, duplicates: 0 });
 	assert.deepEqual(await openSuspense(db, b.entity), [{ item: lines[1]?.key, amount: 1200, owner: b.controller, deadline: DEADLINE }]);
 	const opened = await su.query("select payload from event where entity = $1 and type = 'suspense.opened'", [b.entity]);
-	assert.deepEqual(Object.keys(opened.rows[0].payload).sort(), ["amount", "deadline", "item", "owner"]);
+	assert.deepEqual(Object.keys(opened.rows[0].payload).sort(), ["amount", "at", "deadline", "id", "item", "owner"]);
 });
 
 test("G-10: only the item's owner, the Controller, clears a suspense item, and the payment executor cannot", async () => {
@@ -473,7 +557,7 @@ test("G-10: only the item's owner, the Controller, clears a suspense item, and t
 	const db = await connect();
 	const [line] = statement("2026-11-08,EXAMPLE SAAS,-12.00,Posted\n");
 	assert.ok(line);
-	await importStatement(db, b.ctx, [line], b.owner);
+	await importStatement(db, b.ctx, [line], AS_OF, b.owner);
 	const item = line.key as string as SuspenseKey;
 	const executor = await connect("office_executor");
 	const asExecutor = executor.query("select append_event($1, 'suspense.cleared', $2, null, $3, $4::jsonb, $5)", [newId("event"), b.entity, b.policy, JSON.stringify({ item }), b.gm]);
@@ -485,6 +569,357 @@ test("G-10: only the item's owner, the Controller, clears a suspense item, and t
 	assert.deepEqual(await openSuspense(db, b.entity), []);
 	assert.deepEqual(await balances(b.entity), { "1000": -1200, "1900": 0, "5400": 1200 });
 	const cleared = await su.query("select payload from event where entity = $1 and type = 'suspense.cleared'", [b.entity]);
-	assert.deepEqual(cleared.rows, [{ payload: { item } }]);
+	assert.deepEqual(cleared.rows, [{ payload: { id: `${item}/suspense.cleared`, item, at: "2026-11-12T00:00:00.000Z" } }]);
 	await assert.rejects(clearSuspense(db, b.ctx, item, "5400", "2026-11-12" as IsoDate), { message: /is not open/ });
+});
+
+test("Treasury: the fixture's deposit raises cleared cash through deposit.cleared, the import syncs the feed, and its unknown debit lowers cleared cash through debit.unmatched when the Controller clears it", async () => {
+	const b = await books();
+	const db = await connect();
+	await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
+	await settledPurchase(b, 4200);
+	const lines = fixture();
+	await importStatement(db, b.ctx, lines, AS_OF, b.owner);
+	const { state } = await treasury(control, b.entity).snapshot(AS_OF);
+	assert.deepEqual([state.cleared, state.feedAsOf], [50000, AS_OF]);
+	await clearSuspense(db, b.ctx, lines[2]?.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.equal(await cleared(b.entity), 50000 - 1200);
+	const recorded = await su.query<{ type: string; id: string; amount: string }>(
+		"select type, payload ->> 'id' as id, payload ->> 'amount' as amount from event where entity = $1 and type in ('deposit.cleared', 'debit.unmatched') order by seq",
+		[b.entity],
+	);
+	assert.deepEqual(recorded.rows, [
+		{ type: "deposit.cleared", id: lines[0]?.key, amount: "50000" },
+		{ type: "debit.unmatched", id: lines[2]?.key, amount: "1200" },
+	]);
+});
+
+test("Treasury: a debit records no cash input at import when it matches a settled reservation, when it is ambiguous and when its period is closed", async () => {
+	const b = await books();
+	const db = await connect();
+	await settledPurchase(b, 4200, { on: "2026-10-30" });
+	await closePeriod(db, b.ctx, "2026-10");
+	await settledPurchase(b, 2500, { merchant: "Example Hosting" });
+	await settledPurchase(b, 2500, { merchant: "Example Hosting" });
+	await settledPurchase(b, 900, { merchant: "Example Mail" });
+	const lines = statement("2026-10-31,EXAMPLE TOOLS INC,-42.00,Posted\n2026-11-05,EXAMPLE HOSTING,-25.00,Posted\n2026-11-05,EXAMPLE MAIL,-9.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 2, duplicates: 0 });
+	assert.equal(await cleared(b.entity), 0);
+	assert.deepEqual(await inputs(b.entity), { "feed.synced": 1, "suspense.opened": 2 });
+});
+
+test("G-10: an unmatched debit blocks new reservations and rechecks with open_suspense until the Controller clears it, and both pass after the clear", async () => {
+	const b = await books();
+	const db = await connect();
+	await recordFinancing(db, b.ctx, "equity", 50000 as Cents, "Owner deposit", "2026-11-02" as IsoDate);
+	assert.deepEqual(await importStatement(db, b.ctx, statement("2026-11-02,OWNER DEPOSIT,500.00,Posted\n"), AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	const signed = await purchase(b, "signed");
+	assert.deepEqual(await signed(), { kind: "applied" });
+	const res = (await su.query("select id from reservation where business = $1", [b.business])).rows[0].id as ReservationId;
+	const [unknown] = statement("2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n");
+	assert.ok(unknown);
+	assert.deepEqual(await importStatement(db, b.ctx, [unknown], AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	const t = treasury(control, b.entity);
+	const at = "2026-11-10T13:00:00.000Z" as Instant;
+	assert.deepEqual([await (await purchase(b, "blocked"))(), await t.recheck(res, at)], [{ kind: "rejected", reason: "open_suspense" }, "open_suspense"]);
+	await clearSuspense(db, b.ctx, unknown.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.deepEqual([await (await purchase(b, "after-clear"))(), await t.recheck(res, at)], [{ kind: "applied" }, "ok"]);
+	assert.equal(await cleared(b.entity), 50000 - 1200);
+});
+
+test("Lock order: in 20 runs, an import and a treasury reservation that reach the held chain heads in either order get no 40P01", async () => {
+	for (let run = 0; run < 20; run++) {
+		const b = await books();
+		const t = treasury(control, b.entity);
+		for (const e of [
+			{ type: "feed.synced", id: "feed" as EventKey, at: AS_OF },
+			{ type: "deposit.cleared", id: "deposit" as EventKey, amount: 50000, at: AS_OF },
+		] as const)
+			assert.deepEqual(await t.post(e), { kind: "applied" });
+		const db = await connect();
+		const reserving = await purchase(b, "race");
+		const importing = () => importStatement(db, b.ctx, statement("2026-11-09,UNKNOWN VENDOR 0142,-12.00,Posted\n"), AS_OF, b.owner);
+		// The first caller queues on the heads, then the second takes whatever it takes before them.
+		const treasuryFirst = run % 2 === 0;
+		await su.query("begin");
+		await su.query("select from chain_head for update");
+		const first = treasuryFirst ? reserving() : importing();
+		await sleep(100);
+		const second = treasuryFirst ? importing() : reserving();
+		await sleep(100);
+		await su.query("rollback");
+		const [reserved, imported] = treasuryFirst ? await Promise.all([first, second]) : (await Promise.all([second, first]));
+		assert.deepEqual(imported, { matched: 0, suspense: 1, duplicates: 0 });
+		assert.deepEqual(reserved, treasuryFirst ? { kind: "applied" } : { kind: "rejected", reason: "open_suspense" });
+	}
+});
+
+// Fresh $500 of cleared cash and a fresh feed, recorded through treasury before any statement.
+async function funded(b: Books) {
+	const t = treasury(control, b.entity);
+	const at = "2026-11-03T12:00:00.000Z" as Instant;
+	assert.deepEqual(await t.post({ type: "feed.synced", id: `${b.entity}/feed` as EventKey, at }), { kind: "applied" });
+	assert.deepEqual(await t.post({ type: "deposit.cleared", id: `${b.entity}/deposit` as EventKey, amount: 50000, at }), { kind: "applied" });
+}
+// A request that names its ledger account and merchant, and the vendor's receipt for it on the day it paid.
+async function request(b: Books, merchant: string, on: string): Promise<ActionRequestId> {
+	const [req, cap, rcp] = [newId("action_request") as ActionRequestId, newId("capability"), newId("receipt")];
+	await su.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [req, b.task, b.gm, randomBytes(32).toString("hex"), { kind: "purchase", account: "5400", merchant }]);
+	await su.query("insert into capability (id, action_request, nonce, expires_at, payload, signature) values ($1, $2, $1, now() + interval '10 minutes', '{}', 'fixture')", [cap, req]);
+	await su.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [rcp, req, cap, `${on}T12:00:00Z`]);
+	return req;
+}
+const terms = (unit_cents: number) => ({ unit_cents, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 });
+const ordered = { ceilings: [], approver: "owner" as const, category: "tools" as const, at: "2026-11-03T13:00:00.000Z" as Instant };
+// A one-off purchase reserved through treasury and paid on `on`, still open until its bank line settles it.
+async function reservedPurchase(b: Books, amount: number, { merchant = "Example Tools", on = "2026-11-04" } = {}): Promise<ReservationId> {
+	const reservation = newId("reservation") as ReservationId;
+	const actionRequest = await request(b, merchant, on);
+	const o = await treasury(control, b.entity).reserve({ ...ordered, key: `${b.entity}/${reservation}`, reservation, actionRequest, business: b.business, vendor: merchant as VendorKey, terms: { ...terms(amount), period: "once" } });
+	assert.deepEqual(o, { kind: "applied" });
+	return reservation;
+}
+const settlements = async (entity: string) =>
+	(await su.query("select payload ->> 'id' as id, payload ->> 'reservation' as reservation, (payload ->> 'amount')::int as amount from event where entity = $1 and type = 'reservation.settled' order by seq", [entity])).rows;
+
+test("Treasury: a bank line for an open reservation settles it once, with the line's key as the settlement's id, and lowers cleared cash once", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const res = await reservedPurchase(b, 1000);
+	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-10.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 0, duplicates: 1 });
+	assert.deepEqual(await settlements(b.entity), [{ id: lines[0]?.key, reservation: res, amount: 1000 }]);
+	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1", [b.entity])).rows, [{ reservation: res }]);
+	assert.deepEqual([await cleared(b.entity), await openSuspense(db, b.entity)], [50000 - 1000, []]);
+});
+
+test("Treasury: a subscription's posted charge settles its first open month through the monthly path, keyed by the bank line", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const subscription = newId("subscription") as SubscriptionId;
+	const actionRequest = await request(b, "Example Hosting", "2026-11-04");
+	const started = await treasury(control, b.entity).subscribe({ ...ordered, key: `${b.entity}/subscribe`, subscription, owner: b.gm as RoleId, actionRequest, business: b.business, vendor: "example-hosting" as VendorKey, terms: { ...terms(1000), period: "month" } });
+	assert.deepEqual(started, { kind: "applied" });
+	const lines = statement("2026-11-04,EXAMPLE HOSTING,-10.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	const months = (await su.query("select id, month, state from reservation where subscription = $1 order by month", [subscription])).rows;
+	assert.deepEqual(months.map((m) => [m.month, m.state]), [[1, "settled"], [2, "open"], [3, "open"], [4, "open"]]);
+	assert.deepEqual((await su.query("select payload ->> 'id' as id from event where entity = $1 and type = 'subscription.renewed'", [b.entity])).rows, [{ id: lines[0]?.key }]);
+	assert.deepEqual((await su.query("select reservation from statement_line where entity = $1", [b.entity])).rows, [{ reservation: months[0].id }]);
+	assert.equal(await cleared(b.entity), 50000 - 1000);
+});
+
+// A subscription's forward months, and the treasury inputs treasury rejected, by id.
+const months = async (subscription: SubscriptionId) => (await su.query("select month, state from reservation where subscription = $1 order by month", [subscription])).rows.map((m) => `${m.month}:${m.state}`);
+const rejections = async (entity: string) =>
+	(await su.query("select payload ->> 'id' as id, payload ->> 'input' as input, payload ->> 'reason' as reason from event where entity = $1 and type = 'treasury.rejected' order by seq", [entity])).rows;
+
+test("Treasury: a charge whose forward month treasury rejects records treasury.rejected, and the month is reserved once, when the import's feed sync or the Controller's clearing clears the blocker", async () => {
+	for (const blocker of ["open_suspense", "stale_feed"] as const) {
+		const b = await books();
+		const db = await connect();
+		await funded(b);
+		const subscription = newId("subscription") as SubscriptionId;
+		// A stale feed: the charge posts a week after the last sync. Open suspense: an unknown debit comes first.
+		const day = blocker === "stale_feed" ? "2026-11-10" : "2026-11-04";
+		const actionRequest = await request(b, "Example Hosting", day);
+		assert.deepEqual(await treasury(control, b.entity).subscribe({ ...ordered, key: `${b.entity}/subscribe`, subscription, owner: b.gm as RoleId, actionRequest, business: b.business, vendor: "example-hosting" as VendorKey, terms: { ...terms(1000), period: "month" } }), { kind: "applied" });
+		const lines = statement(`${blocker === "open_suspense" ? `${day},UNKNOWN VENDOR 0142,-12.00,Posted\n` : ""}${day},EXAMPLE HOSTING,-10.00,Posted\n`);
+		const charge = lines.at(-1)?.key;
+		const unknown = blocker === "open_suspense" ? (lines[0]?.key as string as SuspenseKey) : null;
+		const imported = await importStatement(db, b.ctx, lines, AS_OF, b.owner);
+		assert.deepEqual(imported, { matched: 1, suspense: unknown ? 1 : 0, duplicates: 0 });
+		const rejectedForward = { id: `${charge}/4`, input: "reservation.requested", reason: blocker };
+		if (unknown) {
+			// The feed sync tries again and is still blocked, so it records its own rejection.
+			assert.deepEqual(await rejections(b.entity), [rejectedForward, { id: `feed.synced/${AS_OF}/${subscription}/4`, input: "reservation.requested", reason: "open_suspense" }]);
+			assert.deepEqual(await months(subscription), ["1:settled", "2:open", "3:open"]);
+			await clearSuspense(db, b.ctx, unknown, "5400", "2026-11-10" as IsoDate);
+		} else assert.deepEqual(await rejections(b.entity), [rejectedForward]);
+		assert.deepEqual(await months(subscription), ["1:settled", "2:open", "3:open", "4:open"]);
+		const recorded = await events(b.entity);
+		assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 0, duplicates: lines.length });
+		if (unknown) await assert.rejects(clearSuspense(db, b.ctx, unknown, "5400", "2026-11-10" as IsoDate), { message: /is not open/ });
+		assert.deepEqual([await months(subscription), await events(b.entity)], [["1:settled", "2:open", "3:open", "4:open"], recorded]);
+		const { state } = await treasury(control, b.entity).snapshot(AS_OF);
+		assert.deepEqual([state.envelopes.tools, state.cleared], [2000, 50000 - 1000 - (unknown ? 1200 : 0)]);
+	}
+});
+
+test("Treasury: an older export imported after a newer one leaves the feed time where it was, so spending stays open", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	await settledPurchase(b, 1000);
+	const lines = statement("2026-11-05,EXAMPLE TOOLS INC,-10.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	const recorded = await events(b.entity);
+	// The same period, exported earlier that week, imported late as a backfill.
+	assert.deepEqual(await importStatement(db, b.ctx, lines, "2026-11-05T18:00:00.000Z" as Instant, b.owner), { matched: 0, suspense: 0, duplicates: 1 });
+	assert.deepEqual([(await treasury(control, b.entity).snapshot(AS_OF)).state.feedAsOf, await events(b.entity)], [AS_OF, recorded]);
+	assert.deepEqual(await (await purchase(b, "after-backfill"))(), { kind: "applied" });
+});
+
+test("Treasury: a subscription whose open months were all released gets no new month when a blocker clears", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const subscription = newId("subscription") as SubscriptionId;
+	const actionRequest = await request(b, "Example Hosting", "2026-11-04");
+	assert.deepEqual(await treasury(control, b.entity).subscribe({ ...ordered, key: `${b.entity}/subscribe`, subscription, owner: b.gm as RoleId, actionRequest, business: b.business, vendor: "example-hosting" as VendorKey, terms: { ...terms(1000), period: "month" } }), { kind: "applied" });
+	const lines = statement("2026-11-04,UNKNOWN VENDOR 0142,-12.00,Posted\n2026-11-04,EXAMPLE HOSTING,-10.00,Posted\n");
+	await importStatement(db, b.ctx, lines, AS_OF, b.owner);
+	assert.deepEqual(await months(subscription), ["1:settled", "2:open", "3:open"]);
+	const t = treasury(control, b.entity);
+	for (const { id } of (await su.query("select id from reservation where subscription = $1 and state = 'open'", [subscription])).rows)
+		assert.deepEqual(await t.release({ key: `cancel/${id}`, reservation: id, at: AS_OF }), { kind: "applied" });
+	await clearSuspense(db, b.ctx, lines[0]?.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.deepEqual(await months(subscription), ["1:settled", "2:released", "3:released"]);
+});
+
+test("Treasury: a debit the Controller names as a settled reservation's charge records no cash input, one named as an open reservation's charge settles it with the line's key, and no later line takes either reservation", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const done = await reservedPurchase(b, 1000, { merchant: "Amazon Web Services" });
+	assert.deepEqual(await treasury(control, b.entity).settle({ key: "receipt-1", reservation: done, amount: 1000, at: "2026-11-04T12:00:00.000Z" as Instant }), { kind: "applied" });
+	const open = await reservedPurchase(b, 700, { merchant: "Example Mail" });
+	const lines = statement("2026-11-05,AWS EMEA,-10.00,Posted\n2026-11-05,EXMPL MAIL,-7.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	assert.equal(await cleared(b.entity), 50000 - 1000);
+	const [aws, mail] = lines.map((l) => l.key as string as SuspenseKey);
+	assert.ok(aws && mail);
+	await clearSuspense(db, b.ctx, aws, "5400", "2026-11-06" as IsoDate, done);
+	await clearSuspense(db, b.ctx, mail, "5400", "2026-11-06" as IsoDate, open);
+	assert.equal(await cleared(b.entity), 50000 - 1000 - 700);
+	assert.deepEqual(await settlements(b.entity), [{ id: "receipt-1", reservation: done, amount: 1000 }, { id: mail, reservation: open, amount: 700 }]);
+	assert.equal(await count("select count(*) as n from event where entity = $1 and type = 'debit.unmatched'", b.entity), 0);
+	const later = statement("2026-11-06,AMAZON WEB SERVICES,-10.00,Posted\n2026-11-06,EXAMPLE MAIL,-7.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, later, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	await assert.rejects(clearSuspense(db, b.ctx, later[0]?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, done), Refused);
+	assert.equal(await cleared(b.entity), 50000 - 1000 - 700);
+});
+
+test("Treasury: an unmatched credit the Controller clears to a liability leaves cleared cash unchanged, and one cleared to revenue or owner financing raises it", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const lines = statement("2026-11-05,MISDIRECTED WIRE,1000.00,Posted\n2026-11-05,CUSTOMER PAYMENT,20.00,Posted\n2026-11-05,OWNER TOP UP,30.00,Posted\n2026-11-05,PREPAID PLAN,40.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 4, duplicates: 0 });
+	const [wire, sale, top, prepaid] = lines.map((l) => l.key as string as SuspenseKey);
+	assert.ok(wire && sale && top && prepaid);
+	assert.equal(await cleared(b.entity), 50000);
+	// The first and the last liability in the chart: accounts payable and deferred revenue.
+	await clearSuspense(db, b.ctx, wire, "2000", "2026-11-06" as IsoDate);
+	await clearSuspense(db, b.ctx, prepaid, "2300", "2026-11-06" as IsoDate);
+	assert.equal(await cleared(b.entity), 50000);
+	await clearSuspense(db, b.ctx, sale, "4000", "2026-11-06" as IsoDate);
+	assert.equal(await cleared(b.entity), 52000);
+	await clearSuspense(db, b.ctx, top, "3000", "2026-11-06" as IsoDate);
+	assert.equal(await cleared(b.entity), 55000);
+});
+
+test("a clearing that names another entity's reservation, open or settled, is refused and records nothing", async () => {
+	const [b, c] = [await books(), await books()];
+	const db = await connect();
+	await funded(b);
+	await funded(c);
+	const open = await reservedPurchase(c, 1000, { merchant: "Example Mail" });
+	const done = await reservedPurchase(c, 2000, { merchant: "Example Hosting" });
+	assert.deepEqual(await treasury(control, c.entity).settle({ key: "receipt-c", reservation: done, amount: 2000, at: "2026-11-04T12:00:00.000Z" as Instant }), { kind: "applied" });
+	const lines = statement("2026-11-05,MAIL THING,-10.00,Posted\n2026-11-05,HOST THING,-20.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	const before = [await events(b.entity), await events(c.entity), await cleared(b.entity), await cleared(c.entity)];
+	for (const [line, theirs] of [[lines[0], open], [lines[1], done]] as const)
+		await assert.rejects(clearSuspense(db, b.ctx, line?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, theirs), { message: /has no reservation/ });
+	assert.deepEqual([await events(b.entity), await events(c.entity), await cleared(b.entity), await cleared(c.entity)], before);
+	assert.equal((await openSuspense(db, b.entity)).length, 2);
+});
+
+test("a clearing is refused, and records nothing, when it names a reservation for a credit or clears a line to cash or suspense", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const done = await reservedPurchase(b, 2000, { merchant: "Example Hosting" });
+	assert.deepEqual(await treasury(control, b.entity).settle({ key: "receipt-b", reservation: done, amount: 2000, at: "2026-11-04T12:00:00.000Z" as Instant }), { kind: "applied" });
+	const lines = statement("2026-11-05,HOSTING REFUND,20.00,Posted\n2026-11-05,UNKNOWN DEBIT,-10.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	const [refund, debit] = lines.map((l) => l.key as string as SuspenseKey);
+	assert.ok(refund && debit);
+	const before = [await events(b.entity), await cleared(b.entity)];
+	await assert.rejects(clearSuspense(db, b.ctx, refund, "5400", "2026-11-07" as IsoDate, done), { message: /is a credit/ });
+	for (const item of [refund, debit])
+		for (const account of ["1000", "1900"] as const) await assert.rejects(clearSuspense(db, b.ctx, item, account, "2026-11-07" as IsoDate), { reason: "cash_or_suspense_account" });
+	assert.deepEqual([await events(b.entity), await cleared(b.entity), (await openSuspense(db, b.entity)).length], [...before, 2]);
+});
+
+test("G-10: a treasury review waits until suspense is empty, so an unexplained debit never sets the limit basis", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const t = treasury(control, b.entity);
+	const [line] = statement("2026-11-05,UNKNOWN WIRE OUT,-300.00,Posted\n");
+	assert.ok(line);
+	await importStatement(db, b.ctx, [line], AS_OF, b.owner);
+	const at = "2026-11-10T12:30:00.000Z" as Instant;
+	assert.deepEqual(await t.review({ key: `${b.entity}/review-open`, at }), { kind: "rejected", reason: "open_suspense" });
+	await clearSuspense(db, b.ctx, line.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.deepEqual(await t.review({ key: `${b.entity}/review-cleared`, at }), { kind: "applied" });
+	// B is $200 and R its $100 floor, so the basis is $100, and a GM approves at most $5 of a $15 purchase.
+	const req = newId("action_request") as ActionRequestId;
+	await su.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, '{}', 'approved')", [req, b.task, b.gm, randomBytes(32).toString("hex")]);
+	const gm = await t.reserve({ key: `${b.entity}/gm`, reservation: newId("reservation") as ReservationId, actionRequest: req, business: b.business, vendor: "example-vendor" as VendorKey, category: "pilot", ceilings: [], approver: "gm", at, terms: { ...terms(1500), period: "once" } });
+	assert.deepEqual([gm, (await t.snapshot(at)).state.limitBasis], [{ kind: "rejected", reason: "exceeds_approver_limit" }, 10000]);
+});
+
+test("G-10: every event the import and the clearing record names the Controller as its actor", async () => {
+	const b = await books();
+	const db = await connect();
+	const [line] = statement("2026-11-08,EXAMPLE SAAS,-12.00,Posted\n");
+	assert.ok(line);
+	await importStatement(db, b.ctx, [line], AS_OF, b.owner);
+	await clearSuspense(db, b.ctx, line.key as string as SuspenseKey, "5400", "2026-11-12" as IsoDate);
+	const trail = await su.query<{ type: string; actor: string }>("select type, actor from event where entity = $1 order by seq", [b.entity]);
+	assert.deepEqual(trail.rows.map((r) => r.type), ["suspense.opened", "journal.posted", "feed.synced", "suspense.cleared", "debit.unmatched", "journal.posted"]);
+	assert.deepEqual(new Set(trail.rows.map((r) => r.actor)), new Set([`${b.controller}@office_control`]));
+});
+
+test("an import whose export time is after the database clock, or before its last line, is refused and records nothing", async () => {
+	const b = await books();
+	const db = await connect();
+	const lines = statement("2026-11-05,UNKNOWN,-5.00,Posted\n");
+	const tomorrow = new Date(Date.now() + 86_400_000).toISOString() as Instant;
+	await assert.rejects(importStatement(db, b.ctx, lines, tomorrow, b.owner), Refused);
+	await assert.rejects(importStatement(db, b.ctx, lines, "2026-11-04T23:59:59.000Z" as Instant, b.owner), Refused);
+	assert.equal(await events(b.entity), 0);
+	assert.deepEqual(await importStatement(db, b.ctx, lines, "2026-11-05T00:00:00.000Z" as Instant, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+});
+
+test("Lock order: a treasury input that rolls back to its savepoint leaves the chain heads held until the caller's transaction ends", async () => {
+	const b = await books();
+	const db = await connect();
+	const feed = { type: "feed.synced", id: `${b.entity}/feed` as EventKey, at: AS_OF } as const;
+	assert.deepEqual(await treasury(control, b.entity).post(feed), { kind: "applied" });
+	await db.query("begin");
+	try {
+		assert.equal((await within(db, b.entity, b.controller as RoleId).post(feed)).outcome.kind, "duplicate");
+		await assert.rejects(su.query("select from chain_head for update nowait"), { code: "55P03" });
+	} finally {
+		await db.query("rollback");
+	}
+});
+
+test("Lock order: a renewal with nothing to reserve still holds the chain heads until the caller's transaction ends", async () => {
+	const b = await books();
+	const db = await connect();
+	await db.query("begin");
+	try {
+		await within(db, b.entity, b.controller as RoleId).renew(`${b.entity}/renew`, AS_OF);
+		await assert.rejects(su.query("select from chain_head for update nowait"), { code: "55P03" });
+	} finally {
+		await db.query("rollback");
+	}
 });

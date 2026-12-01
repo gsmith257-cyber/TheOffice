@@ -90,7 +90,7 @@ export function problems(): string[] {
 			}
 		}
 		for (const role of roles) {
-			const got = (cells[role] ?? []).filter((g) => g !== "SELECT").sort();
+			const got = (cells[role] ?? []).filter((g) => parseGrant(g)?.privilege !== "SELECT").sort();
 			const want = [...(spec.writes[table]?.[role] ?? [])].sort();
 			if (got.join("; ") !== want.join("; ")) out.push(`${table}.${role}: grants.json writes [${got.join("; ")}], and the who-writes row says [${want.join("; ")}]`);
 		}

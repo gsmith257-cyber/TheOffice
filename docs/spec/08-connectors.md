@@ -9,10 +9,11 @@ Every connector has a `manifest.json` that `control` validates on load. A connec
 | Field | Meaning |
 |---|---|
 | `owner` | the role accountable for it |
+| `rail` | the money rail the provider's account sits on: `card`, `processor_refund`, `bank_transfer` or `none`. A connector whose account sends bank transfers holds the business's cash, so it may only read and run card operations, whatever the provider is called ([payment rails](05-treasury.md#payment-rails), G-57). |
 | `vendor`, `endpoints`, `sdk_version` | the official API hosts and the pinned SDK |
 | `operations` | the allowed operations, each with input and output schemas |
 | `data_classes` | the data classes it may send and receive, from the data-flow table in [authority](04-authority.md) |
-| `auth` | the authentication method, the vault secret references and the scopes |
+| `auth` | the authentication method, the vault secret references and the scopes. A reference that starts with `treasury/` names a secret in the treasury vault scope, where the bank token lives. A connector that names one gets the bank allowlist whatever its `rail` says (G-57). |
 | `automated_access` | whether the provider's terms allow automated access, with a link to the clause and the check date |
 | `price`, `rate_limits` | the dated quote and the provider's limits |
 | `retry` | idempotency support, the lookup-by-reference operation and the retry rules |

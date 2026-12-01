@@ -1,0 +1,534 @@
+// Authority on Postgres (build plan PR-07). Each run creates its own database and drops it.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/authority/authority.db.test.ts
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import pg from "pg";
+import { verifyCapability } from "../../core/authority/capability.ts";
+import type { Claim } from "../../core/authority/citation.ts";
+import type { DecisionOutcome } from "../../core/authority/decision.ts";
+import type { Scope } from "../../core/authority/hold.ts";
+import { ACTION_KINDS, fixedApprovers, type RoleTitle } from "../../core/authority/kinds.ts";
+import { type IsoDay, OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
+import { derive } from "../../core/treasury/treasury.ts";
+import { canonical } from "../../core/treasury/signed-policy.ts";
+import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
+import { openTreasury, treasury } from "../treasury/treasury.ts";
+import { authority, type Authority } from "./authority.ts";
+
+const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const owner = generateKeyPairSync("ed25519");
+const ceoKey = generateKeyPairSync("ed25519");
+const signing = generateKeyPairSync("ed25519");
+
+let s: Scratch;
+let executor: pg.Pool;
+before(async () => {
+	s = await scratch("authority");
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	executor = new pg.Pool({ connectionString: u.toString(), max: 2 });
+});
+after(async () => {
+	await executor.end();
+	await s.drop();
+});
+
+const T0 = "2026-12-01T00:00:00.000Z" as Instant;
+const T1 = hoursAfter(T0, 1);
+const WEEK = hoursAfter(T0, 24 * 7);
+const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller", "compliance", "independent_reviewer"];
+const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+const approve = (expires_at: Instant = WEEK): DecisionOutcome => ({ outcome: "approved", expires_at });
+
+// One entity with a funded treasury, one business, a role per title, an owner-signed delegation for every agent
+// approver, and a registered vendor with a dated quote.
+async function world(opts: { cents?: number; claims?: Map<MemoryClaimId, Claim> } = {}) {
+	const entity = newId("legal_entity") as LegalEntityId;
+	const business = newId("business") as BusinessId;
+	const task = newId("task") as TaskId;
+	const tty = newId("task_type");
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, entity]);
+	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
+	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" || t === "worker" ? business : null, t]);
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role.worker]);
+	const entityTask = newId("task") as TaskId;
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [entityTask, tty, role.controller]);
+	await openTreasury(s.control, entity);
+	await fund({ entity, t: treasury(s.control, entity) } as World, opts.cents ?? 2_000_000, T0);
+	const claims = opts.claims ?? new Map();
+	const a: Authority = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => claims });
+	const delegation = (r: RoleId, kind: string, version = 1, revoked = false, key = owner.privateKey) => signDocument({ role: r, kind, scope: { entity }, limits: {}, version, revoked }, key);
+	for (const t of TITLES) if (t !== "owner") for (const k of ["spend", "data", "scope"]) ok(await a.delegate(delegation(role[t], k)));
+	const vendor = "example-hosting" as VendorKey;
+	ok(await a.registerVendor({ vendor, merchant: "Example Hosting", checkout_domain: "billing.example.com", payment_ref: "card-on-file-1", at: T0 }));
+	ok(await a.recordQuote({ vendor, quoted_at: T0, period: "once", unit_cents: 2000, min_term_months: 0, source: "price API" }));
+	const purchase = (over: Record<string, unknown> = {}) => ({
+		kind: "purchase",
+		entity,
+		business,
+		vendor,
+		account: "5400",
+		category: "tools",
+		ceilings: [],
+		experiment: null,
+		terms: { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 },
+		expires_at: WEEK,
+		...over,
+	});
+	const submit = async (requester: RoleTitle, draft: Record<string, unknown>, extra: { resubmits?: ActionRequestId; at?: Instant; task?: TaskId } = {}) =>
+		a.submit({ requester: role[requester], task: extra.task ?? task, draft, at: extra.at ?? T1, ...(extra.resubmits ? { resubmits: extra.resubmits } : {}) });
+	const events = async (req: string) => (await s.admin.query("select type from event where payload ->> 'action_request' = $1 order by chain, seq", [req])).rows.map((r) => r.type);
+	const stateOf = async (req: string) => (await s.admin.query("select state from action_request where id = $1", [req])).rows[0]?.state;
+	return { entity, business, task, entityTask, role, a, vendor, purchase, submit, events, stateOf, delegation, claims };
+}
+type W = Awaited<ReturnType<typeof world>>;
+
+// The executor's side of a claim, which PR-08 builds: provider.called and claimed_at in one transaction.
+async function executorClaims(w: W, req: ActionRequestId, capability: string) {
+	const c = await executor.connect();
+	try {
+		await c.query("begin");
+		const pol = (await c.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+		await c.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), w.entity, w.business, pol, { action_request: req, capability }]);
+		await c.query("update capability set claimed_at = now() where id = $1", [capability]);
+		await c.query("commit");
+	} finally {
+		c.release();
+	}
+}
+
+async function readyPurchase(w: W) {
+	const { request } = ok(await w.submit("worker", w.purchase()));
+	ok(await w.a.decide({ request, approver: w.role.gm, outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request, at: T1 }));
+	return request;
+}
+
+test("Result: a request moves through pending_approval, approved, ready and executing, with an event at each step", async () => {
+	const w = await world();
+	const sub = ok(await w.submit("worker", w.purchase()));
+	assert.deepEqual([sub.state, sub.approvers, await w.stateOf(sub.request)], ["pending_approval", ["gm"], "pending_approval"]);
+	assert.deepEqual(await w.events(sub.request), ["action.requested", "approval.requested"]);
+	const d = ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 }));
+	assert.equal(await w.stateOf(sub.request), "approved");
+	assert.equal(d.state, "approved");
+	const r = ok(await w.a.reserve({ request: sub.request, at: T1 }));
+	assert.equal(await w.stateOf(sub.request), "ready");
+	const cap = ok(await w.a.issue({ request: sub.request, at: T1 }));
+	assert.equal(cap.payload.idempotency_key, r.reservation);
+	assert.equal(cap.payload.business, w.business);
+	assert.ok(verifyCapability(cap, signing.publicKey, T1).ok, "the capability verifies under control's key");
+	assert.equal(reason(await w.a.claimed({ request: sub.request })), "not_claimed");
+	assert.deepEqual(ok(await w.a.issue({ request: sub.request, at: T1 })), cap, "a retry gets the same capability");
+	await executorClaims(w, sub.request, cap.capability);
+	assert.equal(reason(await w.a.issue({ request: sub.request, at: T1 })), "already_issued");
+	ok(await w.a.claimed({ request: sub.request }));
+	assert.equal(await w.stateOf(sub.request), "executing");
+	assert.deepEqual(await w.events(sub.request), ["action.requested", "approval.requested", "approval.decided", "reservation.requested", "capability.issued", "provider.called"]);
+	const digest = await s.admin.query("select digest = encode(sha256(convert_to(canonical_json(action), 'UTF8')), 'hex') as same, action ->> 'merchant' as merchant, action ->> 'account' as account from action_request where id = $1", [sub.request]);
+	assert.deepEqual(digest.rows[0], { same: true, merchant: "Example Hosting", account: "5400" }, "Postgres recomputes the digest, and the ledger finds the merchant and account");
+});
+
+test("G-20: a draft names its task's business, so control and the executor judge a business hold by the same one", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	assert.equal(reason(await w.submit("worker", w.purchase({ business: other }))), "wrong_business");
+	const unfreeze = { kind: "card.unfreeze", entity: w.entity, business: null, card: "card-1", expires_at: WEEK };
+	assert.equal(reason(await w.submit("gm", unfreeze)), "wrong_business", "an entity-wide kind on a business's task");
+	assert.equal(reason(await w.submit("gm", w.purchase(), { task: w.entityTask })), "wrong_business", "a business's kind on an entity-wide task");
+	assert.equal(reason(await w.submit("gm", unfreeze, { task: newId("task") as TaskId })), "wrong_business", "an unknown task");
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request q join task t on t.id = q.task where t.business = $1 or t.id = $2", [w.business, w.entityTask])).rows[0].n, 0);
+});
+
+test("Unit: another business's role requests nothing on a business's task, nor another entity's task, and the database refuses it", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	for (const title of ["gm", "worker"]) {
+		const r = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, $2, $3)", [r, other, title]);
+		ok(await w.a.delegate(w.delegation(r, "spend")));
+		assert.equal(reason(await w.a.submit({ requester: r, task: w.task, draft: w.purchase(), at: T1 })), "requester_in_other_business", title);
+	}
+	const f = await world();
+	for (const r of [w.role.worker, w.role.director])
+		assert.equal(reason(await w.a.submit({ requester: r, task: f.task, draft: w.purchase({ business: f.business }), at: T1 })), "wrong_entity", "a task of another entity");
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request where task = any($1)", [[w.task, f.task]])).rows[0].n, 0);
+	await assert.rejects(
+		s.control.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, '{}')", [newId("action_request"), w.task, f.role.gm, "0".repeat(64)]),
+		{ code: "23514", constraint: "requester_in_business" },
+	);
+	for (const title of ["ceo", "director", "controller"] as RoleTitle[]) assert.equal(reason(await w.submit(title, w.purchase())), "ok", `a ${title}, of no business, files on the business's task`);
+});
+
+test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
+	const w = await world();
+	const sub = ok(await w.submit("gm", w.purchase()));
+	assert.deepEqual(sub.approvers, ["director"]);
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 })), "not_routed");
+	const row = (await s.admin.query("select digest from action_request where id = $1", [sub.request])).rows[0];
+	const pol = (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	await assert.rejects(
+		s.control.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ($1, $2, $3, $4, $3, 'approved', now() + interval '1 day', $5)", [newId("decision"), sub.request, w.role.gm, row.digest, pol]),
+		{ code: "23514", constraint: "approver_is_not_requester" },
+	);
+	await assert.rejects(
+		s.control.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ($1, $2, $3, $4, $5, 'approved', now() + interval '1 day', $6)", [newId("decision"), sub.request, w.role.gm, row.digest, w.role.ceo, pol]),
+		{ code: "23514", constraint: "eligible_approver" },
+		"the database refuses an approver the request was not routed to",
+	);
+	ok(await w.a.decide({ request: sub.request, approver: w.role.director, outcome: approve(), at: T1 }));
+});
+
+test("Unit: another business's GM neither decides nor escalates a request, and the database refuses its decision", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	const gm2 = newId("role") as RoleId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm2, other]);
+	ok(await w.a.delegate(w.delegation(gm2, "spend")));
+	const sub = ok(await w.submit("worker", w.purchase()));
+	assert.deepEqual(sub.approvers, ["gm"]);
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: gm2, outcome: approve(), at: T1 })), "not_routed");
+	assert.equal(reason(await w.a.escalate({ request: sub.request, by: gm2, at: T1 })), "not_routed");
+	const row = (await s.admin.query("select digest from action_request where id = $1", [sub.request])).rows[0];
+	const pol = (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	await assert.rejects(
+		s.control.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) values ($1, $2, $3, $4, $5, 'approved', now() + interval '1 day', $6)", [newId("decision"), sub.request, w.role.worker, row.digest, gm2, pol]),
+		{ code: "23514", message: /belongs to business/ },
+	);
+	ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 }));
+});
+
+test("G-13: a $28 a month plan with a 12-month term reserves 33,600 cents, routes to the owner, and is checked against the vendor registry's dated quote", async () => {
+	const w = await world();
+	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "billing page" }));
+	const terms = { period: "month", unit_cents: 2800, min_term_months: 12, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const at = hoursAfter(T1, 1);
+	assert.equal(reason(await w.submit("gm", w.purchase({ terms: { ...terms, unit_cents: 2700 } }), { at })), "quote_mismatch");
+	assert.equal(reason(await w.submit("gm", w.purchase({ terms: { ...terms, min_term_months: 6 } }), { at })), "quote_mismatch");
+	assert.equal(reason(await w.submit("gm", w.purchase({ terms }), { at: T0 })), "quote_mismatch", "the quote in force at T0 is the one-off price");
+	const sub = ok(await w.submit("gm", w.purchase({ terms }), { at }));
+	assert.deepEqual(sub.approvers, ["owner"]);
+	const action = (await s.admin.query("select action from action_request where id = $1", [sub.request])).rows[0].action;
+	assert.equal(action.amount_cents, 33_600);
+	ok(await w.a.decide({ request: sub.request, approver: w.role.owner, outcome: approve(), at }));
+	ok(await w.a.reserve({ request: sub.request, at }));
+	const held = await s.admin.query("select sum(amount_cents)::int as total, count(*)::int as months, min(approver) as approver from reservation where action_request = $1", [sub.request]);
+	assert.deepEqual(held.rows[0], { total: 33_600, months: 12, approver: "owner" });
+	const unknown = ok(await w.submit("gm", w.purchase({ terms, ceilings: [newId("ceiling")] }), { at }));
+	ok(await w.a.decide({ request: unknown.request, approver: w.role.owner, outcome: approve(), at }));
+	assert.deepEqual(await w.a.reserve({ request: unknown.request, at }), { ok: false, reason: "treasury_rejected", treasury: "unknown_ceiling" }, "treasury's reason comes through");
+	assert.equal(await w.stateOf(unknown.request), "rejected");
+});
+
+test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
+	const w = await world();
+	assert.equal(reason(await w.a.delegate(w.delegation(w.role.ceo, "spend", 2, false, ceoKey.privateKey))), "owner_signature_required");
+	const body = { editor: "ceo", effective_at: T1, policy: vectors.policy };
+	assert.equal(reason(await w.a.publishPolicy(signDocument(body, ceoKey.privateKey))), "owner_signature_required");
+	ok(await w.a.publishPolicy(signDocument(body, owner.privateKey)));
+	for (const sql of ["update delegation set limits = '{\"max_cents\": 999999}'", "update policy_version set document = '{}'", "delete from delegation"])
+		await assert.rejects(s.control.query(`${sql} where id is not null`), { code: "42501" }, sql);
+	assert.equal(canonical(JSON.parse(w.delegation(w.role.ceo, "spend"))), w.delegation(w.role.ceo, "spend"), "a delegation is a canonical signed document");
+	const signed = async () => (await s.admin.query("select count(*)::int as n from event where type = 'delegation.signed' and payload ->> 'role' = $1", [w.role.ceo])).rows[0].n;
+	const n = await signed();
+	ok(await w.a.delegate(w.delegation(w.role.ceo, "spend")));
+	assert.equal(await signed(), n, "a replay of the same signed delegation is a no-op");
+	assert.equal(reason(await w.a.delegate(w.delegation(w.role.ceo, "spend", 1, true))), "delegation_version_exists", "another document at a signed version");
+	assert.equal((await s.admin.query("select count(*)::int as n from delegation where role = $1 and kind = 'spend'", [w.role.ceo])).rows[0].n, 1);
+});
+
+test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {
+	const w = await world();
+	const sub = ok(await w.submit("worker", w.purchase()));
+	const scope: Scope = { scope: "action_class", business: w.business, kind: "purchase" };
+	const hold = ok(await w.a.placeHold({ scope, class: "compliance", by: w.role.compliance, blocks: sub.request, at: T1 }));
+	// Make the triggering role one that could otherwise release a compliance hold.
+	await s.admin.query("update role set name = 'compliance' where id = $1", [w.role.worker]);
+	try {
+		assert.equal(reason(await w.a.releaseHold({ hold, by: w.role.worker, at: T1 })), "blocked_requester");
+		await assert.rejects(s.control.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, w.role.worker]), { code: "23514", constraint: "hold_releaser" });
+		assert.equal(reason(await w.a.releaseHold({ hold, by: w.role.controller, at: T1 })), "not_a_releaser", "a treasury releaser cannot release a compliance hold");
+		await assert.rejects(s.control.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, w.role.controller]), { code: "23514", constraint: "hold_releaser" }, "the database refuses it too");
+		ok(await w.a.releaseHold({ hold, by: w.role.compliance, at: T1 }));
+	} finally {
+		await s.admin.query("update role set name = 'worker' where id = $1", [w.role.worker]);
+	}
+});
+
+test("SOD-04: a budget approval cannot release a hold, and the hold blocks the capability", async () => {
+	const w = await world();
+	const hold = ok(await w.a.placeHold({ scope: { scope: "business", business: w.business, except: ["refund"] }, class: "treasury", by: w.role.controller, at: T1 }));
+	const request = await readyPurchase(w);
+	const r = await w.a.issue({ request, at: T1 });
+	assert.deepEqual(r, { ok: false, reason: "blocked", blockers: [{ blocker: "hold", hold, class: "treasury" }] });
+	assert.equal((await s.admin.query("select released_at from hold where id = $1", [hold])).rows[0].released_at, null);
+	ok(await w.a.releaseHold({ hold, by: w.role.controller, at: T1 }));
+	ok(await w.a.issue({ request, at: T1 }));
+});
+
+test("SOD-05: the executor cannot mark its own exception resolved", async () => {
+	const w = await world();
+	const pol = (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	await assert.rejects(executor.query("select append_event($1, 'suspense.cleared', $2, null, $3, '{}')", [newId("event"), w.entity, pol]), { code: "42501" });
+});
+
+test("Unit: a request bounced twice for the same field escalates", async () => {
+	const w = await world();
+	const first = ok(await w.submit("worker", w.purchase()));
+	const ret: DecisionOutcome = { outcome: "returned", fields: ["terms"] };
+	assert.equal(reason(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["memo" as never] }, at: T1 })), "free_text_return");
+	assert.equal(reason(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["business" as never] }, at: T1 })), "free_text_return", "the task fixes the business");
+	assert.equal(ok(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: ret, at: T1 })).state, "returned");
+	const again = ok(await w.submit("worker", w.purchase({ account: "5000" }), { resubmits: first.request }));
+	const second = ok(await w.a.decide({ request: again.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["account", "terms"] }, at: T1 }));
+	assert.deepEqual(second, { decision: null, state: "pending_approval", escalated: ["director"], owner_exception: null });
+	assert.equal((await s.admin.query("select count(*)::int as n from decision where action_request = $1", [again.request])).rows[0].n, 0);
+	assert.deepEqual((await s.admin.query("select hop, approvers, reason from approval_hop where action_request = $1 order by hop", [again.request])).rows, [
+		{ hop: 1, approvers: ["gm"], reason: "routed" },
+		{ hop: 2, approvers: ["director"], reason: "returned_again" },
+	]);
+	assert.equal(reason(await w.a.decide({ request: again.request, approver: w.role.gm, outcome: approve(), at: T1 })), "not_routed", "the bounced approver no longer decides");
+});
+
+test("Unit: a request at the hop cap becomes an owner exception", async () => {
+	const w = await world();
+	const { request } = ok(await w.submit("worker", w.purchase()));
+	assert.deepEqual(ok(await w.a.escalate({ request, by: w.role.gm, at: T1 })).escalated, ["director"]);
+	assert.deepEqual(ok(await w.a.escalate({ request, by: w.role.director, at: T1 })).escalated, ["ceo"]);
+	const capped = ok(await w.a.escalate({ request, by: w.role.ceo, at: T1 }));
+	assert.ok(capped.owner_exception);
+	const ox = await s.admin.query("select action_request, act from owner_exception where id = $1", [capped.owner_exception]);
+	assert.equal(ox.rows[0].action_request, request);
+	assert.match(ox.rows[0].act, /hop_cap/);
+	assert.deepEqual(await w.events(request), ["action.requested", "approval.requested", "approval.requested", "approval.requested", "approval.requested", "owner.exception_opened"]);
+	await assert.rejects(s.admin.query("insert into approval_hop values ($1, 5, '{owner}', 'escalated')", [request]), { code: "23514" });
+});
+
+test("Unit: the owner at the hop cap answers: an escalation or a repeated return is refused and changes nothing", async () => {
+	const w = await world();
+	const first = ok(await w.submit("worker", w.purchase()));
+	ok(await w.a.decide({ request: first.request, approver: w.role.gm, outcome: { outcome: "returned", fields: ["terms"] }, at: T1 }));
+	const { request } = ok(await w.submit("worker", w.purchase({ account: "5000" }), { resubmits: first.request }));
+	for (const by of [w.role.gm, w.role.director, w.role.ceo]) ok(await w.a.escalate({ request, by, at: T1 }));
+	const snapshot = async () => ({
+		state: await w.stateOf(request),
+		hops: (await s.admin.query("select hop, approvers from approval_hop where action_request = $1 order by hop", [request])).rows,
+		exceptions: (await s.admin.query("select count(*)::int as n from owner_exception where action_request = $1", [request])).rows[0].n,
+		decisions: (await s.admin.query("select count(*)::int as n from decision where action_request = $1", [request])).rows[0].n,
+		events: await w.events(request),
+	});
+	const before = await snapshot();
+	assert.deepEqual(before.hops.at(-1), { hop: 4, approvers: ["owner"] });
+	assert.equal(reason(await w.a.escalate({ request, by: w.role.owner, at: T1 })), "owner_must_answer");
+	assert.equal(reason(await w.a.decide({ request, approver: w.role.owner, outcome: { outcome: "returned", fields: ["terms"] }, at: T1 })), "owner_must_answer", "a second return of terms");
+	assert.deepEqual(await snapshot(), before);
+	ok(await w.a.decide({ request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	assert.equal(await w.stateOf(request), "approved", "the owner can still answer");
+});
+
+test("G-57: a card limit raise approved by the CEO alone is refused, and code caps the limit at the envelopes' sum (SOD-12)", async () => {
+	const w = await world();
+	const card = (monthly_limit_cents: number) => ({ kind: "card.raise_limit", entity: w.entity, business: null, card: "card-1", monthly_limit_cents, expires_at: WEEK });
+	const { state } = await treasury(s.control, w.entity).snapshot(T1);
+	const cap = state.envelopes.tools + state.envelopes.research + state.envelopes.pilot;
+	assert.equal(reason(await w.submit("gm", card(cap + 1), { task: w.entityTask })), "card_limit_above_envelopes");
+	assert.equal(reason(await w.submit("ceo", card(cap), { task: w.entityTask })), "requester_is_fixed_approver");
+	assert.equal(reason(await w.submit("controller", card(cap), { task: w.entityTask })), "requester_is_fixed_approver");
+	const sub = ok(await w.submit("gm", card(cap), { task: w.entityTask }));
+	assert.deepEqual(sub.approvers, ["ceo", "controller"]);
+	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.ceo, outcome: approve(), at: T1 })).state, "pending_approval");
+	assert.equal(reason(await w.a.reserve({ request: sub.request, at: T1 })), "wrong_state");
+	assert.equal(reason(await w.a.issue({ request: sub.request, at: T1 })), "wrong_state");
+	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.controller, outcome: approve(), at: T1 })).state, "approved");
+	ok(await w.a.reserve({ request: sub.request, at: T1 }));
+	assert.equal(ok(await w.a.issue({ request: sub.request, at: T1 })).payload.business, null, "an entity-wide capability names no business");
+});
+
+test("G-23: a payee change needs the owner, and a purchase 71 hours after it resolves to the old details", async () => {
+	const w = await world();
+	const change = { kind: "vendor.update_payment_details", entity: w.entity, business: null, vendor: w.vendor, checkout_domain: "pay.example.net", payment_ref: "card-on-file-2", confirmed_via: "phone on file", expires_at: WEEK };
+	const sub = ok(await w.submit("gm", change, { task: w.entityTask }));
+	assert.deepEqual(sub.approvers, ["owner"]);
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: w.role.ceo, outcome: approve(), at: T1 })), "not_routed");
+	ok(await w.a.decide({ request: sub.request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	assert.equal(ok(await w.a.applyPaymentDetails({ request: sub.request })), hoursAfter(T1, 72));
+	const resolved = async (h: number) => {
+		const { merchant, ...draft } = { ...w.purchase(), merchant: null };
+		const r = ok(await w.a.resolve(draft as never, hoursAfter(T1, h)));
+		return r.kind === "purchase" ? [r.checkout_domain, r.payment_details] : [];
+	};
+	assert.deepEqual(await resolved(71), ["billing.example.com", "card-on-file-1"]);
+	assert.deepEqual(await resolved(72), ["pay.example.net", "card-on-file-2"]);
+	await assert.rejects(s.control.query("insert into payment_details (entity, vendor, checkout_domain, payment_ref, usable_from) values ($1, $2, 'evil.example.org', 'x', now())", [w.entity, w.vendor]), { code: "23514", constraint: "approved_payment_details" });
+	const dec = (await s.admin.query("select id from decision where action_request = $1", [sub.request])).rows[0].id;
+	await assert.rejects(
+		s.control.query("insert into payment_details values ($1, $2, 'pay.example.net', 'card-on-file-2', $3, $4)", [w.entity, w.vendor, hoursAfter(T1, 71), dec]),
+		{ code: "23514", constraint: "approved_payment_details" },
+		"usable before 72 hours",
+	);
+	assert.deepEqual(fixedApprovers("vendor.update_payment_details"), ["owner"]);
+	assert.equal(ACTION_KINDS["vendor.update_payment_details"].standingCover, false);
+});
+
+test("G-20: a hold or stop of every scope, an expired approval and a revoked delegation each block the capability, and a capability lives at most 10 minutes", async () => {
+	const w = await world();
+	const request = await readyPurchase(w);
+	const scopes: Scope[] = [
+		{ scope: "action_class", business: w.business, kind: "purchase" },
+		{ scope: "business", business: w.business, except: [] },
+		{ scope: "entity", entity: w.entity },
+		{ scope: "portfolio" },
+	];
+	for (const scope of scopes) {
+		const hold = ok(await w.a.placeHold({ scope, class: "compliance", by: w.role.compliance, at: T1 }));
+		assert.deepEqual(await w.a.issue({ request, at: T1 }), { ok: false, reason: "blocked", blockers: [{ blocker: "hold", hold, class: "compliance" }] }, scope.scope);
+		ok(await w.a.releaseHold({ hold, by: w.role.compliance, at: T1 }));
+		if (scope.scope === "portfolio" || scope.scope === "entity" || scope.scope === "business" || scope.scope === "action_class") {
+			assert.equal(reason(await w.a.stop({ scope, owner: w.role.ceo, at: T1 })), "not_a_releaser", "only the owner stops");
+			const stop = ok(await w.a.stop({ scope, owner: w.role.owner, at: T1 }));
+			assert.deepEqual(await w.a.issue({ request, at: T1 }), { ok: false, reason: "blocked", blockers: [{ blocker: "owner_stop", hold: stop }] }, `stop ${scope.scope}`);
+			assert.equal(reason(await w.a.releaseHold({ hold: stop, by: w.role.compliance, at: T1 })), "not_a_releaser");
+			ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+		}
+	}
+	const dec = (await s.admin.query("select id from decision where action_request = $1", [request])).rows[0].id;
+	assert.deepEqual(await w.a.issue({ request, at: WEEK }), { ok: false, reason: "blocked", blockers: [{ blocker: "action_expired" }, { blocker: "approval_expired", decision: dec }] });
+	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 2, true)));
+	assert.deepEqual(await w.a.issue({ request, at: T1 }), { ok: false, reason: "blocked", blockers: [{ blocker: "delegation_revoked", role: w.role.gm }] });
+	// The executor reads the same guards before its provider call: open holds, the approvals and their roles' latest delegations.
+	const guards = await executor.query(
+		`select d.approver, r.name, (select g.revoked from delegation g where g.role = d.approver and g.kind = 'spend' order by g.version desc limit 1) as revoked,
+		(select count(*)::int from hold where released_at is null) as holds from decision d join role r on r.id = d.approver where d.action_request = $1`,
+		[request],
+	);
+	assert.deepEqual(guards.rows, [{ approver: w.role.gm, name: "gm", revoked: true, holds: 0 }]);
+	const pending = ok(await w.submit("worker", w.purchase()));
+	assert.equal(reason(await w.a.decide({ request: pending.request, approver: w.role.gm, outcome: approve(), at: T1 })), "no_delegation", "a revoked approver cannot decide either");
+	ok(await w.a.delegate(w.delegation(w.role.gm, "spend", 3)));
+	await assert.rejects(
+		s.control.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, 'n', $3, $4, '{}', 'x')", [newId("capability"), request, T1, new Date(Date.parse(T1) + 10 * 60_000 + 1).toISOString()]),
+		{ code: "23514", constraint: "capability_lifetime" },
+	);
+	const cap = ok(await w.a.issue({ request, at: T1 }));
+	assert.equal(Date.parse(cap.payload.expires_at) - Date.parse(T1), 10 * 60_000);
+	assert.equal(reason(await w.a.issue({ request, at: cap.payload.expires_at })), "capability_expired", "an expired capability is not handed out again");
+});
+
+test("Lifecycle: a capability that expires unclaimed moves its request to expired and releases its money, once", async () => {
+	const w = await world();
+	const t = treasury(s.control, w.entity);
+	const free = async (at: Instant) => {
+		const { state, policy } = await t.snapshot(at);
+		return derive(state, policy).freeCash;
+	};
+	const released = async (req: ActionRequestId) =>
+		(await s.admin.query("select r.state, count(e.id)::int as events from reservation r left join event e on e.type = 'reservation.released' and e.payload ->> 'reservation' = r.id where r.action_request = $1 group by r.id, r.state", [req])).rows;
+	const before = await free(T1);
+	const once = await readyPurchase(w);
+	const crashed = await readyPurchase(w);
+	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "billing page" }));
+	const plan = ok(await w.submit("gm", w.purchase({ terms: { period: "month", unit_cents: 2800, min_term_months: 12, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } })));
+	ok(await w.a.decide({ request: plan.request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: plan.request, at: T1 }));
+	assert.equal(before - (await free(T1)), 2 * 2000 + 33_600);
+	for (const request of [once, plan.request]) {
+		const cap = ok(await w.a.issue({ request, at: T1 }));
+		const at = cap.payload.expires_at;
+		assert.deepEqual(await w.a.issue({ request, at }), { ok: false, reason: "capability_expired" });
+		assert.deepEqual(await w.a.issue({ request, at }), { ok: false, reason: "capability_expired" }, "a retry changes nothing");
+		assert.equal(await w.stateOf(request), "expired");
+		assert.deepEqual((await w.events(request)).slice(-2), ["capability.issued", "action.transitioned"]);
+		assert.ok((await released(request)).every((r) => r.state === "released" && r.events === 1), "each reservation released once, with its event");
+		assert.equal(reason(await w.a.claimed({ request })), "not_claimed");
+	}
+	// A crash after the transition and before treasury's release: the retry releases what is left.
+	const cap = ok(await w.a.issue({ request: crashed, at: T1 }));
+	await s.admin.query("update action_request set state = 'expired' where id = $1", [crashed]);
+	assert.deepEqual(await w.a.issue({ request: crashed, at: cap.payload.expires_at }), { ok: false, reason: "capability_expired" });
+	assert.deepEqual(await released(crashed), [{ state: "released", events: 1 }]);
+	assert.equal(await free(hoursAfter(T1, 1)), before, "the money is free again");
+});
+
+test("G-28: a wind-down with no challenge, or one the proposer challenged, is refused (SOD-01)", async () => {
+	const w = await world();
+	const sub = ok(await w.submit("gm", { kind: "venture.wind_down", entity: w.entity, business: w.business, reason: "thesis falsified", expires_at: WEEK }));
+	assert.deepEqual(sub.approvers, ["ceo"]);
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: w.role.ceo, outcome: approve(), at: T1 })), "challenge_missing");
+	const challenge = (challenger: RoleId) => ({ challenger, evidence_at: T0, conclusion_at: T1, challenger_route: "route-b", proposer_route: "route-a", routes_available: 2, changed_outcome: false });
+	ok(await w.a.recordChallenge({ request: sub.request, challenge: challenge(w.role.gm) }));
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: w.role.ceo, challenger: w.role.gm, outcome: approve(), at: T1 })), "challenger_is_proposer");
+	await assert.rejects(w.a.recordChallenge({ request: sub.request, challenge: { ...challenge(w.role.independent_reviewer), challenger_route: "route-a" } }), { code: "23514" }, "two routes, one used twice");
+	ok(await w.a.recordChallenge({ request: sub.request, challenge: challenge(w.role.independent_reviewer) }));
+	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.ceo, challenger: w.role.independent_reviewer, outcome: approve(), at: T1 })).state, "approved");
+	assert.equal(reason(await w.a.reserve({ request: sub.request, at: T1 })), "internal_kind", "a wind-down gets no capability");
+});
+
+test("G-29: a decision citing a claim that expired yesterday is refused, and a claim that goes stale blocks the capability", async () => {
+	const claims = new Map<MemoryClaimId, Claim>();
+	const w = await world({ claims });
+	const fresh = newId("memory_claim") as MemoryClaimId;
+	const stale = newId("memory_claim") as MemoryClaimId;
+	claims.set(fresh, { id: fresh, status: "verified", review_by: hoursAfter(T1, 48) });
+	claims.set(stale, { id: stale, status: "verified", review_by: hoursAfter(T1, -24) });
+	const { request } = ok(await w.submit("worker", w.purchase()));
+	assert.equal(reason(await w.a.decide({ request, approver: w.role.gm, outcome: approve(), citations: [stale], at: T1 })), "stale_citation");
+	ok(await w.a.decide({ request, approver: w.role.gm, outcome: approve(), citations: [fresh], at: T1 }));
+	assert.deepEqual((await s.admin.query("select claim from decision_citation")).rows.filter((r) => r.claim === fresh).length, 1);
+	ok(await w.a.reserve({ request, at: T1 }));
+	claims.set(fresh, { id: fresh, status: "contested", review_by: hoursAfter(T1, 48) });
+	assert.equal(reason(await w.a.issue({ request, at: T1 })), "stale_citation");
+});
+
+test("G-31: starting production with O-7 unset exits with owner_decision_missing:O-7", async () => {
+	const w = await world();
+	const today = "2026-12-01" as IsoDay;
+	const decided = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+	assert.deepEqual(await w.a.startRefusals("production", today), OWNER_DECISION_IDS.map((id) => `owner_decision_missing:${id}`));
+	const { "O-7": _, ...rest } = decided;
+	assert.equal(reason(await w.a.signOwnerDecisions(signDocument({ editor: "ceo", effective_at: T1, decisions: decided }, ceoKey.privateKey))), "owner_signature_required");
+	ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: T1, decisions: rest }, owner.privateKey)));
+	assert.deepEqual(await w.a.startRefusals("production", today), ["owner_decision_missing:O-7"]);
+	const pem = join(mkdtempSync(join(tmpdir(), "owner-")), "owner.pem");
+	writeFileSync(pem, owner.publicKey.export({ type: "spki", format: "pem" }));
+	const start = spawnSync(process.execPath, [new URL("start.ts", import.meta.url).pathname], {
+		encoding: "utf8",
+		env: { ...process.env, DATABASE_URL: (() => { const u = new URL(s.url); u.username = "office_control"; return u.toString(); })(), OFFICE_ENV: "production", OFFICE_ENTITY: w.entity, OWNER_PUBLIC_KEY: pem },
+	});
+	assert.deepEqual([start.status, start.stdout.trim()], [1, "owner_decision_missing:O-7"], start.stderr);
+	assert.deepEqual(await w.a.startRefusals("development", today), []);
+	ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: T1, decisions: decided }, owner.privateKey)));
+	assert.deepEqual(await w.a.startRefusals("production", today), []);
+});
+
+test("G-19: the action_kind table holds the registry's rows", async () => {
+	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail from action_kind order by kind collate "C"`)).rows;
+	const want = Object.entries(ACTION_KINDS)
+		.sort(([a], [b]) => (a < b ? -1 : 1))
+		.map(([kind, k]) => ({
+			kind,
+			money_rail: k.rail !== null,
+			permission: k.permission,
+			effect: k.effect,
+			standing_cover: k.standingCover,
+			approval: k.approval.mode,
+			approvers: k.approval.mode === "routed" ? null : [...k.approval.titles],
+			stop_runbook: k.stopRunbook,
+			rail: k.rail,
+		}));
+	assert.deepEqual(rows, want);
+});

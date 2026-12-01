@@ -4,13 +4,14 @@
 import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const LEDGER = "packages/control/ledger";
+const TREASURY = "packages/control/treasury";
 const MIGRATION = "packages/db/migrations/0005_ledger.sql";
 
 // name, file, then [from, to] pairs applied in order. Each from must occur exactly once.
@@ -32,41 +33,66 @@ const mutations: Mutation[] = [
 	["an amount may have three decimals", `${LEDGER}/statement.ts`, ["(?:\\.(\\d{1,2}))?$/", "(?:\\.(\\d{1,3}))?$/"]],
 	["a doubled quote closes a quoted field", `${LEDGER}/statement.ts`, ["else if (src.charAt(i + 1) !== '\"') state = \"closed\";", 'else if (true) state = "closed";']],
 	["a bank reference does not key its line", `${LEDGER}/statement.ts`, ['key: sha256(reference ? [bank, "ref", reference] : [...content, ordinal])', "key: sha256([...content, ordinal])"]],
-	["a matched record can match the next line too", `${LEDGER}/ledger.ts`, [" and not exists (select from statement_line s where s.reservation = r.id)", ""]],
-	["a line matches another entity's reservation", `${LEDGER}/ledger.ts`, ["and b.entity = $1 and", "and $1::text is not null and"]],
+	["a matched record can match the next line too", `${LEDGER}/ledger.ts`, ["(exists (select from statement_line s where s.reservation = r.id)\n\tor exists", "(false\n\tor exists"]],
+	["a line matches another entity's reservation", `${LEDGER}/ledger.ts`, ["where b.entity = $1 and not ${TAKEN}", "where $1::text is not null and not ${TAKEN}"]],
 	[
-		"a reservation whose task names no business matches any entity's line",
+		"a reservation's entity comes from its task's business",
 		`${LEDGER}/ledger.ts`,
-		["\t\tjoin business b on b.id = t.business", "\t\tleft join business b on b.id = t.business"],
-		["and b.entity = $1 and", "and coalesce(b.entity, $1) = $1 and"],
+		["\t\tjoin business b on b.id = r.business", "\t\tjoin task t on t.id = q.task\n\t\tjoin business b on b.id = t.business"],
 	],
 	["recordFinancing takes a reference too short to identify a deposit", `${LEDGER}/ledger.ts`, ["if (!identifies(reference)) throw", "if (false) throw"]],
 	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],
+	["the import holds a settled reservation before the chain heads", `${LEDGER}/ledger.ts`, ['} else await db.query("select lock_chain_heads()");', "}"]],
+	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["if (!held.rowCount) throw new Stale(", "if (false) throw new Stale("]],
 	[
-		"the import holds the reservation before append_event",
+		"the import locks the entity's treasury row before the chain heads",
 		`${LEDGER}/ledger.ts`,
-		["\tconst size = Math.abs(line.amount);\n\tlet entry: JournalEntryId;", "\tawait confirmMatch(db, m);\n\tconst size = Math.abs(line.amount);\n\tlet entry: JournalEntryId;"],
-		["\tawait confirmMatch(db, m);\n\tconst linked", "\tconst linked"],
+		["\tconst posted = m.kind === \"matched\" && on === line.postedOn ? m : null;", '\tawait db.query("select from treasury where entity = $1 for update", [ctx.entity]);\n\tconst posted = m.kind === "matched" && on === line.postedOn ? m : null;'],
 	],
-	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["\tawait confirmMatch(db, m);\n\tconst linked", "\tconst linked"]],
+	["a matched credit records no deposit", `${LEDGER}/ledger.ts`, ['if (line.amount > 0) await record(db, ctx, { type: "deposit.cleared", ...cashOf(line) });', "if (line.amount > 0) void 0;"]],
+	["a debit that matches a settled reservation is unmatched cash", `${LEDGER}/ledger.ts`, ['} else await db.query("select lock_chain_heads()");', '} else await record(db, ctx, { type: "debit.unmatched", id, amount, at });']],
+	["an unmatched debit is unmatched cash at import", `${LEDGER}/ledger.ts`, ["\t\tconst cause = await record(", '\t\tif (line.amount < 0) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });\n\t\tconst cause = await record(']],
+	["an unmatched credit is a deposit at import", `${LEDGER}/ledger.ts`, ["\t\tconst cause = await record(", '\t\tif (line.amount > 0) await record(db, ctx, { type: "deposit.cleared", ...cashOf(line) });\n\t\tconst cause = await record(']],
+	["an open reservation's bank line does not settle it", `${LEDGER}/ledger.ts`, ['if (r.state === "open") {', "if (false) {"]],
+	["an open reservation settles under a key other than the line's", `${LEDGER}/ledger.ts`, ["await t.settle({ key: id, reservation, amount, at })", 'await t.settle({ key: newId("event"), reservation, amount, at })']],
+	["a subscription's month settles as a one-off", `${LEDGER}/ledger.ts`, ["r.subscription ? await t.charge(", "false ? await t.charge("]],
+	["a reservation the Controller named takes a later line", `${LEDGER}/ledger.ts`, ["{ cause: cleared as EventId, ...(reservation ? { reservation } : {}) }", "{ cause: cleared as EventId }"]],
+	["a clearing that names a reservation records an unmatched debit", `${LEDGER}/ledger.ts`, ["if (reservation) await settleCharge(db, ctx, reservation, line);", 'if (reservation) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });']],
+	["a debit cleared to an account records no cash input", `${LEDGER}/ledger.ts`, ['else if (line.amount < 0) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });', ""]],
+	["a credit cleared to a liability is a deposit", `${LEDGER}/ledger.ts`, ["else if (!LIABILITIES.includes(account))", "else if (true)"]],
+	["a credit cleared to revenue records no cash input", `${LEDGER}/ledger.ts`, ["else if (!LIABILITIES.includes(account))", "else if (false)"]],
+	["an export time after the database clock syncs the feed", `${LEDGER}/ledger.ts`, [" && at <= now)", ")"]],
+	["an export time before the last line syncs the feed", `${LEDGER}/ledger.ts`, ["at >= Math.max(...lines.map((l) => Date.parse(l.postedOn))) && ", ""]],
+	["a treasury input the ledger records names no role", `${TREASURY}/treasury.ts`, ["{ ...payload, ...extra }, this.actor]", "{ ...payload, ...extra }, null]"]],
+	["a nested treasury input takes the chain heads inside its savepoint", `${TREASURY}/treasury.ts`, ['"select lock_chain_heads(); savepoint treasury"', '"savepoint treasury"']],
+	["a re-import syncs the feed again", `${LEDGER}/ledger.ts`, ["const synced = `feed.synced/${asOf}` as EventKey;", 'const synced = `feed.synced/${asOf}/${newId("event")}` as EventKey;']],
+	["a charge's rejected forward month records nothing", `${TREASURY}/treasury.ts`, ['if (ro.kind === "rejected") tx.then.push([rejection(', 'if (false) tx.then.push([rejection(']],
+	["the import's feed sync reserves no missing month", `${LEDGER}/ledger.ts`, ["await t.renew(synced, asOf);", ""]],
+	["a clearing reserves no missing month", `${LEDGER}/ledger.ts`, ["await t.renew(clearing, dayOf(on));", ""]],
+	["a renewal reserves one month past the horizon", `${TREASURY}/treasury.ts`, ["filter (where r.state = 'settled'), 0) + $2, s.min_term_months)", "filter (where r.state = 'settled'), 0) + $2 + 1, s.min_term_months)"]],
+	["a renewal reserves a month for a subscription whose months were released", `${TREASURY}/treasury.ts`, [" and l.state <> 'released'", ""]],
+	["a renewal reads before the chain heads", `${TREASURY}/treasury.ts`, ['\tawait c.query("select lock_chain_heads()");\n\tconst { policy } = await loadPolicy(c, entity);', "\tconst { policy } = await loadPolicy(c, entity);"]],
+	["an older export moves the feed time back", `${LEDGER}/ledger.ts`, ["(feed_as_of is null or feed_as_of < $2)", "true"]],
+	["a clearing settles another entity's reservation", `${LEDGER}/ledger.ts`, ['where r.id = $1 and b.entity = $2",', 'where r.id = $1 and $2::text is not null",']],
+	["a clearing names a reservation for a credit", `${LEDGER}/ledger.ts`, ["if (reservation && line.amount > 0) throw", "if (false) throw"]],
+	["a line clears to cash or suspense", `${LEDGER}/ledger.ts`, ["if (account === CASH || account === SUSPENSE) throw", "if (false) throw"]],
+	["deferred revenue is no liability", `${LEDGER}/chart.ts`, ['"2200", "2300"]', '"2200"]']],
+	["a treasury key spent by another import is not a lost race", `${LEDGER}/ledger.ts`, ['if (outcome.kind === "duplicate") throw new Stale(', 'if (false) throw new Stale(']],
+	["clearing leaves the treasury's suspense item open", `${TREASURY}/treasury.ts`, ["type in ('suspense.opened', 'suspense.cleared')", "type in ('suspense.opened')"]],
 	["the import does not retry a lost race", `${LEDGER}/ledger.ts`, ["if (!raced || attempt === 3) throw e;", "throw e;"]],
 	["the import does not retry a period closed under it", `${LEDGER}/ledger.ts`, [' || (code === "55000" && table === "closed_period")', ""]],
 	["a line dated in a closed period posts on its own day", `${LEDGER}/ledger.ts`, ["const on = await firstOpenDay(db, ctx.entity, line.postedOn);", "const on = line.postedOn;"]],
-	[
-		"a line dated in a closed period still matches",
-		`${LEDGER}/ledger.ts`,
-		['on === line.postedOn ? matchLine(line, await loadLinks(db, ctx.entity)) : { kind: "unmatched", reason: "no_match" }', "matchLine(line, await loadLinks(db, ctx.entity))"],
-	],
+	["a line dated in a closed period still matches", `${LEDGER}/ledger.ts`, ['m.kind === "matched" && on === line.postedOn ? m : null', 'm.kind === "matched" ? m : null']],
 	["an unmatched credit posts as a debit", `${LEDGER}/ledger.ts`, ["const legs = line.amount < 0 ? pair(SUSPENSE, CASH, size) : pair(CASH, SUSPENSE, size);", "const legs = pair(SUSPENSE, CASH, size);"]],
 	["journal.posted leaves out the postings", `${LEDGER}/ledger.ts`, ["memo: draft.memo, postings, ...links }", "memo: draft.memo, ...links }"]],
 	[
 		"an unmatched line opens no suspense item",
 		`${LEDGER}/ledger.ts`,
-		['const cause = await appendEvent(db, ctx, "suspense.opened", { item: line.key, amount: size, owner: suspense.owner, deadline: suspense.deadline });', "const cause = undefined;"],
+		['const cause = await record(db, ctx, { type: "suspense.opened", id: `${item}/suspense.opened` as EventKey, item, amount: size, at: dayOf(line.postedOn), ...suspense });', "const cause = undefined;"],
 	],
-	["a suspense item has no deadline field", `${LEDGER}/ledger.ts`, ["owner: suspense.owner, deadline: suspense.deadline }", "owner: suspense.owner, due: suspense.deadline }"]],
+	["a suspense item has no deadline field", `${LEDGER}/ledger.ts`, ["at: dayOf(line.postedOn), ...suspense });", "at: dayOf(line.postedOn), owner: suspense.owner, due: suspense.deadline });"]],
 	["any control role clears a suspense item", `${LEDGER}/ledger.ts`, ["if (owner !== ctx.role) throw", "if (false) throw"]],
-	["a suspense item clears twice", `${LEDGER}/ledger.ts`, ["c.payload ->> 'item' = $2) = 1`", "c.payload ->> 'item' = $2) >= 1`"]],
+	["a suspense item clears twice", `${LEDGER}/ledger.ts`, ['if (outcome.kind !== "applied" || !cleared) throw', "if (false) throw"]],
 	["a correction reverses another entity's entry", `${LEDGER}/ledger.ts`, ["where p.entry = $1 and j.entity = $2 order by p.line", "where p.entry = $1 and $2::text is not null order by p.line"]],
 	["a correction needs no approving decision", `${LEDGER}/ledger.ts`, ["if (!reviewer) throw new Refused(", "if (false) throw new Refused("]],
 	["a rejected decision approves a correction", `${LEDGER}/ledger.ts`, ["d.outcome = 'approved' and ", ""]],
@@ -92,9 +118,11 @@ const mutations: Mutation[] = [
 
 function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));
-	for (const dir of ["packages/core", "packages/db", LEDGER]) cpSync(join(repo, dir), join(tmp, dir), { recursive: true, verbatimSymlinks: true });
-	mkdirSync(join(tmp, "docs/spec"), { recursive: true });
-	cpSync(join(repo, "docs/spec/05-treasury.md"), join(tmp, "docs/spec/05-treasury.md"));
+	for (const dir of ["packages/core", "packages/db", LEDGER, TREASURY]) cpSync(join(repo, dir), join(tmp, dir), { recursive: true, verbatimSymlinks: true });
+	for (const file of ["docs/spec/05-treasury.md", "spec/treasury/policy.launch.json"]) {
+		mkdirSync(join(tmp, dirname(file)), { recursive: true });
+		cpSync(join(repo, file), join(tmp, file));
+	}
 	symlinkSync(join(repo, "node_modules"), join(tmp, "node_modules"));
 	return tmp;
 }

@@ -23,10 +23,10 @@ The source plan built the whole back office before any money could move, and its
 | PR-03 | Treasury functions in `packages/core`, tested against the vectors | PR-02 | `packages/core/treasury/` | yes |
 | PR-04 | Database schema v1, roles and grants | PR-02 | `packages/db/`, `compose.yaml`, `package.json`, `pnpm-lock.yaml` | yes |
 | PR-05 | Treasury on Postgres: atomic reservations, race and replay tests | PR-03, PR-04 | `packages/control/treasury/`, `packages/db/`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.github/workflows/ci.yml`, `.github/CODEOWNERS`, `docs/spec/07-security.md`, `docs/spec/03-domain-model.md`, `docs/spec/17-audit-and-transcripts.md`, `spec/policy/operating.launch.json` | yes |
-| PR-06 | Ledger, bank CSV import, reconciliation matcher | PR-04 | `packages/control/ledger/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.github/workflows/ci.yml`, `.github/CODEOWNERS`, `docs/spec/03-domain-model.md`, `docs/spec/05-treasury.md`, `docs/spec/07-security.md`, `docs/spec/17-audit-and-transcripts.md`, `spec/policy/operating.launch.json` | yes |
-| PR-07 | Authority: action requests, digests, decisions, holds, owner stop flag, capabilities | PR-05 | `packages/core/authority/`, `packages/control/authority/` | yes |
-| PR-07a | Standing authorizations | PR-07 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/` | yes |
-| PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/` | yes |
+| PR-06 | Ledger, bank CSV import, reconciliation matcher | PR-04 | `packages/control/ledger/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.github/workflows/ci.yml`, `.github/CODEOWNERS`, `docs/spec/03-domain-model.md`, `docs/spec/05-treasury.md`, `docs/spec/07-security.md`, `docs/spec/17-audit-and-transcripts.md`, `spec/policy/operating.launch.json`, `roles/controller/SKILL.md`, `docs/spec/14-operating-loop.md`, `roles/ceo/SKILL.md` | yes |
+| PR-07 | Authority: action requests, digests, decisions, holds, owner stop flag, capabilities | PR-05 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/`, `packages/control/ledger/`, `pnpm-lock.yaml`, `docs/spec/03-domain-model.md`, `docs/spec/07-security.md` | yes |
+| PR-07a | Standing authorizations | PR-07 | `packages/core/authority/`, `packages/control/authority/`, `packages/db/`, `docs/spec/14-operating-loop.md`, `roles/ceo/SKILL.md`, `.github/CODEOWNERS` | yes |
+| PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/`, `packages/core/connector/`, `packages/control/treasury/` | yes |
 | PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/` | yes |
 | PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
 | PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
@@ -99,8 +99,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: nothing.
 - [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `spec/library/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
-- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 39 scenarios, 304 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 63 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
+- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 40 scenarios, 313 steps, invariants held`.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 64 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
@@ -131,7 +131,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/treasury/`.
 - [ ] Change: port `spec/treasury/model.ts` into typed production code. The policy is parsed from signed JSON at the boundary.
 - [ ] Result: the core test suite replays every trace in `spec/treasury/vectors.json`.
-- [ ] Unit: all 304 steps match outcome and derived values. The 63 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
+- [ ] Unit: all 313 steps match outcome and derived values. The 64 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
 - [ ] Live: none. This is pure code.
 - [ ] Perf: none.
 
@@ -191,7 +191,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-08: Executor
 
 - [ ] Depends on: PR-07.
-- [ ] Files: `packages/executor/`.
+- [ ] Files: `packages/executor/`, `packages/core/connector/`, `packages/control/treasury/`.
 - [ ] Change: capability verification, the nonce check, `recheck`, the stop flag check, receipts, and `ambiguous` handling with lookup by idempotency key. A fake provider loses responses and charges late on purpose.
 - [ ] Result: a purchase against the fake provider settles, and its receipt links to the capability.
 - [ ] Unit: a timed-out purchase executes exactly once across 100 runs with random lost responses. A capability runs once. A tampered request fails the digest check. A purchase under an owner stop never reaches the fake provider. Every call to the fake provider, read or write, has a `provider.called` row committed before it, and with the database unreachable the executor makes no call.
