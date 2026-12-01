@@ -159,7 +159,7 @@ const query: Parser<Record<string, string | null>> = (raw, path) => {
 		if (!QUERY_KEY.test(k)) errors.push(`${path} key ${JSON.stringify(k)} must be a letter or $, then up to 63 letters, digits, _ . $ or -`);
 		if (v !== null && !(typeof v === "string" && QUERY_VALUE.test(v))) errors.push(`${path}.${k} must be null or a fixed value of 1 to 128 unreserved characters`);
 	}
-	return errors.length ? { ok: false, errors } : ok(raw as Record<string, string | null>);
+	return errors.length ? { ok: false, errors } : ok({ ...(raw as Record<string, string | null>) });
 };
 
 const feed: Parser<Feed> = (raw, path) => {
