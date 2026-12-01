@@ -824,6 +824,33 @@ test("Treasury: a debit the Controller names as a settled reservation's charge r
 	assert.equal(await cleared(b.entity), 50000 - 1000 - 700);
 });
 
+test("Treasury: the Controller names a settled reservation whose bank line differs, and only the difference is a cash input: a higher line lowers cleared cash by it, and a lower line raises it", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const t = treasury(control, b.entity);
+	const fee = await reservedPurchase(b, 1000, { merchant: "Amazon Web Services" });
+	const fx = await reservedPurchase(b, 2000, { merchant: "Example Hosting" });
+	for (const [res, amount] of [[fee, 1000], [fx, 2000]] as const) assert.deepEqual(await t.settle({ key: `receipt/${res}`, reservation: res, amount, at: "2026-11-04T12:00:00.000Z" as Instant }), { kind: "applied" });
+	// The bank adds a 50-cent fee to one, and charges 100 cents less at its exchange rate for the other.
+	const lines = statement("2026-11-05,AWS EMEA,-10.50,Posted\n2026-11-05,EXAMPLE HOSTING,-19.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
+	assert.equal(await cleared(b.entity), 50000 - 3000);
+	const [high, low] = lines.map((l) => l.key as string as SuspenseKey);
+	assert.ok(high && low);
+	await clearSuspense(db, b.ctx, high, "5400", "2026-11-06" as IsoDate, fee);
+	await clearSuspense(db, b.ctx, low, "5400", "2026-11-06" as IsoDate, fx);
+	assert.equal(await cleared(b.entity), 50000 - 1050 - 1900, "cleared cash fell by what left the bank");
+	const diffs = await su.query("select type, payload ->> 'id' as id, (payload ->> 'amount')::int as amount from event where entity = $1 and type in ('debit.unmatched', 'deposit.cleared') and payload ->> 'id' <> $2 order by seq", [b.entity, `${b.entity}/deposit`]);
+	assert.deepEqual(diffs.rows, [{ type: "debit.unmatched", id: high, amount: 50 }, { type: "deposit.cleared", id: low, amount: 100 }]);
+	assert.deepEqual(await settlements(b.entity), [{ id: `receipt/${fee}`, reservation: fee, amount: 1000 }, { id: `receipt/${fx}`, reservation: fx, amount: 2000 }], "no settlement changes");
+	// Each reservation took its line: a later line naming either is refused.
+	const later = statement("2026-11-06,AWS EMEA,-10.50,Posted\n");
+	await importStatement(db, b.ctx, later, AS_OF, b.owner);
+	await assert.rejects(clearSuspense(db, b.ctx, later[0]?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, fee), Refused);
+	assert.equal(await cleared(b.entity), 50000 - 1050 - 1900);
+});
+
 test("Treasury: an unmatched credit the Controller clears to a liability leaves cleared cash unchanged, and one cleared to revenue or owner financing raises it", async () => {
 	const b = await books();
 	const db = await connect();
