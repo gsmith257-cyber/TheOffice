@@ -763,6 +763,27 @@ test("Treasury: an older export imported after a newer one leaves the feed time 
 	assert.deepEqual(await (await purchase(b, "after-backfill"))(), { kind: "applied" });
 });
 
+test("Treasury: an older export imported after a newer one retries no renewal, so no month or rejection is dated at the old export time", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const subscription = newId("subscription") as SubscriptionId;
+	const actionRequest = await request(b, "Example Hosting", "2026-11-04");
+	assert.deepEqual(await treasury(control, b.entity).subscribe({ ...ordered, key: `${b.entity}/subscribe`, subscription, owner: b.gm as RoleId, actionRequest, business: b.business, vendor: "example-hosting" as VendorKey, terms: { ...terms(1000), period: "month" } }), { kind: "applied" });
+	// An unknown debit keeps suspense open, so month 4 stays unreserved after the newer import.
+	const lines = statement("2026-11-04,UNKNOWN VENDOR 0142,-12.00,Posted\n2026-11-04,EXAMPLE HOSTING,-10.00,Posted\n");
+	await importStatement(db, b.ctx, lines, AS_OF, b.owner);
+	const before = [await months(subscription), await rejections(b.entity), await events(b.entity)];
+	assert.deepEqual(before[0], ["1:settled", "2:open", "3:open"]);
+	const older = "2026-11-05T18:00:00.000Z" as Instant;
+	assert.deepEqual(await importStatement(db, b.ctx, lines, older, b.owner), { matched: 0, suspense: 0, duplicates: 2 });
+	assert.deepEqual([await months(subscription), await rejections(b.entity), await events(b.entity)], before);
+	assert.equal(await count(`select count(*) as n from event where entity = $1 and payload ->> 'id' like 'feed.synced/${older}%'`, b.entity), 0);
+	// The clearing retries it, under its own key.
+	await clearSuspense(db, b.ctx, lines[0]?.key as string as SuspenseKey, "5400", "2026-11-10" as IsoDate);
+	assert.deepEqual(await months(subscription), ["1:settled", "2:open", "3:open", "4:open"]);
+});
+
 test("Treasury: a subscription whose open months were all released gets no new month when a blocker clears", async () => {
 	const b = await books();
 	const db = await connect();
