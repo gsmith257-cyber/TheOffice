@@ -96,7 +96,9 @@ const mutations: Mutation[] = [
 	["a suspense item clears twice", `${LEDGER}/ledger.ts`, ['if (outcome.kind !== "applied" || !cleared) throw', "if (false) throw"]],
 	["a correction reverses another entity's entry", `${LEDGER}/ledger.ts`, ["where p.entry = $1 and j.entity = $2 order by p.line", "where p.entry = $1 and $2::text is not null order by p.line"]],
 	["a correction needs no approving decision", `${LEDGER}/ledger.ts`, ["if (!reviewer) throw new Refused(", "if (false) throw new Refused("]],
-	["a rejected decision approves a correction", `${LEDGER}/ledger.ts`, ["d.outcome = 'approved' and ", ""]],
+	// Not the outcome alone: decision's check constraint ties expires_at to an approval, so a rejected decision never
+	// passes the expiry test, and dropping only the outcome test is an equivalent mutant.
+	["a decision that is not an unexpired approval approves a correction", `${LEDGER}/ledger.ts`, ["d.outcome = 'approved' and d.expires_at > now()", "true"]],
 	["an approval of another role's request approves the correction", `${LEDGER}/ledger.ts`, ["and d.requester = $2", "and $2::text is not null"]],
 	["an approval of another replacement approves the correction", `${LEDGER}/ledger.ts`, ["q.action -> 'replacement' = $4::jsonb", "$4::jsonb is not null"]],
 	[
