@@ -100,7 +100,7 @@ const id = <K extends Parameters<typeof parseId>[0]>(k: K): Parser<unknown> => (
 const nullable = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === null ? ok(null) : p(raw, path));
 const text: Parser<unknown> = (raw, path) => parseKey(raw, path);
 const bool: Parser<unknown> = (raw, path) => (typeof raw === "boolean" ? ok(raw) : fail(path, "true or false"));
-const nat: Parser<unknown> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw) : fail(path, "a nonnegative integer"));
+export const nat: Parser<unknown> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw) : fail(path, "a nonnegative integer"));
 const cents: Parser<unknown> = (raw, path) => {
 	const c = parseCents(raw, path);
 	return c.ok && c.value < 0 ? fail(path, "nonnegative") : c;
@@ -108,7 +108,7 @@ const cents: Parser<unknown> = (raw, path) => {
 const sha256: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? ok(raw) : fail(path, "a SHA-256 in lowercase hex"));
 const account: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9]{4}$/.test(raw) ? ok(raw) : fail(path, "a four-digit ledger account"));
 const domain: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(raw) ? ok(raw) : fail(path, "a lowercase domain name"));
-const object = (spec: Spec): Parser<unknown> => (raw, path) => {
+export const object = (spec: Spec): Parser<unknown> => (raw, path) => {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fail(path, "an object");
 	const r = raw as Record<string, unknown>;
 	const errors = Object.keys(r).filter((k) => !Object.hasOwn(spec, k)).map((k) => `${path}.${k} is not a field`);
