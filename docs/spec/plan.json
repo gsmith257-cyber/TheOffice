@@ -252,7 +252,14 @@
 				"PR-08"
 			],
 			"may_touch": [
-				"packages/connectors/m365-mail/"
+				"packages/connectors/m365-mail/",
+				"docs/runbooks/m365-bootstrap.md",
+				"packages/core/authority/action.ts",
+				"packages/executor/",
+				"packages/control/authority/",
+				"packages/db/",
+				"pnpm-workspace.yaml",
+				"pnpm-lock.yaml"
 			],
 			"review_gated": true
 		},

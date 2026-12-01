@@ -20,8 +20,9 @@ export interface Adapter {
 	readonly manifest: unknown;
 	// The write an action asks for. It uses only the action's fields and resolves nothing.
 	write(action: Action, key: string): Call;
-	// The read that finds the write's effect by its idempotency key.
-	lookup(key: string): Call;
+	// The read that finds the write's effect by its idempotency key, with the action for the route it names (a mail
+	// reply's mailbox).
+	lookup(key: string, action: Action): Call;
 	// What an answer to `call` says happened: the effect, or null when the provider confirms there is none.
 	read(call: Call, answer: unknown): Effect | null;
 }

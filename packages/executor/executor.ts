@@ -132,6 +132,11 @@ export function executor(cfg: Config) {
 	// vendor. The executor resolves no destination: the adapter sends the action's own fields.
 	function connectorFor(a: Action): Live | undefined {
 		if ("connector" in a) return live.get(a.connector);
+		// A reply goes out through the connector its thread came in through, which must be the business's own.
+		if (a.kind === "mail.send") {
+			const c = a.thread ? live.get(a.thread.connector) : undefined;
+			return c?.business === a.business ? c : undefined;
+		}
 		if (a.kind === "purchase") return [...live.values()].find((c) => c.business === a.business && c.provider === a.vendor);
 		return undefined;
 	}
@@ -357,7 +362,7 @@ export function executor(cfg: Config) {
 		const every = cfg.lookupEveryMs ?? 15_000;
 		let unanswered = 0;
 		for (;;) {
-			const call = conn.adapter.lookup(p.idempotency_key);
+			const call = conn.adapter.lookup(p.idempotency_key, run.a);
 			const req = request(conn, call);
 			let callId: string;
 			try {

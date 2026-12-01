@@ -40,6 +40,8 @@
 /packages/console/audit/ @gsmith257-cyber
 /packages/connectors/processor/ @gsmith257-cyber
 /packages/connectors/m365-mail/ @gsmith257-cyber
+/docs/runbooks/m365-bootstrap.md @gsmith257-cyber
+/packages/core/authority/action.ts @gsmith257-cyber
 /packages/core/staffing/ @gsmith257-cyber
 /packages/control/staffing/ @gsmith257-cyber
 /infra/gitlab/ @gsmith257-cyber

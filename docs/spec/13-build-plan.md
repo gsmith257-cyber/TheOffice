@@ -32,7 +32,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
 | PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14 | `packages/audit/`, `infra/audit/`, `packages/db/`, `packages/console/audit/` | yes |
 | PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/` | yes |
-| PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/` | yes |
+| PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/`, `docs/runbooks/m365-bootstrap.md`, `packages/core/authority/action.ts`, `packages/executor/`, `packages/control/authority/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml` | yes |
 | PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner | PR-07 | `packages/runner/`, `packages/control/tools/`, `roles/`, `evals/` | no |
 | PR-12a | Task-type registry and the automation ladder | PR-12 | `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/` | no |
 | PR-12b | Scheduler: priority classes, briefings, off-peak work, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
@@ -253,7 +253,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-11: Microsoft 365 mail connector
 
 - [ ] Depends on: PR-08.
-- [ ] Files: `packages/connectors/m365-mail/`, `docs/runbooks/m365-bootstrap.md`.
+- [ ] Files: `packages/connectors/m365-mail/`, `docs/runbooks/m365-bootstrap.md`, `packages/control/authority/`, `packages/core/authority/action.ts`, `packages/db/`, `packages/executor/`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`.
 - [ ] Change: a per-business app with an Exchange RBAC for Applications scope, change notifications with delta recovery, and outbound footers.
 - [ ] Result: mail to the business's shared mailbox opens a task, and an approved reply sends.
 - [ ] Unit: a reply to a recipient outside the data-flow table is rejected before the provider call.

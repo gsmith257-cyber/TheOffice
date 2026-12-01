@@ -1,0 +1,36 @@
+{
+	"provider": "m365-mail",
+	"rail": "none",
+	"owner": "gm",
+	"vendor": "Microsoft Graph mail, one shared mailbox per business",
+	"endpoints": ["graph.microsoft.com"],
+	"sdk_version": "none: plain HTTPS against Graph v1.0",
+	"environment": "production",
+	"operations": {
+		"messages.delta": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/{folder}/messages/delta", "query": { "$skiptoken": null, "$deltatoken": null } },
+		"message.reply": { "effect": "write", "method": "POST", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/messages/{message}/reply" },
+		"sent.lookup": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/sentitems/messages", "query": { "$filter": null } },
+		"subscription.create": { "effect": "write", "method": "POST", "host": "graph.microsoft.com", "path": "/v1.0/subscriptions" },
+		"subscription.renew": { "effect": "write", "method": "PATCH", "host": "graph.microsoft.com", "path": "/v1.0/subscriptions/{subscription}" }
+	},
+	"data_classes": ["public", "business_internal", "customer_personal"],
+	"auth": { "method": "OAuth 2.0 client credentials for the business's own Entra app, scoped by Exchange RBAC for Applications", "secrets": ["m365-mail/access-token"], "scopes": ["Application Mail.Read", "Application Mail.Send"] },
+	"automated_access": { "allowed": true, "clause": "https://learn.microsoft.com/exchange/permissions-exo/application-rbac", "checked_on": "2026-12-01" },
+	"price": "included in the owner's Microsoft 365 plan, with no per-call price",
+	"rate_limits": "Graph throttling per app and mailbox, and at most 1000 active Outlook subscriptions per mailbox",
+	"retry": { "idempotency": true, "lookup": "sent.lookup", "max_landing_seconds": 3600, "key_lifetime_seconds": 2592000 },
+	"approvals": ["mail.send"],
+	"audit_fields": ["provider_ref"],
+	"usage_feed": { "none": "the mailbox is part of the owner's plan, so there is no per-use subscription to idle out" },
+	"effects_feed": { "operation": "messages.delta" },
+	"account": { "owner_login": "the owner's tenant admin", "recovery_email": "an owner address outside the tenant", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": [
+		"the owner creates the business's shared mailbox and sets its scoping custom attribute",
+		"the owner registers the business's Entra app and its Exchange service principal",
+		"the owner assigns Application Mail.Read and Application Mail.Send over the business's management scope",
+		"the owner runs the isolation test of docs/runbooks/m365-bootstrap.md at least 2 hours after the last scope change"
+	],
+	"expiry": "the client secret expires on the date the owner set, and each access token after about an hour",
+	"revocation": "the owner removes the role assignments, then deletes the app registration",
+	"recovery": "the owner's tenant admin login, with the recovery mailbox outside the tenant"
+}
