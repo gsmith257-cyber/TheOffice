@@ -1,0 +1,146 @@
+// The console's read models (build plan PR-09). Every read runs as office_console, which may only SELECT, so the
+// console cannot write even by mistake. Money comes from treasury's own state loader and core's derive(), so the
+// console never computes a money rule itself.
+import type pg from "pg";
+import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequestId, StandingAuthorizationId } from "../core/ids.ts";
+import type { Instant } from "../core/treasury/keys.ts";
+import type { Policy } from "../core/treasury/policy.ts";
+import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
+import { treasury } from "../control/treasury/treasury.ts";
+
+export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
+export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
+export type InboxRow = { request: ActionRequestId; kind: string; business: string | null; businessName: string | null; requester: string; amountCents: number | null; counterparty: string | null; expiresAt: Instant; digest: string; hop: number };
+export type BatchItem = { exception: OwnerExceptionId; act: string; businessName: string | null; request: ActionRequestId | null; blockedCents: number; openedAt: Instant; deadline: Instant; overdue: boolean };
+export type StopRow = { hold: HoldId; scope: string; ref: string | null; label: string; placedAt: Instant };
+export type StandingRow = { id: StandingAuthorizationId; kind: string; businessName: string; counterparty: string; caps: { per_action_cents: number; period_cents: number; period_days: number }; signedAt: Instant; expiresAt: Instant; live: boolean };
+export type PolicyRow = { id: string; version: number; document: unknown };
+
+const iso = (d: Date | string | null): Instant | null => (d === null ? null : (new Date(d).toISOString() as Instant));
+const at = (d: Date | string) => iso(d) as Instant;
+const WEEK_MS = 7 * 24 * 3_600_000;
+
+export function reads(pool: pg.Pool, entity: LegalEntityId) {
+	const t = treasury(pool, entity);
+	const rows = async (sql: string, values: unknown[] = [entity]) => (await pool.query(sql, values)).rows;
+
+	async function policy(): Promise<PolicyRow> {
+		const [r] = await rows("select id, version, document from policy_version where entity = $1 order by version desc limit 1");
+		if (!r) throw new Error(`entity ${entity} has no policy version`);
+		return { id: r.id, version: r.version, document: r.document };
+	}
+
+	// The treasury state and the policy it was read under, for the cash view and the policy preview.
+	async function state(now: Instant): Promise<{ state: State; policy: Policy }> {
+		return t.snapshot(now);
+	}
+
+	async function cash(now: Instant): Promise<Cash> {
+		const [{ state: s, policy: p }, v, businesses] = await Promise.all([
+			state(now),
+			policy(),
+			rows(
+				`select b.id, b.name, b.state, (select h.id from hold h where h.class = 'stop' and h.released_at is null and h.scope = 'business' and h.scope_ref = b.id order by h.placed_at limit 1) as stop
+				from business b where b.entity = $1 order by b.name, b.id collate "C"`,
+			),
+		]);
+		return {
+			at: now,
+			policy: { id: v.id, version: v.version },
+			derived: derive(s, p),
+			feedAsOf: s.feedAsOf,
+			openSuspense: s.suspense.size,
+			businesses: businesses.map((b) => ({ id: b.id, name: b.name, state: b.state, stop: b.stop })),
+		};
+	}
+
+	// Requests waiting on the owner: pending, with the owner on their latest hop. Soonest to expire first.
+	async function inbox(): Promise<InboxRow[]> {
+		const r = await rows(
+			`select r.id, r.action, r.digest, b.name as business_name, ro.name as requester, h.hop
+			from action_request r
+			cross join lateral (select hop, approvers from approval_hop x where x.action_request = r.id order by hop desc limit 1) h
+			join role ro on ro.id = r.requester
+			left join business b on b.id = r.action ->> 'business'
+			where r.state = 'pending_approval' and r.action ->> 'entity' = $1 and 'owner' = any (h.approvers)
+			order by r.action ->> 'expires_at', r.id collate "C"`,
+		);
+		return r.map((x) => ({
+			request: x.id,
+			kind: x.action.kind,
+			business: x.action.business ?? null,
+			businessName: x.business_name,
+			requester: x.requester,
+			amountCents: typeof x.action.amount_cents === "number" ? x.action.amount_cents : null,
+			counterparty: x.action.merchant ?? x.action.vendor ?? null,
+			expiresAt: x.action.expires_at,
+			digest: x.digest,
+			hop: x.hop,
+		}));
+	}
+
+	// The owner's weekly batch: open owner exceptions, those older than 7 days on top
+	// (docs/spec/14-operating-loop.md#watchdog), then by the value each blocks.
+	async function batch(now: Instant): Promise<BatchItem[]> {
+		const r = await rows(
+			`select x.id, x.act, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked
+			from owner_exception x
+			left join business b on b.id = x.business
+			left join action_request r on r.id = x.action_request
+			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', $1) = $1
+			order by x.opened_at < $2::timestamptz - interval '7 days' desc, blocked desc, x.opened_at, x.id collate "C"`,
+			[entity, now],
+		);
+		return r.map((x) => ({
+			exception: x.id,
+			act: x.act,
+			businessName: x.business_name,
+			request: x.action_request,
+			blockedCents: Number(x.blocked),
+			openedAt: at(x.opened_at),
+			deadline: at(x.deadline),
+			overdue: Date.parse(now) - (x.opened_at as Date).getTime() > WEEK_MS,
+		}));
+	}
+
+	// Active owner stops. The hold table is the one control writes; a business stop names its business.
+	async function stops(): Promise<StopRow[]> {
+		const r = await rows(
+			`select h.id, h.scope, h.scope_ref, h.kind, h.placed_at, b.name from hold h left join business b on b.id = h.scope_ref
+			where h.class = 'stop' and h.released_at is null order by h.placed_at, h.id collate "C"`,
+			[],
+		);
+		return r.map((h) => ({
+			hold: h.id,
+			scope: h.scope,
+			ref: h.scope_ref,
+			label: h.scope === "portfolio" ? "the whole portfolio" : h.scope === "entity" ? "the entity" : h.scope === "action_class" ? `${h.kind} at ${h.name ?? h.scope_ref}` : (h.name ?? h.scope_ref),
+			placedAt: at(h.placed_at),
+		}));
+	}
+
+	async function standing(now: Instant): Promise<StandingRow[]> {
+		const r = await rows(
+			`select s.id, s.kind, b.name as business_name, s.counterparty, s.caps, s.signed_at, s.expires_at from standing_authorization s join business b on b.id = s.business
+			where s.entity = $1 order by s.expires_at desc, s.id collate "C"`,
+		);
+		return r.map((s) => ({
+			id: s.id,
+			kind: s.kind,
+			businessName: s.business_name,
+			counterparty: s.counterparty,
+			caps: s.caps,
+			signedAt: at(s.signed_at),
+			expiresAt: at(s.expires_at),
+			live: (s.signed_at as Date).getTime() <= Date.parse(now) && Date.parse(now) < (s.expires_at as Date).getTime(),
+		}));
+	}
+
+	async function businesses(): Promise<{ id: BusinessId; name: string }[]> {
+		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
+	}
+
+	return { policy, state, cash, inbox, batch, stops, standing, businesses };
+}
+
+export type Reads = ReturnType<typeof reads>;

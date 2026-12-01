@@ -60,6 +60,8 @@ export type Refusal =
 	| "owner_signature_required"
 	| "owner_must_answer"
 	| "delegation_version_exists"
+	| "open_suspense"
+	| "invalid_minutes"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -675,6 +677,9 @@ export function authority(cfg: Config) {
 			if (h.action_request) blocked.push((await load(c, h.action_request as ActionRequestId, false)).requester);
 			const why = releaseRefusal({ class: h.class as Hold["class"] }, by, blocked);
 			if (why) return refuse(why);
+			// G-10: owner.resume waits until reconciliation shows no open difference. The chain heads this transaction
+			// holds keep the treasury snapshot current until it commits.
+			if (h.class === "stop" && (await t.snapshot(r.at)).state.suspense.size > 0) return refuse("open_suspense");
 			await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [r.hold, r.at, r.by]);
 			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold }, r.by);
 			return null;
@@ -688,6 +693,20 @@ export function authority(cfg: Config) {
 			const id = await insertHold(c, r.scope, "stop", r.owner, null, r.at);
 			await append(c, "owner.stop", null, { hold: id, scope: r.scope }, r.owner);
 			return id;
+		});
+	}
+
+	// The owner clears an owner exception with the minutes the console's timer measured
+	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost).
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant }): Promise<Result<null>> {
+		if (!Number.isSafeInteger(r.minutes) || r.minutes < 0) return { ok: false, reason: "invalid_minutes" };
+		return run(async (c) => {
+			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
+			const x = await one(c, "select business from owner_exception where id = $1 and cleared_at is null for update", [r.exception]);
+			if (!x) return refuse("wrong_state");
+			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
+			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes }, r.owner);
+			return null;
 		});
 	}
 
@@ -790,6 +809,7 @@ export function authority(cfg: Config) {
 		placeHold,
 		releaseHold,
 		stop,
+		clearException,
 		delegate,
 		signStanding,
 		publishPolicy,

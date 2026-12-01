@@ -4,7 +4,7 @@
 
 | File | Holds |
 |---|---|
-| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `startRefusals`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `startRefusals`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
 | `standing.db.test.ts` | [PR-07a](../../../docs/spec/13-build-plan.md#pr-07a-standing-authorizations)'s Result and Unit tests, and G-09 |
@@ -23,6 +23,13 @@
 
 Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
 
+## Owner commands from the console
+
+[`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy` and `signStanding`. Two rules live here for it:
+
+- `releaseHold` of an owner stop is `owner.resume`. It is refused as `open_suspense` while treasury has an open reconciliation difference (G-10). The transaction holds the chain heads before it reads the treasury snapshot, so no `suspense.opened` can commit between the check and the release.
+- `clearException` sets an owner exception's `cleared_at` and records `owner.exception_cleared` with the minutes the console's timer measured, a nonnegative whole number. Only the owner's role may clear one.
+
 ## Registries
 
 `resolve` turns a draft's registry ids into the destination the digest covers. The vendor registry is here: `vendor`, its dated `vendor_quote` (G-13), and `payment_details`, which the resolver reads only once `usable_from` has passed (G-23). The customer, charge and connector registries arrive with PR-10 and PR-11. Until then a `refund`, `mail.send` or connector draft is refused with `registry_unavailable`.
@@ -34,7 +41,7 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 ## Left to later pull requests
 
 - A request that reaches the owner by escalation, rather than by its first routing, is the owner's to decide in person.
-- The `standing_authorization.expired` event and the owner's editor: PR-09a's loop and PR-09's console.
+- The `standing_authorization.expired` event: PR-09a's loop.
 - A `mail.send` commits no money, so its caps never bind. Its registry, and any count cap it needs, arrive with PR-11.
 - The executor's claim, recheck, stop mode and receipts, and its own call to `blockedBy()` before each provider call, are in [`packages/executor`](../../executor/README.md), PR-08.
 - The decision deadline, a sweep of capabilities that expired unclaimed and nobody retried, and the 14-day owner-decision review job: PR-09a's loop.

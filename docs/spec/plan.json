@@ -183,7 +183,14 @@
 				"PR-07a"
 			],
 			"may_touch": [
-				"packages/console/"
+				"packages/console/",
+				"packages/control/authority/authority.ts",
+				"packages/control/authority/README.md",
+				"pnpm-lock.yaml",
+				".github/CODEOWNERS",
+				"docs/spec/plan.json",
+				"docs/spec/13-build-plan.md",
+				"docs/spec/15-gates.md"
 			],
 			"review_gated": true
 		},
