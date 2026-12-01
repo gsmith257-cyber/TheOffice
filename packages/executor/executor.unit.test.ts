@@ -102,6 +102,29 @@ test("G-57: a call to a send-money endpoint never leaves the executor", async ()
 	assert.deepEqual([read.method, read.path], ["GET", "/v1/account/acct-1/transactions"], "requestFor builds the read feed");
 });
 
+test("G-57: a send-money word inside a segment is a send-money route on any connector", () => {
+	const vendor = (rail: string, path: string) => vendorManifest({ rail, operations: { ...(vendorManifest().operations as object), x: { effect: "write", method: "POST", host: VENDOR_HOST, path } } });
+	const routes: [string, string][] = [
+		["card", "/v1/book-transfers"],
+		["card", "/v1/wire-transfers"],
+		["card", "/v1/ach-transfers"],
+		["processor_refund", "/v1/treasury/outbound_payments"],
+		["processor_refund", "/v1/treasury/outbound_transfers"],
+		["card", "/v1/send-money"],
+		["card", "/v1/checks"],
+		["card", "/v1/withdrawals"],
+		["card", "/v1/disbursements"],
+		["none", "/v1/Payment.Orders"],
+	];
+	for (const [rail, path] of routes) {
+		assert.ok(errors(vendor(rail, path)).some((e) => e.includes("moves money")), `the schema refuses ${rail} POST ${path}`);
+		const m = parsed(vendorManifest({ rail }));
+		assert.throws(() => guard({ ...m, operations: { ...m.operations, x: { effect: "write", method: "POST", host: VENDOR_HOST, path } } }, { method: "POST", host: VENDOR_HOST, path, body: null, key: null, credential: "token" }), Disallowed, path);
+	}
+	// A route with no send-money word still loads, and `checkout` is not `check`.
+	for (const path of ["/v1/refunds", "/v1/purchases", "/v1/charges", "/v1/cards/{card}/freeze", "/v1/checkout/sessions"]) assert.deepEqual(errors(vendor("processor_refund", path)), [], path);
+});
+
 // A request to the fake bank through the guard: only what the guard lets through reaches it.
 async function through(bank: FakeBank, m: Manifest, method: Method, path: string) {
 	try {

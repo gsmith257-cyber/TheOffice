@@ -47,11 +47,12 @@ export type Manifest = {
 	recovery: string;
 };
 
-// G-57: the bank API's money-movement routes. No manifest may declare one, and the executor refuses a request to one
-// whatever the manifest says. Every method but GET counts, and a path matches lowercased and percent-decoded, so a case
-// change, an encoded slash or another verb is the same route. Outbound transfers stay owner acts
-// (docs/spec/05-treasury.md#payment-rails).
-export const SEND_MONEY_SEGMENTS = /\/(transactions|request-send-money|transfers?|recipients?|ach|wires?|payments?|payouts?)(\/|$)/;
+// G-57: the words of a money-movement route. No manifest may declare a route with one in any segment, and the executor
+// refuses a request to one whatever the manifest says. A segment's words are split at `-`, `_` and `.`, so
+// `ach-transfers` and `outbound_payments` count. Every method but GET counts, and a path matches lowercased and
+// percent-decoded, so a case change, an encoded slash or another verb is the same route. Outbound transfers stay owner
+// acts (docs/spec/05-treasury.md#payment-rails).
+const SEND_MONEY_WORDS = /^(transactions?|transfers?|recipients?|ach|wires?|money|outbound|checks?|withdrawals?|disbursements?|payments?|payouts?)$/;
 
 // A path's segments as a server may read them: without its query or fragment, percent-decoded until nothing is left
 // to decode, lowercased, and split at a slash or a backslash. Null when it does not decode.
@@ -89,7 +90,7 @@ export const movesRoute = (path: string): boolean => segments(path)?.some((seg) 
 export function sendsMoney(method: string, path: string): boolean {
 	if (method === "GET") return false;
 	const p = readable(path);
-	return p === null || SEND_MONEY_SEGMENTS.test(p);
+	return p === null || p.split(/[/._-]/).some((word) => SEND_MONEY_WORDS.test(word));
 }
 
 // G-57: the bank connector exposes card operations and the read-only feed, and nothing else
