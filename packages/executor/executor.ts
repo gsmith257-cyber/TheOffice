@@ -27,7 +27,7 @@ import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
-import { type Adapter, type Call, type Clock, type Effect, NoResponse, type Request, requestFor, requestDigest, type Transport } from "./connector.ts";
+import { type Adapter, type Call, type Clock, Disallowed, type Effect, NoResponse, type Request, requestFor, requestDigest, type Transport } from "./connector.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
 export type Config = {
@@ -49,7 +49,9 @@ export type Config = {
 	lookupsAfterBound?: number;
 };
 
-export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked";
+// `disallowed`: the adapter or the manifest's allowlist refused the request before it existed, so nothing was claimed
+// or sent, such as a refund that names anything but its original charge (G-57).
+export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "disallowed";
 
 // The outcome the executor reports. A call stays ambiguous when the owner stop halts its lookups, which makes it
 // residual exposure, or when the provider stops answering them after the landing bound. Reconciliation against the
@@ -128,11 +130,13 @@ export function executor(cfg: Config) {
 		return { loaded: [...live.keys()], refused };
 	}
 
-	// The connector an action runs through: the one it names, or for a purchase the business's live connector for the
-	// vendor. The executor resolves no destination: the adapter sends the action's own fields.
+	// The connector an action runs through: the one it names, for a purchase the business's live connector for the
+	// vendor, and for a refund the business's live connector on the processor's refund rail. The executor resolves no
+	// destination: the adapter sends the action's own fields.
 	function connectorFor(a: Action): Live | undefined {
 		if ("connector" in a) return live.get(a.connector);
 		if (a.kind === "purchase") return [...live.values()].find((c) => c.business === a.business && c.provider === a.vendor);
+		if (a.kind === "refund") return [...live.values()].find((c) => c.business === a.business && c.manifest.rail === "processor_refund");
 		return undefined;
 	}
 
@@ -312,6 +316,7 @@ export function executor(cfg: Config) {
 			return { ok: true, value: await run(signed) };
 		} catch (e) {
 			if (e instanceof Refused) return e.result;
+			if (e instanceof Disallowed) return { ok: false, reason: "disallowed" };
 			throw e;
 		}
 	}

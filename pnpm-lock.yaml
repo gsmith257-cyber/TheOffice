@@ -43,6 +43,9 @@ importers:
 
   packages/control/ledger:
     dependencies:
+      '@theoffice/connector-processor':
+        specifier: workspace:*
+        version: link:../../connectors/processor
       '@theoffice/core':
         specifier: workspace:*
         version: link:../../core

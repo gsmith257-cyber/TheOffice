@@ -2,6 +2,7 @@
 // manifest's operations as Stripe's API reference describes them, keeps charges, refunds, payouts and balance
 // transactions, and signs webhook deliveries with the endpoint secret. It honors idempotency keys on a POST, as Stripe
 // does for 24 hours.
+import { randomBytes } from "node:crypto";
 import { type Request, type Transport, urlOf } from "@theoffice/executor/connector.ts";
 import { signature } from "./webhook.ts";
 
@@ -20,6 +21,8 @@ export class FakeStripe implements Transport {
 	readonly invoices = new Map<string, string>();
 	private readonly byKey = new Map<string, unknown>();
 	private n = 0;
+	// Ids differ between fakes, as Stripe's do between accounts, so two businesses never share a charge id.
+	private readonly tag = randomBytes(4).toString("hex");
 	// Items per page of a list, which a test lowers to make lists span pages.
 	pageSize = 100;
 	readonly secret: string;
@@ -31,7 +34,7 @@ export class FakeStripe implements Transport {
 	}
 
 	private id(prefix: string): string {
-		return `${prefix}_fake${String(++this.n).padStart(8, "0")}`;
+		return `${prefix}_fake${this.tag}${String(++this.n).padStart(8, "0")}`;
 	}
 	private seconds(): number {
 		return Math.floor(this.clock() / 1000);

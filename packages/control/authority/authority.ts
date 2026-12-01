@@ -36,6 +36,8 @@ export type Refusal =
 	| "quote_mismatch"
 	| "no_payment_details"
 	| "registry_unavailable"
+	| "unknown_charge"
+	| "refund_above_charge"
 	| "card_limit_above_envelopes"
 	| "requester_is_fixed_approver"
 	| "wrong_state"
@@ -176,8 +178,10 @@ export function authority(cfg: Config) {
 			case "ledger.correction":
 			case "venture.wind_down":
 				return d;
+			case "refund":
+				return resolveRefund(d);
 			default:
-				// The customer, charge and connector registries arrive with PR-10 and PR-11.
+				// The customer and connector registries arrive with PR-11.
 				return refuse("registry_unavailable");
 		}
 	}
@@ -204,8 +208,23 @@ export function authority(cfg: Config) {
 		};
 	}
 
-	// The amount routing and materiality judge. A refund joins with its charge registry in PR-10.
-	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" ? a.amount_cents : null);
+	// The charge registry is the processor's own record of its sales, as the executor stored them from verified
+	// webhooks. A refund names a charge of its own business, for no more than the charge has left to refund, and its
+	// destination is that charge (docs/spec/05-treasury.md#payment-rails).
+	async function resolveRefund(d: DraftOf<"refund">): Promise<ActionOf<"refund">> {
+		const c = await one(
+			pool,
+			`select s.charge, s.amount_cents, coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0) as refunded
+			from processor_event s where s.entity = $1 and s.business = $2 and s.charge = $3 and s.type = 'charge.succeeded'`,
+			[entity, d.business, d.charge],
+		);
+		if (!c) return refuse("unknown_charge");
+		if (d.amount_cents <= 0 || d.amount_cents > Number(c.amount_cents) - Number(c.refunded)) return refuse("refund_above_charge");
+		return { ...d, original_charge: String(c.charge), currency: "USD" };
+	}
+
+	// The amount routing and materiality judge.
+	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" || a.kind === "refund" ? a.amount_cents : null);
 
 	async function openException(c: Db, q: Request, act: string, at: Instant): Promise<OwnerExceptionId> {
 		const ox = newId("owner_exception");
@@ -244,11 +263,12 @@ export function authority(cfg: Config) {
 			requester = who.title;
 			action = await resolve(d, r.at);
 			active = await activeTitles(pool);
-			if (action.kind === "purchase")
+			// A refund routes by its amount on the same ladder. It reserves nothing: its sale's holdback already covers it.
+			if (action.kind === "purchase" || action.kind === "refund")
 				spend = await t.route({
 					amount: action.amount_cents,
 					business: action.business as never,
-					vendor: action.vendor,
+					vendor: action.kind === "purchase" ? action.vendor : (`refund/${action.original_charge}` as VendorKey),
 					at: r.at,
 					...(LADDER.includes(requester as Approver) ? { requester: requester as Approver } : {}),
 					active: APPROVERS.filter((a) => active.includes(a as RoleTitle)),
