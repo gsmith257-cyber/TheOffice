@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { escalate, HOP_CAP, returnOrEscalate, route, type RouteInput } from "./decision.ts";
-import { RETURNABLE_FIELDS } from "./action.ts";
+import { RETURNABLE_FIELDS, type ReturnableField } from "./action.ts";
 import { ACTION_KINDS, type ActionKind, ROLE_TITLES } from "./kinds.ts";
 
 const all = ROLE_TITLES;
@@ -40,7 +40,7 @@ test("Unit: a kind with fixed approvers never escalates, and a field returned tw
 	const fixed = (Object.keys(ACTION_KINDS) as ActionKind[]).filter((k) => ACTION_KINDS[k].approval.mode === "all");
 	for (const kind of ["card.create", "card.raise_limit", "card.unfreeze", "venture.wind_down"] as const) assert.ok(fixed.includes(kind), kind);
 	for (const kind of fixed) {
-		const field = RETURNABLE_FIELDS[kind][0];
+		const field = RETURNABLE_FIELDS[kind][0] as ReturnableField;
 		for (const from of ["ceo", "controller", "owner"] as const) assert.deepEqual(escalate(kind, 1, from, "gm", all), { route: "refused", reason: "fixed_approver" }, `${kind} from ${from}`);
 		assert.deepEqual(returnOrEscalate(kind, [], [field]), { kind: "return" });
 		assert.deepEqual(returnOrEscalate(kind, [[field]], ["expires_at", field]), { kind: "reject", reason: "returned_twice", repeated: [field] }, kind);
