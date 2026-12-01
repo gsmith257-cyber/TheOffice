@@ -256,7 +256,8 @@
 				"docs/spec/08-connectors.md",
 				"docs/spec/13-build-plan.md",
 				"docs/spec/15-gates.md",
-				"docs/spec/plan.json"
+				"docs/spec/plan.json",
+				"docs/spec/README.md"
 			],
 			"review_gated": true
 		},

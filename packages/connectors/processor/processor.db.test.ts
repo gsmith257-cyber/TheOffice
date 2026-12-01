@@ -205,6 +205,16 @@ test("Unit: a payout whose sales the ledger never posted, or that carries an une
 	await postProcessorEvents(w.db, w.ctx, offerOf);
 	const arrival = new Date(SALE_AT + 3 * DAY).toISOString().slice(0, 10);
 	assert.deepEqual(await importStatement(w.db, w.ctx, [line(p.amount, arrival)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK }), { matched: 0, suspense: 1, duplicates: 0 });
+	// A payout whose amount is not its sales less their fees and refunds explains nothing either.
+	const v = await world();
+	const sold = v.fake.pay(4900);
+	await v.deliver(sold);
+	v.salesClock.t += DAY;
+	const q = v.fake.payout(2);
+	const body = JSON.parse(q.body);
+	await v.deliver(v.fake.delivery("payout.paid", { ...body.data.object, amount: q.amount + 100 }));
+	await postProcessorEvents(v.db, v.ctx, offerOf);
+	assert.deepEqual(await importStatement(v.db, v.ctx, [line(q.amount + 100, arrival)], new Date().toISOString() as Instant, { owner: v.role.controller, deadline: WEEK }), { matched: 0, suspense: 1, duplicates: 0 });
 });
 
 test("Unit: a webhook with a bad signature, a stale one and a live-mode one store nothing", async () => {
