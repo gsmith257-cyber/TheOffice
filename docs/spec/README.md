@@ -37,7 +37,7 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 
 ```sh
 node spec/treasury/vectors.ts          # 40 scenarios, 313 steps
-node spec/treasury/mutations.ts         # 63 broken rules, each must fail the vectors
+node spec/treasury/mutations.ts         # 64 broken rules, each must fail the vectors
 node spec/research/power.ts --example  # experiment error rates
 node spec/policy/check.ts              # the operating policy, and the credit-split table against it
 node spec/loop/check.ts                # the accountability chain: who must act on unfinished work

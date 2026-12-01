@@ -535,7 +535,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "a treasury review waits until suspense is empty",
-		source: "docs/spec/05-treasury.md, treasury review; ledger-verifier-2 probe R",
+		source: "docs/spec/05-treasury.md, treasury review; PR-06 follow-up verifier finding",
 		steps: [
 			...opening(),
 			suspend("s-rev", 30_000),
