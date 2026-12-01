@@ -124,7 +124,9 @@
 				"docs/spec/07-security.md",
 				"docs/spec/17-audit-and-transcripts.md",
 				"spec/policy/operating.launch.json",
-				"roles/controller/SKILL.md"
+				"roles/controller/SKILL.md",
+				"docs/spec/14-operating-loop.md",
+				"roles/ceo/SKILL.md"
 			],
 			"review_gated": true
 		},

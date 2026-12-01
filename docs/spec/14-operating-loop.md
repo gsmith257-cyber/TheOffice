@@ -20,7 +20,7 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Daily reconcile | the bank feed sync | bank feed, processor events | `reconciliation.daily`: matched items and the suspense list | 07:00 | Controller. Code does the matching. |
 | Daily venture review | `reconciliation.daily` | the venture briefing | `venture.daily_report`: state, metric changes, exceptions, the tasks planned with their budgets, hires and retirements, staffing requests, the decisions requested | 09:00 | GM |
 | Task execution | a planned task | the task and its briefing | an accepted artifact or receipt | the task's own deadline | the assigned role |
-| Weekly treasury review | Monday 06:00 | ledger and policy | `treasury.reviewed` | 06:30 | `control`. No agent. |
+| Weekly treasury review | Monday 06:00 | ledger and policy | `treasury.reviewed`, which waits until suspense is empty, as [treasury review](05-treasury.md#treasury-review) says | 06:30 | `control`. No agent. |
 | Weekly research review | Monday 09:00 | the pipeline, finished experiments | a ranked pipeline, new registrations, archived ideas | Monday 17:00 | Research lead |
 | Weekly capital review | both Monday reviews | the week's daily reports, the treasury review, the research ranking, open staffing requests with the Controller's input | `capital.memo`, the allocation decisions and the venture staffing allowances | Tuesday 12:00 | CEO, with the independent challenge where material |
 | Weekly owner batch | the owner's chosen slot (O-13) | the owner queue | cleared exceptions, signed standing authorizations | the end of the slot | owner. The CEO prepares the queue. |
