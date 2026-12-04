@@ -6,7 +6,7 @@ import type { Manifest } from "@theoffice/core/connector/manifest.ts";
 import type { ConnectorId } from "@theoffice/core/ids.ts";
 import { type Call, requestFor, type Transport } from "@theoffice/executor/connector.ts";
 import type pg from "pg";
-import { checkoutCall, nextPage, type Offer } from "./stripe.ts";
+import { checkoutCall, type Offer, pages } from "./stripe.ts";
 import { type ProcessorEvent, verify } from "./webhook.ts";
 
 // One balance transaction a payout paid out: a sale with its fee, a refund, or anything else, which leaves the payout
@@ -33,19 +33,7 @@ const SALE = new Set(["charge", "payment"]);
 const REFUND = new Set(["refund", "payment_refund"]);
 
 // Every page of a list operation.
-export async function list(r: Receiver, first: Call): Promise<Record<string, unknown>[]> {
-	const out: Record<string, unknown>[] = [];
-	let call: Call | null = first;
-	for (let page = 0; call; page++) {
-		if (page === (r.maxPages ?? 50)) throw new Error(`stripe: ${first.operation} has more than ${page} pages`);
-		const answer = await r.transport.send(requestFor(r.manifest, call, r.credential));
-		const data = (answer as { data?: unknown }).data;
-		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
-		out.push(...(data as Record<string, unknown>[]));
-		call = nextPage(r.manifest, call, answer);
-	}
-	return out;
-}
+export const list = (r: Receiver, first: Call): Promise<Record<string, unknown>[]> => pages(r.manifest, first, (call) => r.transport.send(requestFor(r.manifest, call, r.credential)), r.maxPages);
 
 // A payout's items: every balance transaction it paid out except the payout itself.
 async function itemsOf(r: Receiver, payout: string): Promise<Item[]> {

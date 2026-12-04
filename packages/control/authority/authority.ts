@@ -38,6 +38,7 @@ export type Refusal =
 	| "registry_unavailable"
 	| "unknown_charge"
 	| "refund_above_charge"
+	| "unknown_connector"
 	| "card_limit_above_envelopes"
 	| "requester_is_fixed_approver"
 	| "wrong_state"
@@ -181,6 +182,11 @@ export function authority(cfg: Config) {
 				return d;
 			case "refund":
 				return resolveRefund(d);
+			case "billing.pause": {
+				// The stop runbook pauses billing on a live connector of the request's own business.
+				const c = await one(pool, "select c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.business = $2 and c.id = $3 and c.state = 'live'", [entity, d.business, d.connector]);
+				return c ? { ...d, provider: String(c.provider) } : refuse("unknown_connector");
+			}
 			default:
 				// The customer and connector registries arrive with PR-11.
 				return refuse("registry_unavailable");

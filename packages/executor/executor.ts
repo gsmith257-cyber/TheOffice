@@ -53,11 +53,12 @@ export type Config = {
 // or sent, such as a refund that names anything but its original charge (G-57).
 export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "disallowed";
 
-// The outcome the executor reports. A call stays ambiguous when the owner stop halts its lookups, which makes it
+// The outcome the executor reports. `applied` is a stop runbook action whose last plan was empty. A call stays ambiguous when the owner stop halts its lookups, which makes it
 // residual exposure, or when the provider stops answering them after the landing bound. Reconciliation against the
 // provider's effects feed then settles it (docs/spec/17-audit-and-transcripts.md).
 export type Outcome =
 	| { state: "succeeded"; receipt: ReceiptId; transaction: ExternalTransactionId }
+	| { state: "applied"; receipt: ReceiptId; writes: number }
 	| { state: "failed"; receipt: ReceiptId }
 	| { state: "ambiguous"; why: "owner_stop" | "no_answer" };
 
@@ -70,7 +71,8 @@ export type ReceiptResult = {
 	connector: ConnectorId;
 	operation: string;
 	sent_at: Instant;
-	answer: "effect" | "no_effect" | "no_response" | "not_sent";
+	// `answered`: a stop runbook call's answer, which the next round's plan judges from fresh reads.
+	answer: "effect" | "no_effect" | "no_response" | "not_sent" | "answered";
 	effect: Effect | null;
 	trigger: ActionRequestEvent | null;
 };
@@ -87,6 +89,10 @@ class Refused extends Error {
 const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
 	throw new Refused(blockers ? { ok: false, reason, blockers } : { ok: false, reason });
 };
+
+// A runbook call's answer was lost, or its capability expired once claimed.
+class Lost extends Error {}
+class Expired extends Error {}
 
 const DONE: readonly ActionRequestEvent[] = ["effect_confirmed", "no_effect_confirmed", "effect_found", "no_effect_found"];
 type Row = Record<string, unknown>;
@@ -338,6 +344,7 @@ export function executor(cfg: Config) {
 		if (row.claimed_at !== null) return refuse("already_claimed");
 		if (row.state !== "ready") return refuse("not_ready");
 		const running = { p, a, conn };
+		if (ACTION_KINDS[a.kind].stopRunbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
 		const call = conn.adapter.write(a, p.idempotency_key);
 		const req = request(conn, call);
 		const callId = await called(running, call, req, true);
@@ -353,6 +360,61 @@ export function executor(cfg: Config) {
 		}
 		await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
 		return resolve(running, sentAt + conn.manifest.retry.max_landing_seconds * 1000);
+	}
+
+	// A stop runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,
+	// read or write, has its provider.called row first and a receipt after. A round whose plan is empty confirms the
+	// effect. A lost answer makes the action ambiguous, and the next round starts only once that call can no longer
+	// land, so its fresh reads see it if it did and nothing is sent twice (G-16). The owner stop does not halt it, since
+	// it is the stop's own runbook. It fails when its plan still has writes after `lookupsAfterBound` answered rounds,
+	// and stays ambiguous after `lookupsAfterBound` rounds with a lost answer. Its receipts show which calls landed.
+	// recover() starts it claimed and ambiguous, after the capability's expiry plus the landing bound.
+	async function runbook(run: Running, from: { claimed: boolean; ambiguous: boolean; deadline: number }): Promise<Outcome> {
+		const { a, p, conn } = run;
+		const adapter = conn.adapter;
+		if (!adapter.runbook) throw new Disallowed(`${conn.provider}: ${a.kind} is several calls, and the adapter has no runbook for it`);
+		const limit = cfg.lookupsAfterBound ?? 3;
+		let { claimed, ambiguous, deadline } = from;
+		if (deadline > clock.now()) await clock.sleep(deadline - clock.now());
+		let full = 0;
+		let unanswered = 0;
+		let writes = 0;
+		let last: Omit<ReceiptResult, "answer" | "effect" | "trigger"> | null = null;
+		const end = async (trigger: ActionRequestEvent, answer: ReceiptResult["answer"]) => (await receipt(run, { ...(last as NonNullable<typeof last>), answer, effect: null, trigger })).receipt;
+		const one = async (call: Call): Promise<unknown> => {
+			const req = request(conn, call);
+			const first = !claimed;
+			const id = await called(run, call, req, first);
+			claimed = true;
+			const sentAt = clock.now();
+			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
+			if (first && sentAt >= Date.parse(p.expires_at)) throw new Expired();
+			const got = await send(req);
+			if (got) {
+				await receipt(run, { ...last, answer: "answered", effect: null, trigger: null });
+				return got.answer;
+			}
+			await receipt(run, { ...last, answer: "no_response", effect: null, trigger: ambiguous ? null : "result_unknown" });
+			ambiguous = true;
+			deadline = sentAt + conn.manifest.retry.max_landing_seconds * 1000;
+			throw new Lost();
+		};
+		for (;;) {
+			try {
+				const plan = await adapter.runbook(a, p.idempotency_key, one);
+				if (!plan.length) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect"), writes };
+				if (++full > limit) return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect") };
+				for (const call of plan) {
+					await one(call);
+					writes++;
+				}
+			} catch (e) {
+				if (e instanceof Expired) return { state: "failed", receipt: await end("no_effect_confirmed", "not_sent") };
+				if (!(e instanceof Lost)) throw e;
+				if (++unanswered >= limit) return { state: "ambiguous", why: "no_answer" };
+				await clock.sleep(Math.max(1, deadline - clock.now()));
+			}
+		}
 	}
 
 	// Look the effect up by the idempotency key until it is found, or until a lookup sent after the landing bound finds
@@ -407,6 +469,12 @@ export function executor(cfg: Config) {
 			const conn = connectorFor(a);
 			if (!conn) continue;
 			const run = { p, a, conn };
+			if (ACTION_KINDS[a.kind].stopRunbook) {
+				const sent_at = iso(Date.parse(String(r.claimed_at)));
+				if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at, answer: "no_response", effect: null, trigger: "result_unknown" });
+				out.push({ capability: p.capability, outcome: await runbook(run, { claimed: true, ambiguous: true, deadline: Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000 }) });
+				continue;
+			}
 			// The process died with the write in flight: its result is unknown until a lookup finds it.
 			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: conn.adapter.write(a, p.idempotency_key).operation, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
 			out.push({ capability: p.capability, outcome: await resolve(run, Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000) });

@@ -29,6 +29,10 @@ The manifest schema is in [`packages/core/connector/manifest.ts`](../core/connec
 
 The write is never sent twice. After a lost answer the executor looks the effect up by its key, each lookup with its own `provider.called` row and receipt. It reports `failed` only when a lookup sent at or after the manifest's `retry.max_landing_seconds` past the send finds nothing. After a crash, `recover` writes the unknown result and resolves the capability the same way, with the bound counted from the capability's expiry, since nothing is sent after it. Treasury's reaper leaves a claimed capability alone, also one claimed after it read the reservation, because its release checks the claim again under the chain heads. A lookup the owner stop halts, or one the provider stops answering after the bound, leaves the request `ambiguous` for reconciliation against the provider's effects feed.
 
+## Stop runbook actions
+
+An action of the owner stop's runbook, such as `billing.pause`, is several calls, so it runs through the adapter's `runbook` instead of one write. Each round the adapter reads what is left to change and returns the writes, leaving out what is already done. The first call claims the capability, as a write does, and every read and write has its `provider.called` row and a receipt. A round whose plan is empty confirms the effect, and the action ends `applied`. A lost answer makes the action ambiguous, and the next round starts only once that call can no longer land, so its fresh reads see it if it did and nothing that landed is sent again (G-16). The owner stop does not halt the runbook it starts. A plan that still has writes after `lookupsAfterBound` answered rounds fails, and `lookupsAfterBound` rounds with a lost answer leave the action ambiguous. `recover` finishes a crashed one the same way, after the landing bound from the capability's expiry. An adapter without a runbook is refused as `disallowed` before any call. The tests are the processor's, in [`processor.db.test.ts`](../connectors/processor/processor.db.test.ts).
+
 ## What the executor writes
 
 Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each-table) gives it: receipts, external transactions from provider answers, and a capability's `claimed_at`. A receipt holds typed fields only, never the provider's raw answer, so a secret or card field the provider echoes never reaches the database (G-25). Credentials stay in memory. Each transaction takes the chain heads before it writes a row, as control does: it appends its event first, or, for a lookup's receipt that decides nothing and has no event, calls `lock_chain_heads()`. The recheck reads the tables treasury's state loader reads, as [security](../../docs/spec/07-security.md#trust-boundaries) lists.
@@ -37,5 +41,5 @@ Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each
 
 - The connector lifecycle command that moves `tested` to `live`, with the owner's recovery date and a scope grant by another role: the first real connector, PR-10.
 - The vault binding and signed bundles: PR-17 and PR-18.
-- Stop-runbook actions and the steps of a long call: PR-10 and PR-11, whose connectors have them.
+- The steps of a long call, and the other stop-runbook actions: PR-11 and the connectors that have them.
 - Reconciliation of an ambiguous call against the provider's effects feed: PR-09c.

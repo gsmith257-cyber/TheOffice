@@ -7,8 +7,9 @@ import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { Action } from "@theoffice/core/authority/action.ts";
 import { digestOf } from "@theoffice/core/authority/digest.ts";
-import { type ActionRequestId, newId, type TaskId } from "@theoffice/core/ids.ts";
+import { type ActionRequestId, type ConnectorId, newId, type TaskId } from "@theoffice/core/ids.ts";
 import type { Instant } from "@theoffice/core/treasury/keys.ts";
+import type { Transport } from "@theoffice/executor/connector.ts";
 import { virtualClock } from "@theoffice/executor/fake.ts";
 import pg from "pg";
 import { importStatement } from "../../control/ledger/ledger.ts";
@@ -53,11 +54,11 @@ const REFUND_WINDOW_DAYS = 30;
 const offerOf: OfferOf = () => ({ refund_window_days: REFUND_WINDOW_DAYS, delivered_at: null });
 const iso = (ms: number) => new Date(ms).toISOString() as Instant;
 
-// The shared world on the fake Stripe, whose sales happen in the past.
-async function world() {
+// The shared world on the fake Stripe, whose sales happen in the past. A test may put a transport in front of it.
+async function world(wrap: (fake: FakeStripe) => Transport = (fake) => fake) {
 	const salesClock = { t: SALE_AT };
 	const fake = new FakeStripe(SECRET, () => salesClock.t);
-	const w = await processorWorld({ s, execPool, transport: fake, credential: TEST_KEY, webhookSecret: SECRET, now: () => Math.floor(salesClock.t / 1000), clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()), at: T1, fundedAt: iso(SALE_AT - DAY), expires: WEEK });
+	const w = await processorWorld({ s, execPool, transport: wrap(fake), credential: TEST_KEY, webhookSecret: SECRET, now: () => Math.floor(salesClock.t / 1000), clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()), at: T1, fundedAt: iso(SALE_AT - DAY), expires: WEEK });
 	clients.push(w.db);
 	return { ...w, fake, salesClock };
 }
@@ -227,4 +228,106 @@ test("Unit: a webhook with a bad signature, a stale one and a live-mode one stor
 	const flipped = live.body.replace('"livemode":false', '"livemode":true');
 	assert.deepEqual(await w.deliver({ header: `t=${Math.floor(w.salesClock.t / 1000)},v1=${(await import("./webhook.ts")).signature(SECRET, Math.floor(w.salesClock.t / 1000), flipped)}`, body: flipped }), { status: 400, stored: false, reason: "live_mode" });
 	assert.equal((await s.admin.query("select from processor_event where connector = $1", [w.connector])).rowCount, 0);
+});
+
+
+// Billing pause (docs/spec/07-security.md#the-owner-stop): the calls the fake received, the triggers the executor
+// recorded, and whether every call had its provider.called row.
+async function pauseTrail(w: Awaited<ReturnType<typeof world>>, request: ActionRequestId) {
+	const triggers = (await s.admin.query("select payload ->> 'trigger' as t from event where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1 order by seq", [request])).rows.map((r) => r.t);
+	const called = Number((await s.admin.query("select count(*) from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].count);
+	const sent = (await s.admin.query("select result ->> 'answer' as answer, result ->> 'call' as call, (result ->> 'sent_at')::timestamptz as at from receipt where action_request = $1", [request])).rows.map((r) => ({ answer: String(r.answer), call: r.call as string | null, at: (r.at as Date).getTime() }));
+	return { triggers, called, sent, posts: w.fake.received.filter((r) => r.method === "POST").map((r) => r.path) };
+}
+const LANDING_MS = (MANIFEST.retry as { max_landing_seconds: number }).max_landing_seconds * 1000;
+// G-16: after a lost answer, no call is sent until that call can no longer land.
+const waitedOut = (sent: { answer: string; at: number }[]) =>
+	sent.filter((r) => r.answer === "no_response").every((lost) => sent.every((r) => r.at <= lost.at || r.at >= lost.at + LANDING_MS)) && sent.some((r) => r.answer === "no_response");
+const subscriptionsOf = (w: Awaited<ReturnType<typeof world>>) => Object.fromEntries([...w.fake.subscriptions].map(([id, x]) => [id, x.paused]));
+
+test("Change: the stop runbook's billing pause pauses every active subscription and voids the open invoices, under the owner stop, and a lost answer is never sent again", async () => {
+	const w = await world();
+	for (const id of ["sub_a1", "sub_a2", "sub_a3"]) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	w.fake.subscriptions.set("sub_gone", { status: "canceled", paused: null });
+	w.fake.invoices.set("in_open1", "open");
+	w.fake.invoices.set("in_paid1", "paid");
+	w.fake.pageSize = 2;
+	// The answer to sub_a2's pause is lost after the pause took effect.
+	w.fake.lose.push(/^POST \/v1\/subscriptions\/sub_a2$/);
+	const r = ok(await w.pauseRequest(true));
+	assert.deepEqual(r.approvers, ["owner"]);
+	ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: T1 }));
+	const out = ok(await w.ex.execute(r.cap));
+	assert.equal(out.state, "applied");
+	assert.deepEqual(subscriptionsOf(w), { sub_a1: "void", sub_a2: "void", sub_a3: "void", sub_gone: null });
+	assert.deepEqual(Object.fromEntries(w.fake.invoices), { in_open1: "void", in_paid1: "paid" });
+	const trail = await pauseTrail(w, r.request);
+	assert.deepEqual(trail.posts.sort(), ["/v1/invoices/in_open1/void", "/v1/subscriptions/sub_a1", "/v1/subscriptions/sub_a2", "/v1/subscriptions/sub_a3"], "each write is sent once, the lost one included");
+	assert.deepEqual(trail.triggers, ["result_unknown", "effect_found"]);
+	assert.ok(waitedOut(trail.sent), "the round after the lost answer waits out the landing bound");
+	assert.equal(trail.called, w.fake.received.length, "every read and write has its provider.called row");
+	assert.equal(reason(await w.ex.execute(r.cap)), "already_claimed");
+});
+
+test("Change: a billing pause that keeps invoices as drafts voids none, one on another business's connector is refused, a provider that stops answering leaves it ambiguous, and recover() finishes a crashed one without resending", async () => {
+	class Crash extends Error {}
+	const crash = { on: null as RegExp | null };
+	const w = await world((fake) => ({
+		async send(r) {
+			const answer = await fake.send(r);
+			if (crash.on?.test(`${r.method} ${r.path}`)) {
+				crash.on = null;
+				throw new Crash("the executor process died");
+			}
+			return answer;
+		},
+	}));
+	for (const id of ["sub_b1", "sub_b2"]) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	w.fake.invoices.set("in_open2", "open");
+	const keep = ok(await w.pauseRequest(false));
+	assert.equal(ok(await w.ex.execute(keep.cap)).state, "applied");
+	assert.deepEqual(subscriptionsOf(w), { sub_b1: "keep_as_draft", sub_b2: "keep_as_draft" });
+	assert.equal(w.fake.invoices.get("in_open2"), "open");
+	assert.ok(!w.fake.received.some((x) => x.path === "/v1/invoices"), "no invoice is read when none is voided");
+
+	// A pause the provider keeps refusing is sent once a round for three rounds, then fails.
+	w.fake.subscriptions.set("sub_stuck", { status: "active", paused: null });
+	w.fake.refusing.add("sub_stuck");
+	const stuck = ok(await w.pauseRequest(false));
+	assert.equal(ok(await w.ex.execute(stuck.cap)).state, "failed");
+	assert.deepEqual((await pauseTrail(w, stuck.request)).triggers, ["no_effect_confirmed"]);
+	assert.equal(w.fake.received.filter((x) => x.path === "/v1/subscriptions/sub_stuck").length, 3);
+	w.fake.subscriptions.delete("sub_stuck");
+
+	// A live connector of a sibling business in the same entity, and one of another entity.
+	const sibling = newId("business");
+	const theirs = newId("connector") as ConnectorId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Sibling')", [sibling, w.entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [theirs, sibling]);
+	assert.equal(reason(await w.pauseRequest(true, theirs)), "unknown_connector");
+	const other = await world();
+	assert.equal(reason(await w.pauseRequest(true, other.connector)), "unknown_connector");
+
+	// The process dies after the first pause landed, and a second pause finds the provider silent: three rounds whose
+	// answers are lost, then ambiguous. recover() waits out the landing bound from each capability's expiry and finishes
+	// both from fresh reads, sending nothing twice.
+	w.fake.invoices.set("in_open3", "open");
+	const crashed = ok(await w.pauseRequest(true));
+	const silent = ok(await w.pauseRequest(true));
+	const before = w.fake.received.length;
+	crash.on = /^POST \/v1\/subscriptions\/sub_b1$/;
+	await assert.rejects(w.ex.execute(crashed.cap), Crash);
+	w.fake.lose.push(/^GET /, /^GET /, /^GET /);
+	assert.deepEqual(ok(await w.ex.execute(silent.cap)), { state: "ambiguous", why: "no_answer" });
+	assert.deepEqual((await pauseTrail(w, silent.request)).triggers, ["result_unknown"]);
+	assert.deepEqual(
+		(await w.ex.recover()).map((o) => [o.capability, o.outcome.state]),
+		[crashed, silent].map((x) => [x.cap.payload.capability, "applied"]),
+	);
+	const posts = w.fake.received.slice(before).filter((x) => x.method === "POST").map((x) => x.path);
+	assert.deepEqual(posts.sort(), ["/v1/invoices/in_open2/void", "/v1/invoices/in_open3/void", "/v1/subscriptions/sub_b1", "/v1/subscriptions/sub_b2"]);
+	assert.deepEqual(subscriptionsOf(w), { sub_b1: "void", sub_b2: "void" });
+	for (const x of [crashed, silent]) assert.deepEqual((await pauseTrail(w, x.request)).triggers, ["result_unknown", "effect_found"]);
+	const resumed = (await pauseTrail(w, crashed.request)).sent.filter((r) => r.call !== null && r.answer !== "no_response").map((r) => r.at);
+	assert.ok(Math.max(...resumed) >= Date.parse(crashed.cap.payload.expires_at) + LANDING_MS, "recover() waits out the bound from the capability's expiry");
 });

@@ -5,7 +5,7 @@
 | File | Holds |
 |---|---|
 | `manifest.json` | the operations: refunds, hosted checkout, billing pause, and read-only payouts and balance transactions. No route moves money (G-57). `disputes` records the 120-day card dispute window and the fee (G-14). |
-| `stripe.ts` | the adapter: a refund to its original charge only, refused before a request exists otherwise; the lookup of a lost refund by its key; checkout; the billing pause calls; `nextPage`, the one place a list continues, through `callFromLink` |
+| `stripe.ts` | the adapter: a refund to its original charge only, refused before a request exists otherwise; the lookup of a lost refund by its key; checkout; the stop runbook's billing pause, which reads the active subscriptions and open invoices and pauses or voids only what is not yet done; `nextPage`, the one place a list continues, through `callFromLink` |
 | `webhook.ts` | signature verification within five minutes, and typed fields for `charge.succeeded`, `charge.refunded` and `payout.paid`. The raw body never leaves it. |
 | `receive.ts` | the executor's side: verify, read a payout's items, store one `processor_event` row per event id |
 | `holdback.ts` | holdback amounts and release dates from the policy, and the G-14 dispute window check |
@@ -29,6 +29,5 @@ Pay the printed checkout page with card 4242 4242 4242 4242 and a US address. Th
 
 ## Not yet
 
-- The executor runs one call per capability, so `billing.pause` has its calls (`pauseCalls`) but no multi-call run yet. It fails as `disallowed` before anything is sent.
 - The offer registry (G-49, PR-14) supplies each sale's refund window and delivery date. Until then `postProcessorEvents` takes them from its caller.
 - The compliance case for a sale outside the checkout countries opens on its own; the refund goes through an ordinary refund request.

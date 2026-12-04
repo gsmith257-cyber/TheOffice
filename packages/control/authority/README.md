@@ -27,7 +27,7 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 ## Registries
 
-`resolve` turns a draft's registry ids into the destination the digest covers. The vendor registry is here: `vendor`, its dated `vendor_quote` (G-13), and `payment_details`, which the resolver reads only once `usable_from` has passed (G-23). The customer, charge and connector registries arrive with PR-10 and PR-11. Until then a `refund`, `mail.send` or connector draft is refused with `registry_unavailable`.
+`resolve` turns a draft's registry ids into the destination the digest covers. The vendor registry is here: `vendor`, its dated `vendor_quote` (G-13), and `payment_details`, which the resolver reads only once `usable_from` has passed (G-23). The charge registry is the processor's own record of its sales in `processor_event` (PR-10): a `refund` names a charge of its business, for no more than it has left, and resolves to that `original_charge`. A `billing.pause` names a live connector of its business. The customer registry and the rest of the connector registry arrive with PR-11. Until then a `mail.send` or other connector draft is refused with `registry_unavailable`.
 
 ## Standing authorizations
 

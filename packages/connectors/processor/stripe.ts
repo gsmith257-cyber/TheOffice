@@ -2,11 +2,14 @@
 // is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
 import { readFileSync } from "node:fs";
 import type { Action } from "@theoffice/core/authority/action.ts";
-import type { Manifest } from "@theoffice/core/connector/manifest.ts";
+import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { type Adapter, type Call, callFromLink, Disallowed, type Effect } from "@theoffice/executor/connector.ts";
 
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
 export const HOST = "api.stripe.com";
+const parsed = parseManifest(MANIFEST);
+if (!parsed.ok) throw new Error(`stripe: manifest.json: ${parsed.errors.join("; ")}`);
+const PARSED: Manifest = parsed.value;
 
 // A refund carries exactly these fields. Anything else could name a destination (Stripe's `origin`,
 // `instructions_email`, a customer balance) and is refused before the call.
@@ -42,12 +45,40 @@ export function nextPage(m: Manifest, call: Call, answer: unknown): Call | null 
 	return callFromLink(m, call.operation, call.params, `https://${HOST}/?${query.join("&")}`);
 }
 
+// Every row of a list, page by page through nextPage, with `read` sending each call. A list longer than `maxPages`
+// is refused, so a provider that never ends a list cannot keep the executor reading.
+export async function pages(m: Manifest, first: Call, read: (call: Call) => Promise<unknown>, maxPages = 50): Promise<Record<string, unknown>[]> {
+	const out: Record<string, unknown>[] = [];
+	let call: Call | null = first;
+	for (let page = 0; call; page++) {
+		if (page === maxPages) throw new Error(`stripe: ${first.operation} has more than ${page} pages`);
+		const answer = await read(call);
+		const data = (answer as { data?: unknown } | null)?.data;
+		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
+		out.push(...(data as Record<string, unknown>[]));
+		call = nextPage(m, call, answer);
+	}
+	return out;
+}
+
 export class Stripe implements Adapter {
 	readonly manifest: unknown = MANIFEST;
 
 	write(action: Action, key: string): Call {
 		if (action.kind === "refund") return refundCall(action, key);
-		throw new Disallowed(`stripe: ${action.kind} is not one call; the stop runbook pauses each subscription with pauseCalls`);
+		throw new Disallowed(`stripe: ${action.kind} is not one write of this connector`);
+	}
+
+	// The stop runbook's billing pause: every active subscription whose collection is not yet paused the way the owner
+	// chose, and each open invoice when the owner chose to void them. Stripe lists a paused subscription as active, with
+	// its pause_collection, so a plan made again after the pause landed is empty.
+	async runbook(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Call[]> {
+		if (action.kind !== "billing.pause") throw new Disallowed(`stripe: ${action.kind} is not a runbook of this connector`);
+		const behavior = action.void_open_invoices ? "void" : "keep_as_draft";
+		const active = await pages(PARSED, listCall("subscriptions"), read);
+		const open = action.void_open_invoices ? await pages(PARSED, listCall("open_invoices"), read) : [];
+		const unpaused = active.filter((s) => (s.pause_collection as { behavior?: unknown } | null | undefined)?.behavior !== behavior);
+		return pauseCalls(idsOf({ object: "list", data: unpaused }), idsOf({ object: "list", data: open }), action.void_open_invoices, key);
 	}
 
 	// A lost refund is found by the key its metadata carries, among the most recent refunds. The call carries the key so

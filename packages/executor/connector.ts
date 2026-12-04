@@ -24,6 +24,11 @@ export interface Adapter {
 	lookup(key: string): Call;
 	// What an answer to `call` says happened: the effect, or null when the provider confirms there is none.
 	read(call: Call, answer: unknown): Effect | null;
+	// A stop runbook action, which is several calls (docs/spec/07-security.md#the-owner-stop): the writes still needed,
+	// found with reads that `read` sends as the executor sends every call. The plan leaves out what the reads show is
+	// already done, and each write sets a state rather than adding one, so a plan made again from fresh reads sends
+	// nothing that already landed, and an empty plan confirms the effect.
+	runbook?(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Call[]>;
 }
 
 // Milliseconds since the epoch. Tests pass a virtual clock, so waiting out a landing bound takes no real time.

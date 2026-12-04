@@ -97,11 +97,21 @@ export async function processorWorld(o: Options) {
 		return { ok: true as const, value: { request: sub.value.request, approver: role[title], cap: ok(await a.issue({ request: sub.value.request, at: o.at })) } };
 	}
 
+	// The stop runbook's billing pause on a connector, the business's own unless the test names another. Only the owner
+	// approves it.
+	async function pauseRequest(voidOpen: boolean, on: ConnectorId = connector) {
+		const sub = await a.submit({ requester: role.compliance, task, draft: { kind: "billing.pause", entity, business, connector: on, void_open_invoices: voidOpen, expires_at: o.expires }, at: o.at });
+		if (!sub.ok) return sub;
+		ok(await a.decide({ request: sub.value.request, approver: role.owner, outcome: { outcome: "approved", expires_at: o.expires }, at: o.at }));
+		ok(await a.reserve({ request: sub.value.request, at: o.at }));
+		return { ok: true as const, value: { request: sub.value.request, approvers: sub.value.approvers, cap: ok(await a.issue({ request: sub.value.request, at: o.at })) } };
+	}
+
 	// The business's ledger balance by account.
 	const balances = async (): Promise<Record<string, number>> =>
 		Object.fromEntries(
 			(await s.admin.query("select p.account, sum(p.amount_cents)::int as total from posting p join journal_entry j on j.id = p.entry where j.entity = $1 and p.business = $2 group by p.account order by p.account", [entity, business])).rows.map((r) => [r.account, r.total]),
 		);
 	const obligations = async () => (await s.admin.query("select h.kind, o.amount_cents::int as amount, h.releases_at, o.closed_at from holdback h join obligation o on o.id = h.obligation where o.entity = $1 order by h.releases_at", [entity])).rows;
-	return { entity, business, role, a, t, ex, ctx, db, receiver, deliver, refundRequest, balances, obligations, connector };
+	return { entity, business, role, a, t, ex, ctx, db, receiver, deliver, refundRequest, pauseRequest, balances, obligations, connector };
 }

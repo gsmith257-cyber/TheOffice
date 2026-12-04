@@ -3,7 +3,7 @@
 // transactions, and signs webhook deliveries with the endpoint secret. It honors idempotency keys on a POST, as Stripe
 // does for 24 hours.
 import { randomBytes } from "node:crypto";
-import { type Request, type Transport, urlOf } from "@theoffice/executor/connector.ts";
+import { NoResponse, type Request, type Transport, urlOf } from "@theoffice/executor/connector.ts";
 import { signature } from "./webhook.ts";
 
 type Charge = { id: string; amount: number; refunded: number; country: string; order: string; created: number };
@@ -18,6 +18,10 @@ export class FakeStripe implements Transport {
 	readonly refunds: Refund[] = [];
 	readonly txns: Txn[] = [];
 	readonly subscriptions = new Map<string, { status: string; paused: string | null }>();
+	// Answers the fake loses: each POST or GET whose path matches is dropped once, after it took effect.
+	readonly lose: RegExp[] = [];
+	// Subscriptions whose pause Stripe refuses with an error.
+	readonly refusing = new Set<string>();
 	readonly invoices = new Map<string, string>();
 	private readonly byKey = new Map<string, unknown>();
 	private n = 0;
@@ -89,6 +93,11 @@ export class FakeStripe implements Transport {
 		if (r.method === "POST" && r.key && this.byKey.has(r.key)) return this.byKey.get(r.key);
 		const answer = this.answer(r, url);
 		if (r.method === "POST" && r.key) this.byKey.set(r.key, answer);
+		const lost = this.lose.findIndex((x) => x.test(`${r.method} ${url.pathname}`));
+		if (lost >= 0) {
+			this.lose.splice(lost, 1);
+			throw new NoResponse(`the fake Stripe lost the answer to ${r.method} ${url.pathname}`);
+		}
 		return answer;
 	}
 
@@ -113,9 +122,15 @@ export class FakeStripe implements Transport {
 			const id = this.id("cs_test");
 			return { id, object: "checkout.session", url: `https://checkout.stripe.com/c/pay/${id}`, payment_method_types: b.payment_method_types };
 		}
-		if (route === "GET /v1/subscriptions") return this.list([...this.subscriptions].filter(([, s]) => s.status === q.status && s.paused === null).map(([id]) => ({ id })), q);
+		// Stripe lists a subscription whose collection is paused as active, with its pause_collection.
+		if (route === "GET /v1/subscriptions")
+			return this.list(
+				[...this.subscriptions].filter(([, s]) => s.status === q.status).map(([id, s]) => ({ id, object: "subscription", pause_collection: s.paused ? { behavior: s.paused } : null })),
+				q,
+			);
 		if (route === "GET /v1/invoices") return this.list([...this.invoices].filter(([, s]) => s === q.status).map(([id]) => ({ id })), q);
 		const pause = /^POST \/v1\/subscriptions\/([^/]+)$/.exec(route);
+		if (pause?.[1] && this.refusing.has(pause[1])) return { error: { type: "invalid_request_error", code: "resource_missing" } };
 		if (pause?.[1] && this.subscriptions.has(pause[1])) {
 			const s = this.subscriptions.get(pause[1]);
 			if (s) s.paused = String((b.pause_collection as Record<string, unknown> | undefined)?.behavior);
