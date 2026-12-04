@@ -21,13 +21,13 @@
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
 | `finish` | `ambiguous`, `succeeded` or `failed`, applying the executor's triggers in order. A failed purchase's reservation is released then. | `action.transitioned` for each step, after the executor's `action.ambiguous` or `action.executed` |
 
-Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
+Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. A transaction that holds the heads reads only on its own client, never through a second pool connection: on a small or busy pool that connection may never come back. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
 
 ## Owner commands from the console
 
 [`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy` and `signStanding`. Two rules live here for it:
 
-- `releaseHold` of an owner stop is `owner.resume`. It is refused as `open_suspense` while treasury has an open reconciliation difference (G-10). The transaction holds the chain heads before it reads the treasury snapshot, so no `suspense.opened` can commit between the check and the release.
+- `releaseHold` of an owner stop is `owner.resume`. It is refused as `open_suspense` while treasury has an open reconciliation difference (G-10). It reads treasury's state with `stateOn` on its own connection, under the chain heads it holds, so no `suspense.opened` can commit between the check and the release.
 - `clearException` sets an owner exception's `cleared_at` and records `owner.exception_cleared` with the minutes the console's timer measured, a nonnegative whole number. Only the owner's role may clear one.
 
 ## Registries

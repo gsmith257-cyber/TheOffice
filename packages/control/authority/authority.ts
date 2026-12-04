@@ -23,7 +23,7 @@ import { type ActionRequestId, type BusinessId, type CapabilityId, type Decision
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
-import { commitmentCents, type Outcome as TreasuryOutcome, type Treasury, treasury } from "../treasury/treasury.ts";
+import { commitmentCents, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
 	| "invalid_draft"
@@ -416,7 +416,7 @@ export function authority(cfg: Config) {
 				if (next.kind === "escalate") return { decision: null, state: q.state, ...(await escalateIn(c, q, title, "returned_again", r.at)) };
 			}
 			if (r.outcome.outcome === "approved") {
-				const { state } = await t.snapshot(r.at);
+				const { state } = await stateOn(c, entity, r.at);
 				if (requiresChallenge({ kind: q.action.kind, amount_cents: spendOf(q.action), limit_basis_cents: state.limitBasis }, cfg.operating.challenge)) {
 					const ch = r.challenger ? await one(c, "select * from challenge where action_request = $1 and challenger = $2", [q.id, r.challenger]) : undefined;
 					const challenge: Challenge | null = ch ? { ...(ch as Challenge), evidence_at: iso(ch.evidence_at as Date), conclusion_at: iso(ch.conclusion_at as Date) } : null;
@@ -677,9 +677,10 @@ export function authority(cfg: Config) {
 			if (h.action_request) blocked.push((await load(c, h.action_request as ActionRequestId, false)).requester);
 			const why = releaseRefusal({ class: h.class as Hold["class"] }, by, blocked);
 			if (why) return refuse(why);
-			// G-10: owner.resume waits until reconciliation shows no open difference. The chain heads this transaction
-			// holds keep the treasury snapshot current until it commits.
-			if (h.class === "stop" && (await t.snapshot(r.at)).state.suspense.size > 0) return refuse("open_suspense");
+			// G-10: owner.resume waits until reconciliation shows no open difference. The read runs on this transaction's
+			// own connection, under the chain heads it holds, so no suspense.opened can commit between the check and the
+			// release.
+			if (h.class === "stop" && (await stateOn(c, entity, r.at)).state.suspense.size > 0) return refuse("open_suspense");
 			await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [r.hold, r.at, r.by]);
 			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold }, r.by);
 			return null;

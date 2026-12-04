@@ -374,6 +374,14 @@ export async function persist(c: pg.ClientBase, entity: LegalEntityId, b: State,
 	}
 }
 
+// The treasury state and its policy, read on c inside the caller's transaction. A transaction that holds the chain heads
+// reads here, never through a second pool connection, which could wait on a pool its own commit would free.
+export async function stateOn(c: pg.ClientBase, entity: LegalEntityId, at: Instant): Promise<{ state: State; policy: Policy }> {
+	const { policy: p } = await loadPolicy(c, entity);
+	const t = await c.query("select * from treasury where entity = $1", [entity]);
+	return { state: await loadState(c, entity, p, at, t.rows[0]), policy: p };
+}
+
 export async function openTreasury(pool: pg.Pool, entity: LegalEntityId): Promise<void> {
 	await pool.query(
 		`with t as (insert into treasury (entity) values ($1) on conflict do nothing returning entity)
@@ -482,14 +490,12 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	}
 
 	async function snapshot(at: Instant): Promise<{ state: State; policy: Policy }> {
-		const { policy: p } = await policy();
 		const c = await pool.connect();
 		try {
 			await c.query("begin isolation level repeatable read read only");
-			const t = await c.query("select * from treasury where entity = $1", [entity]);
-			const state = await loadState(c, entity, p, at, t.rows[0]);
+			const read = await stateOn(c, entity, at);
 			await c.query("commit");
-			return { state, policy: p };
+			return read;
 		} finally {
 			c.release();
 		}
