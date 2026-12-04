@@ -9,6 +9,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { tx } from "./store.ts";
 
 export type Unsubscribe = { business: BusinessId; address: string };
 
@@ -39,17 +40,9 @@ export async function unsubscribeEndpoint(pool: pg.Pool, key: Buffer, req: { met
 	const token = new URL(req.url, "https://unsubscribe.invalid").pathname.split("/").at(-1) ?? "";
 	const u = verifyToken(key, token);
 	if (!u) return { status: 404, body: "this unsubscribe link is not valid" };
-	const c = await pool.connect();
-	try {
-		await c.query("begin");
+	await tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
 		await c.query("insert into mail_suppression (business, address, suppressed_at) values ($1, $2, $3) on conflict do nothing", [u.business, u.address, at]);
-		await c.query("commit");
-	} catch (e) {
-		await c.query("rollback");
-		throw e;
-	} finally {
-		c.release();
-	}
+	});
 	return { status: 200, body: "You are unsubscribed. This business will send you no more mail." };
 }

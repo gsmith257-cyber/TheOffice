@@ -14,12 +14,11 @@ import type { ActionOf } from "../../core/authority/action.ts";
 import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, NoResponse, type Request, requestFor, urlOf } from "../../executor/connector.ts";
-import { m365Mail, sha256 } from "./mail.ts";
+import { addresses, m365Mail, sha256 } from "./mail.ts";
 
 export type Report = { calls: string[]; found_after_seconds: number | null; sent_to: string[]; sent_cc: string[]; sent_bcc: string[]; code: 0 | 1 };
 
 const LOOKUP_EVERY_MS = 15_000;
-const addresses = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map((r) => String((r as { emailAddress?: { address?: unknown } })?.emailAddress?.address)) : []);
 
 export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mailbox: string; message: string; to: string; key: string; token: string }, clock: { now(): number; sleep(ms: number): Promise<void> }): Promise<Report> {
 	const body = `TheOffice live reply test, ${new Date(clock.now()).toISOString()}. No action is needed.`;
@@ -64,7 +63,7 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		const copy = found[0] as { toRecipients?: unknown; ccRecipients?: unknown; bccRecipients?: unknown } | undefined;
 		if (copy) {
 			const [to, cc, bcc] = [addresses(copy.toRecipients), addresses(copy.ccRecipients), addresses(copy.bccRecipients)];
-			const only = found.length === 1 && to.length === 1 && to[0]?.toLowerCase() === o.to.toLowerCase() && cc.length === 0 && bcc.length === 0;
+			const only = found.length === 1 && to.length === 1 && to[0] === o.to.toLowerCase() && cc.length === 0 && bcc.length === 0;
 			return { calls, found_after_seconds: Math.round((clock.now() - sentAt) / 1000), sent_to: to, sent_cc: cc, sent_bcc: bcc, code: only ? 0 : 1 };
 		}
 		if (clock.now() - sentAt >= bound) return { calls, found_after_seconds: null, sent_to: [], sent_cc: [], sent_bcc: [], code: 1 };

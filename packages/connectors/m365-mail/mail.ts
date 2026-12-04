@@ -92,7 +92,7 @@ export type Config = {
 };
 
 // The recipient addresses of a Graph recipient collection, lowercased.
-const addresses = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map((r) => String((r as { emailAddress?: { address?: unknown } })?.emailAddress?.address ?? "").toLowerCase()) : []);
+export const addresses = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map((r) => String((r as { emailAddress?: { address?: unknown } })?.emailAddress?.address ?? "").toLowerCase()) : []);
 
 // A reply takes three calls, because Graph's one-call reply cannot fix its recipients: it goes to the original's
 // Reply-To when there is one, and a toRecipients in the call adds recipients rather than replacing them (message:

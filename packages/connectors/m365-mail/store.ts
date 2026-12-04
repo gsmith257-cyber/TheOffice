@@ -12,7 +12,8 @@ import type { Cursor, InboundMessage } from "./mail.ts";
 export const TASK_TYPE = "mail.inbound";
 export const TASK_DUE_HOURS = 24;
 
-async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+// One transaction on its own connection.
+export async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 	const c = await pool.connect();
 	try {
 		await c.query("begin");
