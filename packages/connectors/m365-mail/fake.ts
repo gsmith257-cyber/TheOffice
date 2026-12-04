@@ -50,6 +50,9 @@ export class FakeGraph implements Transport {
 	hostileDeltaLink: string | null = null;
 	// The next update answers as if Graph had kept this extra Cc recipient.
 	keepCc: string | null = null;
+	// The next draft createReply makes already holds this Cc and Bcc recipient. Learn does not say a reply draft's Cc
+	// and Bcc start empty, so the adapter must not rely on it.
+	draftCopy: string | null = null;
 
 	private readonly scopes: ReadonlyMap<string, readonly string[]>;
 	constructor(scopes: ReadonlyMap<string, readonly string[]>) {
@@ -144,6 +147,11 @@ export class FakeGraph implements Transport {
 			this.sent.push(draft);
 			this.lose("reply");
 			return undefined;
+		}
+		if (this.draftCopy) {
+			draft.cc.push(this.draftCopy);
+			draft.bcc.push(this.draftCopy);
+			this.draftCopy = null;
 		}
 		this.drafts.set(id, draft);
 		this.lose("createReply");

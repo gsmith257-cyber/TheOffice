@@ -116,6 +116,15 @@ test("a reply reaches only the resolved recipient: never the Reply-To, a Cc, a B
 	assert.equal(v.adapter.read(call, answer), "unknown", "a 202 with no body is not an effect, and not no effect: the lookup decides");
 	assert.equal(v.adapter.read(call, { status: 202 }), "unknown");
 
+	// The update clears any Cc or Bcc the draft started with, so the reply still goes, to the recipient alone.
+	const y = world();
+	y.fake.draftCopy = "copy@elsewhere.example.net";
+	await drive(y, reply(), "key-1");
+	assert.deepEqual(
+		y.fake.sent.map((s) => [s.to, s.cc, s.bcc]),
+		[[["pat@sender.example.net"], [], []]],
+	);
+
 	// A draft that Graph answers with any other recipient is never sent.
 	const x = world();
 	x.fake.keepCc = "attacker@elsewhere.example.net";

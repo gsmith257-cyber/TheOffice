@@ -127,6 +127,7 @@ test("Exchange output: B in scope, a mailbox in the tenant that errors, an empty
 		["Application Mail-Advanced.ReadWrite.All", "Mail-Advanced.ReadWrite.All"],
 		["Application Mail Full Access", "Mail.ReadWrite, Mail.Send"],
 		["Application EWS.AccessAsApp", "EWS.AccessAsApp"],
+		["a role whose list names a reader after another permission", "Calendars.Read, MailboxItem.Read.All"],
 	] as const) {
 		const org = { RoleName: role, GrantedPermissions: perms, ScopeType: "Organization", InScope: "True" };
 		assert.deepEqual(bad({ ...GOOD, [A]: [row(true), org], [B]: [row(false), org] }), [`exchange: mail roles out of scope for ${B}`, "exchange: no mail role assigned organization-wide"], role);
