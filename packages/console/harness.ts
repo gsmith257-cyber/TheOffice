@@ -1,15 +1,19 @@
 // A whole console on a throwaway database, for the database tests, the perf check and the live script: a funded
-// entity with two businesses, the roles, the owner key, control as office_control, the console reading as
-// office_console, and a fake Entra tenant. DATABASE_URL names a superuser, as in the other packages' database tests.
-import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
+// entity with two businesses, the roles, the owner key and the owner's passkey, control as office_control, the console
+// reading as office_console, and a fake Entra tenant. DATABASE_URL names a superuser, as in the other packages'
+// database tests. The console listens on localhost, the passkey's relying party.
+import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer as listener } from "node:net";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { authority } from "../control/authority/authority.ts";
 import { fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { type RoleTitle } from "../core/authority/kinds.ts";
+import { type Passkey, parsePasskey } from "../core/authority/owner-key.ts";
 import { signDocument } from "../core/authority/signed.ts";
+import { type Over, softPasskey } from "../core/authority/soft-passkey.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../core/ids.ts";
 import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { entra } from "./entra.ts";
@@ -26,6 +30,15 @@ export const PLAN = { period: "month", unit_cents: 2800, min_term_months: 12, fe
 export const VENDORS = { "example-hosting": 2800, "example-storage": 2600, "example-analytics": 3100, "example-backup": 2700, "example-search": 2900 } as const;
 export type Vendor = keyof typeof VENDORS;
 
+// A port nothing listens on, so the passkey's origin is known before the console starts.
+const freePort = () =>
+	new Promise<number>((done) => {
+		const l = listener().listen(0, "127.0.0.1", () => {
+			const { port } = l.address() as AddressInfo;
+			l.close(() => done(port));
+		});
+	});
+
 export async function harness(tag: string, opts: { cents?: number; now?: () => Instant } = {}) {
 	const s = await scratch(`console_${tag}`);
 	const consoleUrl = new URL(s.url);
@@ -34,6 +47,15 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	const owner = generateKeyPairSync("ed25519");
 	const signing = generateKeyPairSync("ed25519");
 	const T0 = new Date(Date.now() - 3_600_000).toISOString() as Instant;
+	const port = await freePort();
+	const base = `http://localhost:${port}`;
+	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script, which records the
+	// passkey it enrolls with recordPasskey, as the operator does.
+	const authenticator = softPasskey("localhost", base);
+	let passkey: Passkey | null = authenticator.passkey;
+	// The console's clock. A test moves it forward to expire a session.
+	let skewMs = 0;
+	const now = opts.now ?? (() => new Date(Date.now() + skewMs).toISOString() as Instant);
 
 	const entity = newId("legal_entity") as LegalEntityId;
 	const names = ["Ledgerline Templates", "Quiet Hours Audio"];
@@ -51,7 +73,17 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	await openTreasury(s.control, entity);
 	const t = treasury(s.control, entity);
 	await fund({ entity, t } as World, opts.cents ?? 2_000_000, T0);
-	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	const a = authority({
+		pool: s.control,
+		entity,
+		ownerKey: owner.publicKey,
+		get ownerPasskey() {
+			return passkey;
+		},
+		signingKey: signing.privateKey,
+		operating,
+		claims: async () => new Map(),
+	});
 	const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => {
 		if (!r.ok) throw new Error(`fixture refused: ${r.reason}`);
 		return r.value;
@@ -64,28 +96,20 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	}
 
 	const idp = await fakeEntra(OWNER);
-	let base = "";
 	const server = consoleServer({
 		entity,
 		owner: role.owner,
 		reads: reads(consolePool, entity),
 		control: a,
-		// The redirect URI is the console's own address, known once it listens.
-		entra: entra({
-			authority: idp.authority,
-			tenantId: idp.tenantId,
-			clientId: idp.clientId,
-			clientSecret: idp.clientSecret,
-			get redirectUri() {
-				return `${base}/auth/callback`;
-			},
-			ownerObjectId: OWNER.oid,
-		}),
+		entra: entra({ authority: idp.authority, tenantId: idp.tenantId, clientId: idp.clientId, clientSecret: idp.clientSecret, redirectUri: `${base}/auth/callback`, ownerObjectId: OWNER.oid }),
+		rpId: "localhost",
+		get passkey() {
+			return passkey;
+		},
 		secureCookies: false,
-		...(opts.now ? { now: opts.now } : {}),
+		now,
 	});
-	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-	base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
 
 	// A purchase the owner must approve: the hosting plan's renewal, $336 over its term.
 	const purchase = (over: Record<string, unknown> = {}) => ({ kind: "purchase", entity, business: biz, vendor: hosting, account: "5400", category: "tools", ceilings: [], experiment: null, terms: PLAN, expires_at: hoursAfter(new Date().toISOString() as Instant, 24 * 7), ...over });
@@ -129,13 +153,22 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		owner,
 		hosting,
 		task,
-		get base() {
-			return base;
+		base,
+		authenticator,
+		// The operator's step: record the passkey the owner enrolled on the console's passkey page.
+		recordPasskey(record: unknown) {
+			const p = parsePasskey(record);
+			if (!p.ok) throw new Error(p.errors.join("; "));
+			passkey = p.value;
+		},
+		skew(ms: number) {
+			skewMs = ms;
 		},
 		submit,
 		submitOnce,
 		purchase,
-		signBody: (body: string, key: KeyObject = owner.privateKey) => sign(null, Buffer.from(body), key).toString("base64"),
+		// What the console's browser code puts in the signature field: the passkey's assertion over the body.
+		signBody: (body: string, over?: Over) => authenticator.sign(body, over),
 		async close() {
 			await new Promise<void>((done) => server.close(() => done()));
 			server.closeAllConnections();
@@ -180,8 +213,14 @@ export function client(base: string) {
 		get: (path: string) => go(`${base}${path}`),
 		post: (path: string, fields: Record<string, string>) =>
 			go(`${base}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...fields }).toString() }),
-		forgetCsrf() {
-			csrf = "stale";
+		forgetCsrf(value = "stale") {
+			csrf = value;
+		},
+		// One request as it is, with the jar's cookies and no redirect followed.
+		async raw(path: string, init: RequestInit = {}) {
+			const r = await fetch(new URL(path, base), { ...init, headers: { ...headers(), ...(init.headers ?? {}) }, redirect: "manual" });
+			keep(r);
+			return r;
 		},
 	};
 }

@@ -79,3 +79,17 @@ test("a token with a forged signature, an unknown key or another algorithm is re
 	assert.deepEqual(verifyIdToken(token({ alg: "RS256", kid: "k2" }), [jwk], want), { ok: false, errors: ["unknown_key"] });
 	assert.deepEqual(verifyIdToken(token({ alg: "none", kid: "k1" }), [jwk], want), { ok: false, errors: ["alg"] });
 });
+
+test("a failed discovery fetch is not kept: the next sign-in fetches the metadata again", async () => {
+	let calls = 0;
+	const flaky: typeof fetch = async (input, init) => {
+		calls++;
+		if (calls === 1) throw new Error("network blip");
+		return fetch(input, init);
+	};
+	const e2 = entra({ authority: f.authority, tenantId: f.tenantId, clientId: f.clientId, clientSecret: f.clientSecret, redirectUri: REDIRECT, ownerObjectId: OWNER.oid }, flaky);
+	await assert.rejects(e2.begin(), /network blip/);
+	assert.match((await e2.begin()).url, /\/authorize\?/);
+	await e2.begin();
+	assert.equal(calls, 2, "one failed fetch, then one that is kept");
+});

@@ -3,6 +3,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { newId } from "../core/ids.ts";
 import { derive } from "../core/treasury/treasury.ts";
 import { money } from "./page.ts";
@@ -96,9 +97,12 @@ test("Unit and G-08: a policy whose shares do not sum to 10,000 is refused befor
 	assert.equal(preview.status, 200);
 	const body = (/name="body" value="([^"]+)"/.exec(preview.html)?.[1] ?? "").replaceAll("&quot;", '"');
 	assert.deepEqual(JSON.parse(body).policy, good);
-	// The browser's key signs the exact body; here the test signs it with the same owner key.
-	const forged = await c.post("/policy/publish", { body, signature: w.signBody(body, (await import("node:crypto")).generateKeyPairSync("ed25519").privateKey) });
-	assert.match(forged.html, /Control refused: owner signature required/);
+	// The browser's passkey signs the body's digest; here the harness's software authenticator does.
+	assert.match(preview.html, new RegExp(`data-sign data-rp-id="localhost" data-credential="${w.authenticator.passkey.credentialId}"`));
+	for (const signature of [softPasskey("localhost", w.base).sign(body), w.authenticator.sign(body, { origin: "http://localhost:1" }), w.authenticator.sign(body.replace("20000", "20001"))]) {
+		const forged = await c.post("/policy/publish", { body, signature });
+		assert.match(forged.html, /Control refused: owner signature required/);
+	}
 	const published = await c.post("/policy/publish", { body, signature: w.signBody(body) });
 	assert.match(published.html, /Published\./);
 	assert.equal(await count("select count(*) as n from policy_version where entity = $1", [w.entity]), before + 1);
@@ -147,13 +151,24 @@ test("The weekly batch lists open owner exceptions by the value each blocks, and
 	const oxLarge = await ox(large.request, "Decide the $31 plan renewal", new Date().toISOString());
 	const batch = await c.get("/batch");
 	assert.ok(batch.html.indexOf(oxLarge) < batch.html.indexOf(oxSmall), "the larger blocked value comes first");
-	assert.match(batch.html, /class="timer" data-started="/);
-	const done = await c.post("/batch/clear", { exception: oxLarge });
-	assert.match(done.html, /Done\. 1 owner minute recorded\./);
-	const e = await w.s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [oxLarge]);
-	assert.deepEqual(e.rows[0].payload, { owner_exception: oxLarge, minutes: 1 });
+	// Each item shows the exact act, its deep link and what resumes when it is done (14-operating-loop).
+	assert.match(batch.html, new RegExp(`<a href="/approvals#${large.request}">`));
+	assert.match(batch.html, /Resumes: the worker's task .*purchase request from example-analytics/);
+	assert.match(batch.html, new RegExp(`data-exception="${oxLarge}"`));
+	// The browser counts the active seconds on the item; two and a half minutes record three.
+	const done = await c.post("/batch/clear", { exception: oxLarge, active_seconds: "150" });
+	assert.match(done.html, /Done\. 3 owner minutes recorded\./);
+	const minutes = async (ox: string) => (await w.s.admin.query("select payload ->> 'minutes' as m from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [ox])).rows.map((r) => Number(r.m));
+	assert.deepEqual(await minutes(oxLarge), [3]);
 	assert.equal(await count("select count(*) as n from owner_exception where id = $1 and cleared_at is not null", [oxLarge]), 1);
 	assert.doesNotMatch((await c.get("/batch")).html, new RegExp(oxLarge));
+	// A browser that claims hours on a session minutes old records no more than the session's age, and one that sends
+	// nothing records the one-minute minimum.
+	const third = await ox((await w.submit("example-search")).request, "Decide the $29 plan renewal", new Date().toISOString());
+	await c.post("/batch/clear", { exception: oxSmall, active_seconds: String(6 * 3600) });
+	assert.ok((await minutes(oxSmall))[0] as number <= 2, `recorded ${await minutes(oxSmall)} minutes on a session under two minutes old`);
+	await c.post("/batch/clear", { exception: third });
+	assert.deepEqual(await minutes(third), [1]);
 });
 
 test("The standing authorization editor refuses an excluded act, and a signed one approves the next covered request", async () => {

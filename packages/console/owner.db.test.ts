@@ -1,0 +1,220 @@
+// The owner's commands and the console's own guards on Postgres: every stop scope 07-security names, the owner's
+// session on each command's event (17-audit), the owner decision record (G-31), the policy editor's flag on open
+// reservations (05-treasury), the passkey pages, and the session, cookie, sign-in and banner rules.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/owner.db.test.ts
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
+import { client, type Harness, harness, OWNER } from "./harness.ts";
+
+let w: Harness;
+before(async () => {
+	w = await harness("owner");
+});
+after(() => w.close());
+
+const rows = async (sql: string, values: unknown[] = []) => (await w.s.admin.query(sql, values)).rows;
+const signedIn = async () => {
+	const c = client(w.base);
+	assert.equal((await c.signIn()).status, 200);
+	return c;
+};
+const field = (html: string, name: string) =>
+	(new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "").replace(/&(quot|#39|lt|gt|amp);/g, (_, e: string) => ({ quot: '"', "#39": "'", lt: "<", gt: ">", amp: "&" })[e] as string);
+
+test("The owner stops and resumes one action class, one business, the entity and the whole portfolio from the console", async () => {
+	const c = await signedIn();
+	const home = await c.get("/");
+	for (const scope of ["action_class", "business", "entity", "portfolio"]) assert.match(home.html, new RegExp(`name="scope" value="${scope}"`), scope);
+	const [biz, other] = w.businesses as [string, string];
+	const stops: [Record<string, string>, string][] = [
+		[{ scope: "action_class", business: biz, kind: "purchase" }, "purchase at Ledgerline Templates"],
+		[{ scope: "business", business: other }, "Quiet Hours Audio"],
+		[{ scope: "entity" }, "the entity"],
+		[{ scope: "portfolio" }, "the whole portfolio"],
+	];
+	for (const [fields, label] of stops) {
+		const r = await c.post("/stop", fields);
+		assert.match(r.html, /Stopped\. No new capability/, label);
+		assert.match(r.html, new RegExp(`Stopped: ${label}, since`), label);
+	}
+	const held = await rows("select id, scope, scope_ref, kind from hold where class = 'stop' and released_at is null order by placed_at, id");
+	assert.deepEqual(
+		held.map((h) => [h.scope, h.scope_ref, h.kind]),
+		[
+			["action_class", biz, "purchase"],
+			["business", other, null],
+			["entity", w.entity, null],
+			["portfolio", null, null],
+		],
+	);
+	for (const h of held) assert.match((await c.post("/resume", { hold: h.id })).html, /Resumed\./);
+	assert.equal((await rows("select count(*)::int as n from hold where class = 'stop' and released_at is null"))[0].n, 0);
+	// A stop that names nothing real is refused, and nothing is placed.
+	for (const fields of [{ scope: "business", business: "biz_00000000000000000000000000" }, { scope: "business", business: "" }, { scope: "action_class", business: biz, kind: "teleport" }]) {
+		const r = await c.post("/stop", fields);
+		assert.match(r.html, /Control refused: unknown target\./, JSON.stringify(fields));
+	}
+	assert.equal((await c.post("/stop", { scope: "connector" })).status, 400);
+	assert.equal((await rows("select count(*)::int as n from hold where class = 'stop' and released_at is null"))[0].n, 0);
+});
+
+test("Every console command's event carries the owner's session: its id, the owner's object id and the sign-in time", async () => {
+	const since = Number((await rows("select coalesce(max(seq), 0) as s from event"))[0].s);
+	const c = await signedIn();
+	const req = await w.submit("example-storage");
+	await c.post("/approvals/decide", { request: req.request, outcome: "rejected" });
+	await c.post("/stop", { scope: "portfolio" });
+	const hold = (await rows("select id from hold where scope = 'portfolio' and released_at is null"))[0].id;
+	await c.post("/resume", { hold });
+	const ox = (await rows("insert into owner_exception (id, business, deadline, act) values ('ox_' || lpad('1', 26, '0'), $1, now() + interval '7 days', 'Sign the packet') returning id", [w.businesses[0]]))[0].id;
+	await c.post("/batch/clear", { exception: ox, active_seconds: "30" });
+	const policy = await c.post("/policy/preview", { document: JSON.stringify((await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document) });
+	const body = field(policy.html, "body");
+	assert.match((await c.post("/policy/publish", { body, signature: w.signBody(body) })).html, /Published\./);
+	const types = ["approval.decided", "owner.stop", "owner.resume", "owner.exception_cleared", "policy.published"];
+	const events = await rows("select type, payload -> 'session' as session from event where type = any ($1) and seq > $2 order by seq", [types, since]);
+	assert.deepEqual(events.map((e) => e.type), types);
+	const first = events[0].session;
+	assert.equal(first.oid, OWNER.oid);
+	assert.match(first.id, /^[A-Za-z0-9_-]{22}$/);
+	assert.ok(Date.parse(first.signed_in_at) <= Date.now());
+	for (const e of events) assert.deepEqual(e.session, first, e.type);
+	// Another sign-in is another session.
+	const c2 = await signedIn();
+	await c2.post("/stop", { scope: "portfolio" });
+	const again = await rows("select payload -> 'session' as session, payload ->> 'hold' as hold from event where type = 'owner.stop' order by seq desc limit 1");
+	assert.notEqual(again[0].session.id, first.id);
+	await c2.post("/resume", { hold: again[0].hold });
+});
+
+test("G-31: the owner signs the owner decision record from the console with the passkey, and control's start check reads it", async () => {
+	const c = await signedIn();
+	const page = await c.get("/decisions");
+	assert.equal(page.status, 200);
+	assert.match(page.html, /O-7/);
+	const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+	const bad = await c.post("/decisions/preview", { document: JSON.stringify({ ...decisions, "O-99": decisions["O-1"] }) });
+	assert.equal(bad.status, 422);
+	assert.match(bad.html, /O-99 is not an owner decision id/);
+	const preview = await c.post("/decisions/preview", { document: JSON.stringify(decisions) });
+	const body = field(preview.html, "body");
+	assert.deepEqual(JSON.parse(body).decisions, decisions);
+	assert.match((await c.post("/decisions/sign", { body, signature: w.signBody(body, { flags: 0x01 }) })).html, /Control refused: owner signature required\./, "an assertion without user verification");
+	assert.match((await c.post("/decisions/sign", { body, signature: w.signBody(body) })).html, /Signed\. The owner decision record is version 1\./);
+	assert.deepEqual(await w.a.startRefusals("production", "2026-12-04" as never), []);
+	const e = await rows("select payload from event where type = 'owner.decisions_signed'");
+	assert.equal(e[0].payload.session.oid, OWNER.oid);
+	assert.match((await c.get("/decisions")).html, /Version 1/);
+});
+
+test("The policy preview flags each open reservation the proposed policy would not approve", async () => {
+	const c = await signedIn();
+	// A $20 one-off approved by the GM, then reserved: open, approved under the GM's limit.
+	const small = await w.submitOnce();
+	const at = new Date().toISOString() as never;
+	assert.ok((await w.a.decide({ request: small.request, approver: w.role.gm, outcome: { outcome: "approved", expires_at: w.purchase().expires_at as never }, at })).ok);
+	const reserved = await w.a.reserve({ request: small.request, at });
+	assert.ok(reserved.ok && reserved.value.reservation);
+	const policy = (await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document;
+	const same = await c.post("/policy/preview", { document: JSON.stringify(policy) });
+	assert.match(same.html, /No open reservation needs a higher approver under this policy\./);
+	const lower = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
+	const flagged = await c.post("/policy/preview", { document: JSON.stringify(lower) });
+	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td></tr>`));
+});
+
+test("The passkey page enrolls the owner's passkey in the browser, and no page takes a private key", async () => {
+	const c = await signedIn();
+	const page = await c.get("/passkey");
+	assert.equal(page.status, 200);
+	assert.match(page.html, /data-enroll data-rp-id="localhost"/);
+	assert.match(page.html, new RegExp(`Enrolled passkey: ${w.authenticator.passkey.credentialId}`));
+	assert.equal((await c.get("/key")).status, 404);
+	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js"]) {
+		const html = (await c.get(path)).html;
+		assert.doesNotMatch(html, /pkcs8|private key|importKey/i, path);
+	}
+});
+
+test("The inbox shows only this entity's requests", async () => {
+	const c = await signedIn();
+	const mine = await w.submit("example-hosting");
+	const theirs = (
+		await rows(
+			`insert into action_request (id, task, requester, digest, action, state)
+			select 'req_' || lpad('9', 26, '9'), task, requester, encode(sha256(convert_to(digest || 'x', 'UTF8')), 'hex'), jsonb_set(action, '{entity}', '"ent_00000000000000000000000000"'), state
+			from action_request where id = $1 returning id`,
+			[mine.request],
+		)
+	)[0].id;
+	await rows("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{owner}', 'routed')", [theirs]);
+	const inbox = await c.get("/approvals");
+	assert.match(inbox.html, new RegExp(`id="${mine.request}"`));
+	assert.doesNotMatch(inbox.html, new RegExp(theirs));
+});
+
+test("Every page sends the content security policy, and the session cookie is HttpOnly and SameSite", async () => {
+	const anon = client(w.base);
+	const start = await anon.raw("/signin");
+	assert.match(start.headers.getSetCookie().join(), /office_signin=[^;]+; Path=\/; HttpOnly; SameSite=Lax/);
+	const c = await signedIn();
+	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey"]) {
+		const r = await c.raw(path);
+		assert.equal(r.status, 200, path);
+		assert.equal(r.headers.get("content-security-policy"), "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", path);
+		assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+	}
+	const idp = await fetch((await anon.raw("/signin")).headers.get("location") ?? "", { redirect: "manual" });
+	const callback = await anon.raw(idp.headers.get("location") ?? "");
+	assert.match(callback.headers.getSetCookie().join(), /office_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=28800/);
+});
+
+test("A session ends after eight hours, and a sign-in's state works once", async () => {
+	const c = await signedIn();
+	w.skew(8 * 3_600_000 + 1000);
+	try {
+		assert.match((await c.get("/")).html, /Sign in with Microsoft/);
+		assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 401);
+	} finally {
+		w.skew(0);
+	}
+	assert.match((await c.get("/")).html, /Sign in with Microsoft/, "an expired session stays ended");
+	// The tenant answers the same authorize URL twice with two codes for one state. The second must not sign in.
+	const start = await fetch(`${w.base}/signin`, { redirect: "manual" });
+	const cookie = start.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+	const authorize = start.headers.get("location") ?? "";
+	const callback = async () => (await fetch(authorize, { redirect: "manual" })).headers.get("location") ?? "";
+	assert.equal((await fetch(await callback(), { headers: { cookie }, redirect: "manual" })).status, 303, "the first callback signs in");
+	assert.equal((await fetch(await callback(), { headers: { cookie }, redirect: "manual" })).status, 401, "the same sign-in state a second time");
+	assert.equal((await fetch(await callback(), { redirect: "manual" })).status, 401, "a callback without its sign-in cookie");
+});
+
+test("Pending sign-ins are bounded: a flood of sign-in starts drops the oldest, and a fresh one still signs in", async () => {
+	const first = client(w.base);
+	const idp = await fetch((await first.raw("/signin")).headers.get("location") ?? "", { redirect: "manual" });
+	for (let i = 0; i < 200; i++) await fetch(`${w.base}/signin`, { redirect: "manual" });
+	assert.equal((await first.raw(idp.headers.get("location") ?? "")).status, 401, "the oldest pending sign-in was dropped");
+	assert.equal((await client(w.base).signIn()).status, 200);
+});
+
+test("Banners come from the console's own outcome, never from the URL", async () => {
+	const c = await signedIn();
+	const r = await c.get("/?refused=call_support_at_evil.example&done=Your%20account%20is%20verified");
+	assert.doesNotMatch(r.html, /evil\.example|account is verified/);
+	const stopped = await c.post("/stop", { scope: "portfolio" });
+	assert.match(stopped.html, /Stopped\. No new capability/);
+	assert.doesNotMatch((await c.get("/")).html, /Stopped\. No new capability/, "a banner shows once");
+	const hold = (await rows("select id from hold where scope = 'portfolio' and released_at is null"))[0].id;
+	await c.post("/resume", { hold });
+});
+
+test("A malformed form is refused, not answered with a server error", async () => {
+	const c = await signedIn();
+	const fields = { business: w.businesses[0] as string, kind: "purchase", counterparty: "example-hosting", per_action: "336", period: "672", period_days: "30", plan_unit: "28", plan_term: "12" };
+	const r = await c.post("/standing/draft", { ...fields, days: "abc" });
+	assert.equal(r.status, 200);
+	assert.match(r.html, /Control refused: lasts must be a whole number of days from 1 to 90\./);
+	c.forgetCsrf("é".repeat(32));
+	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
+});
