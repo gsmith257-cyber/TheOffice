@@ -39,7 +39,7 @@ const freePort = () =>
 		});
 	});
 
-export async function harness(tag: string, opts: { cents?: number; now?: () => Instant } = {}) {
+export async function harness(tag: string, opts: { cents?: number; now?: () => Instant; enrolled?: boolean } = {}) {
 	const s = await scratch(`console_${tag}`);
 	const consoleUrl = new URL(s.url);
 	consoleUrl.username = "office_console";
@@ -52,7 +52,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script, which records the
 	// passkey it enrolls with recordPasskey, as the operator does.
 	const authenticator = softPasskey("localhost", base);
-	let passkey: Passkey | null = authenticator.passkey;
+	let passkey: Passkey | null = opts.enrolled === false ? null : authenticator.passkey;
 	// The console's clock. A test moves it forward to expire a session.
 	let skewMs = 0;
 	const now = opts.now ?? (() => new Date(Date.now() + skewMs).toISOString() as Instant);

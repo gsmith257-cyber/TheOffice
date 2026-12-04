@@ -1,6 +1,7 @@
-// Build plan PR-09, Live: Playwright drives the console in Chromium through sign-in, approve, stop and resume, and a
-// policy change, checks each step in the database, and writes the screenshots in live/screenshots/. It runs on a
-// throwaway database with the fake Entra tenant, so no real tenant or credential is involved.
+// Build plan PR-09, Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with
+// Chromium's virtual authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, and a
+// passkey-signed policy change. It checks each step in the database and writes the screenshots in live/screenshots/.
+// It runs on a throwaway database with the fake Entra tenant, so no real tenant or credential is involved.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
 // Playwright and its Chromium come from the machine, not the workspace: `npm install -g playwright` and
 // `npx playwright install chromium` once, or a runner image that has them.
@@ -12,18 +13,23 @@ import { join } from "node:path";
 import { newId } from "../../core/ids.ts";
 import { harness, type Vendor } from "../harness.ts";
 
-type Locator = { click(): Promise<void>; fill(v: string): Promise<void>; first(): Locator; textContent(): Promise<string | null>; waitFor(): Promise<void> };
+type Locator = { click(): Promise<void>; fill(v: string): Promise<void>; first(): Locator; nth(i: number): Locator; locator(selector: string): Locator; textContent(): Promise<string | null>; waitFor(): Promise<void>; selectOption(v: string): Promise<unknown> };
+type Cdp = { send(method: string, params?: object): Promise<Record<string, unknown>> };
 type Page = {
 	goto(url: string): Promise<unknown>;
+	reload(): Promise<unknown>;
 	screenshot(o: { path: string; fullPage: boolean }): Promise<unknown>;
 	locator(selector: string): Locator;
 	getByRole(role: string, o: { name: string | RegExp; exact?: boolean }): Locator;
-	getByText(text: string): Locator;
+	getByText(text: string | RegExp): Locator;
 	waitForURL(url: RegExp): Promise<void>;
 	inputValue(selector: string): Promise<string>;
 	on(event: "pageerror", f: (e: Error) => void): void;
+	clock: { install(o?: object): Promise<void>; runFor(ms: number): Promise<void> };
+	mouse: { move(x: number, y: number): Promise<void> };
 };
-type Browser = { newContext(o: object): Promise<{ newPage(): Promise<Page> }>; close(): Promise<void>; version(): string };
+type Context = { newPage(): Promise<Page>; newCDPSession(p: Page): Promise<Cdp> };
+type Browser = { newContext(o: object): Promise<Context>; close(): Promise<void>; version(): string };
 const require = createRequire(import.meta.url);
 function playwright(): { chromium: { launch(): Promise<Browser> } } {
 	try {
@@ -37,7 +43,7 @@ function playwright(): { chromium: { launch(): Promise<Browser> } } {
 const shots = new URL("./screenshots/", import.meta.url).pathname;
 mkdirSync(shots, { recursive: true });
 
-const w = await harness("live");
+const w = await harness("live", { enrolled: false });
 const browser = await playwright().chromium.launch();
 const steps: string[] = [];
 try {
@@ -46,7 +52,6 @@ try {
 	const vendors: Vendor[] = ["example-analytics", "example-search", "example-hosting", "example-backup", "example-storage", "example-analytics"];
 	const requests = [];
 	for (const v of vendors) requests.push(await w.submit(v));
-	// Two renewals the owner approved last week are reserved, so some cash is committed.
 	for (const v of ["example-hosting", "example-search"] as const) {
 		const r = await w.submit(v);
 		const now = new Date().toISOString() as never;
@@ -54,7 +59,7 @@ try {
 		assert.ok((await w.a.reserve({ request: r.request, at: now })).ok);
 	}
 	const acts: [number, string, number][] = [
-		[0, "Confirm the analytics renewal the CEO escalated", 0],
+		[1, "Confirm the search renewal the CEO escalated", 0],
 		[3, "Open the backup vendor account: packet attached", 9],
 		[4, "Confirm the storage plan change made in the provider portal", 1],
 	];
@@ -69,74 +74,156 @@ try {
 
 	const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
 	const page = await ctx.newPage();
+	// Chromium's virtual authenticator stands in for the owner's device: it holds the passkey and verifies the user.
+	const cdp = await ctx.newCDPSession(page);
+	await cdp.send("WebAuthn.enable");
+	const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+		options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+	});
+	// The batch page's clock runs on Playwright's fake time, so minutes pass in a moment.
+	await page.clock.install();
 	const errors: string[] = [];
 	page.on("pageerror", (e) => errors.push(e.message));
 	const shot = async (name: string, note: string) => {
 		await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
 		steps.push(`${name}: ${note}`);
 	};
+	const banner = async (text: RegExp) => assert.match((await page.locator(".banner.done").textContent()) ?? "", text);
+	const count = async (sql: string, args: unknown[]) => (await w.s.admin.query(sql, args)).rows[0].n as number;
 
 	await page.goto(`${w.base}/`);
 	await shot("01-sign-in", "the console asks the owner to sign in with Microsoft");
 	await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
 	await page.waitForURL(/\/$/);
 	assert.match((await page.locator('[data-field="freeCash"]').first().textContent()) ?? "", /^\$[\d,]+\.\d\d$/);
-	await shot("02-cash", "signed in through the fake Entra tenant: free cash, the cash strip, envelopes, limits, businesses");
+	await shot("02-cash", "signed in through the fake Entra tenant: free cash, the cash strip, envelopes, limits, businesses, stops");
 
-	await page.goto(`${w.base}/key`);
-	await page.locator('textarea[name="pkcs8"]').fill(w.owner.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"));
-	await page.getByRole("button", { name: "Store in this browser" }).click();
-	await page.getByText("A signing key is stored in this browser.").waitFor();
-	await shot("03-signing-key", "the owner key is stored in the browser as a non-extractable WebCrypto key");
+	// Enrollment: the owner creates a passkey; the operator records what the page shows.
+	await page.goto(`${w.base}/passkey`);
+	await page.getByRole("button", { name: "Create a passkey" }).click();
+	await page.getByText("Passkey created.").waitFor();
+	const record = JSON.parse((await page.locator("pre[data-passkey-record]").textContent()) ?? "");
+	const enrolled = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials as { credentialId: string }[];
+	assert.equal(enrolled.length, 1);
+	w.recordPasskey(record);
+	await shot("03-passkey", "the owner created a passkey in the authenticator; the page shows only its public record for the operator");
 
 	await page.goto(`${w.base}/approvals`);
 	await shot("04-approvals", "six requests wait on the owner, soonest to expire first");
 	const first = requests[0]?.request as string;
 	await page.locator(`tr[id="${first}"] button[value="approved"]`).click();
-	await page.waitForURL(/\/approvals\?done=/);
+	await banner(/^Approved/);
 	assert.equal((await w.s.admin.query("select state from action_request where id = $1", [first])).rows[0].state, "approved");
 	await shot("05-approved", "approved: control recorded the owner's decision, and the request left the inbox");
 
+	// Owner minutes: twenty seconds on one item, then two and a half minutes of activity on another and ten idle
+	// minutes, then a reload. Each item counts only its own open, active time.
 	await page.goto(`${w.base}/batch`);
-	await shot("06-weekly-batch", "the weekly batch: the item older than 7 days first, then by blocked value, with the owner-minute timer");
+	const items = page.locator("li[data-exception]");
+	const clock = async (i: number) => {
+		const [m, s] = ((await items.nth(i).locator(".timer output").textContent()) ?? "").split(":").map(Number);
+		return (m ?? 0) * 60 + (s ?? 0);
+	};
+	await items.nth(1).locator("summary").click();
+	await page.mouse.move(120, 300);
+	await page.clock.runFor(20_000);
+	const glance = await clock(1);
+	assert.ok(glance >= 19 && glance <= 25, `the glanced item counted ${glance} s`);
+	await items.nth(0).locator("summary").click();
+	for (let i = 0; i < 3; i++) {
+		await page.mouse.move(200 + i * 40, 300);
+		await page.clock.runFor(50_000);
+	}
+	await page.clock.runFor(600_000);
+	const seconds = await clock(0);
+	const counted = (await items.nth(0).locator(".timer output").textContent()) ?? "";
+	assert.ok(seconds >= 150 && seconds <= 211, `counted ${counted}: the activity plus at most a minute of idle`);
+	assert.equal(await clock(1), glance, "a closed item's clock stops");
+	await shot("06-weekly-batch", `the weekly batch, oldest past 7 days first, then by blocked value; the open item's clock reads ${counted} after 2.5 active and 10 idle minutes`);
+	await page.reload();
+	assert.equal(await clock(0), seconds, "a reload keeps the count and adds nothing");
+	// The session has lasted longer than the count, as it would have in real time.
+	w.skew(15 * 60_000);
+	const exception = (await w.s.admin.query("select id from owner_exception where act = $1", [acts[1]?.[1]])).rows[0].id;
+	await items.nth(0).locator("summary").click();
+	await page.getByRole("button", { name: `Done: ${acts[1]?.[1]}` }).click();
+	await banner(/^Done\. \d owner minutes recorded\./);
+	const minutes = (await w.s.admin.query("select payload ->> 'minutes' as m from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [exception])).rows[0].m;
+	assert.equal(Number(minutes), Math.ceil(seconds / 60));
+	await shot("07-batch-done", `Done recorded ${minutes} owner minutes for the item; the item glanced at keeps its own ${glance} seconds`);
+	assert.equal(await clock(0), glance, "the next item keeps only its own count");
 
-	await page.goto(`${w.base}/`);
-	await page.getByRole("button", { name: `Stop ${w.names[1]}` }).click();
-	await page.waitForURL(/\/\?done=/);
-	const hold = (await w.s.admin.query("select id from hold where class = 'stop' and scope_ref = $1 and released_at is null", [w.businesses[1]])).rows[0]?.id;
-	assert.ok(hold, "control placed the stop");
-	await shot("07-stopped", `${w.names[1]} is stopped: a banner on every page, the stop listed with its time`);
-	await page.getByRole("button", { name: `Resume ${w.names[1]}` }).first().click();
-	await page.waitForURL(/\/\?done=/);
-	assert.equal((await w.s.admin.query("select count(*)::int as n from event where type = 'owner.resume' and payload ->> 'hold' = $1", [hold])).rows[0].n, 1);
-	await shot("08-resumed", `${w.names[1]} runs again, and control recorded owner.resume`);
+	// Each stop scope, then its resume.
+	const scopes: [string, () => Promise<void>, string, string][] = [
+		["business", () => page.getByRole("button", { name: `Stop ${w.names[1]}` }).click(), w.names[1] as string, "08-stop-business"],
+		[
+			"action_class",
+			async () => {
+				await page.locator(".stop-class select[name=business]").selectOption(w.businesses[0] as string);
+				await page.locator(".stop-class select[name=kind]").selectOption("purchase");
+				await page.getByRole("button", { name: "Stop this action class" }).click();
+			},
+			`purchase at ${w.names[0]}`,
+			"09-stop-action-class",
+		],
+		["entity", () => page.getByRole("button", { name: "Stop the entity" }).click(), "the entity", "10-stop-entity"],
+		["portfolio", () => page.getByRole("button", { name: "Stop the whole portfolio" }).click(), "the whole portfolio", "11-stop-portfolio"],
+	];
+	for (const [scope, act, label, name] of scopes) {
+		await page.goto(`${w.base}/`);
+		await act();
+		await banner(/^Stopped\./);
+		const hold = (await w.s.admin.query("select id from hold where class = 'stop' and scope = $1 and released_at is null", [scope])).rows[0]?.id;
+		assert.ok(hold, `control placed the ${scope} stop`);
+		assert.equal(await count("select count(*)::int as n from event where type = 'owner.stop' and payload ->> 'hold' = $1 and payload -> 'session' ->> 'oid' is not null", [hold]), 1);
+		await page.getByText(`Stopped: ${label},`).waitFor();
+		await shot(name, `${label} is stopped: owner.stop carries the owner's session, and a banner shows on every page`);
+		await page.getByRole("button", { name: `Resume ${label}` }).first().click();
+		await banner(/^Resumed\./);
+		assert.equal(await count("select count(*)::int as n from event where type = 'owner.resume' and payload ->> 'hold' = $1", [hold]), 1);
+	}
+	await shot("12-resumed", "every stop resumed, and control recorded owner.resume for each");
 
 	await page.goto(`${w.base}/policy`);
 	const doc = JSON.parse(await page.inputValue("#document"));
 	await page.locator("#document").fill(JSON.stringify({ ...doc, free_cash_shares_bps: { ...doc.free_cash_shares_bps, pilot: 4999 } }, null, 2));
 	await page.getByRole("button", { name: "Preview" }).click();
 	assert.match((await page.locator(".banner.refused").textContent()) ?? "", /free_cash_shares_bps must sum to 10000/);
-	await shot("09-policy-refused", "a policy whose shares sum to 9,999 is refused before anything is signed");
+	await shot("13-policy-refused", "a policy whose shares sum to 9,999 is refused before anything is signed");
 	const next = { ...doc, reserve: { ...doc.reserve, floor_cents: 25_000 }, single_action_limits: { ...doc.single_action_limits, ceo: { share_of_free_cash_bps: 3000, max_cents: 40_000 } } };
 	await page.locator("#document").fill(JSON.stringify(next, null, 2));
 	await page.getByRole("button", { name: "Preview" }).click();
-	await shot("10-policy-preview", "the proposal side by side with the current policy: each figure is derive() over today's state");
-	const before = (await w.s.admin.query("select max(version)::int as v from policy_version where entity = $1", [w.entity])).rows[0].v;
-	await page.getByRole("button", { name: "Sign and submit" }).click();
-	await page.waitForURL(/\/policy\?done=/);
-	const after = await w.s.admin.query("select version, document from policy_version where entity = $1 order by version desc limit 1", [w.entity]);
+	await shot("14-policy-preview", "the proposal beside the current policy, each figure derive() over today's state, and the open reservations it would not approve");
+	const before = await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]);
+	// With presence off, the authenticator waits for a touch that never comes, so the page holds its prompt. The owner
+	// walks away and nothing is submitted. Then the owner previews again and confirms.
+	await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: false });
+	await page.getByRole("button", { name: "Sign with passkey" }).click();
+	await page.getByText("Confirm with your passkey").waitFor();
+	await shot("15-passkey-prompt", "Sign with passkey: the browser asks the authenticator to sign the SHA-256 of exactly this document");
+	await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: true });
+	await page.goto(`${w.base}/policy`);
+	assert.equal(await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]), before, "an unconfirmed prompt submits nothing");
+	await page.locator("#document").fill(JSON.stringify(next, null, 2));
+	await page.getByRole("button", { name: "Preview" }).click();
+	await page.getByRole("button", { name: "Sign with passkey" }).click();
+	await banner(/^Published\./);
+	const after = await w.s.admin.query("select version, document, signature from policy_version where entity = $1 order by version desc limit 1", [w.entity]);
 	assert.equal(after.rows[0].version, before + 1);
 	assert.equal(after.rows[0].document.single_action_limits.ceo.max_cents, 40_000);
-	await shot("11-policy-published", "signed in the browser with the owner key; control verified it and published the new version");
+	assert.match(after.rows[0].signature, /^webauthn\./);
+	await shot("16-policy-published", "the passkey signed it; control checked the assertion and published the new version");
 
 	await page.goto(`${w.base}/standing`);
-	await shot("12-standing", "the standing authorization editor");
+	await shot("17-standing", "the standing authorization editor");
+	await page.goto(`${w.base}/decisions`);
+	await shot("18-decisions", "the owner decision record, signed with the passkey like a policy");
 
 	const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })).newPage();
 	await phone.goto(`${w.base}/signin`);
 	await phone.waitForURL(/\/$/);
-	await phone.screenshot({ path: join(shots, "13-cash-phone.png"), fullPage: true });
-	steps.push("13-cash-phone: the cash view and the stop buttons at phone width");
+	await phone.screenshot({ path: join(shots, "19-cash-phone.png"), fullPage: true });
+	steps.push("19-cash-phone: the cash view and every stop at phone width");
 
 	assert.deepEqual(errors, [], "no script errors in the pages");
 	console.log(JSON.stringify({ chromium: browser.version(), screenshots: shots, steps }, null, 2));
