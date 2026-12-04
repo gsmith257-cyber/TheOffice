@@ -30,7 +30,7 @@
 		"external_transaction": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"receipt": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"mail_message": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT", "UPDATE (task)"], "office_console": ["SELECT"]},
-		"mail_cursor": {"office_executor": ["SELECT", "INSERT", "UPDATE (deltatoken, updated_at)"], "office_console": ["SELECT"]},
+		"mail_cursor": {"office_executor": ["SELECT", "INSERT", "UPDATE (deltatoken, skiptoken, updated_at)"], "office_console": ["SELECT"]},
 		"mail_subscription": {"office_executor": ["SELECT", "INSERT", "UPDATE (expires_at)"], "office_console": ["SELECT"]},
 		"mail_suppression": {"office_control": ["SELECT", "INSERT"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
 		"customer_contact": {"office_control": ["SELECT", "INSERT", "UPDATE (state, confirmed_at)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},

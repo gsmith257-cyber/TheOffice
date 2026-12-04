@@ -35,8 +35,10 @@ export type InboundMessage = {
 	label: "untrusted";
 };
 
-// Delta state for one mailbox folder: the $deltatoken that closed the last complete round, or null before the first.
-export type Cursor = { mailbox: string; folder: string; deltatoken: string | null };
+// Delta state for one mailbox folder: the $deltatoken that closed the last complete round, or null before the first,
+// and the $skiptoken of the next page when a round stopped at its page limit, or null. A round resumes from the
+// $skiptoken when there is one, so a backlog of any size syncs over several rounds.
+export type Cursor = { mailbox: string; folder: string; deltatoken: string | null; skiptoken: string | null };
 
 // The footer every outbound message carries: the AI disclosure first, then the O-11 postal address and an unsubscribe
 // link (G-50).

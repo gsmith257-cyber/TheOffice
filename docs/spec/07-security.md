@@ -46,7 +46,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `external_transaction` | `executor`, from a provider's answer to a call or from its feed | nobody |
 | `receipt` | `executor`, after each provider call | nobody |
 | `mail_message` | `executor`, from a mail connector's delta answers | `control`, only `task`, when it opens the message's task |
-| `mail_cursor` | `executor`, when a delta round completes | `executor`, only `deltatoken` and `updated_at`, when the next round completes |
+| `mail_cursor` | `executor`, when a delta round completes or stops at its page limit | `executor`, only `deltatoken`, `skiptoken` and `updated_at`, when the next round does |
 | `mail_subscription` | `executor`, from Graph's answer when it creates a subscription | `executor`, only `expires_at`, when it renews one |
 | `mail_suppression` | `control`, when a recipient follows an unsubscribe link | nobody. G-50 refuses a send to it. |
 | `customer_contact` | `control`, when a customer gives a contact | `control`, only `state` and `confirmed_at`, when the customer confirms it through the old contact |

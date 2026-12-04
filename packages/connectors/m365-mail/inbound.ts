@@ -8,6 +8,10 @@
 //     (https://learn.microsoft.com/graph/change-notifications-overview#subscription-lifetime)
 //   - delta rounds page by @odata.nextLink with $skiptoken and end with @odata.deltaLink with $deltatoken
 //     (https://learn.microsoft.com/graph/delta-query-messages)
+//   - the notification URL is validated by a POST with ?validationToken=, which must be answered within 10 seconds
+//     with 200, text/plain and the decoded token; a notification is answered 202 at once and validated after, and an
+//     invalid one is ignored (https://learn.microsoft.com/graph/change-notifications-delivery-webhooks, read
+//     4 December 2026)
 import { timingSafeEqual } from "node:crypto";
 import type { Manifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -63,6 +67,23 @@ export function notifications(payload: unknown, subs: ReadonlyMap<string, Subscr
 	return { wakes, rejected };
 }
 
+export type HookResponse = { status: number; contentType: string; body: string };
+
+// The webhook endpoint for both notificationUrl and lifecycleNotificationUrl. A validation request echoes its token; a
+// notification collection is answered 202 whatever it holds, and only items whose clientState matches wake a resync.
+export function webhook(req: { method: string; url: string; body: string }, subs: ReadonlyMap<string, Subscription>): HookResponse & { wakes: Wake[]; rejected: number } {
+	if (req.method !== "POST") return { status: 405, contentType: "text/plain", body: "", wakes: [], rejected: 0 };
+	const token = new URL(req.url, "https://hooks.invalid").searchParams.get("validationToken");
+	if (token !== null) return { status: 200, contentType: "text/plain", body: token, wakes: [], rejected: 0 };
+	let payload: unknown = null;
+	try {
+		payload = JSON.parse(req.body);
+	} catch {
+		// Ignored, like a forged notification.
+	}
+	return { status: 202, contentType: "text/plain", body: "", ...notifications(payload, subs) };
+}
+
 const minutesAfter = (at: Instant, minutes: number): Instant => new Date(Date.parse(at) + minutes * 60_000).toISOString() as Instant;
 
 export function createSubscription(c: { mailbox: string; folder: string; notification_url: string; client_state: string; at: Instant }): Call {
@@ -93,8 +114,12 @@ export const renewSubscription = (s: Subscription, at: Instant): Call => ({
 
 export const dueForRenewal = (s: Subscription, at: Instant): boolean => Date.parse(s.expires_at) - Date.parse(at) <= RENEW_BEFORE_MINUTES * 60_000;
 
-// Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a draft the mailbox sent.
-export function parseMessage(raw: unknown, mailbox: string, folder: string): InboundMessage | null {
+const instant = (v: unknown): Instant | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? (new Date(Date.parse(v)).toISOString() as Instant) : null);
+
+// Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a message without an id or a
+// sender. A message without a usable receivedDateTime takes its sentDateTime, or else `at`, the time of the round, so
+// one odd message never stops the round.
+export function parseMessage(raw: unknown, mailbox: string, folder: string, at: Instant): InboundMessage | null {
 	const m = raw as Record<string, unknown> & { from?: { emailAddress?: { address?: unknown } }; body?: { content?: unknown }; replyTo?: { emailAddress?: { address?: unknown } }[] };
 	if (typeof m !== "object" || m === null || "@removed" in m) return null;
 	const from = m.from?.emailAddress?.address;
@@ -111,23 +136,31 @@ export function parseMessage(raw: unknown, mailbox: string, folder: string): Inb
 		subject: typeof m.subject === "string" ? m.subject : "",
 		body,
 		body_sha256: sha256(body),
-		received_at: new Date(Date.parse(String(m.receivedDateTime))).toISOString() as Instant,
+		received_at: instant(m.receivedDateTime) ?? instant(m.sentDateTime) ?? at,
 		label: "untrusted",
 	};
 }
 
-// One delta round: from the cursor's $deltatoken, or a full sync without one, page by nextLink until a deltaLink
-// closes the round. Each link becomes a Call through callFromLink, so no URL from Graph is sent as it came. The new
-// cursor is returned only with a complete round, so a failure part way leaves the old cursor and the next round
-// repeats the pages; the caller records messages by graph id, so a repeat adds nothing.
-export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknown>, cursor: Cursor, maxPages = 100): Promise<{ messages: InboundMessage[]; cursor: Cursor }> {
+// One delta round: from the cursor's $skiptoken when a round stopped part way, else its $deltatoken, or a full sync
+// without either, page by nextLink until a deltaLink closes the round. Each link becomes a Call through callFromLink,
+// so no URL from Graph is sent as it came. After `maxPages` pages the round stops and returns the next page's
+// $skiptoken with the messages so far, so the caller records both and the next round goes on from there. A failure
+// part way returns nothing, so the next round repeats the pages; the caller records messages by graph id, so a repeat
+// adds nothing.
+export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknown>, cursor: Cursor, at: Instant, maxPages = 100): Promise<{ messages: InboundMessage[]; cursor: Cursor }> {
 	const params = { mailbox: cursor.mailbox, folder: cursor.folder };
-	let call: Call = { operation: "messages.delta", params, query: cursor.deltatoken === null ? {} : { $deltatoken: cursor.deltatoken }, body: null, key: null };
+	const query = cursor.skiptoken !== null ? { $skiptoken: cursor.skiptoken } : cursor.deltatoken !== null ? { $deltatoken: cursor.deltatoken } : {};
+	let call: Call = { operation: "messages.delta", params, query, body: null, key: null };
 	const messages: InboundMessage[] = [];
-	for (let page = 0; page < maxPages; page++) {
+	for (let page = 0; ; page++) {
+		if (page === maxPages) {
+			const skiptoken = call.query.$skiptoken;
+			if (!skiptoken) throw new Disallowed(`${PROVIDER}: a nextLink without a $skiptoken`);
+			return { messages, cursor: { ...cursor, skiptoken } };
+		}
 		const answer = (await fetch(call)) as { value?: unknown[]; "@odata.nextLink"?: unknown; "@odata.deltaLink"?: unknown };
 		for (const raw of answer?.value ?? []) {
-			const msg = parseMessage(raw, cursor.mailbox, cursor.folder);
+			const msg = parseMessage(raw, cursor.mailbox, cursor.folder, at);
 			if (msg) messages.push(msg);
 		}
 		const next = answer?.["@odata.nextLink"];
@@ -139,9 +172,8 @@ export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknow
 		if (typeof done === "string") {
 			const token = callFromLink(m, "messages.delta", params, done).query.$deltatoken;
 			if (!token) throw new Disallowed(`${PROVIDER}: a deltaLink without a $deltatoken`);
-			return { messages, cursor: { ...cursor, deltatoken: token } };
+			return { messages, cursor: { ...cursor, deltatoken: token, skiptoken: null } };
 		}
 		throw new Disallowed(`${PROVIDER}: a delta page with neither a nextLink nor a deltaLink`);
 	}
-	throw new Disallowed(`${PROVIDER}: a delta round longer than ${maxPages} pages`);
 }

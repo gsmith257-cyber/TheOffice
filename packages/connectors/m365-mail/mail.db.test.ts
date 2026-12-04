@@ -85,7 +85,7 @@ async function world() {
 
 	// The executor's inbound sync: one delta round, recorded with its cursor.
 	async function sync(): Promise<number> {
-		const round = await deltaRound(adapter.parsed, send, await cursorOf(execPool, connector, A, "inbox"));
+		const round = await deltaRound(adapter.parsed, send, await cursorOf(execPool, connector, A, "inbox"), T0);
 		return recordRound(execPool, { connector, business, messages: round.messages, cursor: round.cursor, at: T0 });
 	}
 
@@ -125,7 +125,7 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	assert.equal(await w.sync(), 1);
 	assert.equal(await w.sync(), 0, "the next round starts from the stored cursor");
 	// A round that failed before its cursor was stored is repeated in full, and adds nothing.
-	const again = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null });
+	const again = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, T0);
 	assert.equal(await recordRound(execPool, { connector: w.connector, business: w.business, messages: again.messages, cursor: again.cursor, at: T0 }), 0);
 	const tasks = await openTasks(s.control, w.entity);
 	assert.equal(tasks.length, 1);
@@ -336,4 +336,19 @@ test("G-27: a fixture app with tenant-wide Mail.Read fails the scan and holds ma
 	ok(await w.a.placeHold({ scope: { scope: "connector", connector: w.connector }, class: "compliance", by: w.role.compliance, at: T1 }));
 	assert.equal(reason(await (await w.start()).execute(cap)), "blocked");
 	assert.equal(w.fake.sent.length, 0);
+});
+
+test("a round stopped at its page limit stores its $skiptoken, and the next rounds go on from it until the backlog is in", async () => {
+	const w = await world();
+	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}-${w.business}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: T0 });
+	const round = async () => {
+		const r = await deltaRound(w.adapter.parsed, w.send, await cursorOf(execPool, w.connector, A, "inbox"), T0, 1);
+		await recordRound(execPool, { connector: w.connector, business: w.business, messages: r.messages, cursor: r.cursor, at: T0 });
+		return cursorOf(execPool, w.connector, A, "inbox");
+	};
+	assert.deepEqual(await round(), { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: "2" });
+	let c = await round();
+	for (let i = 0; i < 5 && c.deltatoken === null; i++) c = await round();
+	assert.deepEqual([c.deltatoken, c.skiptoken], ["5", null]);
+	assert.equal((await s.admin.query("select count(*)::int as n from mail_message where connector = $1", [w.connector])).rows[0].n, 5);
 });

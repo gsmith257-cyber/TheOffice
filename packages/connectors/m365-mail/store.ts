@@ -40,19 +40,19 @@ export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; bu
 					[r.connector, r.business, m.mailbox, m.folder, m.graph_id, m.internet_message_id, m.from, m.reply_to, m.subject, m.body, m.body_sha256, m.received_at],
 				)
 			).rowCount ?? 0;
-		if (r.cursor.deltatoken !== null)
+		if (r.cursor.deltatoken !== null || r.cursor.skiptoken !== null)
 			await c.query(
-				`insert into mail_cursor (connector, mailbox, folder, deltatoken, updated_at) values ($1, $2, $3, $4, $5)
-				on conflict (connector, mailbox, folder) do update set deltatoken = excluded.deltatoken, updated_at = excluded.updated_at`,
-				[r.connector, r.cursor.mailbox, r.cursor.folder, r.cursor.deltatoken, r.at],
+				`insert into mail_cursor (connector, mailbox, folder, deltatoken, skiptoken, updated_at) values ($1, $2, $3, $4, $5, $6)
+				on conflict (connector, mailbox, folder) do update set deltatoken = excluded.deltatoken, skiptoken = excluded.skiptoken, updated_at = excluded.updated_at`,
+				[r.connector, r.cursor.mailbox, r.cursor.folder, r.cursor.deltatoken, r.cursor.skiptoken, r.at],
 			);
 		return added;
 	});
 }
 
 export async function cursorOf(pool: pg.Pool, connector: ConnectorId, mailbox: string, folder: string): Promise<Cursor> {
-	const row = (await pool.query("select deltatoken from mail_cursor where connector = $1 and mailbox = $2 and folder = $3", [connector, mailbox, folder])).rows[0];
-	return { mailbox, folder, deltatoken: row ? String(row.deltatoken) : null };
+	const row = (await pool.query("select deltatoken, skiptoken from mail_cursor where connector = $1 and mailbox = $2 and folder = $3", [connector, mailbox, folder])).rows[0];
+	return { mailbox, folder, deltatoken: row?.deltatoken ?? null, skiptoken: row?.skiptoken ?? null };
 }
 
 // As office_control: a task for each inbound message of the entity that has none.

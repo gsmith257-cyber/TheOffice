@@ -8,7 +8,7 @@ import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, Disallowed, NoResponse, requestFor } from "../../executor/connector.ts";
 import { FakeGraph, GRAPH, GraphError } from "./fake.ts";
-import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, renewSubscription, type Subscription } from "./inbound.ts";
+import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, renewSubscription, type Subscription, webhook } from "./inbound.ts";
 import { type Footer, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
 import { unsubscribeLink, verifyToken } from "./unsubscribe.ts";
 
@@ -162,7 +162,7 @@ test("G-16: a reply whose send answer was lost is found by its key in Sent Items
 test("delta rounds page by nextLink, end at a deltaLink, and resume from the stored $deltatoken", async () => {
 	const w = world();
 	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: `s${i}`, body: `b${i}`, receivedDateTime: AT });
-	const first = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null });
+	const first = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
 	assert.deepEqual(
 		first.messages.map((m) => m.graph_id),
 		["msg-1", "msg-2", "msg-3", "msg-4", "msg-5"],
@@ -171,7 +171,7 @@ test("delta rounds page by nextLink, end at a deltaLink, and resume from the sto
 	assert.equal(first.messages[0]?.label, "untrusted");
 	assert.deepEqual(first.messages[0]?.reply_to, ["attacker@elsewhere.example.net"]);
 	w.fake.deliver(A, { id: "msg-6", internetMessageId: "<6@x.example.net>", from: "p6@x.example.net", subject: "s6", body: "b6", receivedDateTime: AT });
-	const second = await deltaRound(w.adapter.parsed, w.send, first.cursor);
+	const second = await deltaRound(w.adapter.parsed, w.send, first.cursor, AT);
 	assert.deepEqual(
 		second.messages.map((m) => m.graph_id),
 		["msg-6"],
@@ -190,7 +190,7 @@ test("a link from Graph is parsed into a call, never sent as it came", async () 
 		w.fake.deliver(A, { id: "msg-2", internetMessageId: "<2@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 		w.fake.deliver(A, { id: "msg-3", internetMessageId: "<3@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 		w.fake.hostileLink = link;
-		await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null }), Disallowed, name);
+		await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT), Disallowed, name);
 		assert.equal(w.fake.calls.length, 1, `${name}: only the first page was fetched`);
 	}
 	// A link's path is never read: a link to another mailbox continues this mailbox's round.
@@ -198,7 +198,7 @@ test("a link from Graph is parsed into a call, never sent as it came", async () 
 	w.fake.deliver(A, { id: "msg-2", internetMessageId: "<2@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 	w.fake.deliver(A, { id: "msg-3", internetMessageId: "<3@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 	w.fake.hostileLink = `https://${GRAPH}/v1.0/users/${encodeURIComponent(B)}/mailFolders/inbox/messages/delta?$skiptoken=2`;
-	await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null });
+	await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
 	assert.ok(w.fake.calls.every((c) => c.path.includes(encodeURIComponent(A))));
 });
 
@@ -242,8 +242,8 @@ test("subscriptions are created for the business's own mailbox, renewed a day be
 
 test("business A's app reads A's mailbox and is denied B's and the owner's", async () => {
 	const w = world();
-	assert.ok((await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null })).messages.length > 0);
-	for (const box of [B, OWNER]) await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: box, folder: "inbox", deltatoken: null }), (e: unknown) => e instanceof GraphError && e.status === 403, box);
+	assert.ok((await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT)).messages.length > 0);
+	for (const box of [B, OWNER]) await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: box, folder: "inbox", deltatoken: null, skiptoken: null }, AT), (e: unknown) => e instanceof GraphError && e.status === 403, box);
 });
 
 test("an unsubscribe link carries its business and address under a MAC, and any change to it is refused", () => {
@@ -255,4 +255,49 @@ test("an unsubscribe link carries its business and address under a MAC, and any 
 	const [payload, sig] = token.split(".");
 	const other = Buffer.from(JSON.stringify(["biz_fixture", "victim@elsewhere.example.net"])).toString("base64url");
 	for (const bad of [`${other}.${sig}`, `${payload}.${(sig ?? "").replace(/^./, (c) => (c === "A" ? "B" : "A"))}`, `${payload}.`, payload ?? "", "", `${payload}.${sig}.x`]) assert.equal(verifyToken(key, bad), null, bad);
+});
+
+test("a backlog longer than one round's page limit syncs over several rounds, each going on from the stored $skiptoken", async () => {
+	const w = world();
+	for (let i = 2; i <= 9; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: AT });
+	const ids: string[] = [];
+	let cursor = { mailbox: A, folder: "inbox", deltatoken: null as string | null, skiptoken: null as string | null };
+	for (let round = 0; round < 3 && cursor.deltatoken === null; round++) {
+		const r = await deltaRound(w.adapter.parsed, w.send, cursor, AT, 2);
+		ids.push(...r.messages.map((m) => m.graph_id));
+		cursor = r.cursor;
+	}
+	assert.deepEqual(ids, ["msg-1", "msg-2", "msg-3", "msg-4", "msg-5", "msg-6", "msg-7", "msg-8", "msg-9"]);
+	assert.deepEqual([cursor.deltatoken, cursor.skiptoken], ["9", null]);
+});
+
+test("a deltaLink without a $deltatoken is refused, and a message without a receivedDateTime still syncs", async () => {
+	const w = world();
+	w.fake.hostileDeltaLink = `https://${GRAPH}/v1.0/users/${encodeURIComponent(A)}/mailFolders/inbox/messages/delta`;
+	await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT), Disallowed);
+	const v = world();
+	v.fake.deliver(A, { id: "msg-undated", internetMessageId: "<u@x.example.net>", from: "p@x.example.net", subject: "s", body: "b" });
+	const r = await deltaRound(v.adapter.parsed, v.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	assert.deepEqual(
+		r.messages.map((m) => [m.graph_id, m.received_at]),
+		[
+			["msg-1", AT],
+			["msg-undated", AT],
+		],
+	);
+});
+
+test("the webhook echoes a validation token, answers 202 to every notification, and wakes only a verified one", () => {
+	const sub: Subscription = { id: "sub-1", mailbox: A, folder: "inbox", expires_at: AT, client_state_sha256: sha256("fixture-client-state") };
+	const subs = new Map([[sub.id, sub]]);
+	const v = webhook({ method: "POST", url: "/hooks/m365?validationToken=Validation%3A%20Testing%20client%20application%20reachability", body: "" }, subs);
+	assert.deepEqual([v.status, v.contentType, v.body, v.wakes.length], [200, "text/plain", "Validation: Testing client application reachability", 0]);
+	const n = webhook({ method: "POST", url: "/hooks/m365", body: JSON.stringify({ value: [{ subscriptionId: "sub-1", clientState: "fixture-client-state", changeType: "created" }, { subscriptionId: "sub-1", clientState: "guessed" }] }) }, subs);
+	assert.deepEqual([n.status, n.body, n.wakes.map((x) => x.steps), n.rejected], [202, "", [["resync"]], 1]);
+	const life = webhook({ method: "POST", url: "/hooks/m365", body: JSON.stringify({ value: [{ subscriptionId: "sub-1", clientState: "fixture-client-state", lifecycleEvent: "reauthorizationRequired" }] }) }, subs);
+	assert.deepEqual(
+		life.wakes.map((x) => x.steps),
+		[ON_LIFECYCLE.reauthorizationRequired],
+	);
+	assert.deepEqual([webhook({ method: "POST", url: "/hooks/m365", body: "not json" }, subs).status, webhook({ method: "GET", url: "/hooks/m365", body: "" }, subs).status], [202, 405]);
 });

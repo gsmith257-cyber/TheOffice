@@ -135,7 +135,7 @@ grant select on table library_item to office_console;
 grant select, insert on table library_item to office_control;
 grant select on table library_item to office_runner;
 grant select on table mail_cursor to office_console;
-grant select, insert, update (deltatoken, updated_at) on table mail_cursor to office_executor;
+grant select, insert, update (deltatoken, skiptoken, updated_at) on table mail_cursor to office_executor;
 grant select on table mail_message to office_console;
 grant select, update (task) on table mail_message to office_control;
 grant select, insert on table mail_message to office_executor;

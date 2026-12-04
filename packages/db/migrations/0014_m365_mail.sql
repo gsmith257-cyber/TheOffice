@@ -22,12 +22,15 @@ create table mail_message (
 );
 create index mail_message_lead on mail_message (business, graph_id);
 
--- The $deltatoken that closed the last complete delta round of one mailbox folder.
+-- The $deltatoken that closed the last complete delta round of one mailbox folder, and the $skiptoken a round that
+-- stopped at its page limit goes on from.
 create table mail_cursor (
 	connector text not null references connector,
 	mailbox text not null,
 	folder text not null,
-	deltatoken text not null,
+	deltatoken text,
+	skiptoken text,
+	check (deltatoken is not null or skiptoken is not null),
 	updated_at timestamptz not null,
 	primary key (connector, mailbox, folder)
 );
