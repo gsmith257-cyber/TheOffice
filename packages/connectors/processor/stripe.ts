@@ -14,8 +14,8 @@ const PARSED: Manifest = parsed.value;
 // A refund carries exactly these fields. Anything else could name a destination (Stripe's `origin`,
 // `instructions_email`, a customer balance) and is refused before the call.
 const REFUND_FIELDS = ["kind", "entity", "business", "charge", "amount_cents", "expires_at", "original_charge", "currency"].sort().join();
-const CHARGE = /^(ch|py)_[A-Za-z0-9]{1,64}$/;
-const PROVIDER_ID = /^[a-z]{2,4}_[A-Za-z0-9]{1,64}$/;
+export const CHARGE = /^(ch|py)_[A-Za-z0-9]{1,64}$/;
+export const PROVIDER_ID = /^[a-z]{2,4}_[A-Za-z0-9]{1,64}$/;
 
 // The metadata key that carries the capability's idempotency key, so a lookup finds the refund it made.
 export const KEY_FIELD = "office_key";

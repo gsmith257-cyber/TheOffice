@@ -6,7 +6,7 @@ import type { Manifest } from "@theoffice/core/connector/manifest.ts";
 import type { ConnectorId } from "@theoffice/core/ids.ts";
 import { type Call, requestFor, type Transport } from "@theoffice/executor/connector.ts";
 import type pg from "pg";
-import { checkoutCall, type Offer, pages } from "./stripe.ts";
+import { checkoutCall, type Offer, PROVIDER_ID, pages } from "./stripe.ts";
 import { type ProcessorEvent, verify } from "./webhook.ts";
 
 // One balance transaction a payout paid out: a sale with its fee, a refund, or anything else, which leaves the payout
@@ -28,7 +28,6 @@ export type Receiver = {
 	maxPages?: number;
 };
 
-const SOURCE = /^[a-z]{2,4}_[A-Za-z0-9]{1,64}$/;
 const SALE = new Set(["charge", "payment"]);
 const REFUND = new Set(["refund", "payment_refund"]);
 
@@ -42,7 +41,7 @@ async function itemsOf(r: Receiver, payout: string): Promise<Item[]> {
 		.filter((t) => t.type !== "payout")
 		.map((t) => {
 			const [amount, fee] = [Number(t.amount), Number(t.fee)];
-			const typed = Number.isSafeInteger(amount) && Number.isSafeInteger(fee) && typeof t.source === "string" && SOURCE.test(t.source);
+			const typed = Number.isSafeInteger(amount) && Number.isSafeInteger(fee) && typeof t.source === "string" && PROVIDER_ID.test(t.source);
 			const type = !typed ? "other" : SALE.has(String(t.type)) && amount > 0 ? "sale" : REFUND.has(String(t.type)) && amount < 0 ? "refund" : "other";
 			return { source: typed ? String(t.source) : "unknown", type, amount_cents: typed ? Math.abs(amount) : 0, fee_cents: typed ? fee : 0 };
 		});

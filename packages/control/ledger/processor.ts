@@ -172,7 +172,8 @@ export async function payoutLinks(db: Db, entity: string): Promise<Link[]> {
 		const gross = sales.reduce((s, i) => s + i.amount_cents, 0);
 		const net = gross - items.reduce((s, i) => s + i.fee_cents + (i.type === "refund" ? i.amount_cents : 0), 0);
 		const amount = Number(r.amount_cents);
-		const complete = items.every((i) => i.type !== "other") && sales.every((i) => r.sales.includes(i.source)) && net === amount;
+		const posted = new Set(r.sales);
+		const complete = items.every((i) => i.type !== "other") && sales.every((i) => posted.has(i.source)) && net === amount;
 		const k = (step: string) => `${r.payout}/${step}`;
 		const c = (n: number) => n as Cents;
 		return [

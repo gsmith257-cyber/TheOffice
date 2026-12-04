@@ -2,6 +2,7 @@
 // webhook is untrusted input (docs/spec/02-architecture.md), so nothing reaches the database before it verifies, and
 // only these fields ever do: never the raw body, which carries the customer's name, email and card details (G-25).
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { CHARGE } from "./stripe.ts";
 
 // Stripe's own libraries refuse a signature older than five minutes, so a captured delivery cannot be replayed later.
 export const TOLERANCE_SECONDS = 300;
@@ -16,7 +17,6 @@ export type Verified = { ok: true; event: ProcessorEvent } | { ok: false; reason
 
 const ID = (prefix: string) => new RegExp(`^${prefix}_[A-Za-z0-9]{1,64}$`);
 const EVENT = ID("evt");
-const CHARGE = /^(ch|py)_[A-Za-z0-9]{1,64}$/;
 const PAYOUT = ID("po");
 const ORDER = /^[A-Za-z0-9_-]{1,64}$/;
 const COUNTRY = /^[A-Z]{2}$/;
