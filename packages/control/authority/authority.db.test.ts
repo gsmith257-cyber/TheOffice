@@ -532,3 +532,28 @@ test("G-19: the action_kind table holds the registry's rows", async () => {
 		}));
 	assert.deepEqual(rows, want);
 });
+
+test("A control transaction reads on its own connection: a resume and an approval finish on a pool of one, and beside other commands", async () => {
+	const w = await world();
+	const u = new URL(s.url);
+	u.username = "office_control";
+	u.searchParams.set("application_name", "own_connection");
+	for (const max of [1, 2, 4, 10]) {
+		const pool = new pg.Pool({ connectionString: u.toString(), max });
+		pool.on("error", () => {});
+		const a = authority({ pool, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+		const pending = ok(await w.submit("worker", w.purchase()));
+		const stop = ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: T1 }));
+		const work = Promise.all([
+			a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }),
+			a.decide({ request: pending.request, approver: w.role.gm, outcome: approve(), at: T1 }),
+			...Array.from({ length: max - 1 }, () => a.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.owner, at: T1 })),
+		]);
+		const done = await Promise.race([work, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))]);
+		if (!done) await s.admin.query("select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'own_connection'");
+		assert.ok(done, `pool of ${max}: a command waited for a second connection while it held the chain heads`);
+		assert.deepEqual(done.map(reason), done.map(() => "ok"), `pool of ${max}`);
+		for (const r of done.slice(2)) ok(await w.a.releaseHold({ hold: (r as { ok: true; value: never }).value, by: w.role.owner, at: T1 }));
+		await pool.end();
+	}
+});
