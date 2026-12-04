@@ -18,13 +18,19 @@ export type Effect = { provider_ref: string; amount_cents: number };
 export interface Adapter {
 	// The manifest as its manifest.json holds it. The executor parses it when it loads the connector.
 	readonly manifest: unknown;
-	// The write an action asks for. It uses only the action's fields and resolves nothing.
+	// The write an action asks for, or its first call. It uses only the action's fields and resolves nothing.
 	write(action: Action, key: string): Call;
+	// For a write that takes several calls, such as a Graph reply (createReply, PATCH, send): the call after `call`,
+	// built from its answer, or null when `call` was the last. Only the last call can have the write's effect. It throws
+	// Disallowed when the answer shows the write must not go on, and the executor then records no effect.
+	next?(call: Call, answer: unknown, action: Action): Call | null;
 	// The read that finds the write's effect by its idempotency key, with the action for the route it names (a mail
 	// reply's mailbox).
 	lookup(key: string, action: Action): Call;
-	// What an answer to `call` says happened: the effect, or null when the provider confirms there is none.
-	read(call: Call, answer: unknown): Effect | null;
+	// What an answer to `call` says happened: the effect; null when the provider confirms there is none; or "unknown"
+	// when the provider accepted the call and said nothing of its effect (Graph answers a send with 202 and no body), so
+	// the executor looks the effect up by its key, as after a lost answer.
+	read(call: Call, answer: unknown): Effect | null | "unknown";
 }
 
 // Milliseconds since the epoch. Tests pass a virtual clock, so waiting out a landing bound takes no real time.

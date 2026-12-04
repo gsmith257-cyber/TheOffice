@@ -20,8 +20,8 @@ The manifest schema is in [`packages/core/connector/manifest.ts`](../core/connec
 | verify | the Ed25519 signature, the 10-minute lifetime and the expiry, with PR-07's `verifyCapability`; then that `capability.payload` holds this payload, and that `digestOf(action_request.action)` equals the signed digest | `bad_signature`, `bad_lifetime`, `expired`, `unknown_capability`, `payload_mismatch`, `digest_mismatch` |
 | connector | the connector the action names; for a purchase the business's live connector for its vendor; for a `mail.send` reply the connector its thread came in on, when it is the business's own | `no_connector` |
 | claim | one transaction: `provider.called`, which takes the chain heads, then `blockedBy()` on the holds, stops, approvals and delegations it reads, then, for a `mail.send`, a check that no recipient is in `mail_suppression` (G-50), then treasury's recheck of the reservation on the same connection, then `claimed_at` on the nonce while the request is `ready` and the capability is unexpired by the database clock at that statement. Control and treasury take the chain heads first too, so a claim racing control's expiry or treasury's release loses. | `blocked` with the blockers, `suppressed`, `recheck_failed` with treasury's reason, `already_claimed`, `not_ready`, `expired` |
-| send | the write, keyed by the capability's idempotency key. A capability that expired while it was claimed is not sent. | |
-| record | a receipt for the call, its effect as an `external_transaction`, and `action.executed` or `action.ambiguous` with the lifecycle trigger | |
+| send | the write, keyed by the capability's idempotency key. A write of several calls, such as a Graph reply (draft, update, send), sends each in turn through the adapter's `next`, each with its own `provider.called` row, and only the last can have the effect. A capability that expired while it was claimed, or an owner stop placed since the claim, sends nothing more. | |
+| record | a receipt for each call, its effect as an `external_transaction`, and `action.executed` or `action.ambiguous` with the lifecycle trigger. An answer that says nothing of the effect, such as Graph's 202 with no body, is `accepted` and resolved by lookup like a lost answer. | |
 
 `control`'s `claimed` then moves the request to `executing`, and `finish` applies the executor's triggers in order: `result_unknown` to `ambiguous`, then `effect_found` or `no_effect_found`. A failed purchase's reservation is released then, and not before.
 
@@ -37,5 +37,5 @@ Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each
 
 - The connector lifecycle command that moves `tested` to `live`, with the owner's recovery date and a scope grant by another role: the first real connector, PR-10.
 - The vault binding and signed bundles: PR-17 and PR-18.
-- Stop-runbook actions and the steps of a long call: PR-10 and PR-11, whose connectors have them.
+- Stop-runbook actions: PR-10 and PR-11, whose connectors have them.
 - Reconciliation of an ambiguous call against the provider's effects feed: PR-09c.

@@ -27,7 +27,7 @@ import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
-import { type Adapter, type Call, type Clock, type Effect, NoResponse, type Request, requestFor, requestDigest, type Transport } from "./connector.ts";
+import { type Adapter, type Call, type Clock, Disallowed, type Effect, NoResponse, type Request, requestFor, requestDigest, type Transport } from "./connector.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
 export type Config = {
@@ -63,12 +63,15 @@ export type Result = { ok: true; value: Outcome } | { ok: false; reason: Refusal
 
 // A receipt's result: which call, what was sent, and what came back. Typed fields only (G-25).
 export type ReceiptResult = {
-	// The call's provider.called event. Null on the receipt recover() writes for a write whose process died with it.
+	// The call's provider.called event. Null on the receipt recover() writes for a write whose process died with it, and
+	// for a later call of a write that an owner stop or the capability's expiry kept from being sent.
 	call: string | null;
 	connector: ConnectorId;
 	operation: string;
 	sent_at: Instant;
-	answer: "effect" | "no_effect" | "no_response" | "not_sent";
+	// "prepared": an earlier call of a write that takes several, answered. "accepted": the provider took the call and
+	// said nothing of its effect, so a lookup decides it.
+	answer: "effect" | "no_effect" | "prepared" | "accepted" | "no_response" | "not_sent";
 	effect: Effect | null;
 	trigger: ActionRequestEvent | null;
 };
@@ -340,21 +343,50 @@ export function executor(cfg: Config) {
 		if (row.claimed_at !== null) return refuse("already_claimed");
 		if (row.state !== "ready") return refuse("not_ready");
 		const running = { p, a, conn };
-		const call = conn.adapter.write(a, p.idempotency_key);
-		const req = request(conn, call);
-		const callId = await called(running, call, req, true);
-		const sentAt = clock.now();
-		const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
-		// A capability that expired while it was claimed is never sent, so a later lookup can bound the landing time by
-		// the capability's expiry.
-		if (sentAt >= Date.parse(p.expires_at)) return finished(await receipt(running, { ...base, answer: "not_sent", effect: null, trigger: "no_effect_confirmed" }), false);
-		const got = await send(req);
-		if (got) {
-			const effect = conn.adapter.read(call, got.answer);
-			return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
+		const bound = conn.manifest.retry.max_landing_seconds * 1000;
+		let call = conn.adapter.write(a, p.idempotency_key);
+		let req = request(conn, call);
+		let callId: string | null = await called(running, call, req, true);
+		// Each call of the write in turn. Only the last can have its effect, so a write stopped before its last call has
+		// none.
+		for (;;) {
+			const sentAt = clock.now();
+			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
+			const none = async (answer: ReceiptResult["answer"]) => finished(await receipt(running, { ...base, answer, effect: null, trigger: "no_effect_confirmed" }), false);
+			// A capability that expired while it was claimed sends nothing more, so a later lookup can bound the landing time
+			// by the capability's expiry.
+			if (callId === null || sentAt >= Date.parse(p.expires_at)) return none("not_sent");
+			const got = await send(req);
+			if (!got) {
+				await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
+				return resolve(running, sentAt + bound);
+			}
+			let next: Call | null;
+			try {
+				next = conn.adapter.next?.(call, got.answer, a) ?? null;
+				if (next) req = request(conn, next);
+			} catch (e) {
+				if (e instanceof Disallowed) return none("prepared");
+				throw e;
+			}
+			if (!next) {
+				const effect = conn.adapter.read(call, got.answer);
+				if (effect === "unknown") {
+					await receipt(running, { ...base, answer: "accepted", effect: null, trigger: "result_unknown" });
+					return resolve(running, sentAt + bound);
+				}
+				return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
+			}
+			await receipt(running, { ...base, answer: "prepared", effect: null, trigger: null });
+			call = next;
+			// The next call has its own provider.called, and an owner stop placed since the claim keeps it from leaving.
+			try {
+				callId = await called(running, call, req, false);
+			} catch (e) {
+				if (!(e instanceof Refused && e.result.reason === "blocked")) throw e;
+				callId = null;
+			}
 		}
-		await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
-		return resolve(running, sentAt + conn.manifest.retry.max_landing_seconds * 1000);
 	}
 
 	// Look the effect up by the idempotency key until it is found, or until a lookup sent after the landing bound finds
@@ -377,7 +409,8 @@ export function executor(cfg: Config) {
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
 			const got = await send(req);
 			if (got) {
-				const effect = conn.adapter.read(call, got.answer);
+				const read = conn.adapter.read(call, got.answer);
+				const effect = read === "unknown" ? null : read;
 				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
 				if (sentAt >= deadline) return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
 				await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: null });

@@ -87,14 +87,41 @@ export type Config = {
 	manifest?: Record<string, unknown>;
 };
 
+// The recipient addresses of a Graph recipient collection, lowercased.
+const addresses = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map((r) => String((r as { emailAddress?: { address?: unknown } })?.emailAddress?.address ?? "").toLowerCase()) : []);
+
+// A reply takes three calls, because Graph's one-call reply cannot fix its recipients: it goes to the original's
+// Reply-To when there is one, and a toRecipients in the call adds recipients rather than replacing them (message:
+// reply, read 4 December 2026). So the adapter creates a reply draft, sets every recipient field and the body on it,
+// checks the draft Graph answers with, and only then sends it:
+//   message.createReply  POST  .../messages/{message}/createReply  -> 201 and the draft (message: createReply)
+//   draft.update         PATCH .../messages/{draft}               -> 200 and the updated draft (Update message)
+//   draft.send           POST  .../messages/{draft}/send          -> 202 and no body (message: send)
+// Graph keeps no idempotency keys. The key rides in a single-value extended property set on the draft, and sent.lookup
+// finds the Sent Items copy by it (G-16). A 202 says nothing of the effect, so read() leaves it to that lookup.
 export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	const raw = { ...MANIFEST, ...cfg.manifest };
 	const parsed = parseManifest(raw);
 	if (!parsed.ok) throw new Error(`m365-mail manifest: ${parsed.errors.join("; ")}`);
 
-	function reply(a: Action): ActionOf<"mail.send"> & { thread: NonNullable<ActionOf<"mail.send">["thread"]> } {
+	type Reply = ActionOf<"mail.send"> & { thread: NonNullable<ActionOf<"mail.send">["thread"]> };
+	function reply(a: Action): Reply {
 		if (a.kind !== "mail.send" || !a.thread) throw new Disallowed(`${PROVIDER}: only a reply to an inbound thread goes through this connector`);
-		return a as ActionOf<"mail.send"> & { thread: NonNullable<ActionOf<"mail.send">["thread"]> };
+		return a as Reply;
+	}
+
+	// The body the reply carries, after every check that refuses it before the provider call.
+	function content(a: Reply): string {
+		const flow = dataFlowProblem(a);
+		if (flow) throw new Disallowed(`${PROVIDER}: ${flow}`);
+		const body = cfg.body(a.body_sha256);
+		if (body === null || sha256(body) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
+		const f = cfg.footer(a);
+		if (!f) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
+		const rendered = render(body, f);
+		const missing = missingParts(rendered, f);
+		if (missing.length) throw new Disallowed(`${PROVIDER}: the body lacks ${missing.join(", ")}`);
+		return rendered;
 	}
 
 	return {
@@ -103,36 +130,46 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		write(action, key): Call {
 			const a = reply(action);
 			lookupFilter(key);
-			const flow = dataFlowProblem(a);
-			if (flow) throw new Disallowed(`${PROVIDER}: ${flow}`);
-			const body = cfg.body(a.body_sha256);
-			if (body === null || sha256(body) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
-			const f = cfg.footer(a);
-			if (!f) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
-			const content = render(body, f);
-			const missing = missingParts(content, f);
-			if (missing.length) throw new Disallowed(`${PROVIDER}: the body lacks ${missing.join(", ")}`);
-			return {
-				operation: "message.reply",
-				params: { mailbox: a.thread.mailbox, message: a.thread.message },
-				query: {},
-				// toRecipients is set, so Graph sends to the resolved recipient and not to a Reply-To the sender chose.
-				body: {
-					message: {
+			content(a);
+			return { operation: "message.createReply", params: { mailbox: a.thread.mailbox, message: a.thread.message }, query: {}, body: null, key };
+		},
+		next(call, answer, action): Call | null {
+			const a = reply(action);
+			const mailbox = a.thread.mailbox;
+			if (call.operation === "message.createReply") {
+				const draft = (answer as { id?: unknown })?.id;
+				if (typeof draft !== "string" || !draft) throw new Disallowed(`${PROVIDER}: createReply answered without a draft id`);
+				return {
+					operation: "draft.update",
+					params: { mailbox, message: draft },
+					query: {},
+					// Every recipient field is set, so the draft goes only to the resolved recipient and never to the Reply-To
+					// Graph addressed it to.
+					body: {
 						toRecipients: a.recipients.map((address) => ({ emailAddress: { address } })),
-						body: { contentType: "text", content },
-						singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: key }],
+						ccRecipients: [],
+						bccRecipients: [],
+						body: { contentType: "text", content: content(a) },
+						singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: call.key }],
 					},
-				},
-				key,
-			};
+					key: call.key,
+				};
+			}
+			if (call.operation === "draft.update") {
+				const m = answer as { isDraft?: unknown; toRecipients?: unknown; ccRecipients?: unknown; bccRecipients?: unknown };
+				const to = [...addresses(m?.toRecipients), ...addresses(m?.ccRecipients), ...addresses(m?.bccRecipients)];
+				const want = a.recipients.map((r) => r.toLowerCase());
+				if (m?.isDraft !== true || to.length !== want.length || !to.every((r, i) => r === want[i])) throw new Disallowed(`${PROVIDER}: the draft goes to ${JSON.stringify(to)}, not only ${JSON.stringify(want)}`);
+				return { operation: "draft.send", params: { mailbox, message: call.params.message ?? "" }, query: {}, body: null, key: call.key };
+			}
+			return null;
 		},
 		lookup(key, action): Call {
 			const a = reply(action);
 			return { operation: "sent.lookup", params: { mailbox: a.thread.mailbox }, query: { $filter: lookupFilter(key) }, body: null, key: null };
 		},
-		read(call, answer): Effect | null {
-			if (call.operation === "message.reply") return (answer as { status?: number })?.status === 202 && call.key ? { provider_ref: `sent:${call.key}`, amount_cents: 0 } : null;
+		read(call, answer): Effect | null | "unknown" {
+			if (call.operation === "draft.send") return "unknown";
 			if (call.operation === "sent.lookup") {
 				const found = (answer as { value?: unknown[] })?.value ?? [];
 				const key = /ep\/value eq '([^']*)'/.exec(call.query.$filter ?? "")?.[1];
