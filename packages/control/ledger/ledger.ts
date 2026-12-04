@@ -26,7 +26,7 @@ export type SuspenseItem = { item: SuspenseKey; amount: Cents; owner: RoleId; de
 type Assignee = Pick<SuspenseItem, "owner" | "deadline">;
 
 // A refusal a caller can act on names its reason. The message says the rest.
-export type RefusedReason = "cash_or_suspense_account";
+export type RefusedReason = "cash_or_suspense_account" | "reservation_already_matched";
 export class Refused extends Error {
 	readonly reason: RefusedReason | undefined;
 	constructor(message: string, reason?: RefusedReason) {
@@ -210,9 +210,11 @@ async function settleCharge(db: Db, ctx: Ctx, reservation: ReservationId, line: 
 		const { outcome } = r.subscription ? await t.charge({ key: id, subscription: r.subscription, amount, at }) : await t.settle({ key: id, reservation, amount, at });
 		if (outcome.kind !== "applied") throw new Stale(`reservation ${reservation} did not settle for ${line.key}: ${JSON.stringify(outcome)}`);
 	} else await db.query("select lock_chain_heads()");
-	const held = await db.query<{ settled: string }>(`select r.settled_cents::text as settled from reservation r where r.id = $2 and r.state = 'settled' and not ${TAKEN} for share`, [ctx.entity, reservation]);
-	const settled = held.rows[0] ? Number(held.rows[0].settled) : null;
-	if (settled === null || (settled !== amount && !named)) throw new Stale(`reservation ${reservation} is not settled for ${amount} cents with no other bank line`);
+	const held = await db.query<{ settled: string; taken: boolean }>(`select r.settled_cents::text as settled, ${TAKEN} as taken from reservation r where r.id = $2 and r.state = 'settled' for share`, [ctx.entity, reservation]);
+	const h = held.rows[0];
+	if (h?.taken) throw new Stale(`reservation ${reservation} is already matched to another bank line`, "reservation_already_matched");
+	const settled = h ? Number(h.settled) : null;
+	if (settled === null || (settled !== amount && !named)) throw new Stale(`reservation ${reservation} is not settled for ${amount} cents`);
 	if (settled !== amount) await record(db, ctx, { type: amount > settled ? "debit.unmatched" : "deposit.cleared", id, amount: Math.abs(amount - settled), at });
 }
 
