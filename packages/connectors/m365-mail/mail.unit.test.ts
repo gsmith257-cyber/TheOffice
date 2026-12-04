@@ -60,6 +60,9 @@ test("Unit: a reply to a recipient outside the data-flow table is rejected befor
 		["a second recipient", { recipients: ["pat@sender.example.net", "other@elsewhere.example.net"] }],
 		["no recipient", { recipients: [] }],
 		["a recipient that is not an address", { recipients: ["pat@sender.example.net, other@elsewhere.example.net"] }],
+		["a comma inside the local part", { recipients: ["a,b@sender.example.net"] }],
+		["a semicolon inside the local part", { recipients: ["a;b@sender.example.net"] }],
+		["a display name", { recipients: ["Pat <pat@sender.example.net>"] }],
 		["a new message with no thread", { thread: null }],
 	];
 	for (const [name, over] of cases) {

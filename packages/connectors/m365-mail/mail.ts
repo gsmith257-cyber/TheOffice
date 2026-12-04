@@ -62,7 +62,9 @@ const MAY_RECEIVE: Record<"lead" | "customer", readonly DataClass[]> = {
 	lead: ["public", "business_internal"],
 	customer: ["public", "business_internal", "customer_personal"],
 };
-const ADDRESS = /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i;
+// One address: no space, angle bracket, quote, comma or semicolon, which a mail client reads as a list or a display
+// name.
+const ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.[a-z]{2,}$/i;
 
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";

@@ -292,17 +292,41 @@ test("G-50: a recipient stored as the database's own lower() matches its suppres
 	assert.equal(reason(await (await w.start()).execute((await w.approved({ to: { lead: id } })).cap)), "suppressed");
 });
 
-test("G-23: mail with customer data to a pending contact is refused; a confirmed contact gets it", async () => {
+test("G-23: mail with customer data to a pending contact is refused; the latest contact decides; customer mail waits for a sender", async () => {
 	const w = await world();
 	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
-	await s.control.query("insert into customer_contact (business, customer, address, state, recorded_at) values ($1, 'cus_1', 'new@customer.example.net', 'pending', $2)", [w.business, T0]);
-	const orderHistory = w.draft({ to: { customer: "cus_1" }, data: ["customer_personal"] });
-	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: orderHistory, at: T1 })), "contact_pending");
-	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { customer: "cus_1" }, data: ["public"] }), at: T1 })), "ok");
+	const submit = async (over: Record<string, unknown>) => reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft(over), at: T1 }));
+	const contact = (customer: string, address: string, state: string, at: Instant) =>
+		s.control.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, $4, $5, $6)", [w.business, customer, address, state, at, state === "confirmed" ? at : null]);
+	await contact("cus_1", "new@customer.example.net", "pending", T0);
+	const orderHistory = { to: { customer: "cus_1" }, data: ["customer_personal"] };
+	assert.equal(await submit(orderHistory), "contact_pending");
 	await s.control.query("update customer_contact set state = 'confirmed', confirmed_at = $2 where business = $1 and customer = 'cus_1'", [w.business, T1]);
-	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: orderHistory, at: T1 })), "ok");
-	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { customer: "cus_1" }, data: ["payment_reference"] }), at: T1 })), "data_flow");
-	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { lead: "msg-of-another-business" } }), at: T1 })), "unknown_lead");
+	// It passes G-23, and no connector sends a new message yet, so it is refused rather than approved and stranded.
+	assert.equal(await submit(orderHistory), "no_sender");
+	assert.equal(await submit({ to: { customer: "cus_1" }, data: ["public"] }), "no_sender");
+	assert.equal(await submit({ to: { customer: "cus_1" }, data: ["payment_reference"] }), "data_flow");
+	// The latest contact on file decides, whichever way round.
+	await contact("cus_2", "old@customer.example.net", "confirmed", T0);
+	await contact("cus_2", "newer@customer.example.net", "pending", T1);
+	assert.equal(await submit({ to: { customer: "cus_2" }, data: ["customer_personal"] }), "contact_pending");
+	await contact("cus_3", "old@customer.example.net", "pending", T0);
+	await contact("cus_3", "newer@customer.example.net", "confirmed", T1);
+	assert.equal(await submit({ to: { customer: "cus_3" }, data: ["customer_personal"] }), "no_sender");
+	assert.equal(await submit({ to: { customer: "cus_9" }, data: ["public"] }), "unknown_customer");
+});
+
+test("a lead is a message of the drafting business: another business's message, or none, is unknown", async () => {
+	const w = await world();
+	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	await s.admin.query(
+		`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+		values ($1, $2, $3, 'inbox', $4, '<o@sender.example.net>', $5, '{}', 's', 'b', $6, $7)`,
+		[w.connector, other, A, `msg-of-${other}`, SENDER, sha256("b"), T0],
+	);
+	for (const lead of [`msg-of-${other}`, "msg-of-nobody"]) assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { lead } }), at: T1 })), "unknown_lead", lead);
 });
 
 test("a reply never leaves through another business's connector, whatever the thread names", async () => {
