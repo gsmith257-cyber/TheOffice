@@ -15,9 +15,11 @@ const B = "support@b.example.com";
 const OWNER = "owner@owner.example.org";
 const RECOVERY = "recovery@owner.example.org";
 const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
+// Graph application roles that read every mailbox without a Mail. prefix, with fixture ids.
+const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], status: 200 };
+const tenant = { reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], status: 200, foreignNext: false, hosts: [] as string[] };
 
 let server: Server;
 let base: string;
@@ -25,6 +27,7 @@ before(async () => {
 	server = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const token = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+		tenant.hosts.push(String(req.headers.host));
 		const json = (status: number, body: unknown) => {
 			res.writeHead(status, { "content-type": "application/json" });
 			res.end(JSON.stringify(body));
@@ -38,11 +41,12 @@ before(async () => {
 		}
 		if (token !== "fixture-scan") return json(401, { error: { code: "InvalidAuthenticationToken" } });
 		if (url.pathname === "/v1.0/servicePrincipals" && url.searchParams.get("$filter") === `appId eq '${GRAPH_APP_ID}'`)
-			return json(200, { value: [{ id: "graph-sp", appRoles: [{ id: MAIL_READ, value: "Mail.Read" }, { id: "df021288-bdef-4463-88db-98f22de89214", value: "User.Read.All" }] }] });
+			return json(200, { value: [{ id: "graph-sp", appRoles: [{ id: MAIL_READ, value: "Mail.Read" }, { id: "df021288-bdef-4463-88db-98f22de89214", value: "User.Read.All" }, ...OTHER_READERS.map((value) => ({ id: `role-${value}`, value }))] }] });
 		if (url.pathname === "/v1.0/servicePrincipals/graph-sp/appRoleAssignedTo") {
 			const page = Number(url.searchParams.get("page") ?? 0);
 			const rest = tenant.grants.slice(page, page + 1);
-			return json(200, { value: rest, ...(page + 1 < tenant.grants.length ? { "@odata.nextLink": `${base}/v1.0/servicePrincipals/graph-sp/appRoleAssignedTo?page=${page + 1}` } : {}) });
+			const host = tenant.foreignNext ? base.replace("127.0.0.1", "localhost") : base;
+			return json(200, { value: rest, ...(page + 1 < tenant.grants.length ? { "@odata.nextLink": `${host}/v1.0/servicePrincipals/graph-sp/appRoleAssignedTo?page=${page + 1}` } : {}) });
 		}
 		json(404, {});
 	});
@@ -55,7 +59,7 @@ const HOURS_AGO = (h: number) => new Date(Date.now() - h * 3_600_000).toISOStrin
 const SCRIPT = new URL("./isolation.ts", import.meta.url).pathname;
 
 function run(extra: string[] = [], env: Record<string, string> = {}): Promise<{ code: number; report: { checks: { check: string; pass: boolean | null }[] } | null; stderr: string }> {
-	const args = [SCRIPT, "--graph-base", base, "--mailbox", A, "--deny", B, "--deny", OWNER, "--deny", RECOVERY, "--last-scope-change", HOURS_AGO(3), ...extra];
+	const args = [SCRIPT, "--graph-base", base, "--mailbox", A, "--deny", B, "--outside", OWNER, "--outside", RECOVERY, "--last-scope-change", HOURS_AGO(3), ...extra];
 	return new Promise((resolve) => {
 		execFile(process.execPath, args, { env: { ...process.env, M365_TOKEN_APP: "fixture-app-a", M365_TOKEN_SCAN: "fixture-scan", ...env } }, (err, stdout, stderr) => {
 			const code = err ? ((err as { code?: number }).code ?? 1) : 0;
@@ -72,7 +76,10 @@ function exchangeFile(rows: ExchangeRows): string {
 	return f;
 }
 const row = (inScope: boolean, scopeType = "CustomRecipientScope") => ({ RoleName: "Application Mail.Read", GrantedPermissions: "Mail.Read", ScopeType: scopeType, InScope: inScope ? "True" : "False" });
-const GOOD: ExchangeRows = { [A]: [row(true)], [B]: [row(false)], [OWNER]: { error: "The operation couldn't be performed because object couldn't be found" }, [RECOVERY]: [row(false)] };
+// As the runbook's step 2 writes it: rows for each mailbox in the tenant, and the cmdlet's error for each outside it.
+const NOT_FOUND = { error: "The operation couldn't be performed because object couldn't be found" };
+const GOOD: ExchangeRows = { [A]: [row(true)], [B]: [row(false)], [OWNER]: NOT_FOUND, [RECOVERY]: NOT_FOUND };
+const SCAN = "graph: no app holds a tenant-wide grant that reads mail";
 
 test("a correctly scoped tenant passes: A's app reads A and is denied B, the owner and the recovery mailbox", async () => {
 	const r = await run(["--exchange", exchangeFile(GOOD)]);
@@ -96,21 +103,73 @@ test("G-27: a fixture app with tenant-wide Mail.Read fails the scan, also when i
 	try {
 		const r = await run();
 		assert.equal(r.code, 1);
-		assert.deepEqual(failed(r), ["graph: no app holds a tenant-wide Mail.* grant"]);
+		assert.deepEqual(failed(r), [SCAN]);
 	} finally {
 		tenant.grants.pop();
 	}
 });
 
-test("Exchange output: B in scope, or a Mail.* role organization-wide, fails", () => {
-	const bad = (rows: ExchangeRows) => exchangeChecks(rows, A, [B, OWNER, RECOVERY]).filter((c) => !c.pass).map((c) => c.check);
+test("Exchange output: B in scope, a mailbox in the tenant that errors, an empty error, or a mail role organization-wide fails", () => {
+	const bad = (rows: ExchangeRows) => exchangeChecks(rows, A, [B], [OWNER, RECOVERY]).filter((c) => !c.pass).map((c) => c.check);
 	assert.deepEqual(bad(GOOD), []);
-	assert.deepEqual(bad({ ...GOOD, [B]: [row(true)] }), [`exchange: Mail.* out of scope for ${B}`]);
-	assert.deepEqual(bad({ ...GOOD, [A]: [row(true, "Organization")] }), ["exchange: no Mail.* role assigned organization-wide"]);
-	assert.deepEqual(bad({ ...GOOD, [OWNER]: [] }), [`exchange: Mail.* out of scope for ${OWNER}`], "a mailbox with no rows fails");
+	assert.deepEqual(bad({ ...GOOD, [B]: [row(true)] }), [`exchange: mail roles out of scope for ${B}`]);
+	assert.deepEqual(bad({ ...GOOD, [B]: NOT_FOUND }), [`exchange: mail roles out of scope for ${B}`], "a mistyped tenant mailbox is not outside the tenant");
+	assert.deepEqual(bad({ ...GOOD, [A]: [row(true, "Organization")] }), ["exchange: no mail role assigned organization-wide"]);
+	assert.deepEqual(bad({ ...GOOD, [OWNER]: [] }), [`exchange: ${OWNER} is outside the tenant`], "an outside mailbox with no error fails");
+	assert.deepEqual(bad({ ...GOOD, [OWNER]: { error: " " } }), [`exchange: ${OWNER} is outside the tenant`], "an empty error is not one");
+	assert.deepEqual(bad({ ...GOOD, [OWNER]: [row(false)] }), [`exchange: ${OWNER} is outside the tenant`], "an outside mailbox Exchange knows is in the tenant");
 	const { [RECOVERY]: _, ...untested } = GOOD;
-	assert.deepEqual(bad(untested), [`exchange: Mail.* out of scope for ${RECOVERY}`], "a mailbox the operator did not test fails");
-	assert.deepEqual(bad({ ...GOOD, [A]: { error: "not found" } }), [`exchange: Mail.* in scope for ${A}`]);
+	assert.deepEqual(bad(untested), [`exchange: ${RECOVERY} is outside the tenant`], "a mailbox the operator did not test fails");
+	assert.deepEqual(bad({ ...GOOD, [A]: { error: "not found" } }), [`exchange: mail roles in scope for ${A}`]);
+	// Roles that read mail without a Mail. prefix (Exchange RBAC for Applications, Supported Application Roles).
+	for (const [role, perms] of [
+		["Application MailboxItem.Read", "MailboxItem.Read.All"],
+		["Application Mail-Advanced.ReadWrite.All", "Mail-Advanced.ReadWrite.All"],
+		["Application Mail Full Access", "Mail.ReadWrite, Mail.Send"],
+		["Application EWS.AccessAsApp", "EWS.AccessAsApp"],
+	] as const) {
+		const org = { RoleName: role, GrantedPermissions: perms, ScopeType: "Organization", InScope: "True" };
+		assert.deepEqual(bad({ ...GOOD, [A]: [row(true), org], [B]: [row(false), org] }), [`exchange: mail roles out of scope for ${B}`, "exchange: no mail role assigned organization-wide"], role);
+	}
+});
+
+test("G-27: an app that holds any tenant-wide grant that reads mail fails the scan, not only Mail.*", async () => {
+	for (const value of OTHER_READERS) {
+		tenant.grants.push({ appRoleId: `role-${value}`, principalDisplayName: `fixture app with ${value}` });
+		try {
+			const r = await run();
+			assert.equal(r.code, 1, value);
+			assert.deepEqual(failed(r), [SCAN], value);
+		} finally {
+			tenant.grants.pop();
+		}
+	}
+});
+
+test("an app that cannot read its own mailbox fails", async () => {
+	tenant.reads.set("fixture-app-a", []);
+	try {
+		const r = await run();
+		assert.equal(r.code, 1);
+		assert.deepEqual(failed(r), [`graph: app reads ${A}`]);
+	} finally {
+		tenant.reads.set("fixture-app-a", [A]);
+	}
+});
+
+test("a scan page whose nextLink names another host leaves the scan unknown, and the scan token never goes there", async () => {
+	tenant.grants.push({ appRoleId: MAIL_READ, principalDisplayName: "fixture app on page two" });
+	tenant.foreignNext = true;
+	tenant.hosts.length = 0;
+	try {
+		const r = await run();
+		assert.equal(r.code, 3);
+		assert.deepEqual(r.report?.checks.filter((c) => c.pass === null).map((c) => c.check), [SCAN]);
+		assert.ok(tenant.hosts.length > 0 && tenant.hosts.every((h) => h.startsWith("127.0.0.1:")), JSON.stringify(tenant.hosts));
+	} finally {
+		tenant.grants.pop();
+		tenant.foreignNext = false;
+	}
 });
 
 test("the Graph checks refuse to run within 2 hours of a scope change, and throttling is reported as unknown", async () => {

@@ -83,7 +83,7 @@ export class FakeGraph implements Transport {
 		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/sentitems\/messages$/.exec(path))) {
 			const f = /^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/.exec(r.query.$filter ?? "");
 			if (!f) throw new GraphError(400, "BadRequest");
-			return { value: this.sent.filter((s) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2]).map((s) => ({ id: s.id })) };
+			return { value: this.sent.filter((s) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2]).map((s) => this.message(s, false)) };
 		}
 		if (r.method === "POST" && path === "/v1.0/subscriptions") {
 			const b = r.body as { resource: string; expirationDateTime: string; clientState: string };
