@@ -25,10 +25,11 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 ## Owner commands from the console
 
-[`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy` and `signStanding`. Two rules live here for it:
+[`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy` and `signStanding`. These rules live here for it:
 
 - `releaseHold` of an owner stop is `owner.resume`. It is refused as `open_suspense` while treasury has an open reconciliation difference (G-10). It reads treasury's state with `stateOn` on its own connection, under the chain heads it holds, so no `suspense.opened` can commit between the check and the release.
-- `clearException` sets an owner exception's `cleared_at` and records `owner.exception_cleared` with the minutes the console's timer measured, a nonnegative whole number. Only the owner's role may clear one.
+- `clearException` sets an owner exception's `cleared_at` and records `owner.exception_cleared` with the minutes the console measured, a whole number of at least 1. Another role is refused as `not_owner`, and a cleared exception as `wrong_state`.
+- `stop` takes one action class of a business, one business, the entity or the portfolio. A scope that names a business of another entity or none, another entity, or a kind the registry does not define is refused as `unknown_target`.
 
 ## Registries
 

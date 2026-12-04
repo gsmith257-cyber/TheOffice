@@ -12,7 +12,7 @@ import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallen
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
 import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrEscalate, route, treasuryApprover } from "../../core/authority/decision.ts";
 import { digestOf } from "../../core/authority/digest.ts";
-import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope } from "../../core/authority/hold.ts";
+import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
@@ -62,6 +62,8 @@ export type Refusal =
 	| "delegation_version_exists"
 	| "open_suspense"
 	| "invalid_minutes"
+	| "not_owner"
+	| "unknown_target"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -687,10 +689,19 @@ export function authority(cfg: Config) {
 		});
 	}
 
+	// Whether a stop names something that exists here: this entity, one of its businesses, a kind the registry defines.
+	async function targetExists(c: Db, s: StopScope): Promise<boolean> {
+		if (s.scope === "portfolio") return true;
+		if (s.scope === "entity") return s.entity === entity;
+		if (s.scope === "action_class" && !Object.hasOwn(ACTION_KINDS, s.kind)) return false;
+		return (await one(c, "select entity from business where id = $1", [s.business]))?.entity === entity;
+	}
+
 	// The owner stop: records owner.stop, and from then on no capability in scope is issued.
-	async function stop(r: { scope: Exclude<Scope, { scope: "connector" }>; owner: RoleId; at: Instant }): Promise<Result<HoldId>> {
+	async function stop(r: { scope: StopScope; owner: RoleId; at: Instant }): Promise<Result<HoldId>> {
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
+			if (!(await targetExists(c, r.scope))) return refuse("unknown_target");
 			const id = await insertHold(c, r.scope, "stop", r.owner, null, r.at);
 			await append(c, "owner.stop", null, { hold: id, scope: r.scope }, r.owner);
 			return id;
@@ -700,9 +711,9 @@ export function authority(cfg: Config) {
 	// The owner clears an owner exception with the minutes the console's timer measured
 	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost).
 	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant }): Promise<Result<null>> {
-		if (!Number.isSafeInteger(r.minutes) || r.minutes < 0) return { ok: false, reason: "invalid_minutes" };
+		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
 		return run(async (c) => {
-			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
+			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");
 			const x = await one(c, "select business from owner_exception where id = $1 and cleared_at is null for update", [r.exception]);
 			if (!x) return refuse("wrong_state");
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
