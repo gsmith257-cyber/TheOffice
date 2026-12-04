@@ -549,8 +549,9 @@ test("The owner stops and resumes one action class, one business, the entity or 
 		{ scope: "entity", entity: elsewhere },
 		{ scope: "entity", entity: newId("legal_entity") },
 	] as unknown as Scope[];
+	const stops = await count("select count(*)::int as n from hold where class = 'stop'");
 	for (const scope of missing) assert.equal(reason(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 })), "unknown_target", JSON.stringify(scope));
-	assert.equal(await count("select count(*)::int as n from hold where class = 'stop'"), 0);
+	assert.equal(await count("select count(*)::int as n from hold where class = 'stop'"), stops, "a refused stop places no hold");
 	const real: Scope[] = [{ scope: "action_class", business: w.business, kind: "purchase" }, { scope: "business", business: w.business, except: [] }, { scope: "entity", entity: w.entity }, { scope: "portfolio" }];
 	for (const scope of real) {
 		const hold = ok(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 }));

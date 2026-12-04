@@ -196,6 +196,16 @@ test("A session ends after eight hours, and a sign-in's state works once", async
 	assert.equal((await fetch(await callback(), { headers: { cookie }, redirect: "manual" })).status, 303, "the first callback signs in");
 	assert.equal((await fetch(await callback(), { headers: { cookie }, redirect: "manual" })).status, 401, "the same sign-in state a second time");
 	assert.equal((await fetch(await callback(), { redirect: "manual" })).status, 401, "a callback without its sign-in cookie");
+	// A sign-in's state lapses after 10 minutes.
+	const late = await fetch(`${w.base}/signin`, { redirect: "manual" });
+	const lateCookie = late.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+	const lateCallback = (await fetch(late.headers.get("location") ?? "", { redirect: "manual" })).headers.get("location") ?? "";
+	w.skew(10 * 60_000 + 1000);
+	try {
+		assert.equal((await fetch(lateCallback, { headers: { cookie: lateCookie }, redirect: "manual" })).status, 401, "a sign-in state older than 10 minutes");
+	} finally {
+		w.skew(0);
+	}
 });
 
 test("Pending sign-ins are bounded: a flood of sign-in starts drops the oldest, and a fresh one still signs in", async () => {
