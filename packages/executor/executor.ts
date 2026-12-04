@@ -246,8 +246,10 @@ export function executor(cfg: Config) {
 				const guards: Guards = { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
 				const blockers = blockedBy(subject, guards, now);
 				if (blockers.length) refuse("blocked", blockers);
-				// G-50: a recipient who unsubscribed after the approval is refused here, before the provider call.
-				if (a.kind === "mail.send" && (await c.query("select from mail_suppression where business = $1 and address = any($2)", [a.business, a.recipients.map((r) => r.toLowerCase())])).rowCount) refuse("suppressed");
+				// G-50: a recipient who unsubscribed after the approval is refused here, before the provider call. Every
+				// recipient and every suppression row is an address as the database stored it, its own lower() in any locale,
+				// so the comparison is exact.
+				if (a.kind === "mail.send" && (await c.query("select from mail_suppression where business = $1 and address = any($2)", [a.business, a.recipients])).rowCount) refuse("suppressed");
 				if (p.reservation) {
 					const r = await treasury(within(c), entity).recheck(p.reservation, now);
 					if (r !== "ok") throw new Refused({ ok: false, reason: "recheck_failed", recheck: r });

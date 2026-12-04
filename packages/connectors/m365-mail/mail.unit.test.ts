@@ -10,6 +10,7 @@ import { type Call, Disallowed, NoResponse, requestFor } from "../../executor/co
 import { FakeGraph, GRAPH, GraphError } from "./fake.ts";
 import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, renewSubscription, type Subscription } from "./inbound.ts";
 import { type Footer, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
+import { unsubscribeLink, verifyToken } from "./unsubscribe.ts";
 
 const A = "support@a.example.com";
 const B = "support@b.example.com";
@@ -243,4 +244,15 @@ test("business A's app reads A's mailbox and is denied B's and the owner's", asy
 	const w = world();
 	assert.ok((await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null })).messages.length > 0);
 	for (const box of [B, OWNER]) await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: box, folder: "inbox", deltatoken: null }), (e: unknown) => e instanceof GraphError && e.status === 403, box);
+});
+
+test("an unsubscribe link carries its business and address under a MAC, and any change to it is refused", () => {
+	const key = Buffer.from("fixture unsubscribe key");
+	const link = unsubscribeLink("https://mail.example.com/unsubscribe", key, { business: "biz_fixture" as BusinessId, address: "pat@sender.example.net" });
+	const token = link.split("/").at(-1) ?? "";
+	assert.deepEqual(verifyToken(key, token), { business: "biz_fixture", address: "pat@sender.example.net" });
+	assert.equal(verifyToken(Buffer.from("another key"), token), null);
+	const [payload, sig] = token.split(".");
+	const other = Buffer.from(JSON.stringify(["biz_fixture", "victim@elsewhere.example.net"])).toString("base64url");
+	for (const bad of [`${other}.${sig}`, `${payload}.${(sig ?? "").replace(/^./, (c) => (c === "A" ? "B" : "A"))}`, `${payload}.`, payload ?? "", "", `${payload}.${sig}.x`]) assert.equal(verifyToken(key, bad), null, bad);
 });
