@@ -15,7 +15,7 @@ import type { Scope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, fixedApprovers, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { canonical } from "../../core/treasury/signed-policy.ts";
@@ -47,6 +47,7 @@ const WEEK = hoursAfter(T0, 24 * 7);
 const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller", "compliance", "independent_reviewer"];
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+const count = async (sql: string, values: unknown[] = []) => (await s.admin.query(sql, values)).rows[0].n as number;
 const approve = (expires_at: Instant = WEEK): DecisionOutcome => ({ outcome: "approved", expires_at });
 
 // One entity with a funded treasury, one business, a role per title, an owner-signed delegation for every agent
@@ -531,6 +532,47 @@ test("G-19: the action_kind table holds the registry's rows", async () => {
 			rail: k.rail,
 		}));
 	assert.deepEqual(rows, want);
+});
+
+test("The owner stops and resumes one action class, one business, the entity or the portfolio; a stop that names no real target is refused", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	const elsewhere = newId("legal_entity") as LegalEntityId;
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [elsewhere]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, elsewhere]);
+	const missing = [
+		{ scope: "business", business: newId("business"), except: [] },
+		{ scope: "business", business: "", except: [] },
+		{ scope: "business", business: other, except: [] },
+		{ scope: "action_class", business: newId("business"), kind: "purchase" },
+		{ scope: "action_class", business: w.business, kind: "teleport" },
+		{ scope: "entity", entity: elsewhere },
+		{ scope: "entity", entity: newId("legal_entity") },
+	] as unknown as Scope[];
+	for (const scope of missing) assert.equal(reason(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 })), "unknown_target", JSON.stringify(scope));
+	assert.equal(await count("select count(*)::int as n from hold where class = 'stop'"), 0);
+	const real: Scope[] = [{ scope: "action_class", business: w.business, kind: "purchase" }, { scope: "business", business: w.business, except: [] }, { scope: "entity", entity: w.entity }, { scope: "portfolio" }];
+	for (const scope of real) {
+		const hold = ok(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 }));
+		ok(await w.a.releaseHold({ hold, by: w.role.owner, at: T1 }));
+	}
+});
+
+test("Only the owner clears an owner exception, once, with a whole number of minutes of at least one", async () => {
+	const w = await world();
+	const open = async () => {
+		const { request } = ok(await w.submit("worker", w.purchase()));
+		for (const by of [w.role.gm, w.role.director]) ok(await w.a.escalate({ request, by, at: T1 }));
+		return ok(await w.a.escalate({ request, by: w.role.ceo, at: T1 })).owner_exception as OwnerExceptionId;
+	};
+	const ox = await open();
+	assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.ceo, minutes: 3, at: T1 })), "not_owner");
+	for (const minutes of [0, -1, 1.5, Number.NaN]) assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes, at: T1 })), "invalid_minutes", String(minutes));
+	assert.equal(await count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [ox]), 1, "nothing refused cleared it");
+	ok(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 3, at: T1 }));
+	assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 2, at: T1 })), "wrong_state", "a cleared exception stays cleared");
+	const e = await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [ox]);
+	assert.deepEqual(e.rows.map((r) => r.payload.minutes), [3]);
 });
 
 test("A control transaction reads on its own connection: a resume and an approval finish on a pool of one, and beside other commands", async () => {
