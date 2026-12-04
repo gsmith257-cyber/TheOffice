@@ -8,12 +8,12 @@ import { after, before, test } from "node:test";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
 import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
-import { type Call, requestFor } from "../../executor/connector.ts";
+import { type Call, type Request, requestFor, type Transport } from "../../executor/connector.ts";
 import { executor } from "../../executor/executor.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { FakeGraph } from "./fake.ts";
@@ -95,7 +95,7 @@ async function world() {
 		return { request: sub.request, cap: ok(await a.issue({ request: sub.request, at: T1 })) };
 	}
 
-	async function start() {
+	async function start(transport: Transport = fake) {
 		const ex = executor({
 			pool: execPool,
 			entity,
@@ -103,7 +103,7 @@ async function world() {
 			controlKey: signing.publicKey,
 			adapters: new Map([["m365-mail", adapter]]),
 			vault: async (_c, ref) => ({ ref, environment: "development", secret: TOKEN_A }),
-			transport: fake,
+			transport,
 			clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
 			lookupEveryMs: 60_000,
 		});
@@ -139,7 +139,15 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	const [sent] = w.fake.sent;
 	assert.deepEqual(sent?.to, [SENDER]);
 	assert.ok(sent?.content.startsWith(FOOTER.disclosure) && sent.content.includes(BODY) && sent.content.includes(FOOTER.postal_address) && sent.content.includes(FOOTER.unsubscribe_url));
-	assert.equal((await s.admin.query("select count(*)::int as n from receipt where action_request = $1", [request])).rows[0].n, 1);
+	// One receipt per call: the draft, its update, the send that Graph accepted with no body, and the lookup that found
+	// the Sent Items copy by its key.
+	assert.deepEqual(await receipts(request), [
+		["message.createReply", "prepared", null],
+		["draft.update", "prepared", null],
+		["draft.send", "accepted", "result_unknown"],
+		["sent.lookup", "effect", "effect_found"],
+	]);
+	assert.equal(await calledBeforeEach(request), true);
 });
 
 test("Unit: a reply to a recipient outside the data-flow table is refused before the provider call", async () => {
@@ -149,14 +157,75 @@ test("Unit: a reply to a recipient outside the data-flow table is refused before
 	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 0);
 });
 
-test("G-16: a reply whose answer was lost is found in Sent Items by its key and never resent", async () => {
+// What each receipt of a request records, in order: the operation, the answer and the lifecycle trigger.
+async function receipts(request: string): Promise<[string, string, string | null][]> {
+	return (await s.admin.query("select result from receipt where action_request = $1 order by xmin::text::bigint", [request])).rows.map((r) => [r.result.operation, r.result.answer, r.result.trigger]);
+}
+
+// Every receipt that names a call names that call's provider.called event, which the executor commits before the call.
+async function calledBeforeEach(request: string): Promise<boolean> {
+	const r = (await s.admin.query("select count(*)::int as n, count(e.id)::int as called from receipt r left join event e on e.id = r.result ->> 'call' and e.type = 'provider.called' where r.action_request = $1 and r.result ->> 'call' is not null", [request])).rows[0];
+	return r.n > 0 && r.n === r.called;
+}
+
+test("G-16: a reply whose send answer was lost is found in Sent Items by its key exactly once, and never resent", async () => {
 	const w = await world();
 	await w.sync();
-	const { cap } = await w.approved();
-	w.fake.loseNextReplyAnswer = true;
+	const { request, cap } = await w.approved();
+	w.fake.loseAnswerOf = "send";
 	const out = ok(await (await w.start()).execute(cap));
 	assert.equal(out.state, "succeeded");
 	assert.equal(w.fake.sent.length, 1);
+	assert.deepEqual(
+		w.fake.calls.map((c) => c.method),
+		["GET", "POST", "PATCH", "POST", "GET"],
+		"one delta page, the three calls of the reply, and one lookup",
+	);
+	assert.deepEqual((await receipts(request)).at(-1), ["sent.lookup", "effect", "effect_found"]);
+	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'action.executed' and payload ->> 'action_request' = $1 and payload ->> 'trigger' = 'effect_found'", [request])).rows[0].n, 1);
+	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n, 4, "one provider.called per call, each committed before it");
+});
+
+test("G-16: a reply whose draft answer was lost sends nothing, and the lookup confirms it after the landing bound", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	w.fake.loseAnswerOf = "createReply";
+	const out = ok(await (await w.start()).execute(cap));
+	assert.equal(out.state, "failed");
+	assert.equal(w.fake.sent.length, 0);
+	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 1, "the createReply is never resent and the draft never sent");
+	assert.deepEqual((await receipts(request)).at(-1), ["sent.lookup", "no_effect", "no_effect_found"]);
+});
+
+test("a draft Graph answers with another recipient, or an owner stop placed during the reply, keeps the send from leaving", async () => {
+	const w = await world();
+	await w.sync();
+	const extra = await w.approved();
+	w.fake.keepCc = "attacker@elsewhere.example.net";
+	assert.equal(ok(await (await w.start()).execute(extra.cap)).state, "failed");
+	assert.equal(w.fake.sent.length, 0);
+	assert.deepEqual((await receipts(extra.request)).at(-1), ["draft.update", "prepared", "no_effect_confirmed"]);
+
+	const halted = await w.approved();
+	let stop: string | null = null;
+	const stopAfterDraft: Transport = {
+		async send(r: Request) {
+			const answer = await w.fake.send(r);
+			if (r.path.endsWith("/createReply")) stop = ok(await w.a.stop({ scope: { scope: "portfolio" }, owner: w.role.owner, at: T1 }));
+			return answer;
+		},
+	};
+	try {
+		assert.equal(ok(await (await w.start(stopAfterDraft)).execute(halted.cap)).state, "failed");
+	} finally {
+		if (stop) ok(await w.a.releaseHold({ hold: stop as HoldId, by: w.role.owner, at: T1 }));
+	}
+	assert.equal(w.fake.sent.length, 0);
+	assert.deepEqual(await receipts(halted.request), [
+		["message.createReply", "prepared", null],
+		["draft.update", "not_sent", "no_effect_confirmed"],
+	]);
 });
 
 test("G-50: a recipient who unsubscribed after the approval is refused before the provider call", async () => {

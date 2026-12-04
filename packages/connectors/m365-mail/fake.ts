@@ -1,9 +1,21 @@
 // A fake Microsoft Graph for one tenant. Each credential is one app, scoped to the mailboxes its RBAC assignment
 // names, so a call to any other mailbox gets 403 as Exchange RBAC for Applications answers it. Delta rounds page two
-// messages at a time. It can lose a reply's answer after the reply landed, and hand out a hostile link.
+// messages at a time. It can lose an answer after the call landed, and hand out a hostile link.
+//
+// Replies follow Microsoft Learn, read on 4 December 2026:
+//   - message: reply and message: createReply address the reply to the original's replyTo when it has one, else to its
+//     from; a toRecipients in the call's `message` adds recipients (https://learn.microsoft.com/graph/api/message-reply,
+//     https://learn.microsoft.com/graph/api/message-createreply). reply answers 202 with no body; createReply answers
+//     201 with the draft.
+//   - Update message: toRecipients, ccRecipients, bccRecipients, body and singleValueExtendedProperties are updatable
+//     only while isDraft is true. It answers 200 with the message, without its extended properties
+//     (https://learn.microsoft.com/graph/api/message-update).
+//   - message: send sends a draft, saves it in Sent Items, and answers 202 with no body
+//     (https://learn.microsoft.com/graph/api/message-send).
+//   - a $filter on singleValueExtendedProperties finds a message by an extended property's value
+//     (https://learn.microsoft.com/graph/api/singlevaluelegacyextendedproperty-get).
 import type { Request, Transport } from "../../executor/connector.ts";
 import { NoResponse, urlOf } from "../../executor/connector.ts";
-import { KEY_PROPERTY } from "./mail.ts";
 
 export const GRAPH = "graph.microsoft.com";
 
@@ -15,18 +27,29 @@ export class GraphError extends Error {
 	}
 }
 
-export type FakeMessage = { id: string; internetMessageId: string; from: string; replyTo?: string; subject: string; body: string; receivedDateTime: string };
-export type Sent = { mailbox: string; inReplyTo: string; to: string[]; content: string; key: string | null };
+export type FakeMessage = { id: string; internetMessageId: string; from: string; replyTo?: string; subject: string; body: string; receivedDateTime?: string };
+// A message the tenant sent: every address it reached, and its extended properties.
+export type Sent = { mailbox: string; id: string; inReplyTo: string; to: string[]; cc: string[]; bcc: string[]; content: string; props: Record<string, string> };
+type Draft = { mailbox: string; id: string; inReplyTo: string; to: string[]; cc: string[]; bcc: string[]; content: string; props: Record<string, string> };
+type Recipients = { emailAddress: { address: string } }[];
+
+const list = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map((r) => String((r as { emailAddress?: { address?: unknown } })?.emailAddress?.address)) : []);
+const recipients = (as: readonly string[]): Recipients => as.map((address) => ({ emailAddress: { address } }));
 
 export class FakeGraph implements Transport {
 	readonly calls: Request[] = [];
 	readonly sent: Sent[] = [];
+	readonly drafts = new Map<string, Draft>();
 	readonly subscriptions = new Map<string, { resource: string; expirationDateTime: string; clientState: string }>();
 	private readonly inbox = new Map<string, FakeMessage[]>();
-	// The next reply lands and its answer is lost.
-	loseNextReplyAnswer = false;
+	// The next call of this operation lands and its answer is lost.
+	loseAnswerOf: "createReply" | "update" | "send" | "reply" | null = null;
 	// The next delta page carries this nextLink in place of its own.
 	hostileLink: string | null = null;
+	// The next delta page carries this deltaLink in place of its own.
+	hostileDeltaLink: string | null = null;
+	// The next update answers as if Graph had kept this extra Cc recipient.
+	keepCc: string | null = null;
 
 	private readonly scopes: ReadonlyMap<string, readonly string[]>;
 	constructor(scopes: ReadonlyMap<string, readonly string[]>) {
@@ -35,6 +58,12 @@ export class FakeGraph implements Transport {
 
 	deliver(mailbox: string, m: FakeMessage): void {
 		this.inbox.set(mailbox, [...(this.inbox.get(mailbox) ?? []), m]);
+	}
+
+	private lose(op: NonNullable<FakeGraph["loseAnswerOf"]>): void {
+		if (this.loseAnswerOf !== op) return;
+		this.loseAnswerOf = null;
+		throw new NoResponse(`the ${op} landed and its answer was lost`);
 	}
 
 	async send(r: Request): Promise<unknown> {
@@ -48,10 +77,13 @@ export class FakeGraph implements Transport {
 
 		let m: RegExpExecArray | null;
 		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/([^/]+)\/messages\/delta$/.exec(path))) return this.delta(m[1] as string, m[2] as string, r.query);
-		if (r.method === "POST" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)\/reply$/.exec(path))) return this.reply(m[1] as string, m[2] as string, r.body);
+		if (r.method === "POST" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)\/(reply|createReply)$/.exec(path))) return this.reply(m[1] as string, m[2] as string, m[3] as "reply" | "createReply", r.body);
+		if (r.method === "PATCH" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)$/.exec(path))) return this.update(m[1] as string, m[2] as string, r.body);
+		if (r.method === "POST" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)\/send$/.exec(path))) return this.sendDraft(m[1] as string, m[2] as string);
 		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/sentitems\/messages$/.exec(path))) {
-			const key = /ep\/value eq '([^']*)'/.exec(r.query.$filter ?? "")?.[1];
-			return { value: this.sent.filter((s) => s.mailbox === m?.[1] && s.key !== null && s.key === key).map((s) => ({ id: `sent-${s.key}` })) };
+			const f = /^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/.exec(r.query.$filter ?? "");
+			if (!f) throw new GraphError(400, "BadRequest");
+			return { value: this.sent.filter((s) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2]).map((s) => ({ id: s.id })) };
 		}
 		if (r.method === "POST" && path === "/v1.0/subscriptions") {
 			const b = r.body as { resource: string; expirationDateTime: string; clientState: string };
@@ -83,7 +115,7 @@ export class FakeGraph implements Transport {
 			replyTo: x.replyTo ? [{ emailAddress: { address: x.replyTo } }] : [],
 			subject: x.subject,
 			body: { contentType: "text", content: x.body },
-			receivedDateTime: x.receivedDateTime,
+			...(x.receivedDateTime === undefined ? {} : { receivedDateTime: x.receivedDateTime }),
 		}));
 		if (this.hostileLink) {
 			const link = this.hostileLink;
@@ -91,21 +123,61 @@ export class FakeGraph implements Transport {
 			return { value, "@odata.nextLink": link };
 		}
 		const end = from + page.length;
-		return end < all.length ? { value, "@odata.nextLink": `${base}?$skiptoken=${end}` } : { value, "@odata.deltaLink": `${base}?$deltatoken=${end}` };
+		if (end < all.length) return { value, "@odata.nextLink": `${base}?$skiptoken=${end}` };
+		const done = this.hostileDeltaLink ?? `${base}?$deltatoken=${end}`;
+		this.hostileDeltaLink = null;
+		return { value, "@odata.deltaLink": done };
 	}
 
-	private reply(mailbox: string, message: string, body: unknown): unknown {
-		const msg = (body as { message?: { toRecipients?: { emailAddress: { address: string } }[]; body?: { content?: string }; singleValueExtendedProperties?: { id: string; value: string }[] } })?.message;
+	// reply sends at once; createReply makes a draft. Both address the original's Reply-To, else its sender, and add any
+	// toRecipients the call names.
+	private reply(mailbox: string, message: string, op: "reply" | "createReply", body: unknown): unknown {
+		const b = (body ?? {}) as { comment?: unknown; message?: { toRecipients?: unknown; ccRecipients?: unknown; body?: { content?: unknown } } };
+		if (b.comment !== undefined && b.message?.body !== undefined) throw new GraphError(400, "BadRequest");
 		const original = (this.inbox.get(mailbox) ?? []).find((x) => x.id === message);
 		if (!original) throw new GraphError(404, "ErrorItemNotFound");
-		// Graph replies to Reply-To when no recipient is set (message: reply, read 1 December 2026).
-		const to = msg?.toRecipients?.map((t) => t.emailAddress.address) ?? [original.replyTo ?? original.from];
-		const key = msg?.singleValueExtendedProperties?.find((p) => p.id === KEY_PROPERTY)?.value ?? null;
-		this.sent.push({ mailbox, inReplyTo: message, to, content: msg?.body?.content ?? "", key });
-		if (this.loseNextReplyAnswer) {
-			this.loseNextReplyAnswer = false;
-			throw new NoResponse("the reply landed and its answer was lost");
+		const to = [...new Set([original.replyTo ?? original.from, ...list(b.message?.toRecipients)])];
+		const content = typeof b.message?.body?.content === "string" ? b.message.body.content : `${String(b.comment ?? "")}\n\n> ${original.body}`;
+		const id = `${op}-${this.drafts.size + this.sent.length + 1}`;
+		const draft: Draft = { mailbox, id, inReplyTo: message, to, cc: list(b.message?.ccRecipients), bcc: [], content, props: {} };
+		if (op === "reply") {
+			this.sent.push(draft);
+			this.lose("reply");
+			return undefined;
 		}
-		return { status: 202 };
+		this.drafts.set(id, draft);
+		this.lose("createReply");
+		return this.message(draft, true);
+	}
+
+	private update(mailbox: string, id: string, body: unknown): unknown {
+		const d = this.drafts.get(id);
+		if (!d || d.mailbox !== mailbox) throw new GraphError(404, "ErrorItemNotFound");
+		const b = (body ?? {}) as { toRecipients?: unknown; ccRecipients?: unknown; bccRecipients?: unknown; body?: { content?: unknown }; singleValueExtendedProperties?: { id: string; value: string }[] };
+		if (b.toRecipients !== undefined) d.to = list(b.toRecipients);
+		if (b.ccRecipients !== undefined) d.cc = list(b.ccRecipients);
+		if (b.bccRecipients !== undefined) d.bcc = list(b.bccRecipients);
+		if (typeof b.body?.content === "string") d.content = b.body.content;
+		for (const p of b.singleValueExtendedProperties ?? []) d.props[p.id] = p.value;
+		if (this.keepCc) {
+			d.cc.push(this.keepCc);
+			this.keepCc = null;
+		}
+		this.lose("update");
+		return this.message(d, true);
+	}
+
+	private sendDraft(mailbox: string, id: string): unknown {
+		const d = this.drafts.get(id);
+		if (!d || d.mailbox !== mailbox) throw new GraphError(404, "ErrorItemNotFound");
+		this.drafts.delete(id);
+		this.sent.push(d);
+		this.lose("send");
+		return undefined;
+	}
+
+	// A message as Graph answers with it, without its extended properties.
+	private message(d: Draft, isDraft: boolean): unknown {
+		return { id: d.id, isDraft, toRecipients: recipients(d.to), ccRecipients: recipients(d.cc), bccRecipients: recipients(d.bcc), replyTo: [], body: { contentType: "text", content: d.content } };
 	}
 }

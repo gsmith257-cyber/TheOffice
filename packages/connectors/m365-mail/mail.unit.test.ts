@@ -69,16 +69,59 @@ test("Unit: a reply to a recipient outside the data-flow table is rejected befor
 	}
 });
 
+// Every call of a reply in turn, as the executor sends them: the last call and its answer.
+async function drive(w: ReturnType<typeof world>, a: ActionOf<"mail.send">, key: string): Promise<{ call: Call; answer: unknown }> {
+	let call = w.adapter.write(a, key);
+	for (;;) {
+		const answer = await w.send(call);
+		const next = w.adapter.next?.(call, answer, a) ?? null;
+		if (!next) return { call, answer };
+		call = next;
+	}
+}
+
 test("G-50: an approved reply goes to the resolved sender with the disclosure first, the postal address and an unsubscribe link", async () => {
 	const w = world();
-	const call = w.adapter.write(reply(), "key-1");
-	const answer = await w.send(call);
-	assert.deepEqual(w.adapter.read(call, answer), { provider_ref: "sent:key-1", amount_cents: 0 });
+	await drive(w, reply(), "key-1");
 	const [sent] = w.fake.sent;
-	assert.deepEqual(sent?.to, ["pat@sender.example.net"], "never the Reply-To the sender chose");
+	assert.equal(w.fake.sent.length, 1);
 	assert.ok(sent?.content.startsWith(FOOTER.disclosure));
 	assert.ok(sent?.content.includes(BODY) && sent.content.includes(FOOTER.postal_address) && sent.content.includes(FOOTER.unsubscribe_url));
 	assert.deepEqual(missingParts(render(BODY, FOOTER), FOOTER), []);
+});
+
+test("a reply reaches only the resolved recipient: never the Reply-To, a Cc, a Bcc or anyone Graph adds", async () => {
+	const v = world();
+	const { call, answer } = await drive(v, reply(), "key-1");
+	assert.deepEqual(
+		v.fake.sent.map((x) => [x.to, x.cc, x.bcc]),
+		[[["pat@sender.example.net"], [], []]],
+		"never the Reply-To the sender chose",
+	);
+	// Graph's one-call reply goes to the Reply-To and adds the toRecipients it is given (message: reply), so the
+	// manifest has no route for it.
+	const w = world();
+	await w.fake.send({ method: "POST", host: GRAPH, path: `/v1.0/users/${encodeURIComponent(A)}/messages/msg-1/reply`, query: {}, body: { message: { toRecipients: [{ emailAddress: { address: "pat@sender.example.net" } }] } }, key: null, credential: TOKEN_A });
+	assert.deepEqual(w.fake.sent[0]?.to, ["attacker@elsewhere.example.net", "pat@sender.example.net"], "the fake follows Learn");
+	assert.throws(() => requestFor(w.adapter.parsed, { operation: "message.reply", params: { mailbox: A, message: "msg-1" }, query: {}, body: null, key: null }, TOKEN_A), Disallowed);
+
+	assert.deepEqual(
+		v.fake.calls.map((c) => `${c.method} ${c.path.replace(/^.*\/messages\//, "")}`),
+		["POST msg-1/createReply", "PATCH createReply-1", "POST createReply-1/send"],
+	);
+	assert.equal(v.adapter.read(call, answer), "unknown", "a 202 with no body is not an effect, and not no effect: the lookup decides");
+	assert.equal(v.adapter.read(call, { status: 202 }), "unknown");
+
+	// A draft that Graph answers with any other recipient is never sent.
+	const x = world();
+	x.fake.keepCc = "attacker@elsewhere.example.net";
+	await assert.rejects(drive(x, reply(), "key-1"), Disallowed);
+	assert.equal(x.fake.sent.length, 0);
+	assert.equal(x.fake.calls.at(-1)?.method, "PATCH", "no send after the draft was checked");
+	for (const bad of [{ id: "d", isDraft: false, toRecipients: [{ emailAddress: { address: "pat@sender.example.net" } }] }, { id: "d", isDraft: true, toRecipients: [] }, null]) {
+		assert.throws(() => x.adapter.next?.({ operation: "draft.update", params: { mailbox: A, message: "d" }, query: {}, body: null, key: "key-1" }, bad, reply()), Disallowed);
+	}
+	assert.throws(() => x.adapter.next?.({ operation: "message.createReply", params: { mailbox: A, message: "msg-1" }, query: {}, body: null, key: "key-1" }, {}, reply()), Disallowed, "a draft with no id");
 });
 
 test("G-50: a body without a required part, or not the approved body, is refused before the provider call", () => {
@@ -97,17 +140,22 @@ test("G-50: a body without a required part, or not the approved body, is refused
 	assert.deepEqual(missingParts(`${BODY}\n${FOOTER.disclosure}`, FOOTER), ["disclosure", "postal_address", "unsubscribe_url"]);
 });
 
-test("G-16: a reply whose answer was lost is found by its key in Sent Items, and never resent", async () => {
+test("G-16: a reply whose send answer was lost is found by its key in Sent Items, and never resent", async () => {
 	const w = world();
-	w.fake.loseNextReplyAnswer = true;
-	const call = w.adapter.write(reply(), "key-7");
-	await assert.rejects(w.send(call), NoResponse);
+	w.fake.loseAnswerOf = "send";
+	await assert.rejects(drive(w, reply(), "key-7"), NoResponse);
 	const look = w.adapter.lookup("key-7", reply());
 	assert.deepEqual(w.adapter.read(look, await w.send(look)), { provider_ref: "sent:key-7", amount_cents: 0 });
 	const other = w.adapter.lookup("key-8", reply());
 	assert.equal(w.adapter.read(other, await w.send(other)), null);
 	assert.equal(w.fake.sent.length, 1);
 	assert.throws(() => w.adapter.lookup("key' or true", reply()), Disallowed);
+	// A draft that was never sent is not in Sent Items, though it carries the key.
+	const d = world();
+	d.fake.loseAnswerOf = "update";
+	await assert.rejects(drive(d, reply(), "key-9"), NoResponse);
+	const l = d.adapter.lookup("key-9", reply());
+	assert.equal(d.adapter.read(l, await d.send(l)), null);
 });
 
 test("delta rounds page by nextLink, end at a deltaLink, and resume from the stored $deltatoken", async () => {
