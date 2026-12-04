@@ -82,7 +82,7 @@ test("Unit: each preview number on the page matches derive() for the same state"
 	for (const s of all) {
 		const p = previewPolicy(s, current, proposal, AT);
 		assert.ok(p.ok);
-		const rows = table(previewPage(p.value, "csrf", "{}").html);
+		const rows = table(previewPage(p.value, [], "csrf", "{}", { rpId: "localhost", credentialId: "credential" }).html);
 		assert.deepEqual([...rows.keys()], PREVIEW_ROWS);
 		const after = apply(s, proposed, { type: "treasury.reviewed", id: "x" as never, at: AT });
 		const want = [figures(derive(s, current)), figures(derive(s, proposed)), after.outcome.kind === "applied" ? figures(derive(after.state, proposed)) : PREVIEW_ROWS.map(() => "n/a")];

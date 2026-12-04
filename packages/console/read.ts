@@ -11,7 +11,22 @@ import { treasury } from "../control/treasury/treasury.ts";
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
 export type InboxRow = { request: ActionRequestId; kind: string; business: string | null; businessName: string | null; requester: string; amountCents: number | null; counterparty: string | null; expiresAt: Instant; digest: string; hop: number };
-export type BatchItem = { exception: OwnerExceptionId; act: string; businessName: string | null; request: ActionRequestId | null; blockedCents: number; openedAt: Instant; deadline: Instant; overdue: boolean };
+// An owner exception in the weekly batch. `link` is where in the console the act is done, and `resumes` what waits on
+// it (docs/spec/14-operating-loop.md#the-weekly-batch); both are null for an exception that names no request.
+export type BatchItem = {
+	exception: OwnerExceptionId;
+	act: string;
+	businessName: string | null;
+	request: ActionRequestId | null;
+	blockedCents: number;
+	openedAt: Instant;
+	deadline: Instant;
+	overdue: boolean;
+	link: string | null;
+	resumes: string | null;
+};
+// The latest owner decision record, as stored: control verified its signature when it wrote it.
+export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
 export type StopRow = { hold: HoldId; scope: string; ref: string | null; label: string; placedAt: Instant };
 export type StandingRow = { id: StandingAuthorizationId; kind: string; businessName: string; counterparty: string; caps: { per_action_cents: number; period_cents: number; period_days: number }; signedAt: Instant; expiresAt: Instant; live: boolean };
 export type PolicyRow = { id: string; version: number; document: unknown };
@@ -82,10 +97,14 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	// (docs/spec/14-operating-loop.md#watchdog), then by the value each blocks.
 	async function batch(now: Instant): Promise<BatchItem[]> {
 		const r = await rows(
-			`select x.id, x.act, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked
+			`select x.id, x.act, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked,
+				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type
 			from owner_exception x
 			left join business b on b.id = x.business
 			left join action_request r on r.id = x.action_request
+			left join role ro on ro.id = r.requester
+			left join task t on t.id = r.task
+			left join task_type tt on tt.id = t.task_type
 			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', $1) = $1
 			order by x.opened_at < $2::timestamptz - interval '7 days' desc, blocked desc, x.opened_at, x.id collate "C"`,
 			[entity, now],
@@ -99,6 +118,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			openedAt: at(x.opened_at),
 			deadline: at(x.deadline),
 			overdue: Date.parse(now) - (x.opened_at as Date).getTime() > WEEK_MS,
+			link: x.action_request && x.state === "pending_approval" ? `/approvals#${x.action_request}` : null,
+			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : null,
 		}));
 	}
 
@@ -135,11 +156,16 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		}));
 	}
 
+	async function decisions(): Promise<DecisionsRow> {
+		const [r] = await rows("select version, document from owner_decision_record where entity = $1 order by version desc limit 1");
+		return r ? { version: r.version, decisions: JSON.parse(r.document).decisions } : null;
+	}
+
 	async function businesses(): Promise<{ id: BusinessId; name: string }[]> {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, businesses };
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, businesses };
 }
 
 export type Reads = ReturnType<typeof reads>;

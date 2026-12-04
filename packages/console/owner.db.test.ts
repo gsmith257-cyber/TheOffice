@@ -26,7 +26,7 @@ test("The owner stops and resumes one action class, one business, the entity and
 	const c = await signedIn();
 	const home = await c.get("/");
 	for (const scope of ["action_class", "business", "entity", "portfolio"]) assert.match(home.html, new RegExp(`name="scope" value="${scope}"`), scope);
-	const [biz, other] = w.businesses as [string, string];
+	const [biz, other] = w.businesses as unknown as [string, string];
 	const stops: [Record<string, string>, string][] = [
 		[{ scope: "action_class", business: biz, kind: "purchase" }, "purchase at Ledgerline Templates"],
 		[{ scope: "business", business: other }, "Quiet Hours Audio"],
@@ -60,10 +60,9 @@ test("The owner stops and resumes one action class, one business, the entity and
 });
 
 test("Every console command's event carries the owner's session: its id, the owner's object id and the sign-in time", async () => {
-	const since = Number((await rows("select coalesce(max(seq), 0) as s from event"))[0].s);
 	const c = await signedIn();
 	const req = await w.submit("example-storage");
-	await c.post("/approvals/decide", { request: req.request, outcome: "rejected" });
+	assert.match((await c.post("/approvals/decide", { request: req.request, outcome: "rejected" })).html, /Rejected purchase for Ledgerline Templates\./);
 	await c.post("/stop", { scope: "portfolio" });
 	const hold = (await rows("select id from hold where scope = 'portfolio' and released_at is null"))[0].id;
 	await c.post("/resume", { hold });
@@ -72,9 +71,18 @@ test("Every console command's event carries the owner's session: its id, the own
 	const policy = await c.post("/policy/preview", { document: JSON.stringify((await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document) });
 	const body = field(policy.html, "body");
 	assert.match((await c.post("/policy/publish", { body, signature: w.signBody(body) })).html, /Published\./);
-	const types = ["approval.decided", "owner.stop", "owner.resume", "owner.exception_cleared", "policy.published"];
-	const events = await rows("select type, payload -> 'session' as session from event where type = any ($1) and seq > $2 order by seq", [types, since]);
-	assert.deepEqual(events.map((e) => e.type), types);
+	// Each command's own event, found by what it names. Events sit on two chains, so seq alone does not order them.
+	const version = String((await rows("select max(version) as v from policy_version where entity = $1", [w.entity]))[0].v);
+	const named: [string, string, string][] = [
+		["approval.decided", "action_request", req.request],
+		["owner.stop", "hold", hold],
+		["owner.resume", "hold", hold],
+		["owner.exception_cleared", "owner_exception", ox],
+		["policy.published", "version", version],
+	];
+	const events = [];
+	for (const [type, key, value] of named) events.push(...(await rows("select type, payload -> 'session' as session from event where type = $1 and payload ->> $2 = $3", [type, key, value])));
+	assert.deepEqual(events.map((e) => e.type), named.map(([type]) => type));
 	const first = events[0].session;
 	assert.equal(first.oid, OWNER.oid);
 	assert.match(first.id, /^[A-Za-z0-9_-]{22}$/);
@@ -133,7 +141,7 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 	assert.equal((await c.get("/key")).status, 404);
 	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js"]) {
 		const html = (await c.get(path)).html;
-		assert.doesNotMatch(html, /pkcs8|private key|importKey/i, path);
+		assert.doesNotMatch(html, /pkcs8|importKey|name="(private|key)"/i, path);
 	}
 });
 
@@ -214,7 +222,7 @@ test("A malformed form is refused, not answered with a server error", async () =
 	const fields = { business: w.businesses[0] as string, kind: "purchase", counterparty: "example-hosting", per_action: "336", period: "672", period_days: "30", plan_unit: "28", plan_term: "12" };
 	const r = await c.post("/standing/draft", { ...fields, days: "abc" });
 	assert.equal(r.status, 200);
-	assert.match(r.html, /Control refused: lasts must be a whole number of days from 1 to 90\./);
+	assert.match(r.html, /Control refused: lasts must be a whole number of days\./);
 	c.forgetCsrf("é".repeat(32));
 	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
 });

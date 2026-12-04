@@ -98,11 +98,22 @@ form.inline { display: inline; }
 .stops { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.5rem; }
 .stops li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.5rem 0.75rem; border: 1px solid oklch(82% 0.07 28); background: var(--stop-tint); border-radius: var(--radius); }
 
-.timer { display: inline-flex; gap: 0.75rem; align-items: baseline; padding: 0.4rem 0.9rem; border-radius: var(--radius); background: var(--rail); color: var(--rail-ink); margin-bottom: 0.5rem; }
+.timer { display: inline-flex; gap: 0.75rem; align-items: baseline; padding: 0.3rem 0.8rem; border-radius: var(--radius); background: var(--rail); color: var(--rail-ink); }
 .timer span { font-size: 0.85rem; color: var(--rail-dim); }
 .timer output { font-size: 1.2rem; font-weight: 700; }
 .batch { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
-.batch li { display: grid; grid-template-columns: 1fr auto auto; gap: 1.25rem; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem 1rem; }
+.batch li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem 1rem; }
+.batch summary { display: grid; grid-template-columns: 1fr auto; gap: 1.25rem; align-items: center; cursor: pointer; }
+.batch .what { display: grid; }
+.batch .sub { font-size: 0.85rem; color: var(--ink-2); }
+.batch details[open] summary { margin-bottom: 0.6rem; }
+.batch dl.item { display: grid; gap: 0.3rem; margin: 0 0 0.75rem; font-size: 0.9rem; }
+.batch dl.item div { display: grid; grid-template-columns: 7rem 1fr; gap: 0.75rem; }
+.batch dl.item dt { color: var(--ink-2); font-weight: 600; }
+.batch dl.item dd { margin: 0; }
+.stop-class { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 0 0 0.75rem; }
+.stop-class label { min-width: 12rem; }
+.stop-wide { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 .batch li.overdue { border-color: oklch(80% 0.08 70); background: oklch(97% 0.025 80); }
 .batch .n { font-weight: 700; font-size: 1.05rem; }
 
@@ -133,6 +144,6 @@ body.signin .banner { color: oklch(38% 0.14 28); }
 	table.inbox thead { display: none; }
 	table.inbox tr { display: grid; grid-template-columns: 1fr auto; border-bottom: 1px solid var(--line); padding: 0.5rem 0; }
 	table.inbox td { border: 0; padding: 0.15rem 0.4rem; }
-	.batch li { grid-template-columns: 1fr auto; }
+	.batch dl.item div { grid-template-columns: 1fr; gap: 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -1,89 +1,105 @@
-// The console's browser code: the owner-minute clock, and the owner's signing key, which lives in IndexedDB as a
-// non-extractable Ed25519 key, so a page can ask it to sign but never read it back.
-"use strict";
+// The console's browser code: the owner-minute clock on each batch item, and the owner's passkey, which signs a
+// document's digest inside the owner's authenticator. No key material passes through this page.
+import { clocks } from "./timer.js";
 
-const DB = "office-console";
-const STORE = "keys";
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+const fromB64url = (s) => Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 
-function idb() {
-	return new Promise((resolve, reject) => {
-		const open = indexedDB.open(DB, 1);
-		open.onupgradeneeded = () => open.result.createObjectStore(STORE);
-		open.onsuccess = () => resolve(open.result);
-		open.onerror = () => reject(open.error);
-	});
-}
-async function store(mode, run) {
-	const db = await idb();
-	return new Promise((resolve, reject) => {
-		const req = run(db.transaction(STORE, mode).objectStore(STORE));
-		req.onsuccess = () => resolve(req.result);
-		req.onerror = () => reject(req.error);
-	});
-}
-const getKey = () => store("readonly", (s) => s.get("owner"));
-const putKey = (k) => store("readwrite", (s) => s.put(k, "owner"));
-const dropKey = () => store("readwrite", (s) => s.delete("owner"));
-const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
-
-function clock() {
-	const t = document.querySelector(".timer[data-started]");
-	if (!t) return;
-	const started = Date.parse(t.dataset.started);
-	const out = t.querySelector("output");
-	const tick = () => {
-		const s = Math.max(0, Math.floor((Date.now() - started) / 1000));
-		out.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+// Each item's clock runs while its <details> is open, the tab is visible and the owner was active in the last minute.
+function batch() {
+	const items = [...document.querySelectorAll("li[data-exception]")];
+	if (!items.length) return;
+	const all = clocks(sessionStorage);
+	const openItem = () => items.find((li) => li.querySelector("details").open);
+	const show = (li) => {
+		const s = all.of(li.dataset.exception).seconds;
+		li.querySelector(".timer output").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+		li.querySelector('input[name="active_seconds"]').value = String(s);
 	};
-	tick();
-	setInterval(tick, 1000);
-}
-
-async function keyPage() {
-	const status = document.querySelector("[data-key-status]");
-	if (!status) return;
-	const show = async () => {
-		status.textContent = (await getKey()) ? "A signing key is stored in this browser." : "No signing key in this browser. Store the owner key to sign.";
+	const input = () => {
+		const li = openItem();
+		if (li) all.of(li.dataset.exception).input(Date.now());
 	};
-	await show();
-	document.querySelector("[data-import-key]").addEventListener("submit", async (e) => {
-		e.preventDefault();
-		const field = e.target.elements.pkcs8;
-		try {
-			const bytes = Uint8Array.from(atob(field.value.trim()), (c) => c.charCodeAt(0));
-			await putKey(await crypto.subtle.importKey("pkcs8", bytes, { name: "Ed25519" }, false, ["sign"]));
-			field.value = "";
-			await show();
-		} catch {
-			status.textContent = "That is not an Ed25519 private key in PKCS #8. Nothing was stored.";
+	for (const e of ["pointermove", "pointerdown", "keydown", "scroll", "wheel", "touchstart"]) addEventListener(e, input, { passive: true });
+	for (const li of items) {
+		const d = li.querySelector("details");
+		d.addEventListener("toggle", () => {
+			if (!d.open) return;
+			// One item at a time: opening one closes the others, so only its clock runs.
+			for (const other of items) if (other !== li) other.querySelector("details").open = false;
+			all.of(li.dataset.exception).input(Date.now());
+		});
+		li.querySelector("form").addEventListener("submit", () => {
+			show(li);
+			all.clear(li.dataset.exception);
+		});
+		show(li);
+	}
+	setInterval(() => {
+		const t = Date.now();
+		const open = openItem();
+		for (const li of items) {
+			all.of(li.dataset.exception).tick(t, li === open && document.visibilityState === "visible");
+			all.save(li.dataset.exception);
+			show(li);
 		}
-	});
-	document.querySelector("[data-forget-key]").addEventListener("click", async () => {
-		await dropKey();
-		await show();
-	});
+	}, 1000);
 }
 
-function signForms() {
+async function signForms() {
 	for (const f of document.querySelectorAll("form[data-sign]")) {
 		f.addEventListener("submit", async (e) => {
 			e.preventDefault();
 			const status = f.querySelector(".signer-status");
-			const key = await getKey();
-			if (!key) {
-				status.innerHTML = 'No signing key in this browser. <a href="/key">Store the owner key</a> first.';
-				return;
+			try {
+				const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(f.elements.body.value));
+				status.textContent = "Confirm with your passkey…";
+				const cred = await navigator.credentials.get({
+					publicKey: { challenge, rpId: f.dataset.rpId, allowCredentials: [{ type: "public-key", id: fromB64url(f.dataset.credential) }], userVerification: "required", timeout: 120_000 },
+				});
+				const r = cred.response;
+				f.elements.signature.value = `webauthn.${[r.authenticatorData, r.clientDataJSON, r.signature].map(b64url).join(".")}`;
+				status.textContent = "Signed. Submitting…";
+				f.submit();
+			} catch (err) {
+				status.textContent = `The passkey did not sign: ${err.name ?? err}. Nothing was submitted.`;
 			}
-			const sig = await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(f.elements.body.value));
-			f.elements.signature.value = b64(sig);
-			status.textContent = "Signed. Submitting…";
-			f.submit();
 		});
 	}
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-	clock();
-	keyPage();
-	signForms();
-});
+function enroll() {
+	const f = document.querySelector("form[data-enroll]");
+	if (!f) return;
+	f.addEventListener("submit", async (e) => {
+		e.preventDefault();
+		const status = f.querySelector(".signer-status");
+		try {
+			const cred = await navigator.credentials.create({
+				publicKey: {
+					rp: { id: f.dataset.rpId, name: "TheOffice console" },
+					user: { id: crypto.getRandomValues(new Uint8Array(16)), name: f.dataset.owner, displayName: f.dataset.owner },
+					challenge: crypto.getRandomValues(new Uint8Array(32)),
+					pubKeyCredParams: [
+						{ type: "public-key", alg: -7 },
+						{ type: "public-key", alg: -8 },
+					],
+					authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+					attestation: "none",
+					timeout: 120_000,
+				},
+			});
+			const record = { credential_id: b64url(cred.rawId), public_key: btoa(String.fromCharCode(...new Uint8Array(cred.response.getPublicKey()))), rp_id: f.dataset.rpId, origin: location.origin };
+			const box = document.querySelector("[data-record]");
+			box.querySelector("[data-passkey-record]").textContent = JSON.stringify(record, null, 2);
+			box.hidden = false;
+			status.textContent = "Passkey created.";
+		} catch (err) {
+			status.textContent = `No passkey was created: ${err.name ?? err}.`;
+		}
+	});
+}
+
+batch();
+signForms();
+enroll();

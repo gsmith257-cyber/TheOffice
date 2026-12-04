@@ -1,8 +1,9 @@
 // Server-rendered pages. Every value goes through esc(); markup is only the template text below.
 import type { Derived } from "../core/treasury/treasury.ts";
 import { CATEGORIES } from "../core/treasury/policy.ts";
+import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import type { Preview } from "./preview.ts";
-import type { BatchItem, BusinessRow, Cash, InboxRow, StandingRow, StopRow } from "./read.ts";
+import type { BatchItem, BusinessRow, Cash, DecisionsRow, InboxRow, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
 const raw = (html: string): Html => ({ html });
@@ -22,19 +23,23 @@ const when = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("
 export const TITLE: Record<string, string> = { gm: "GM", director: "Director", ceo: "CEO", owner: "Owner", tools: "Tools", research: "Research", pilot: "Pilot", unallocated: "Unallocated" };
 const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
-export type Shell = { title: string; path: string; owner: string; csrf: string; notice: { kind: "done" | "refused"; text: string } | null; stops: number };
+export type Notice = { kind: "done" | "refused"; text: string };
+export type Shell = { title: string; path: string; owner: string; csrf: string; notice: Notice | null; stops: number };
+// What the browser needs to ask the owner's passkey for a signature: the relying party and the enrolled credential.
+export type Signer = { rpId: string; credentialId: string | null };
 const NAV = [
 	["/", "Cash"],
 	["/approvals", "Approvals"],
 	["/batch", "Weekly batch"],
 	["/standing", "Standing authorizations"],
 	["/policy", "Policy"],
-	["/key", "Signing key"],
+	["/decisions", "Owner decisions"],
+	["/passkey", "Passkey"],
 ] as const;
 
 export function layout(s: Shell, body: Html): string {
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(s.title)} · TheOffice console</title><link rel="stylesheet" href="/static/console.css"><script src="/static/console.js" defer></script></head>
+<title>${esc(s.title)} · TheOffice console</title><link rel="stylesheet" href="/static/console.css"><script type="module" src="/static/console.js"></script></head>
 <body><div class="shell"><nav class="rail" aria-label="Console"><div class="brand">TheOffice</div><ul>${NAV.map(([href, label]) => `<li><a href="${href}"${s.path === href ? ' aria-current="page"' : ""}>${label}</a></li>`).join("")}</ul>
 <div class="who"><span>${esc(s.owner)}</span><form method="post" action="/signout">${csrfField(s.csrf).html}<button class="link">Sign out</button></form></div></nav>
 <main>${s.stops ? `<p class="banner stop" role="status">${s.stops === 1 ? "An owner stop is" : `${s.stops} owner stops are`} in force. <a href="/">Review stops</a></p>` : ""}
@@ -69,7 +74,7 @@ function stopForm(csrf: string, label: string, fields: Record<string, string>, d
 	return h`<form method="post" action="/stop" class="inline">${csrfField(csrf)}${Object.entries(fields).map(([k, v]) => h`<input type="hidden" name="${k}" value="${v}">`)}<button class="${danger ? "danger" : ""}">${label}</button></form>`;
 }
 
-export function cashPage(c: Cash, stops: StopRow[], csrf: string): Html {
+export function cashPage(c: Cash, stops: StopRow[], stoppable: readonly string[], csrf: string): Html {
 	const d = c.derived;
 	const row = (b: BusinessRow) =>
 		h`<tr><td>${b.name}</td><td>${b.state.replace("_", " ")}</td><td>${b.stop ? h`<span class="pill stop">Stopped</span>` : h`<span class="pill">Running</span>`}</td>
@@ -83,7 +88,9 @@ ${CATEGORIES.map((k) => h`<tr><td>${TITLE[k]}</td><td data-envelope="${k}">${mon
 ${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>
 <section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<table><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
 <section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button aria-label="${`Resume ${s.label}`}">Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
-<p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</section>`;
+<p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>
+${c.businesses.length ? h`<form method="post" action="/stop" class="inline stop-class">${csrfField(csrf)}<input type="hidden" name="scope" value="action_class"><label>Business<select name="business">${c.businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label><label>Action<select name="kind">${stoppable.map((k) => h`<option>${k}</option>`)}</select></label><button class="danger">Stop this action class</button></form>` : ""}
+<div class="stop-wide">${stopForm(csrf, "Stop the entity", { scope: "entity" })} ${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</div></section>`;
 }
 
 export function inboxPage(rows: InboxRow[], csrf: string, ms: number): Html {
@@ -94,12 +101,13 @@ ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><t
 <p class="meta" data-load-ms="${ms}">Loaded in ${ms} ms.</p>`;
 }
 
-export function batchPage(items: BatchItem[], csrf: string, timerStartedAt: string): Html {
+export function batchPage(items: BatchItem[], csrf: string): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
-	return h`<div class="timer" data-started="${timerStartedAt}"><span>Owner minutes on this item</span> <output id="elapsed">0:00</output></div>
-<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first. Clearing an item records the minutes since you opened the batch or cleared the last item.</p>
-${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}"><div class="what"><strong>${x.act}</strong><div class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</div></div><div class="n">${money(x.blockedCents)}</div>
-<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
+	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
+<p class="meta">Owner minutes: open an item to start its clock. It counts only while the item is open, this tab is in view, and you have clicked, typed, scrolled or moved the pointer in the last minute. Done records the minutes counted, rounded up, at least one.</p>
+${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
+<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div><div><dt>Where</dt><dd>${x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
+<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
 }
 
 export function standingPage(rows: StandingRow[], businesses: { id: string; name: string }[], kinds: readonly string[], csrf: string): Html {
@@ -118,11 +126,14 @@ ${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.busines
 <div class="wide"><button class="primary">Review and sign</button></div></form></section>`;
 }
 
-// The body the owner's key signs, shown in full, and the signer that posts it.
-export function signPanel(action: string, body: string, csrf: string, what: string): Html {
-	return h`<section class="panel sign"><h2>Sign ${what}</h2><p class="meta">Your signing key signs exactly this document in the browser. Control checks the signature against the owner key before it records anything.</p>
-<pre class="doc">${body}</pre><form method="post" action="${action}" data-sign>${csrfField(csrf)}<input type="hidden" name="body" value="${body}"><input type="hidden" name="signature" value="">
-<button class="primary">Sign and submit</button> <span class="signer-status" role="status"></span></form></section>`;
+// The body the owner signs, shown in full. The browser asks the owner's passkey for an assertion whose challenge is
+// the SHA-256 of exactly this text, and control verifies it against the passkey the operator recorded.
+export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer): Html {
+	if (!signer.credentialId)
+		return h`<section class="panel sign"><h2>Sign ${what}</h2><pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator records it.</p></section>`;
+	return h`<section class="panel sign"><h2>Sign ${what}</h2><p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>
+<pre class="doc">${body}</pre><form method="post" action="${action}" data-sign data-rp-id="${signer.rpId}" data-credential="${signer.credentialId}">${csrfField(csrf)}<input type="hidden" name="body" value="${body}"><input type="hidden" name="signature" value="">
+<button class="primary">Sign with passkey</button> <span class="signer-status" role="status"></span></form></section>`;
 }
 
 const ROWS: [string, (d: Derived) => number][] = [
@@ -142,7 +153,8 @@ ${errors ? h`<div class="banner refused" role="alert"><strong>Refused. This poli
 <form method="post" action="/policy/preview" class="editor">${csrfField(csrf)}<label for="document">Policy document</label><textarea id="document" name="document" rows="28" spellcheck="false">${draft ?? JSON.stringify(document, null, 2)}</textarea><button class="primary">Preview</button></form>`;
 }
 
-export function previewPage(p: Preview, csrf: string, body: string): Html {
+export function previewPage(p: Preview, businesses: { id: string; name: string }[], csrf: string, body: string, signer: Signer): Html {
+	const name = (id: string) => businesses.find((b) => b.id === id)?.name ?? id;
 	const reviewed = p.reviewed;
 	const cell = (d: Derived | null, f: (d: Derived) => number, base: number) => {
 		if (!d) return h`<td class="n muted">n/a</td>`;
@@ -152,11 +164,32 @@ export function previewPage(p: Preview, csrf: string, body: string): Html {
 	return h`<section class="panel"><h2>Side by side</h2><p class="meta">Every number is treasury's own derive() over the same state. Envelopes and the reserve share move only at the next treasury review${reviewed.ok ? "" : h`, which would be refused now: ${reviewed.reason}`}.</p>
 <table class="num preview"><thead><tr><th scope="col">Figure</th><th scope="col" class="n">Current policy</th><th scope="col" class="n">Proposed, now</th><th scope="col" class="n">Proposed, after review</th></tr></thead><tbody>
 ${ROWS.map(([label, f]) => h`<tr><td>${label}</td>${cell(p.current, f, f(p.current))}${cell(p.proposed, f, f(p.current))}${cell(reviewed.ok ? reviewed.value : null, f, f(p.current))}</tr>`)}</tbody></table></section>
-${signPanel("/policy/publish", body, csrf, "the policy version")}`;
+<section class="panel" aria-labelledby="unapproved"><h2 id="unapproved">Open reservations this policy would not approve</h2>${
+		p.unapproved.length
+			? h`<p class="meta">Publishing cancels none of them. Each stays reserved until it settles or someone releases it.</p><table class="num"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th></tr></thead><tbody>${p.unapproved.map((u) => h`<tr data-reservation="${u.reservation}"><td>${name(u.business)}</td><td>${u.vendor}</td><td class="n">${money(u.amount)}</td><td>${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td>${u.needs ? TITLE[u.needs] : "nobody's limit"}</td></tr>`)}</tbody></table>`
+			: h`<p class="empty">No open reservation needs a higher approver under this policy.</p>`
+	}</section>
+${signPanel("/policy/publish", body, csrf, "the policy version", signer)}`;
 }
 
-export function keyPage(): Html {
-	return h`<section class="panel"><p>Approvals of policy versions and standing authorizations carry the owner's signature. Your key stays in this browser: it is stored so that no page can read it back, and only signs.</p>
-<p class="meta" data-key-status>Checking for a key…</p>
-<form data-import-key class="grid"><label class="wide">Owner private key (PKCS #8, base64)<textarea name="pkcs8" rows="3" spellcheck="false" autocomplete="off"></textarea></label><div class="wide"><button class="primary">Store in this browser</button> <button type="button" data-forget-key>Forget the key</button></div></form></section>`;
+// The owner decision record (G-31): what is in force, and an editor whose draft the owner signs with the passkey.
+export function decisionsPage(d: DecisionsRow, csrf: string, errors: string[] | null, draft: string | null): Html {
+	const current = d?.decisions ?? {};
+	return h`<p class="meta">${d ? `Version ${d.version} is in force.` : "No owner decision record is signed yet. Production will not start without one."} A change is a new version you sign with your passkey.</p>
+<section class="panel"><table><thead><tr><th scope="col">Decision</th><th scope="col">Answer</th><th scope="col">Decided</th><th scope="col">Review by</th></tr></thead><tbody>
+${OWNER_DECISION_IDS.map((id) => {
+	const x = current[id];
+	return x ? h`<tr><td>${id}</td><td>${x.answer}</td><td>${x.decided_on}</td><td>${x.review_on}</td></tr>` : h`<tr><td>${id}</td><td colspan="3"><span class="pill stop">Missing</span></td></tr>`;
+})}</tbody></table></section>
+${errors ? h`<div class="banner refused" role="alert"><strong>Refused. This record cannot be signed:</strong><ul>${errors.map((e) => h`<li>${e}</li>`)}</ul></div>` : ""}
+<form method="post" action="/decisions/preview" class="editor">${csrfField(csrf)}<label for="document">Decisions, by id</label><textarea id="document" name="document" rows="20" spellcheck="false">${draft ?? JSON.stringify(current, null, 2)}</textarea><button class="primary">Review and sign</button></form>`;
+}
+
+// Passkey enrollment: the browser creates a passkey for the console, and the page shows the record the operator
+// saves beside the owner key. No private key leaves the owner's authenticator.
+export function passkeyPage(rpId: string, credentialId: string | null, owner: string): Html {
+	return h`<section class="panel"><p>Policy versions, standing authorizations and the owner decision record carry your passkey's signature. The passkey lives in your device or security key; the console never sees a private key.</p>
+<p class="meta">${credentialId ? `Enrolled passkey: ${credentialId}` : "No passkey is enrolled yet."}</p>
+<form data-enroll data-rp-id="${rpId}" data-owner="${owner}"><button class="primary">${credentialId ? "Create a replacement passkey" : "Create a passkey"}</button> <span class="signer-status" role="status"></span></form>
+<div data-record hidden><h2>Give this record to the operator</h2><p class="meta">The operator saves it as the OWNER_PASSKEY file beside the owner key. Signing works once control and the console have it.</p><pre class="doc" data-passkey-record></pre></div></section>`;
 }

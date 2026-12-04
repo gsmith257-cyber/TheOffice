@@ -153,10 +153,11 @@ test("The weekly batch lists open owner exceptions by the value each blocks, and
 	assert.ok(batch.html.indexOf(oxLarge) < batch.html.indexOf(oxSmall), "the larger blocked value comes first");
 	// Each item shows the exact act, its deep link and what resumes when it is done (14-operating-loop).
 	assert.match(batch.html, new RegExp(`<a href="/approvals#${large.request}">`));
-	assert.match(batch.html, /Resumes: the worker's task .*purchase request from example-analytics/);
+	assert.match(batch.html, /Resumes: the worker&#39;s task .*purchase request from Example Analytics waits on this/);
 	assert.match(batch.html, new RegExp(`data-exception="${oxLarge}"`));
-	// The browser counts the active seconds on the item; two and a half minutes record three.
-	const done = await c.post("/batch/clear", { exception: oxLarge, active_seconds: "150" });
+	// The browser counts the active seconds on the item; two and a half minutes of a ten-minute session record three.
+	w.skew(10 * 60_000);
+	const done = await c.post("/batch/clear", { exception: oxLarge, active_seconds: "150" }).finally(() => w.skew(0));
 	assert.match(done.html, /Done\. 3 owner minutes recorded\./);
 	const minutes = async (ox: string) => (await w.s.admin.query("select payload ->> 'minutes' as m from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [ox])).rows.map((r) => Number(r.m));
 	assert.deepEqual(await minutes(oxLarge), [3]);

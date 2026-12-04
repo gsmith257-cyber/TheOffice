@@ -61,7 +61,12 @@ export function entra(cfg: EntraConfig, get: typeof fetch = fetch) {
 		if (!r.ok) throw new Error(`entra: ${r.url} answered ${r.status}`);
 		return r.json();
 	};
-	const metadata = () => (meta ??= get(`${cfg.authority}/.well-known/openid-configuration`).then(json) as Promise<Metadata>);
+	// The discovery document, fetched once it succeeds. A failed fetch is dropped, so the next sign-in tries again.
+	const metadata = () =>
+		(meta ??= (get(`${cfg.authority}/.well-known/openid-configuration`).then(json) as Promise<Metadata>).catch((e) => {
+			meta = null;
+			throw e;
+		}));
 
 	// The redirect that starts a sign-in, and what the callback must match.
 	async function begin(): Promise<{ url: string; pending: Pending }> {
