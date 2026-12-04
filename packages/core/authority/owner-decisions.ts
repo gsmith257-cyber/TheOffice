@@ -1,7 +1,7 @@
 // Gate G-31: the owner decisions of docs/spec/01-charter.md#owner-decisions as one typed, owner-signed record.
 // control refuses to start in production when a decision is missing or past its review date.
-import type { KeyObject } from "node:crypto";
 import type { Parsed } from "../parse.ts";
+import type { OwnerKeys } from "./owner-key.ts";
 import { verifyDocument } from "./signed.ts";
 
 export const OWNER_DECISION_IDS = ["O-1", "O-2", "O-3", "O-4", "O-5", "O-6", "O-7", "O-8", "O-9", "O-10", "O-11", "O-12", "O-13", "O-14", "O-15", "O-16", "O-17", "O-18", "O-19", "O-20", "O-21"] as const;
@@ -30,8 +30,8 @@ export function parseOwnerDecisions(raw: unknown): Parsed<OwnerDecisions> {
 	return errors.length ? { ok: false, errors } : { ok: true, value: raw as OwnerDecisions };
 }
 
-export function verifyOwnerDecisions(text: string, ownerKey: KeyObject): Parsed<SignedOwnerDecisions> {
-	const body = verifyDocument(text, ownerKey, ["decisions", "editor", "effective_at"]);
+export function verifyOwnerDecisions(text: string, owner: OwnerKeys): Parsed<SignedOwnerDecisions> {
+	const body = verifyDocument(text, owner, ["decisions", "editor", "effective_at"]);
 	if (!body.ok) return body;
 	const decisions = parseOwnerDecisions(body.value.decisions);
 	if (!decisions.ok) return decisions;

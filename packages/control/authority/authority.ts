@@ -15,6 +15,7 @@ import { digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
+import type { OwnerKeys, Passkey } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
 import { verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
@@ -89,12 +90,20 @@ export type ClaimSource = (ids: readonly MemoryClaimId[]) => Promise<ReadonlyMap
 export type Config = {
 	pool: pg.Pool;
 	entity: LegalEntityId;
+	// The owner's Ed25519 public key, and the passkey the owner enrolled in the console once the operator records it
+	// (packages/core/authority/owner-key.ts). Either verifies an owner signature.
 	ownerKey: KeyObject;
+	ownerPasskey?: Passkey | null;
 	// control's capability signing key, Ed25519.
 	signingKey: KeyObject;
 	operating: { challenge: ChallengePolicy; auto_approve_action_kinds: readonly string[] };
 	claims: ClaimSource;
 };
+
+// The owner's console session, which every event of a console command carries (docs/spec/17-audit-and-transcripts.md):
+// the session's public id, never its cookie, the owner's Entra object id and when the owner signed in.
+export type OwnerSession = { id: string; oid: string; signed_in_at: Instant };
+const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
 
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
@@ -107,6 +116,8 @@ const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
+	// Read at each check, so a passkey the operator records reaches a running control.
+	const owner = (): OwnerKeys => ({ key: cfg.ownerKey, passkey: cfg.ownerPasskey ?? null });
 
 	async function run<T>(body: (c: Db) => Promise<T>): Promise<Result<T>> {
 		const c = await pool.connect();
@@ -315,8 +326,8 @@ export function authority(cfg: Config) {
 
 	// The owner signs a standing authorization: a kind the registry lets one cover, a business of this entity, caps and
 	// an expiry of at most 90 days.
-	async function signStanding(signed: string): Promise<Result<StandingAuthorizationId>> {
-		const doc = verifyDocument(signed, cfg.ownerKey, STANDING_KEYS);
+	async function signStanding(signed: string, session?: OwnerSession): Promise<Result<StandingAuthorizationId>> {
+		const doc = verifyDocument(signed, owner(), STANDING_KEYS);
 		if (!doc.ok) return { ok: false, reason: "owner_signature_required" };
 		const p = parseStanding(doc.value);
 		if (!p.ok) return { ok: false, reason: p.reason };
@@ -337,7 +348,7 @@ export function authority(cfg: Config) {
 				const prior = await one(c, "select id from standing_authorization where (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at) = ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9)", terms);
 				return (prior as Row).id as StandingAuthorizationId;
 			}
-			await append(c, "standing_authorization.signed", s.business, { standing_authorization: id, kind: s.kind, counterparty: s.counterparty, caps: s.caps, expires_at: s.expires_at }, s.owner);
+			await append(c, "standing_authorization.signed", s.business, { standing_authorization: id, kind: s.kind, counterparty: s.counterparty, caps: s.caps, expires_at: s.expires_at, ...withSession(session) }, s.owner);
 			return id;
 		});
 	}
@@ -405,7 +416,7 @@ export function authority(cfg: Config) {
 
 	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
 	// second return for the same field escalates instead.
-	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant }): Promise<Result<Decided>> {
+	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant; session?: OwnerSession }): Promise<Result<Decided>> {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
@@ -435,7 +446,7 @@ export function authority(cfg: Config) {
 				[id, q.id, q.requester, q.digest, r.approver, o.outcome, r.at, o.outcome === "approved" ? o.expires_at : null, o.outcome === "returned" ? o.fields : null, o.outcome === "rejected" ? o.reason : null, await policyVersion(c), r.challenger ?? null],
 			);
 			for (const claim of r.citations ?? []) await c.query("insert into decision_citation (decision, claim) values ($1, $2)", [id, claim]);
-			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: o.outcome, digest: q.digest, ...(o.outcome === "returned" ? { fields: o.fields } : {}) }, r.approver);
+			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: o.outcome, digest: q.digest, ...(o.outcome === "returned" ? { fields: o.fields } : {}), ...withSession(r.session) }, r.approver);
 			const s = approvalState((await latestHop(c, q)).approvers, q.digest as never, await decisionsOf(c, q));
 			const to = s.state === "pending" ? "pending_approval" : s.state;
 			if (to !== q.state) await setState(c, q.id, q.state, to);
@@ -668,7 +679,7 @@ export function authority(cfg: Config) {
 	}
 
 	// Only a releaser of the hold's class, and never a role whose open request the hold covers (SOD-03).
-	async function releaseHold(r: { hold: HoldId; by: RoleId; at: Instant }): Promise<Result<null>> {
+	async function releaseHold(r: { hold: HoldId; by: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
 		return run(async (c) => {
 			const h = await one(c, "select * from hold where id = $1 and released_at is null for update", [r.hold]);
 			if (!h) return refuse("wrong_state");
@@ -684,7 +695,7 @@ export function authority(cfg: Config) {
 			// release.
 			if (h.class === "stop" && (await stateOn(c, entity, r.at)).state.suspense.size > 0) return refuse("open_suspense");
 			await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [r.hold, r.at, r.by]);
-			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold }, r.by);
+			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold, ...withSession(r.session) }, r.by);
 			return null;
 		});
 	}
@@ -698,33 +709,33 @@ export function authority(cfg: Config) {
 	}
 
 	// The owner stop: records owner.stop, and from then on no capability in scope is issued.
-	async function stop(r: { scope: StopScope; owner: RoleId; at: Instant }): Promise<Result<HoldId>> {
+	async function stop(r: { scope: StopScope; owner: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<HoldId>> {
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
 			if (!(await targetExists(c, r.scope))) return refuse("unknown_target");
 			const id = await insertHold(c, r.scope, "stop", r.owner, null, r.at);
-			await append(c, "owner.stop", null, { hold: id, scope: r.scope }, r.owner);
+			await append(c, "owner.stop", null, { hold: id, scope: r.scope, ...withSession(r.session) }, r.owner);
 			return id;
 		});
 	}
 
 	// The owner clears an owner exception with the minutes the console's timer measured
 	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant }): Promise<Result<null>> {
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");
 			const x = await one(c, "select business from owner_exception where id = $1 and cleared_at is null for update", [r.exception]);
 			if (!x) return refuse("wrong_state");
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
-			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes }, r.owner);
+			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...withSession(r.session) }, r.owner);
 			return null;
 		});
 	}
 
 	// Only the owner changes a delegation or the policy: each is a new row the owner signed (SOD-13).
 	async function delegate(signed: string): Promise<Result<null>> {
-		const body = verifyDocument(signed, cfg.ownerKey, ["kind", "limits", "revoked", "role", "scope", "version"]);
+		const body = verifyDocument(signed, owner(), ["kind", "limits", "revoked", "role", "scope", "version"]);
 		if (!body.ok) return { ok: false, reason: "owner_signature_required" };
 		const b = body.value as { role: RoleId; kind: string; scope: unknown; limits: unknown; version: number; revoked: boolean };
 		const signature: string = JSON.parse(signed).signature;
@@ -745,24 +756,24 @@ export function authority(cfg: Config) {
 		});
 	}
 
-	async function publishPolicy(signed: string): Promise<Result<string>> {
-		const p = verifySignedPolicy(signed, cfg.ownerKey);
+	async function publishPolicy(signed: string, session?: OwnerSession): Promise<Result<string>> {
+		const p = verifySignedPolicy(signed, owner());
 		if (!p.ok) return { ok: false, reason: "owner_signature_required" };
 		return run(async (c) => {
 			const id = newId("policy_version");
 			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from policy_version where entity = $1", [entity]))?.v);
 			await c.query("insert into policy_version (id, entity, version, document, signature) values ($1, $2, $3, $4, $5)", [id, entity, v, p.value.policy, JSON.parse(signed).signature]);
-			await append(c, "policy.published", null, { policy_version: id, version: v });
+			await append(c, "policy.published", null, { policy_version: id, version: v, ...withSession(session) });
 			return id;
 		});
 	}
 
-	async function signOwnerDecisions(signed: string): Promise<Result<number>> {
-		if (!verifyOwnerDecisions(signed, cfg.ownerKey).ok) return { ok: false, reason: "owner_signature_required" };
+	async function signOwnerDecisions(signed: string, session?: OwnerSession): Promise<Result<number>> {
+		if (!verifyOwnerDecisions(signed, owner()).ok) return { ok: false, reason: "owner_signature_required" };
 		return run(async (c) => {
 			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from owner_decision_record where entity = $1", [entity]))?.v);
 			await c.query("insert into owner_decision_record (entity, version, document) values ($1, $2, $3)", [entity, v, signed]);
-			await append(c, "owner.decisions_signed", null, { version: v });
+			await append(c, "owner.decisions_signed", null, { version: v, ...withSession(session) });
 			return v;
 		});
 	}
@@ -771,7 +782,7 @@ export function authority(cfg: Config) {
 	async function startRefusalsFor(env: string, today: IsoDay): Promise<string[]> {
 		if (env !== "production") return [];
 		const r = await one(pool, "select document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
-		const signed = r ? verifyOwnerDecisions(String(r.document), cfg.ownerKey) : null;
+		const signed = r ? verifyOwnerDecisions(String(r.document), owner()) : null;
 		return startRefusals(signed?.ok ? signed.value.decisions : {}, today);
 	}
 
