@@ -29,7 +29,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/`, `packages/core/connector/`, `packages/control/treasury/` | yes |
 | PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/` | yes |
 | PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
-| PR-09a | Loop cycles, watchdog and dead-man's switch | PR-06, PR-09 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
+| PR-09a | Loop cycles, the mail subscription cycle, watchdog and dead-man's switch | PR-06, PR-09, PR-11 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
 | PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14 | `packages/audit/`, `infra/audit/`, `packages/db/`, `packages/console/audit/` | yes |
 | PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/` | yes |
 | PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/`, `docs/runbooks/m365-bootstrap.md`, `packages/core/authority/action.ts`, `packages/executor/`, `packages/control/authority/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml` | yes |
@@ -50,7 +50,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-15c | Research team: specialty task types, idea and pattern cards, model records, the simulation runner | PR-15, PR-12a, PR-12c | `packages/control/research/`, `task-types/research/`, `packages/runner/simulation/` | no |
 | PR-15a | Improvement backlog and the weekly improvement review | PR-12a, PR-09a | `packages/control/improvement/`, `packages/db/` | no |
 | PR-16 | Office view and timeline | PR-09 | `packages/console/office/` | yes |
-| PR-17 | Nightly rehearsal in test systems, with stop and restore drills and a deploy gate | every PR above except R-01 | `rehearsal/`, `.github/workflows/`, `docs/runbooks/` | yes |
+| PR-17 | Nightly rehearsal in test systems, with stop and restore drills, a deploy gate, and the executor's vault binding and HTTPS transports | every PR above except R-01 | `rehearsal/`, `.github/workflows/`, `docs/runbooks/`, `packages/executor/` | yes |
 | PR-18 | First live pilot runbook | PR-17, after seven passing nights in a row | `docs/runbooks/` | yes |
 
 PRs in the same wave can run in parallel. Each touches its own directories.
@@ -220,9 +220,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## PR-09a: Loop cycles, watchdog and dead-man's switch
 
-- [ ] Depends on: PR-06, PR-09.
+- [ ] Depends on: PR-06, PR-09, PR-11.
 - [ ] Files: `packages/control/loop/`, `packages/db/migrations/`, `infra/deadman/`.
-- [ ] Change: `cycle_run` rows and the schedule from the [operating loop](14-operating-loop.md#cycles), the watchdog checks, the heartbeats, the external dead-man's switch, and the daily money invariant check.
+- [ ] Change: `cycle_run` rows and the schedule from the [operating loop](14-operating-loop.md#cycles), the watchdog checks, the heartbeats, the external dead-man's switch, and the daily money invariant check. The mail subscription cycle: it serves PR-11's change-notification `webhook` at each subscription's notification URL, runs a delta round on each wake, renews each subscription with `renewSubscription` once `dueForRenewal` says so, recreates a removed one, and runs the weekly mailbox isolation test (G-27).
 - [ ] Result: the console shows each cycle's last run and the open alerts.
 - [ ] Unit: a cycle past its deadline records `cycle.missed` and alerts the cycle owner's supervisor. A second miss in a week alerts the owner. A planted invariant break places a treasury hold. Each watchdog check fires on a fixture that trips it and stays silent on one that does not.
 - [ ] Live: stop the control plane in `dev`. The dead-man's switch emails the owner within 2 hours and 15 minutes. Record the email's timestamp. Price the chosen Azure service from its pricing page and record it in the `price` field of the Azure resources connector manifest.
@@ -433,8 +433,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 ## PR-17: Nightly rehearsal
 
 - [ ] Depends on: every PR above except R-01.
-- [ ] Files: `rehearsal/`, `.github/workflows/nightly.yml`, `docs/runbooks/`. The rehearsal runs in CI with Postgres in Docker.
-- [ ] Change: a scheduled nightly run of a synthetic venture on a compressed clock, as the [operating loop](14-operating-loop.md#nightly-rehearsal) describes, with a deploy gate on its result. The script covers a research memo with a competing recommendation, a pilot, signup, a charge, a refund, a dispute, a turnaround, a wind-down, the close, a memory review and an office replay.
+- [ ] Files: `rehearsal/`, `.github/workflows/nightly.yml`, `docs/runbooks/`, `packages/executor/`. The rehearsal runs in CI with Postgres in Docker.
+- [ ] Change: a scheduled nightly run of a synthetic venture on a compressed clock, as the [operating loop](14-operating-loop.md#nightly-rehearsal) describes, with a deploy gate on its result. The executor's vault binding and its HTTPS transports, which the rehearsal's test systems need first: each transport sends `urlOf` with the provider's fixed headers, and mints the provider's short-lived token from the vault's secret, such as the Microsoft Graph client-credentials token for a mail connector. The script covers a research memo with a competing recommendation, a pilot, signup, a charge, a refund, a dispute, a turnaround, a wind-down, the close, a memory review and an office replay.
 - [ ] Result: each night's report shows every step with its evidence.
 - [ ] Unit: none beyond the PRs it uses.
 - [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume, and the events lost to the restore are rebuilt from the audit segments first. A tamper drill edits an anchored event as the table's owner, and the next verification records `audit.chain_broken` and places an entity hold. A charge created directly in the processor's test dashboard is reported as `effect.unexplained` within a day. The rehearsal uses a local write-once store with the same interface. PR-09c tests Azure's own immutability. A wind-down keeps refunds and records. A failed night blocks deploys. Plan usage stays under 5% of each route's week.

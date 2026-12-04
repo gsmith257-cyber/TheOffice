@@ -202,10 +202,11 @@
 		},
 		{
 			"id": "PR-09a",
-			"change": "Loop cycles, watchdog and dead-man's switch",
+			"change": "Loop cycles, the mail subscription cycle, watchdog and dead-man's switch",
 			"depends_on": [
 				"PR-06",
-				"PR-09"
+				"PR-09",
+				"PR-11"
 			],
 			"may_touch": [
 				"packages/control/loop/",
@@ -504,7 +505,7 @@
 		},
 		{
 			"id": "PR-17",
-			"change": "Nightly rehearsal in test systems, with stop and restore drills and a deploy gate",
+			"change": "Nightly rehearsal in test systems, with stop and restore drills, a deploy gate, and the executor's vault binding and HTTPS transports",
 			"depends_on": [
 				"PR-00",
 				"PR-01",
@@ -544,7 +545,8 @@
 			"may_touch": [
 				"rehearsal/",
 				".github/workflows/",
-				"docs/runbooks/"
+				"docs/runbooks/",
+				"packages/executor/"
 			],
 			"review_gated": true
 		},

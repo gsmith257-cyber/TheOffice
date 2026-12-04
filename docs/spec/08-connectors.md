@@ -60,8 +60,8 @@ Deferred until a venture needs them: a storefront platform, fulfillment partners
 - Change notifications are verified with the subscription secret and renewed before expiry. The connector consumes lifecycle events.
 - Missed notifications are recovered with delta queries, from cursors stored per mailbox and folder.
 - Inbound mail enters as untrusted evidence. It can open a task or a case. It cannot change a registry.
-- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out.
-- Outbound mail goes through SendGrid. SendGrid's Mail Send API can bypass every suppression list, per its documentation, so the connector never sets a bypass flag, and gate G-50 tests it. See [legal and compliance](11-legal-compliance.md).
+- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out. A reply carries all three, since the connector cannot tell support mail from commercial mail. Its unsubscribe link names the business and the recipient under control's key, and following it writes the `mail_suppression` row that the executor checks before every send (G-50).
+- A reply to inbound mail goes out through Microsoft Graph, from the business's shared mailbox: a reply draft, an update that sets every recipient field to the resolved recipient, then a send. Graph's one-call reply would also reach a `Reply-To` the sender chose. New messages, transactional and marketing, go through SendGrid, which has no connector yet, so control refuses a new message to a customer with `no_sender`. SendGrid's Mail Send API can bypass every suppression list, per its documentation, so that connector will never set a bypass flag, and gate G-50 tests it. See [legal and compliance](11-legal-compliance.md).
 
 ## SMS is deferred
 

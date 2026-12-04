@@ -4,28 +4,31 @@
 
 | File | Holds |
 |---|---|
-| `manifest.json` | the operations: a delta round per folder, a reply, the Sent Items lookup by key, and subscription create and renew. Every other Graph route is refused by the executor's `guard`. |
+| `manifest.json` | the operations: a delta round per folder, the three calls of a reply, the Sent Items lookup by key, and subscription create and renew. Every other Graph route, the one-call reply included, is refused by the executor's `guard`. |
 | `mail.ts` | the data shapes (`InboundMessage`, `Cursor`, `Footer`), the adapter for a `mail.send` reply, the data-flow check and the footer check (G-50) |
-| `inbound.ts` | subscriptions, notification checks against the stored clientState hash, the lifecycle table, and the delta round |
-| `link.ts` | the one parser of `@odata.nextLink` and `@odata.deltaLink`. It follows the executor's `callFromLink` contract and becomes a re-export of it. |
+| `inbound.ts` | subscriptions, the change-notification `webhook` (validation, clientState check, lifecycle events), the lifecycle table, and the delta round |
+| `link.ts` | a re-export of the executor's `callFromLink`, the one parser of `@odata.nextLink` and `@odata.deltaLink` |
 | `store.ts` | `recordRound`, as `office_executor`: a delta round's messages and its new cursor in one transaction. `openTasks`, as `office_control`: one `mail.inbound` task per new message, owned by the business's GM. This is the smallest seam for PR-12a's task system. |
-| `isolation.ts` | the isolation test and the tenant-wide `Mail.*` scan the operator runs, per [the runbook](../../../docs/runbooks/m365-bootstrap.md) |
+| `unsubscribe.ts` | each reply's signed unsubscribe link, and the endpoint that writes `mail_suppression` as `office_control` (G-50) |
+| `isolation.ts` | the isolation test and the tenant-wide scan for grants that read mail, which the operator runs per [the runbook](../../../docs/runbooks/m365-bootstrap.md) |
+| `live-reply.ts` | the runbook's live reply test: a reply to a mail with a Reply-To, its Sent Items copy found by key, and the time it took to land |
 | `mail.db.test.ts` | the build plan's Result, the Unit item through control, and the gate tests of G-16, G-23, G-27 and G-50 |
-| `fake.ts` | a fake Graph tenant: per-app mailbox scopes that answer 403 outside them, two-message delta pages, a lost reply answer, a hostile link |
+| `fake.ts` | a fake Graph tenant that replies as Microsoft Learn describes: per-app mailbox scopes that answer 403 outside them, two-message delta pages, reply drafts, lost answers, hostile links |
 
 ## The data, in order
 
 1. **Subscription**: one per mailbox folder, with only the SHA-256 of its clientState stored. A notification wakes a delta round and carries nothing the connector trusts.
-2. **Cursor**: the `$deltatoken` that closed the last complete round. A failed round keeps the old cursor, and the repeat adds nothing because messages are keyed by Graph id.
+2. **Cursor**: the `$deltatoken` that closed the last complete round, and the `$skiptoken` a round that stopped at its page limit goes on from. A failed round keeps the old cursor, and the repeat adds nothing because messages are keyed by Graph id.
 3. **Inbound message**: sender, Reply-To kept apart, subject, body and its hash, labelled `untrusted`. It can open a task; it cannot change a registry.
-4. **Reply**: a `mail.send` whose `thread` names the inbound message and the connector it came through. The adapter refuses it before any call when the data-flow table forbids a data class for the recipient, when there is not exactly one recipient, when the stored body does not hash to the approved `body_sha256`, or when the footer lacks a part. It sets `toRecipients` itself, so Graph never follows a Reply-To an outsider chose.
+4. **Reply**: a `mail.send` whose `thread` names the inbound message and the connector it came through. The adapter refuses it before any call when the data-flow table forbids a data class for the recipient, when there is not exactly one recipient address, when the stored body does not hash to the approved `body_sha256`, or when the footer lacks a part. Graph's one-call reply goes to a Reply-To and adds recipients, so the adapter creates a reply draft, sets every recipient field to the resolved recipient, checks the draft Graph answers with, and only then sends it.
 
 ## Idempotency
 
-Graph keeps no idempotency keys. The reply carries the capability's key in a single-value extended property, and `sent.lookup` finds the Sent Items copy by it. The executor never resends a write, so after a lost answer it looks the reply up until `retry.max_landing_seconds` passes. Graph answers a reply with 202 and documents no landing bound; the 3600 seconds in the manifest is a guess for the operator to check in the live test.
+Graph keeps no idempotency keys. The reply draft carries the capability's key in a single-value extended property, and `sent.lookup` finds the Sent Items copy by it. The executor sends each of the reply's three calls once, each with its own `provider.called` row. Graph answers the send with 202 and no body, so the executor resolves it by that lookup, as it does after a lost answer, until `retry.max_landing_seconds` passes. Learn gives no landing bound; the 3600 seconds in the manifest stays until the runbook's live reply test measures it.
 
 ## Left to later pull requests
 
-- The HTTP transport that mints the app's token and adds Graph's `Prefer: odata.maxpagesize` header: PR-17's vault binding.
-- The webhook endpoint that receives notifications, and the cycle that renews subscriptions and runs the isolation test weekly: PR-09a's loop. `notifications`, `dueForRenewal` and `isolationReport` are what they call.
-- The unsubscribe endpoint that writes `mail_suppression`, the outbound body store behind `Config.body`, and the confirmation link for a new `customer_contact`.
+- The HTTPS transport that mints the app's Graph token from the vault, and adds Graph's `Prefer: odata.maxpagesize` header: PR-17, with the executor's vault binding.
+- The mail subscription cycle that serves `webhook`, runs a delta round on each wake, renews subscriptions, and runs the isolation test weekly: PR-09a.
+- A new message to a customer, which goes through SendGrid, and the confirmation link for a new `customer_contact` it would send: no plan entry yet. Until then control refuses customer mail with `no_sender`.
+- The store of approved bodies behind `Config.body`: the caller supplies it; no plan entry names it yet.
