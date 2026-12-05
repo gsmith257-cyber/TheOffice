@@ -19,14 +19,17 @@ import { NoResponse, urlOf } from "../../executor/connector.ts";
 
 export const GRAPH = "graph.microsoft.com";
 
-// An error answer as Graph sends it: the HTTP status and the body's `error.code`.
+// An error answer as Graph sends it: the HTTP status, the body's `error.code`, and its `error.innererror`, which can
+// nest more specific codes (https://learn.microsoft.com/graph/errors#code-property).
 export class GraphError extends Error {
 	readonly status: number;
 	readonly code: string;
-	constructor(status: number, code: string) {
+	readonly innererror: unknown;
+	constructor(status: number, code: string, innererror?: unknown) {
 		super(`${status} ${code}`);
 		this.status = status;
 		this.code = code;
+		this.innererror = innererror;
 	}
 }
 

@@ -11,6 +11,7 @@
 //   - a message's delta token lives only while Graph's token cache holds it. A token it no longer holds is answered
 //     with a 4xx such as syncStateNotFound, or with 410 Gone, and the app must start a full sync
 //     (https://learn.microsoft.com/graph/delta-query-overview#synchronization-reset and #token-duration, read
+//     5 December 2026). The error's code can nest in innererror (https://learn.microsoft.com/graph/errors, read
 //     5 December 2026)
 //   - the notification URL is validated by a POST with ?validationToken=, which must be answered within 10 seconds
 //     with 200, text/plain and the decoded token; a notification is answered 202 at once and validated after, and an
@@ -151,11 +152,20 @@ export function parseMessage(raw: unknown, mailbox: string, folder: string, at: 
 	};
 }
 
-// Whether an error answer says Graph no longer holds the delta state: 410 Gone, or a 4xx with a sync-state code.
-const RESYNC_CODES: ReadonlySet<unknown> = new Set(["syncStateNotFound", "syncStateInvalid", "resyncRequired"]);
+// Whether an error answer says Graph no longer holds the delta state: 410 Gone, or a 4xx whose code, or a code nested
+// in its innererror, names the sync state, in any case. Learn names syncStateNotFound only as an example, so any code
+// with "syncstate" or "resync" in it counts: a wrong reset costs one full sync, which the Graph-id keys absorb, and a
+// missed one would stop the folder. graph/errors says to loop through the nested codes; its example spells the field
+// innerError.
+const RESYNC_CODE = /syncstate|resync/i;
 export function syncReset(e: unknown): boolean {
-	const { status, code } = (e ?? {}) as { status?: unknown; code?: unknown };
-	return status === 410 || (typeof status === "number" && status >= 400 && status < 500 && RESYNC_CODES.has(code));
+	const status = (e as { status?: unknown } | null)?.status;
+	if (status === 410) return true;
+	if (typeof status !== "number" || status < 400 || status >= 500) return false;
+	for (let x = e as { code?: unknown; innererror?: unknown; innerError?: unknown } | null; x && typeof x === "object"; x = (x.innererror ?? x.innerError) as typeof x) {
+		if (typeof x.code === "string" && RESYNC_CODE.test(x.code)) return true;
+	}
+	return false;
 }
 
 // One delta round: from the cursor's $skiptoken when a round stopped part way, else its $deltatoken, or a full sync
@@ -171,8 +181,9 @@ export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknow
 	let call: Call = { operation: "messages.delta", params, query, body: null, key: null };
 	const messages: InboundMessage[] = [];
 	let restarted = false;
-	for (let page = 0; ; page++) {
-		if (page === maxPages) {
+	// Only an answered call spends a page, so a restart always gets one and saves the full sync's progress.
+	for (let pages = 0; ; ) {
+		if (pages === maxPages) {
 			const skiptoken = call.query.$skiptoken;
 			if (!skiptoken) throw new Disallowed(`${PROVIDER}: a nextLink without a $skiptoken`);
 			return { messages, cursor: { ...cursor, skiptoken } };
@@ -186,6 +197,7 @@ export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknow
 			call = { ...call, query: {} };
 			continue;
 		}
+		pages++;
 		for (const raw of answer?.value ?? []) {
 			const msg = parseMessage(raw, cursor.mailbox, cursor.folder, at);
 			if (msg) messages.push(msg);

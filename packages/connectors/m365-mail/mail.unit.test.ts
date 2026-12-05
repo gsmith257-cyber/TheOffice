@@ -331,7 +331,7 @@ test("a token Graph no longer holds starts a full sync in the same round; any ot
 		assert.deepEqual([s.messages.length, s.cursor.deltatoken], [3, "3"], `a stored $skiptoken: ${gone.message}`);
 	}
 	// Graph's codes in any case, and a code nested in innererror, as graph/errors tells apps to read them.
-	for (const gone of [new GraphError(400, "SyncStateNotFound"), new GraphError(400, "badRequest", { code: "syncStateInvalid" }), new GraphError(404, "badRequest", { code: "other", innerError: { code: "RESYNCREQUIRED" } })]) {
+	for (const gone of [new GraphError(400, "SyncStateNotFound"), new GraphError(400, "ErrorInvalidSyncStateData"), new GraphError(400, "badRequest", { code: "syncStateInvalid" }), new GraphError(404, "badRequest", { code: "other", innerError: { code: "RESYNCREQUIRED" } })]) {
 		const w = world();
 		w.fake.tokenGone = gone;
 		const r = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT);
