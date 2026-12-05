@@ -119,7 +119,7 @@ Policy versions, delegations, standing authorizations, the owner decision record
 - The owner key is the root. A passkey counts only once an enrollment of it is signed by the owner key or by a passkey already enrolled. The operator signs the first passkey's enrollment with the owner key. The owner's current passkey signs each later one in the console.
 - A record keeps verifying while the passkey that signed it stays enrolled, so adding a passkey changes no record signed before it.
 - Removing a lost or compromised passkey is an owner-signed record, signed by the owner key or any enrolled passkey. From then on the removed passkey verifies nothing, including records it signed before, and it never returns. `control` checks the owner decision record again at start, so the owner signs that record again with another passkey before removing the one that signed it. Policy versions and standing authorizations that `control` already recorded stay in force.
-- `control` stores each enrollment and removal in `owner_passkey` with its event, and checks every signature in that table again whenever it reads it.
+- `control` stores each enrollment and removal in `owner_passkey` with its event, and checks every signature in that table again whenever it reads it. A row nobody signed counts for nothing: it adds or hides no passkey, and never stops a signed enrollment or removal from taking effect.
 
 ## Secrets and payment data
 

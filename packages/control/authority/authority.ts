@@ -139,9 +139,10 @@ export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
 	// The owner key and the passkeys it binds, read at each check on the caller's connection.
+	const passkeyDocuments = async (c: Db | pg.Pool): Promise<string[]> =>
+		(await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows.map((r) => String(r.document));
 	async function owner(c: Db | pg.Pool): Promise<OwnerKeys> {
-		const rows = (await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows;
-		return { key: cfg.ownerKey, passkeys: passkeysOf(cfg.ownerKey, rows.map((r) => String(r.document))) };
+		return { key: cfg.ownerKey, passkeys: passkeysOf(cfg.ownerKey, await passkeyDocuments(c)) };
 	}
 
 	async function run<T>(body: (c: Db) => Promise<T>): Promise<Result<T>> {
@@ -957,13 +958,17 @@ export function authority(cfg: Config) {
 	// (docs/spec/07-security.md#the-owners-signature). A replay returns the passkey; a removed one never returns.
 	async function enrollPasskey(signed: string, session?: OwnerSession): Promise<Result<string>> {
 		return run(async (c) => {
-			const doc = verifyDocument(signed, await owner(c), ENROLLMENT_KEYS);
+			const documents = await passkeyDocuments(c);
+			const enrolled = passkeysOf(cfg.ownerKey, documents);
+			const doc = verifyDocument(signed, { key: cfg.ownerKey, passkeys: enrolled }, ENROLLMENT_KEYS);
 			if (!doc.ok) return refuse("owner_signature_required");
 			const p = parsePasskey(doc.value);
 			if (!p.ok) return refuse("invalid_passkey");
 			const id = p.value.credentialId;
-			const prior = await one(c, "select bool_or(act = 'removed') as removed from owner_passkey where entity = $1 and credential_id = $2 having count(*) > 0", [entity, id]);
-			if (prior) return prior.removed ? refuse("passkey_removed") : id;
+			// Only the rows that verify decide, so a row nobody signed neither refuses this enrollment nor stands in for it.
+			// A signed enrollment that would not take effect names a passkey that a signed removal withdrew.
+			if (enrolled.some((k) => k.credentialId === id)) return id;
+			if (!passkeysOf(cfg.ownerKey, [...documents, signed]).some((k) => k.credentialId === id)) return refuse("passkey_removed");
 			await c.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [entity, id, signed]);
 			await append(c, "owner.passkey_enrolled", null, { credential_id: id, ...withSession(session) });
 			return id;
