@@ -25,7 +25,7 @@ const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
 const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [{ appRoleId: MANAGE_AS_APP, principalDisplayName: "exchange admin automation" }] as { appRoleId: string; principalDisplayName: string }[], status: 200, foreignNext: false, hosts: [] as string[] };
+const tenant = { reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [{ appRoleId: MANAGE_AS_APP, principalDisplayName: "exchange admin automation" }] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[] };
 
 let server: Server;
 let base: string;
@@ -47,10 +47,10 @@ before(async () => {
 		}
 		if (token !== "fixture-scan") return json(401, { error: { code: "InvalidAuthenticationToken" } });
 		if (url.pathname === "/v1.0/servicePrincipals" && url.searchParams.get("$filter") === `appId eq '${GRAPH_APP_ID}'`)
-			return json(200, { value: [{ id: "graph-sp", appRoles: [{ id: MAIL_READ, value: "Mail.Read" }, { id: "df021288-bdef-4463-88db-98f22de89214", value: "User.Read.All" }, ...OTHER_READERS.map((value) => ({ id: `role-${value}`, value }))] }] });
+			return json(200, { value: tenant.graphMissing ? [] : [{ id: "graph-sp", appRoles: [{ id: MAIL_READ, value: "Mail.Read" }, { id: "df021288-bdef-4463-88db-98f22de89214", value: "User.Read.All" }, ...OTHER_READERS.map((value) => ({ id: `role-${value}`, value }))] }] });
 		if (url.pathname === "/v1.0/servicePrincipals" && url.searchParams.get("$filter") === `appId eq '${EXCHANGE_APP_ID}'`)
 			return json(200, { value: [{ id: "exo-sp", appRoles: [{ id: EWS_ROLE, value: "full_access_as_app" }, { id: MANAGE_AS_APP, value: "Exchange.ManageAsApp" }] }] });
-		if (url.pathname === "/v1.0/servicePrincipals/exo-sp/appRoleAssignedTo") return json(200, { value: tenant.exchangeGrants });
+		if (url.pathname === "/v1.0/servicePrincipals/exo-sp/appRoleAssignedTo") return tenant.exchangeStatus === 200 ? json(200, { value: tenant.exchangeGrants }) : json(tenant.exchangeStatus, { error: { code: "serviceUnavailable" } });
 		if (url.pathname === "/v1.0/servicePrincipals/graph-sp/appRoleAssignedTo") {
 			const page = Number(url.searchParams.get("page") ?? 0);
 			const rest = tenant.grants.slice(page, page + 1);
@@ -179,6 +179,22 @@ test("a scan page whose nextLink names another host leaves the scan unknown, and
 	} finally {
 		tenant.grants.pop();
 		tenant.foreignNext = false;
+	}
+});
+
+test("a failed Exchange Online listing, or a tenant without Graph's service principal, leaves the scan unknown and fails the run", async () => {
+	for (const [name, set, reset] of [
+		["exchange listing failed", () => (tenant.exchangeStatus = 503), () => (tenant.exchangeStatus = 200)],
+		["no Graph service principal", () => (tenant.graphMissing = true), () => (tenant.graphMissing = false)],
+	] as const) {
+		set();
+		try {
+			const r = await run();
+			assert.equal(r.code, 3, name);
+			assert.deepEqual(r.report?.checks.filter((c) => c.pass !== true).map((c) => c.check), [SCAN], name);
+		} finally {
+			reset();
+		}
 	}
 });
 

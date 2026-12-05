@@ -297,7 +297,8 @@ test("G-50: the footer's unsubscribe link writes a suppression row, and the next
 	const forged = (business: string, address: string) => `${UNSUBSCRIBE}/${Buffer.from(JSON.stringify([business, address])).toString("base64url")}.${sig}`;
 	for (const url of [forged(w.business, "victim@elsewhere.example.net"), forged(newId("business"), SENDER), `${UNSUBSCRIBE}/${payload}.${"A".repeat(43)}`, `${UNSUBSCRIBE}/${payload}`, unsubscribeLink(UNSUBSCRIBE, Buffer.from("another key"), { business: w.business, address: SENDER })])
 		for (const method of ["GET", "POST"]) assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method, url }, T1)).status, 404, `${method} ${url}`);
-	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "DELETE", url: link }, T1)).status, 405);
+	// Only GET and POST are answered. Link scanners send HEAD, so HEAD, like every other method, writes nothing.
+	for (const method of ["HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]) assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method, url: link }, T1)).status, 405, method);
 	assert.deepEqual(await suppressed(w.business), []);
 
 	// A GET, such as a mail gateway that fetches every link to scan it, only shows the confirmation form. Its POST, or
@@ -420,6 +421,14 @@ test("a round stopped at its page limit stores its $skiptoken, and the next roun
 	for (let i = 0; i < 5 && c.deltatoken === null; i++) c = await round();
 	assert.deepEqual([c.deltatoken, c.skiptoken], ["5", null]);
 	assert.equal((await s.admin.query("select count(*)::int as n from mail_message where connector = $1", [w.connector])).rows[0].n, 5);
+});
+
+test("a sender in its own case is stored as the table's lower() check wants it, and the folder moves on", async () => {
+	const w = await world();
+	w.fake.deliver(A, { id: `msg-case-${w.business}`, internetMessageId: "<case@a.example.com>", from: "Pat.Smith@Sender.Example.NET", subject: "s", body: "b", receivedDateTime: T0 });
+	assert.equal(await w.sync(), 2);
+	assert.equal((await cursorOf(execPool, w.connector, A, "inbox")).deltatoken, "2");
+	assert.equal((await s.admin.query("select from_address from mail_message where graph_id = $1", [`msg-case-${w.business}`])).rows[0].from_address, "pat.smith@sender.example.net");
 });
 
 test("a message whose sender is no mail address is recorded, the cursor moves on, and no reply can name it", async () => {
