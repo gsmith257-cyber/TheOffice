@@ -35,6 +35,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `agent_run` | `runner`, only `id`, `task` and `role`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |
 | `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |
+| `owner_passkey` | `control`, on the owner's console command, with the signature of the owner key or an enrolled passkey | nobody. A removal is a new row. |
 | `decision` | `control`, with the approver's signature | nobody |
 | `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |
 | `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents` and `limit_cents`, as reservations draw on it and release it, and when its cap is set again. A new tranche or cap is a new row. |
@@ -100,6 +101,15 @@ A capability is a signed permission to execute one approved digest.
 - The executor recomputes the digest from the request and rejects a mismatch.
 - The executor records the nonce in a unique column before the call, so a capability runs once.
 - The executor checks holds and the owner stop again immediately before the provider call.
+
+## The owner's signature
+
+Policy versions, delegations, standing authorizations, the owner decision record and changes to the owner's passkeys carry the owner's signature. It is a raw Ed25519 signature under the owner key, or a WebAuthn assertion from one of the owner's passkeys whose challenge is the SHA-256 of the record's canonical body.
+
+- The owner key is the root. A passkey counts only once an enrollment of it is signed by the owner key or by a passkey already enrolled. The operator signs the first passkey's enrollment with the owner key. The owner's current passkey signs each later one in the console.
+- A record keeps verifying while the passkey that signed it stays enrolled, so adding a passkey changes no record signed before it.
+- Removing a lost or compromised passkey is an owner-signed record, signed by the owner key or any enrolled passkey. From then on the removed passkey verifies nothing, including records it signed before, and it never returns. `control` checks the owner decision record again at start, so the owner signs that record again with another passkey before removing the one that signed it. Policy versions and standing authorizations that `control` already recorded stay in force.
+- `control` stores each enrollment and removal in `owner_passkey` with its event, and checks every signature in that table again whenever it reads it.
 
 ## Secrets and payment data
 

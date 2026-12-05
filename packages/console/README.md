@@ -17,6 +17,7 @@
 | `standing(now)` | `StandingRow[]`: every standing authorization, live or lapsed | `standing_authorization` |
 | `policy()`, `state(now)` | the latest policy version, and the treasury state with its policy | `policy_version`, treasury's loader |
 | `decisions()` | the latest owner decision record's version and decisions | `owner_decision_record` |
+| `passkeys()` | the credential ids of the enrolled passkeys not removed, oldest first, for the browser's allowed credentials | `owner_passkey` |
 
 ### Commands: `server.ts`
 
@@ -30,6 +31,8 @@
 | Resume | `releaseHold` | an open reconciliation difference (G-10) |
 | Sign a policy version | `publishPolicy` with the document the owner's key signed | the signature does not verify, `parsePolicy` refuses it (G-08), or its effective time is not after the latest version's: `stale_policy`. The console refuses a policy that fails `parsePolicy` before it offers a signature. |
 | Sign a standing authorization | `signStanding` | `parseStanding` refuses it: an excluded act, over 90 days, bad caps |
+| Add a passkey, or paste the operator's signed record for the first | `enrollPasskey` | neither the owner key nor an enrolled passkey signed the record, or the passkey was removed: `passkey_removed` |
+| Remove a passkey | `removePasskey` | the signature does not verify, or the passkey is not enrolled |
 | Sign the owner decision record (G-31) | `signOwnerDecisions` | the signature does not verify, `parseOwnerDecisions` refuses it, or its effective time is not after the latest record's: `stale_record`. The console refuses a record that fails it before it offers a signature. |
 
 ### Pure parts
@@ -44,9 +47,9 @@
 
 The owner signs in with Microsoft Entra ID: the authorization code flow with PKCE, as a confidential web app. `entra.ts` checks the ID token and admits only the configured owner object id. A sign-in's state works once and lapses after 10 minutes, and at most 32 wait at a time. The session cookie is `HttpOnly` and `SameSite=Lax` and lasts 8 hours, every form carries a per-session CSRF token, and the pages send a strict content security policy. A command's outcome shows once, from the session; nothing in a URL becomes a banner.
 
-A policy version, a standing authorization or the owner decision record carries the owner's passkey signature. The browser calls `navigator.credentials.get` with the SHA-256 digest of the canonical body as the challenge, and posts the assertion. `control` checks it with [`owner-key.ts`](../core/authority/owner-key.ts): the client data's type, challenge and origin, the RP ID hash, user presence and verification, and the ES256 or Ed25519 signature. Records signed before the passkey keep their raw Ed25519 signatures, which still verify under the owner key. No page takes a private key.
+A policy version, a standing authorization or the owner decision record carries the owner's passkey signature. The browser calls `navigator.credentials.get` with the SHA-256 digest of the canonical body as the challenge, any enrolled passkey allowed and user verification required, and posts the assertion. `control` checks it with [`owner-key.ts`](../core/authority/owner-key.ts): the client data's type, challenge and origin, the RP ID hash, user presence and verification, and the ES256 or Ed25519 signature under one of the owner's passkeys. Records signed before the passkey keep their raw Ed25519 signatures, which still verify under the owner key. No page takes a private key.
 
-Enrollment: [07-security](../../docs/spec/07-security.md) does not say how the owner's signing key is enrolled, so it is an owner step in the console. On the Passkey page the browser creates a passkey for the console's host, and the page shows the record `{ credential_id, public_key, rp_id, origin }`. The operator saves it as the `OWNER_PASSKEY` file beside `OWNER_PUBLIC_KEY`, where the owner key lives today, for `control` and the console.
+Passkeys follow [the owner's signature](../../docs/spec/07-security.md#the-owners-signature). On the Passkey page the browser creates a passkey for the console's host and builds its record `{ credential_id, origin, public_key, rp_id }`. The first one is the operator's step: the page shows the record, the operator signs it with the owner key (`packages/control/authority/passkey.ts`), and the owner pastes the signed record back, which `enrollPasskey` checks. Once one is enrolled, Add a passkey has an enrolled passkey sign the new record, so it takes effect at once. Each enrolled passkey has a Remove that the owner signs with a passkey; removing one withdraws it from every record it signed, so the owner signs the owner decision record again with another passkey first, or production will not start.
 
 ### Owner minutes
 
@@ -57,7 +60,7 @@ Enrollment: [07-security](../../docs/spec/07-security.md) does not say how the o
 | Command | Does |
 |---|---|
 | `pnpm --filter @theoffice/console test` | `tsc`, then `entra.unit.test.ts`, `preview.unit.test.ts` and `timer.unit.test.ts` |
-| `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | `console.db.test.ts`: the Result, the preview against a real state, G-08, G-10, G-70, the weekly batch, the standing editor, and the Perf item. `owner.db.test.ts`: the four stop scopes, the owner's session on events, the owner decision record, the reservation flag, the passkey pages, and the session, cookie, sign-in and banner rules |
+| `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | `console.db.test.ts`: the Result, the preview against a real state, G-08, G-10, G-70, the weekly batch, the standing editor, and the Perf item. `owner.db.test.ts`: the four stop scopes, the owner's session on events, the owner decision record, the reservation flag, enrolling, adding and removing passkeys, and the session, cookie, sign-in and banner rules |
 | `DATABASE_URL=... node packages/console/perf.ts` | the inbox load at 500, 2,000 and 5,000 open requests, split into the HTTP load, the query and the render |
 | `DATABASE_URL=... node packages/console/live/console.live.ts` | the Live item: Playwright drives the console in Chromium with its virtual authenticator through sign-in, passkey enrollment, approve, the batch's owner minutes, each stop scope and resume, and a passkey-signed policy change, and writes `live/screenshots/` |
 

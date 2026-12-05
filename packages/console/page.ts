@@ -25,8 +25,8 @@ const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${
 
 export type Notice = { kind: "done" | "refused"; text: string };
 export type Shell = { title: string; path: string; owner: string; csrf: string; notice: Notice | null; stops: number };
-// What the browser needs to ask the owner's passkey for a signature: the relying party and the enrolled credential.
-export type Signer = { rpId: string; credentialId: string | null };
+// What the browser needs to ask the owner's passkey for a signature: the relying party and the enrolled credentials.
+export type Signer = { rpId: string; credentials: string[] };
 const NAV = [
 	["/", "Cash"],
 	["/approvals", "Approvals"],
@@ -127,14 +127,17 @@ ${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.busines
 }
 
 // The body the owner signs, shown in full. The browser asks the owner's passkey for an assertion whose challenge is
-// the SHA-256 of exactly this text, and control verifies it against the passkey the operator recorded.
+// the SHA-256 of exactly this text, and control verifies it against the owner's enrolled passkeys.
 export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer): Html {
-	if (!signer.credentialId)
-		return h`<section class="panel sign"><h2>Sign ${what}</h2><pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator records it.</p></section>`;
+	if (!signer.credentials.length)
+		return h`<section class="panel sign"><h2>Sign ${what}</h2><pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator signs its record with the owner key.</p></section>`;
 	return h`<section class="panel sign"><h2>Sign ${what}</h2><p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>
-<pre class="doc">${body}</pre><form method="post" action="${action}" data-sign data-rp-id="${signer.rpId}" data-credential="${signer.credentialId}">${csrfField(csrf)}<input type="hidden" name="body" value="${body}"><input type="hidden" name="signature" value="">
-<button class="primary">Sign with passkey</button> <span class="signer-status" role="status"></span></form></section>`;
+<pre class="doc">${body}</pre>${signForm(action, body, csrf, signer, "Sign with passkey")}</section>`;
 }
+
+const signForm = (action: string, body: string, csrf: string, signer: Signer, label: string, kind = "primary") =>
+	h`<form method="post" action="${action}" data-sign data-rp-id="${signer.rpId}" data-credentials="${signer.credentials.join(" ")}">${csrfField(csrf)}<input type="hidden" name="body" value="${body}"><input type="hidden" name="signature" value="">
+<button class="${kind}">${label}</button> <span class="signer-status" role="status"></span></form>`;
 
 const ROWS: [string, (d: Derived) => number][] = [
 	["Cleared cash", (d) => d.cleared],
@@ -185,11 +188,15 @@ ${errors ? h`<div class="banner refused" role="alert"><strong>Refused. This reco
 <form method="post" action="/decisions/preview" class="editor">${csrfField(csrf)}<label for="document">Decisions, by id</label><textarea id="document" name="document" rows="20" spellcheck="false">${draft ?? JSON.stringify(current, null, 2)}</textarea><button class="primary">Review and sign</button></form>`;
 }
 
-// Passkey enrollment: the browser creates a passkey for the console, and the page shows the record the operator
-// saves beside the owner key. No private key leaves the owner's authenticator.
-export function passkeyPage(rpId: string, credentialId: string | null, owner: string): Html {
+// The owner's passkeys (07-security, the owner's signature). The browser creates a passkey for the console; an
+// enrolled passkey signs its record, or for the first one the operator signs it with the owner key. Each enrolled
+// passkey has a removal the owner signs. No private key leaves the owner's authenticator.
+export function passkeyPage(signer: Signer, owner: string, csrf: string, at: string): Html {
+	const n = signer.credentials.length;
+	const removal = (id: string) => JSON.stringify({ credential_id: id, removed_at: at });
 	return h`<section class="panel"><p>Policy versions, standing authorizations and the owner decision record carry your passkey's signature. The passkey lives in your device or security key; the console never sees a private key.</p>
-<p class="meta">${credentialId ? `Enrolled passkey: ${credentialId}` : "No passkey is enrolled yet."}</p>
-<form data-enroll data-rp-id="${rpId}" data-owner="${owner}"><button class="primary">${credentialId ? "Create a replacement passkey" : "Create a passkey"}</button> <span class="signer-status" role="status"></span></form>
-<div data-record hidden><h2>Give this record to the operator</h2><p class="meta">The operator saves it as the OWNER_PASSKEY file beside the owner key. Signing works once control and the console have it.</p><pre class="doc" data-passkey-record></pre></div></section>`;
+${n ? h`<h2>Enrolled passkeys</h2><p class="meta">A record keeps its signature while the passkey that signed it stays enrolled. Removing one withdraws it from every record it signed: if it signed the owner decision record in force, sign that record again with another passkey first, or production will not start.</p><ul class="passkeys">${signer.credentials.map((id) => h`<li><code>${id}</code>${signForm("/passkey/remove", removal(id), csrf, signer, "Remove", "danger")}</li>`)}</ul>` : h`<p class="meta">No passkey is enrolled yet.</p>`}
+<form data-enroll data-rp-id="${signer.rpId}" data-owner="${owner}" data-credentials="${signer.credentials.join(" ")}"><button class="primary">${n ? "Add a passkey" : "Create a passkey"}</button> <span class="signer-status" role="status"></span><p class="meta">${n ? "An enrolled passkey signs the new one's record, so it takes effect at once." : "The operator then signs its record with the owner key."}</p></form>
+${n ? h`<form method="post" action="/passkey/enroll" data-enroll-sign data-rp-id="${signer.rpId}" data-credentials="${signer.credentials.join(" ")}" hidden>${csrfField(csrf)}<input type="hidden" name="body" value=""><input type="hidden" name="signature" value=""></form>` : h`<div data-record hidden><h2>Give this record to the operator</h2><p class="meta">The operator signs it with the owner key, <code>node packages/control/authority/passkey.ts record.json owner-key.pem</code>, and gives back the signed record to paste below.</p><pre class="doc" data-passkey-record></pre></div>
+<form method="post" action="/passkey/enroll" class="editor">${csrfField(csrf)}<label for="document">The record the operator signed</label><textarea id="document" name="document" rows="6" spellcheck="false"></textarea><button class="primary">Enroll</button></form>`}</section>`;
 }

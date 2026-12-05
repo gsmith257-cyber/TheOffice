@@ -15,9 +15,9 @@ import { digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
-import type { OwnerKeys, Passkey } from "../../core/authority/owner-key.ts";
+import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
-import { verifyDocument } from "../../core/authority/signed.ts";
+import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
 import { type ActionRequestId, type BusinessId, type CapabilityId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
@@ -68,6 +68,8 @@ export type Refusal =
 	| "not_stoppable"
 	| "stale_policy"
 	| "stale_record"
+	| "invalid_passkey"
+	| "passkey_removed"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -93,10 +95,9 @@ export type ClaimSource = (ids: readonly MemoryClaimId[]) => Promise<ReadonlyMap
 export type Config = {
 	pool: pg.Pool;
 	entity: LegalEntityId;
-	// The owner's Ed25519 public key, and the passkey the owner enrolled in the console once the operator records it
-	// (packages/core/authority/owner-key.ts). Either verifies an owner signature.
+	// The owner's Ed25519 public key. It and the passkeys it binds, which control records in owner_passkey, verify an
+	// owner signature (packages/core/authority/owner-key.ts).
 	ownerKey: KeyObject;
-	ownerPasskey?: Passkey | null;
 	// control's capability signing key, Ed25519.
 	signingKey: KeyObject;
 	operating: { challenge: ChallengePolicy; auto_approve_action_kinds: readonly string[] };
@@ -119,8 +120,11 @@ const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
-	// Read at each check, so a passkey the operator records reaches a running control.
-	const owner = (): OwnerKeys => ({ key: cfg.ownerKey, passkey: cfg.ownerPasskey ?? null });
+	// The owner key and the passkeys it binds, read at each check on the caller's connection.
+	async function owner(c: Db | pg.Pool): Promise<OwnerKeys> {
+		const rows = (await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows;
+		return { key: cfg.ownerKey, passkeys: passkeysOf(cfg.ownerKey, rows.map((r) => String(r.document))) };
+	}
 
 	async function run<T>(body: (c: Db) => Promise<T>): Promise<Result<T>> {
 		const c = await pool.connect();
@@ -330,13 +334,13 @@ export function authority(cfg: Config) {
 	// The owner signs a standing authorization: a kind the registry lets one cover, a business of this entity, caps and
 	// an expiry of at most 90 days.
 	async function signStanding(signed: string, session?: OwnerSession): Promise<Result<StandingAuthorizationId>> {
-		const doc = verifyDocument(signed, owner(), STANDING_KEYS);
-		if (!doc.ok) return { ok: false, reason: "owner_signature_required" };
-		const p = parseStanding(doc.value);
-		if (!p.ok) return { ok: false, reason: p.reason };
-		const s = p.value;
-		if (s.entity !== entity) return { ok: false, reason: "wrong_entity" };
 		return run(async (c) => {
+			const doc = verifyDocument(signed, await owner(c), STANDING_KEYS);
+			if (!doc.ok) return refuse("owner_signature_required");
+			const p = parseStanding(doc.value);
+			if (!p.ok) return refuse(p.reason);
+			const s = p.value;
+			if (s.entity !== entity) return refuse("wrong_entity");
 			if ((await titleOf(c, s.owner)).title !== "owner") return refuse("owner_signature_required");
 			if ((await one(c, "select entity from business where id = $1", [s.business]))?.entity !== entity) return refuse("wrong_entity");
 			const id = newId("standing_authorization") as StandingAuthorizationId;
@@ -740,7 +744,7 @@ export function authority(cfg: Config) {
 
 	// Only the owner changes a delegation or the policy: each is a new row the owner signed (SOD-13).
 	async function delegate(signed: string): Promise<Result<null>> {
-		const body = verifyDocument(signed, owner(), ["kind", "limits", "revoked", "role", "scope", "version"]);
+		const body = verifyDocument(signed, await owner(pool), ["kind", "limits", "revoked", "role", "scope", "version"]);
 		if (!body.ok) return { ok: false, reason: "owner_signature_required" };
 		const b = body.value as { role: RoleId; kind: string; scope: unknown; limits: unknown; version: number; revoked: boolean };
 		const signature: string = JSON.parse(signed).signature;
@@ -762,9 +766,9 @@ export function authority(cfg: Config) {
 	}
 
 	async function publishPolicy(signed: string, session?: OwnerSession): Promise<Result<string>> {
-		const p = verifySignedPolicy(signed, owner());
-		if (!p.ok) return { ok: false, reason: "owner_signature_required" };
 		return run(async (c) => {
+			const p = verifySignedPolicy(signed, await owner(c));
+			if (!p.ok) return refuse("owner_signature_required");
 			const id = newId("policy_version");
 			const latest = await one(c, "select coalesce(max(version), 0) + 1 as v, max(effective_at) as at from policy_version where entity = $1", [entity]);
 			// A version takes effect after the latest one, so a replayed earlier version cannot roll the policy back.
@@ -777,9 +781,9 @@ export function authority(cfg: Config) {
 	}
 
 	async function signOwnerDecisions(signed: string, session?: OwnerSession): Promise<Result<number>> {
-		const d = verifyOwnerDecisions(signed, owner());
-		if (!d.ok) return { ok: false, reason: "owner_signature_required" };
 		return run(async (c) => {
+			const d = verifyOwnerDecisions(signed, await owner(c));
+			if (!d.ok) return refuse("owner_signature_required");
 			const latest = await one(c, "select version, document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
 			// As with a policy version, a replayed earlier record cannot roll the decisions back.
 			if (latest && Date.parse(d.value.effective_at) <= Date.parse(JSON.parse(String(latest.document)).effective_at)) return refuse("stale_record");
@@ -794,8 +798,41 @@ export function authority(cfg: Config) {
 	async function startRefusalsFor(env: string, today: IsoDay): Promise<string[]> {
 		if (env !== "production") return [];
 		const r = await one(pool, "select document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
-		const signed = r ? verifyOwnerDecisions(String(r.document), owner()) : null;
+		const signed = r ? verifyOwnerDecisions(String(r.document), await owner(pool)) : null;
 		return startRefusals(signed?.ok ? signed.value.decisions : {}, today);
+	}
+
+	// A passkey takes effect once the owner key or an enrolled passkey signs its record: the operator's step signs the
+	// first with the owner key, and the owner's current passkey signs each later one in the console
+	// (docs/spec/07-security.md#the-owners-signature). A replay returns the passkey; a removed one never returns.
+	async function enrollPasskey(signed: string, session?: OwnerSession): Promise<Result<string>> {
+		return run(async (c) => {
+			const doc = verifyDocument(signed, await owner(c), ENROLLMENT_KEYS);
+			if (!doc.ok) return refuse("owner_signature_required");
+			const p = parsePasskey(doc.value);
+			if (!p.ok) return refuse("invalid_passkey");
+			const id = p.value.credentialId;
+			const prior = await one(c, "select bool_or(act = 'removed') as removed from owner_passkey where entity = $1 and credential_id = $2 having count(*) > 0", [entity, id]);
+			if (prior) return prior.removed ? refuse("passkey_removed") : id;
+			await c.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [entity, id, signed]);
+			await append(c, "owner.passkey_enrolled", null, { credential_id: id, ...withSession(session) });
+			return id;
+		});
+	}
+
+	// The owner removes a lost or compromised passkey with the owner key or any enrolled passkey. From then on it
+	// verifies nothing, including the records it signed before.
+	async function removePasskey(signed: string, session?: OwnerSession): Promise<Result<null>> {
+		return run(async (c) => {
+			const keys = await owner(c);
+			const doc = verifyDocument(signed, keys, REMOVAL_KEYS);
+			if (!doc.ok) return refuse("owner_signature_required");
+			const id = String(doc.value.credential_id);
+			if (!keys.passkeys.some((p) => p.credentialId === id)) return refuse("wrong_state");
+			await c.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', $3)", [entity, id, signed]);
+			await append(c, "owner.passkey_removed", null, { credential_id: id, ...withSession(session) });
+			return null;
+		});
 	}
 
 	// The vendor registry: the owner's account creation, the dated quote, and approved payment details (G-13, G-23).
@@ -849,6 +886,8 @@ export function authority(cfg: Config) {
 		signStanding,
 		publishPolicy,
 		signOwnerDecisions,
+		enrollPasskey,
+		removePasskey,
 		startRefusals: startRefusalsFor,
 		registerVendor,
 		recordQuote,

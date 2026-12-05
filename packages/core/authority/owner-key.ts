@@ -8,11 +8,10 @@
 import { createHash, createPublicKey, type KeyObject, verify } from "node:crypto";
 import type { Parsed } from "../parse.ts";
 
-// The passkey the owner created in the console, as the operator records it beside the owner key. ES256 (P-256) or
-// Ed25519.
+// A passkey the owner created in the console, ES256 (P-256) or Ed25519.
 export type Passkey = { credentialId: string; publicKey: KeyObject; rpId: string; origin: string };
-// `key` is the owner's Ed25519 public key. `passkey` is null until the operator records the owner's passkey.
-export type OwnerKeys = { key: KeyObject; passkey: Passkey | null };
+// `key` is the owner's Ed25519 public key. `passkeys` are those enrolled and not removed (passkeysOf in signed.ts).
+export type OwnerKeys = { key: KeyObject; passkeys: readonly Passkey[] };
 export type SignatureRefusal = "not_ed25519" | "bad_signature_encoding" | "bad_signature";
 
 export const PASSKEY_SIGNATURE = "webauthn.";
@@ -35,7 +34,7 @@ export const challengeOf = (body: string) => sha256(body).toString("base64url");
 export function verifyOwnerSignature(body: string, signature: unknown, owner: OwnerKeys): SignatureRefusal | null {
 	if (owner.key.type !== "public" || owner.key.asymmetricKeyType !== "ed25519") return "not_ed25519";
 	if (typeof signature !== "string") return "bad_signature_encoding";
-	if (signature.startsWith(PASSKEY_SIGNATURE)) return verifyAssertion(body, signature.slice(PASSKEY_SIGNATURE.length), owner.passkey);
+	if (signature.startsWith(PASSKEY_SIGNATURE)) return verifyAssertion(body, signature.slice(PASSKEY_SIGNATURE.length), owner.passkeys);
 	const sig = Buffer.from(signature, "base64");
 	if (sig.length !== 64) return "bad_signature_encoding";
 	return verify(null, Buffer.from(body), owner.key, sig) ? null : "bad_signature";
@@ -43,12 +42,12 @@ export function verifyOwnerSignature(body: string, signature: unknown, owner: Ow
 
 // The checks of the WebAuthn Level 3 recommendation's "Verifying an Authentication Assertion" that apply here: the
 // client data's type, challenge and origin, the RP ID hash, user presence and verification, and the signature over
-// authenticatorData followed by the SHA-256 of clientDataJSON. control keeps no signature counter.
-function verifyAssertion(body: string, encoded: string, passkey: Passkey | null): SignatureRefusal | null {
+// authenticatorData followed by the SHA-256 of clientDataJSON, under one of the owner's passkeys. control keeps no
+// signature counter.
+function verifyAssertion(body: string, encoded: string, passkeys: readonly Passkey[]): SignatureRefusal | null {
 	const parts = encoded.split(".");
 	const [authData, clientDataJSON, sig] = parts.map(base64url);
 	if (parts.length !== 3 || !authData || !clientDataJSON || !sig) return "bad_signature_encoding";
-	if (!passkey) return "bad_signature";
 	let client: unknown;
 	try {
 		client = JSON.parse(clientDataJSON.toString("utf8"));
@@ -57,20 +56,28 @@ function verifyAssertion(body: string, encoded: string, passkey: Passkey | null)
 	}
 	if (typeof client !== "object" || client === null || Array.isArray(client)) return "bad_signature_encoding";
 	const c = client as Record<string, unknown>;
-	if (c.type !== "webauthn.get" || c.challenge !== challengeOf(body) || c.origin !== passkey.origin || c.crossOrigin === true) return "bad_signature";
-	if (authData.length < 37 || !authData.subarray(0, 32).equals(sha256(passkey.rpId))) return "bad_signature";
-	if (((authData[32] ?? 0) & (UP | UV)) !== (UP | UV)) return "bad_signature";
+	if (c.type !== "webauthn.get" || c.challenge !== challengeOf(body) || c.crossOrigin === true) return "bad_signature";
+	if (authData.length < 37 || ((authData[32] ?? 0) & (UP | UV)) !== (UP | UV)) return "bad_signature";
 	const signed = Buffer.concat([authData, sha256(clientDataJSON)]);
-	try {
-		const k = passkey.publicKey;
-		return (k.asymmetricKeyType === "ed25519" ? verify(null, signed, k, sig) : verify("sha256", signed, { key: k, dsaEncoding: "der" }, sig)) ? null : "bad_signature";
-	} catch {
-		return "bad_signature";
-	}
+	const verifies = (p: Passkey) => {
+		if (c.origin !== p.origin || !authData.subarray(0, 32).equals(sha256(p.rpId))) return false;
+		try {
+			const k = p.publicKey;
+			return k.asymmetricKeyType === "ed25519" ? verify(null, signed, k, sig) : verify("sha256", signed, { key: k, dsaEncoding: "der" }, sig);
+		} catch {
+			return false;
+		}
+	};
+	return passkeys.some(verifies) ? null : "bad_signature";
 }
 
-// The record the console's passkey page shows once the owner creates a passkey, which the operator saves as the
-// OWNER_PASSKEY file: { credential_id, public_key, rp_id, origin }. public_key is the SPKI DER, base64.
+// The keys of the two owner-signed documents that change the owner's passkeys: an enrollment, which is the record
+// parsePasskey reads, and a removal.
+export const ENROLLMENT_KEYS = ["credential_id", "origin", "public_key", "rp_id"] as const;
+export const REMOVAL_KEYS = ["credential_id", "removed_at"] as const;
+
+// The record the console's passkey page makes once the owner creates a passkey: { credential_id, public_key, rp_id,
+// origin }. public_key is the SPKI DER, base64. The owner key or an enrolled passkey signs it to enroll it.
 export function parsePasskey(raw: unknown): Parsed<Passkey> {
 	const no = (why: string): Parsed<never> => ({ ok: false, errors: [why] });
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return no("the passkey record must be an object");

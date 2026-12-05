@@ -142,6 +142,9 @@ grant select on table owner_decision_record to office_console;
 grant select, insert on table owner_decision_record to office_control;
 grant select on table owner_exception to office_console;
 grant select, insert, update (cleared_at) on table owner_exception to office_control;
+grant select on table owner_passkey to office_audit;
+grant select on table owner_passkey to office_console;
+grant select, insert on table owner_passkey to office_control;
 grant select on table payment_details to office_audit;
 grant select on table payment_details to office_console;
 grant select, insert on table payment_details to office_control;
@@ -262,6 +265,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('owner.decisions_signed', 'office_control', false, false),
 	('owner.exception_cleared', 'office_control', false, false),
 	('owner.exception_opened', 'office_control', false, false),
+	('owner.passkey_enrolled', 'office_control', false, false),
+	('owner.passkey_removed', 'office_control', false, false),
 	('owner.resume', 'office_control', false, false),
 	('owner.stop', 'office_control', false, false),
 	('period.closed', 'office_control', true, false),

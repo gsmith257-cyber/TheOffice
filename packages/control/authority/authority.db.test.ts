@@ -520,7 +520,8 @@ test("G-31: starting production with O-7 unset exits with owner_decision_missing
 test("A policy version takes effect after the latest one: a replayed earlier version is refused and rolls nothing back", async () => {
 	const w = await world();
 	const floor = async () => (await s.admin.query("select version, document -> 'reserve' ->> 'floor_cents' as floor from policy_version where entity = $1 order by version desc limit 1", [w.entity])).rows[0];
-	const at = (floor_cents: number, effective_at: Instant) => signDocument({ editor: "owner", effective_at, policy: { ...vectors.policy, reserve: { ...vectors.policy.reserve, floor_cents } } }, owner.privateKey);
+	const policy = vectors.policy as { reserve: object };
+	const at = (floor_cents: number, effective_at: Instant) => signDocument({ editor: "owner", effective_at, policy: { ...policy, reserve: { ...policy.reserve, floor_cents } } }, owner.privateKey);
 	const a = at(30_000, hoursAfter(T0, 24));
 	ok(await w.a.publishPolicy(a));
 	ok(await w.a.publishPolicy(at(40_000, hoursAfter(T0, 48))));
@@ -552,7 +553,13 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
 	assert.equal(reason(await w.a.enrollPasskey(by(a, a.record), session)), "owner_signature_required", "a passkey cannot enroll itself");
 	assert.equal(reason(await w.a.enrollPasskey(signDocument(a.record, ceoKey.privateKey), session)), "owner_signature_required");
-	assert.equal(ok(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey), session)), a.passkey.credentialId, "the operator's step binds the first passkey to the owner key");
+	// The operator's step: passkey.ts signs the record with the owner key, offline.
+	const dir = mkdtempSync(join(tmpdir(), "passkey-"));
+	writeFileSync(join(dir, "record.json"), JSON.stringify(a.record));
+	writeFileSync(join(dir, "owner.pem"), owner.privateKey.export({ type: "pkcs8", format: "pem" }));
+	const step = spawnSync(process.execPath, [new URL("passkey.ts", import.meta.url).pathname, join(dir, "record.json"), join(dir, "owner.pem")], { encoding: "utf8" });
+	assert.equal(step.status, 0, step.stderr);
+	assert.equal(ok(await w.a.enrollPasskey(step.stdout.trim(), session)), a.passkey.credentialId, "the operator's step binds the first passkey to the owner key");
 	const decided = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
 	ok(await w.a.signOwnerDecisions(by(a, { editor: "owner", effective_at: T1, decisions: decided }), session));
 	assert.deepEqual(await w.a.startRefusals("production", today), []);

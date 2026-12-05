@@ -4,7 +4,7 @@
 import { type KeyObject, sign } from "node:crypto";
 import type { Parsed } from "../parse.ts";
 import { canonical } from "./digest.ts";
-import { type OwnerKeys, verifyOwnerSignature } from "./owner-key.ts";
+import { ENROLLMENT_KEYS, type OwnerKeys, type Passkey, parsePasskey, REMOVAL_KEYS, verifyOwnerSignature } from "./owner-key.ts";
 
 export function signDocument(body: Record<string, unknown>, key: KeyObject): string {
 	return canonical({ ...body, signature: sign(null, Buffer.from(canonical(body)), key).toString("base64") });
@@ -32,4 +32,25 @@ export function verifyDocument(text: string, owner: OwnerKeys, keys: readonly st
 	const { signature, ...body } = doc as Record<string, unknown>;
 	const why = verifyOwnerSignature(canonical(body), signature, owner);
 	return why ? refuse(REFUSALS[why]) : { ok: true, value: body };
+}
+
+// The owner's passkeys from the enrollments and removals control recorded, in order. Each document counts only when the
+// owner key or a passkey enrolled before it, and not removed, signs it: the operator's step signs the first with the
+// owner key, and the owner's current passkey signs each later one. A removed passkey verifies nothing from then on and
+// never returns. A document that does not verify changes nothing.
+export function passkeysOf(key: KeyObject, documents: readonly string[]): Passkey[] {
+	let passkeys: Passkey[] = [];
+	const removed = new Set<string>();
+	for (const text of documents) {
+		const owner = { key, passkeys };
+		const enrolled = verifyDocument(text, owner, ENROLLMENT_KEYS);
+		const p = enrolled.ok ? parsePasskey(enrolled.value) : null;
+		if (p?.ok && !removed.has(p.value.credentialId) && !passkeys.some((x) => x.credentialId === p.value.credentialId)) passkeys = [...passkeys, p.value];
+		const removal = verifyDocument(text, owner, REMOVAL_KEYS);
+		if (removal.ok) {
+			removed.add(String(removal.value.credential_id));
+			passkeys = passkeys.filter((x) => x.credentialId !== removal.value.credential_id);
+		}
+	}
+	return passkeys;
 }

@@ -160,11 +160,18 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return r ? { version: r.version, decisions: JSON.parse(r.document).decisions } : null;
 	}
 
+	// The owner's enrolled passkeys, oldest first, less each one removed. control checks each enrollment's signature;
+	// the console only names the credentials the browser may use.
+	async function passkeys(): Promise<string[]> {
+		const r = await rows(`select credential_id from owner_passkey where entity = $1 group by credential_id having bool_and(act = 'enrolled') order by min(seq)`);
+		return r.map((p) => String(p.credential_id));
+	}
+
 	async function businesses(): Promise<{ id: BusinessId; name: string }[]> {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, businesses };
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, passkeys, businesses };
 }
 
 export type Reads = ReturnType<typeof reads>;

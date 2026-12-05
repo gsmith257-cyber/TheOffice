@@ -98,7 +98,7 @@ test("Unit and G-08: a policy whose shares do not sum to 10,000 is refused befor
 	const body = (/name="body" value="([^"]+)"/.exec(preview.html)?.[1] ?? "").replaceAll("&quot;", '"');
 	assert.deepEqual(JSON.parse(body).policy, good);
 	// The browser's passkey signs the body's digest; here the harness's software authenticator does.
-	assert.match(preview.html, new RegExp(`data-sign data-rp-id="localhost" data-credential="${w.authenticator.passkey.credentialId}"`));
+	assert.match(preview.html, new RegExp(`data-sign data-rp-id="localhost" data-credentials="${w.authenticator.passkey.credentialId}"`));
 	for (const signature of [softPasskey("localhost", w.base).sign(body), w.authenticator.sign(body, { origin: "http://localhost:1" }), w.authenticator.sign(body.replace("20000", "20001"))]) {
 		const forged = await c.post("/policy/publish", { body, signature });
 		assert.match(forged.html, /Control refused: owner signature required/);

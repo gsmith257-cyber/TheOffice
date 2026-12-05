@@ -10,7 +10,6 @@ import { canonical } from "../core/authority/digest.ts";
 import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
 import { parseOwnerDecisions } from "../core/authority/owner-decisions.ts";
-import type { Passkey } from "../core/authority/owner-key.ts";
 import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -21,7 +20,7 @@ import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
-export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions">;
+export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey">;
 
 export type ConsoleConfig = {
 	entity: LegalEntityId;
@@ -30,10 +29,8 @@ export type ConsoleConfig = {
 	reads: Reads;
 	control: Control;
 	entra: Entra;
-	// The passkey's relying party: the console's host name. The owner enrolls a passkey for it on the passkey page.
+	// The passkeys' relying party: the console's host name. The owner enrolls passkeys for it on the passkey page.
 	rpId: string;
-	// The passkey the operator recorded from the owner's enrollment, or null before that. Read on each request.
-	passkey: Passkey | null;
 	// Secure cookies need HTTPS. Only the local test harness turns them off.
 	secureCookies: boolean;
 	now?: () => Instant;
@@ -143,7 +140,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			session.notice = r.ok ? { kind: "done", text: done } : { kind: "refused", text: refusedText(r.reason) };
 			return redirect(to);
 		};
-		const signer = { rpId: cfg.rpId, credentialId: cfg.passkey?.credentialId ?? null };
+		const signer = { rpId: cfg.rpId, credentials: await cfg.reads.passkeys() };
 
 		if (req.method === "GET") {
 			const at = now();
@@ -168,7 +165,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", decisionsPage(d, session.csrf, null, null));
 				}
 				case "/passkey":
-					return show("Passkey", passkeyPage(cfg.rpId, signer.credentialId, session.owner.name));
+					return show("Passkey", passkeyPage(signer, session.owner.name, session.csrf, at));
 			}
 			return send(404, "text/plain", "not found");
 		}
@@ -247,6 +244,15 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			case "/decisions/sign": {
 				const r = await cfg.control.signOwnerDecisions(signed(f), by);
 				return back("/decisions", r, r.ok ? `Signed. The owner decision record is version ${r.value}.` : "");
+			}
+			case "/passkey/enroll": {
+				// The operator's signed record for the first passkey, or the body an enrolled passkey signed.
+				const r = await cfg.control.enrollPasskey(f.get("document")?.trim() || signed(f), by);
+				return back("/passkey", r, "Enrolled. The passkey signs from now on.");
+			}
+			case "/passkey/remove": {
+				const r = await cfg.control.removePasskey(signed(f), by);
+				return back("/passkey", r, "Removed. That passkey verifies nothing from now on.");
 			}
 			case "/standing/draft": {
 				const days = Number(f.get("days"));

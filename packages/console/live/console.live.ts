@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { newId } from "../../core/ids.ts";
 import { harness, type Vendor } from "../harness.ts";
 
@@ -98,15 +99,18 @@ try {
 	assert.match((await page.locator('[data-field="freeCash"]').first().textContent()) ?? "", /^\$[\d,]+\.\d\d$/);
 	await shot("02-cash", "signed in through the fake Entra tenant: free cash, the cash strip, envelopes, limits, businesses, stops");
 
-	// Enrollment: the owner creates a passkey; the operator records what the page shows.
+	// Enrollment: the owner creates a passkey; the operator signs the record the page shows with the owner key, and the
+	// owner pastes the signed record back.
 	await page.goto(`${w.base}/passkey`);
 	await page.getByRole("button", { name: "Create a passkey" }).click();
 	await page.getByText("Passkey created.").waitFor();
 	const record = JSON.parse((await page.locator("pre[data-passkey-record]").textContent()) ?? "");
 	const enrolled = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials as { credentialId: string }[];
 	assert.equal(enrolled.length, 1);
-	w.recordPasskey(record);
-	await shot("03-passkey", "the owner created a passkey in the authenticator; the page shows only its public record for the operator");
+	await shot("03-passkey", "the owner created a passkey in the authenticator; the page shows only its public record, for the operator to sign with the owner key");
+	await page.locator("#document").fill(w.operatorSigns(record));
+	await page.getByRole("button", { name: "Enroll" }).click();
+	await banner(/^Enrolled\./);
 
 	await page.goto(`${w.base}/approvals`);
 	await shot("04-approvals", "six requests wait on the owner, soonest to expire first");
@@ -204,6 +208,15 @@ try {
 	await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: true });
 	await page.goto(`${w.base}/policy`);
 	assert.equal(await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]), before, "an unconfirmed prompt submits nothing");
+	// The page asks for user verification as required: an authenticator that cannot verify the owner signs nothing.
+	await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
+	await page.locator("#document").fill(JSON.stringify(next, null, 2));
+	await page.getByRole("button", { name: "Preview" }).click();
+	await page.getByRole("button", { name: "Sign with passkey" }).click();
+	await page.getByText(/The passkey did not sign: NotAllowedError/).waitFor();
+	await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
+	await page.goto(`${w.base}/policy`);
+	assert.equal(await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]), before, "an unverified owner submits nothing");
 	await page.locator("#document").fill(JSON.stringify(next, null, 2));
 	await page.getByRole("button", { name: "Preview" }).click();
 	await page.getByRole("button", { name: "Sign with passkey" }).click();
@@ -217,7 +230,23 @@ try {
 	await page.goto(`${w.base}/standing`);
 	await shot("17-standing", "the standing authorization editor");
 	await page.goto(`${w.base}/decisions`);
+	await page.locator("#document").fill(JSON.stringify(Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }])), null, 2));
+	await page.getByRole("button", { name: "Review and sign" }).click();
+	await page.getByRole("button", { name: "Sign with passkey" }).click();
+	await banner(/^Signed\. The owner decision record is version 1\./);
 	await shot("18-decisions", "the owner decision record, signed with the passkey like a policy");
+	const today = new Date().toISOString().slice(0, 10) as never;
+	assert.deepEqual(await w.a.startRefusals("production", today), []);
+
+	// A second passkey: the browser creates it, and the enrolled one signs its record, so it takes effect at once. The
+	// record the first passkey signed stays in force, so production still starts.
+	await page.goto(`${w.base}/passkey`);
+	await page.getByRole("button", { name: "Add a passkey" }).click();
+	await banner(/^Enrolled\./);
+	assert.equal(((await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials as unknown[]).length, 2);
+	assert.equal(await count("select count(*)::int as n from owner_passkey where entity = $1 and act = 'enrolled'", [w.entity]), 2);
+	assert.deepEqual(await w.a.startRefusals("production", today), [], "adding a passkey keeps the decision record in force");
+	await shot("20-passkey-added", "a second passkey, signed by the first; each enrolled passkey has its own Remove");
 
 	const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })).newPage();
 	await phone.goto(`${w.base}/signin`);

@@ -46,26 +46,29 @@ function batch() {
 	}, 1000);
 }
 
-async function signForms() {
-	for (const f of document.querySelectorAll("form[data-sign]")) {
-		f.addEventListener("submit", async (e) => {
-			e.preventDefault();
-			const status = f.querySelector(".signer-status");
-			try {
-				const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(f.elements.body.value));
-				status.textContent = "Confirm with your passkey…";
-				const cred = await navigator.credentials.get({
-					publicKey: { challenge, rpId: f.dataset.rpId, allowCredentials: [{ type: "public-key", id: fromB64url(f.dataset.credential) }], userVerification: "required", timeout: 120_000 },
-				});
-				const r = cred.response;
-				f.elements.signature.value = `webauthn.${[r.authenticatorData, r.clientDataJSON, r.signature].map(b64url).join(".")}`;
-				status.textContent = "Signed. Submitting…";
-				f.submit();
-			} catch (err) {
-				status.textContent = `The passkey did not sign: ${err.name ?? err}. Nothing was submitted.`;
-			}
-		});
+// An enrolled passkey signs the form's body: the challenge is the SHA-256 of exactly that text. Then the form posts the
+// body and the assertion.
+async function sign(f, status) {
+	try {
+		const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(f.elements.body.value));
+		status.textContent = "Confirm with your passkey…";
+		const allowCredentials = f.dataset.credentials.split(" ").map((id) => ({ type: "public-key", id: fromB64url(id) }));
+		const cred = await navigator.credentials.get({ publicKey: { challenge, rpId: f.dataset.rpId, allowCredentials, userVerification: "required", timeout: 120_000 } });
+		const r = cred.response;
+		f.elements.signature.value = `webauthn.${[r.authenticatorData, r.clientDataJSON, r.signature].map(b64url).join(".")}`;
+		status.textContent = "Signed. Submitting…";
+		f.submit();
+	} catch (err) {
+		status.textContent = `The passkey did not sign: ${err.name ?? err}. Nothing was submitted.`;
 	}
+}
+
+function signForms() {
+	for (const f of document.querySelectorAll("form[data-sign]"))
+		f.addEventListener("submit", (e) => {
+			e.preventDefault();
+			sign(f, f.querySelector(".signer-status"));
+		});
 }
 
 function enroll() {
@@ -89,11 +92,17 @@ function enroll() {
 					timeout: 120_000,
 				},
 			});
-			const record = { credential_id: b64url(cred.rawId), public_key: btoa(String.fromCharCode(...new Uint8Array(cred.response.getPublicKey()))), rp_id: f.dataset.rpId, origin: location.origin };
-			const box = document.querySelector("[data-record]");
-			box.querySelector("[data-passkey-record]").textContent = JSON.stringify(record, null, 2);
-			box.hidden = false;
+			// The record's canonical JSON: its keys in order, each value a string.
+			const record = JSON.stringify({ credential_id: b64url(cred.rawId), origin: location.origin, public_key: btoa(String.fromCharCode(...new Uint8Array(cred.response.getPublicKey()))), rp_id: f.dataset.rpId });
 			status.textContent = "Passkey created.";
+			const signed = document.querySelector("form[data-enroll-sign]");
+			if (signed) {
+				signed.elements.body.value = record;
+				return sign(signed, status);
+			}
+			const box = document.querySelector("[data-record]");
+			box.querySelector("[data-passkey-record]").textContent = record;
+			box.hidden = false;
 		} catch (err) {
 			status.textContent = `No passkey was created: ${err.name ?? err}.`;
 		}

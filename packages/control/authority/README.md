@@ -4,8 +4,9 @@
 
 | File | Holds |
 |---|---|
-| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `startRefusals`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
+| `passkey.ts` | the operator's step for the owner's first passkey: it signs the Passkey page's record with the owner key, offline |
 | `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
 | `standing.db.test.ts` | [PR-07a](../../../docs/spec/13-build-plan.md#pr-07a-standing-authorizations)'s Result and Unit tests, and G-09 |
 
@@ -25,11 +26,13 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 ## Owner commands from the console
 
-[`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy`, `signStanding` and `signOwnerDecisions`. These rules live here for it:
+[`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy`, `signStanding`, `signOwnerDecisions`, `enrollPasskey` and `removePasskey`. These rules live here for it:
 
 - `releaseHold` of an owner stop is `owner.resume`. It is refused as `open_suspense` while treasury has an open reconciliation difference (G-10). It reads treasury's state with `stateOn` on its own connection, under the chain heads it holds, so no `suspense.opened` can commit between the check and the release.
 - `clearException` sets an owner exception's `cleared_at` and records `owner.exception_cleared` with the minutes the console measured, a whole number of at least 1. Another role is refused as `not_owner`, and a cleared exception as `wrong_state`.
 - `publishPolicy` and `signOwnerDecisions` record a version only when its signed `effective_at` is after the latest version's, and refuse it otherwise as `stale_policy` or `stale_record`, so a replayed earlier version cannot roll policy or the owner's decisions back. Migration 0012 stores each policy version's `effective_at`; versions recorded before it have none.
+- The owner's passkeys follow [the owner's signature](../../../docs/spec/07-security.md#the-owners-signature). `enrollPasskey` records a passkey whose record `{ credential_id, origin, public_key, rp_id }` the owner key or an enrolled passkey signed, as `owner.passkey_enrolled`. The first one is the operator's step: `node passkey.ts <record.json> <owner key PEM>` signs the record the Passkey page shows, offline, and the owner pastes it back. `removePasskey` records an owner-signed `{ credential_id, removed_at }` as `owner.passkey_removed`. Every check reads `owner_passkey` in order and verifies each row again (`passkeysOf`), so a row nobody signed counts for nothing. Records signed with the raw owner key before the passkey keep verifying.
+- Replacing a passkey: add the new one, which the old one signs. Records the old one signed stay valid while it stays enrolled. Removing it withdraws it from every check, including records it signed before: the start check then refuses until the owner signs the owner decision record again with a passkey still enrolled. Policy versions and standing authorizations already recorded stay in force. A removed passkey is refused as `passkey_removed` if enrolled again.
 - `stop` takes one action class of a business, one business, the entity or the portfolio. A scope that names a business of another entity or none, another entity, or a kind the registry does not define is refused as `unknown_target`. A stop of a stop-runbook kind, such as `ads.pause`, is refused as `not_stoppable`: those kinds are how a stop acts, so no stop blocks them.
 
 ## Registries

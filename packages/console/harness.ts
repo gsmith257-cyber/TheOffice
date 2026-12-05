@@ -11,7 +11,6 @@ import { authority } from "../control/authority/authority.ts";
 import { fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { type RoleTitle } from "../core/authority/kinds.ts";
-import { type Passkey, parsePasskey } from "../core/authority/owner-key.ts";
 import { signDocument } from "../core/authority/signed.ts";
 import { type Over, softPasskey } from "../core/authority/soft-passkey.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../core/ids.ts";
@@ -49,10 +48,9 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	const T0 = new Date(Date.now() - 3_600_000).toISOString() as Instant;
 	const port = await freePort();
 	const base = `http://localhost:${port}`;
-	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script, which records the
-	// passkey it enrolls with recordPasskey, as the operator does.
+	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script. The operator's
+	// step enrolls it with the owner key unless `enrolled` is false.
 	const authenticator = softPasskey("localhost", base);
-	let passkey: Passkey | null = opts.enrolled === false ? null : authenticator.passkey;
 	// The console's clock. A test moves it forward to expire a session.
 	let skewMs = 0;
 	const now = opts.now ?? (() => new Date(Date.now() + skewMs).toISOString() as Instant);
@@ -77,9 +75,6 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		pool: s.control,
 		entity,
 		ownerKey: owner.publicKey,
-		get ownerPasskey() {
-			return passkey;
-		},
 		signingKey: signing.privateKey,
 		operating,
 		claims: async () => new Map(),
@@ -88,6 +83,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		if (!r.ok) throw new Error(`fixture refused: ${r.reason}`);
 		return r.value;
 	};
+	if (opts.enrolled !== false) ok(await a.enrollPasskey(signDocument(authenticator.record, owner.privateKey)));
 	for (const title of ["gm", "director", "ceo"] as const) ok(await a.delegate(signDocument({ role: role[title], kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	const hosting = "example-hosting" as VendorKey;
 	for (const [i, [vendor, unit]] of Object.entries(VENDORS).entries()) {
@@ -103,9 +99,6 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		control: a,
 		entra: entra({ authority: idp.authority, tenantId: idp.tenantId, clientId: idp.clientId, clientSecret: idp.clientSecret, redirectUri: `${base}/auth/callback`, ownerObjectId: OWNER.oid }),
 		rpId: "localhost",
-		get passkey() {
-			return passkey;
-		},
 		secureCookies: false,
 		now,
 	});
@@ -155,12 +148,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		task,
 		base,
 		authenticator,
-		// The operator's step: record the passkey the owner enrolled on the console's passkey page.
-		recordPasskey(record: unknown) {
-			const p = parsePasskey(record);
-			if (!p.ok) throw new Error(p.errors.join("; "));
-			passkey = p.value;
-		},
+		// The operator's step: sign the record the passkey page shows with the owner key.
+		operatorSigns: (record: Record<string, unknown>) => signDocument(record, owner.privateKey),
 		skew(ms: number) {
 			skewMs = ms;
 		},

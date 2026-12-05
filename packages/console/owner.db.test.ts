@@ -140,7 +140,7 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 	const page = await c.get("/passkey");
 	assert.equal(page.status, 200);
 	assert.match(page.html, /data-enroll data-rp-id="localhost"/);
-	assert.match(page.html, new RegExp(`Enrolled passkey: ${w.authenticator.passkey.credentialId}`));
+	assert.match(page.html, new RegExp(`<li><code>${w.authenticator.passkey.credentialId}</code>`));
 	assert.equal((await c.get("/key")).status, 404);
 	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js"]) {
 		const html = (await c.get(path)).html;
