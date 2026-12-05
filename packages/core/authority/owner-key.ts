@@ -1,6 +1,7 @@
 // The owner's signature on a signed document: policy versions, standing authorizations, delegations and the owner
 // decision record. It is one of two forms over the same canonical body:
-//   - a raw Ed25519 signature, base64, under the owner key. Records signed before the console's passkey use it.
+//   - a raw Ed25519 signature, base64, under the owner key. Records signed before the console's passkey use it. Any
+//     spelling that decodes to its 64 bytes verifies, as it always did; a signed policy also requires the canonical one.
 //   - "webauthn." and three base64url parts, authenticatorData.clientDataJSON.signature: a WebAuthn assertion from
 //     the owner's passkey whose challenge is the SHA-256 digest of the canonical body.
 // A private key never reaches the console: the passkey signs inside the owner's authenticator.
@@ -36,7 +37,7 @@ export function verifyOwnerSignature(body: string, signature: unknown, owner: Ow
 	if (typeof signature !== "string") return "bad_signature_encoding";
 	if (signature.startsWith(PASSKEY_SIGNATURE)) return verifyAssertion(body, signature.slice(PASSKEY_SIGNATURE.length), owner.passkey);
 	const sig = Buffer.from(signature, "base64");
-	if (sig.length !== 64 || sig.toString("base64") !== signature) return "bad_signature_encoding";
+	if (sig.length !== 64) return "bad_signature_encoding";
 	return verify(null, Buffer.from(body), owner.key, sig) ? null : "bad_signature";
 }
 

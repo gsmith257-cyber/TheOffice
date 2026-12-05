@@ -1,4 +1,4 @@
-import { type OwnerKeys, verifyOwnerSignature } from "../authority/owner-key.ts";
+import { type OwnerKeys, PASSKEY_SIGNATURE, verifyOwnerSignature } from "../authority/owner-key.ts";
 import type { Parsed } from "../parse.ts";
 import { parseInstant, parseKey, type EditorKey, type Instant } from "./keys.ts";
 import { parsePolicy, type Policy } from "./policy.ts";
@@ -57,6 +57,8 @@ export function verifySignedPolicy(text: string, owner: OwnerKeys): Parsed<Signe
 	if (typeof doc !== "object" || doc === null || Array.isArray(doc) || Object.keys(doc).join() !== DOCUMENT_KEYS.join())
 		return refuse("bad_shape");
 	const { signature, ...body } = doc as Record<string, unknown>;
+	// A raw signature is in its one canonical base64 spelling, so a policy version has exactly one signed form.
+	if (typeof signature === "string" && !signature.startsWith(PASSKEY_SIGNATURE) && Buffer.from(signature, "base64").toString("base64") !== signature) return refuse("bad_signature_encoding");
 	const why = verifyOwnerSignature(canonical(body), signature, owner);
 	if (why) return refuse(why);
 

@@ -197,6 +197,7 @@
 				"packages/core/authority/evidence.test.ts",
 				"packages/core/treasury/signed-policy.ts",
 				"packages/core/treasury/policy.test.ts",
+				"packages/core/treasury/mutations.ts",
 				"pnpm-lock.yaml",
 				".github/CODEOWNERS",
 				"docs/spec/plan.json",

@@ -128,6 +128,9 @@ function copy(): string {
 	mkdirSync(join(tmp, "spec/treasury"), { recursive: true });
 	for (const f of ["package.json", "parse.ts", "cents.ts"]) cpSync(join(here, "..", f), join(core, f));
 	cpSync(here, join(core, "treasury"), { recursive: true });
+	// signed-policy.ts verifies the owner's signature with owner-key.ts, which imports only parse.ts.
+	mkdirSync(join(core, "authority"));
+	cpSync(join(here, "../authority/owner-key.ts"), join(core, "authority/owner-key.ts"));
 	for (const f of ["vectors.json", "vectors.ts"]) cpSync(join(repo, "spec/treasury", f), join(tmp, "spec/treasury", f));
 	return tmp;
 }

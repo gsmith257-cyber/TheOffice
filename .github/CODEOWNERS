@@ -44,6 +44,7 @@
 /packages/core/authority/evidence.test.ts @gsmith257-cyber
 /packages/core/treasury/signed-policy.ts @gsmith257-cyber
 /packages/core/treasury/policy.test.ts @gsmith257-cyber
+/packages/core/treasury/mutations.ts @gsmith257-cyber
 /docs/spec/plan.json @gsmith257-cyber
 /docs/spec/13-build-plan.md @gsmith257-cyber
 /packages/core/infra/ @gsmith257-cyber

@@ -41,6 +41,10 @@ test("the raw Ed25519 owner signature still verifies, so every record signed bef
 	const a = softPasskey(RP, ORIGIN);
 	const doc = signDocument({ decisions: {}, editor: "owner", effective_at: "2026-11-30T00:00:00.000Z" }, ed.privateKey);
 	assert.ok(verifyDocument(doc, { key: ed.publicKey, passkey: a.passkey }, ["decisions", "editor", "effective_at"]).ok);
+	// verifyDocument always took any base64 spelling of the 64 bytes, and a standing authorization's replay relies on it.
+	const { signature, ...terms } = JSON.parse(doc);
+	const respelled = canonical({ ...terms, signature: Buffer.from(signature, "base64").toString("base64url") });
+	assert.ok(verifyDocument(respelled, { key: ed.publicKey, passkey: a.passkey }, ["decisions", "editor", "effective_at"]).ok, "a base64url spelling");
 	const other = signDocument({ decisions: {}, editor: "owner", effective_at: "2026-11-30T00:00:00.000Z" }, generateKeyPairSync("ed25519").privateKey);
 	assert.deepEqual(verifyDocument(other, { key: ed.publicKey, passkey: a.passkey }, ["decisions", "editor", "effective_at"]), { ok: false, errors: ["the signature does not verify under the owner key"] });
 	const byPasskey = canonical({ ...JSON.parse(body), signature: a.sign(body) });
