@@ -258,7 +258,9 @@
 				"docs/spec/15-gates.md",
 				"docs/spec/17-audit-and-transcripts.md",
 				"docs/spec/plan.json",
-				"docs/spec/README.md"
+				"docs/spec/README.md",
+				"packages/core/authority/",
+				"docs/spec/14-operating-loop.md"
 			],
 			"review_gated": true
 		},
