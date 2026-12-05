@@ -381,6 +381,52 @@ test("G-70: every Stripe call, a payout's item reads and checkout included, has 
 	assert.equal((await s.admin.query("select from processor_event where payout = $1", [p.payout])).rowCount, 0);
 });
 
+// Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout, at 4fca6c3 and now.
+// Stops are unchanged. Holds stopped nothing before; now the executor's call() runs core's blockedBy(), so a hold
+// freezes what docs/spec/03-domain-model.md#holds says: a connector or portfolio hold every call, a business or
+// entity hold every external write, so checkout but not a read, and an action-class hold only its own kind.
+type W = Awaited<ReturnType<typeof world>>;
+type Guard = { name: string; place: (w: W, other: W) => Promise<string>; read: [before: boolean, after: boolean]; checkout: [before: boolean, after: boolean] };
+const stopOn = (scope: (w: W, other: W) => object) => async (w: W, other: W) => ok(await w.a.stop({ scope: scope(w, other) as never, owner: w.role.owner, at: T1 }));
+const holdOn = (scope: (w: W, other: W) => object) => async (w: W, other: W) => ok(await w.a.placeHold({ scope: scope(w, other) as never, class: "compliance", by: w.role.compliance, at: T1 }));
+// [before, after]: true when the guard blocks the call.
+const GUARDS: Guard[] = [
+	{ name: "portfolio stop", place: stopOn(() => ({ scope: "portfolio" })), read: [true, true], checkout: [true, true] },
+	{ name: "entity stop", place: stopOn((w) => ({ scope: "entity", entity: w.entity })), read: [true, true], checkout: [true, true] },
+	{ name: "entity stop on another entity", place: stopOn((_, o) => ({ scope: "entity", entity: o.entity })), read: [false, false], checkout: [false, false] },
+	{ name: "business stop", place: stopOn((w) => ({ scope: "business", business: w.business, except: ["refund", "billing.pause"] })), read: [true, true], checkout: [true, true] },
+	{ name: "business stop on another business", place: stopOn((_, o) => ({ scope: "business", business: o.business, except: [] })), read: [false, false], checkout: [false, false] },
+	{ name: "action-class stop", place: stopOn((w) => ({ scope: "action_class", business: w.business, kind: "refund" })), read: [false, false], checkout: [false, false] },
+	{ name: "portfolio hold", place: holdOn(() => ({ scope: "portfolio" })), read: [false, true], checkout: [false, true] },
+	{ name: "entity hold", place: holdOn((w) => ({ scope: "entity", entity: w.entity })), read: [false, false], checkout: [false, true] },
+	{ name: "business compliance hold", place: holdOn((w) => ({ scope: "business", business: w.business, except: [] })), read: [false, false], checkout: [false, true] },
+	{ name: "business hold that lets refunds through", place: holdOn((w) => ({ scope: "business", business: w.business, except: ["refund"] })), read: [false, false], checkout: [false, true] },
+	{ name: "connector hold", place: holdOn((w) => ({ scope: "connector", connector: w.connector })), read: [false, true], checkout: [false, true] },
+	{ name: "hold on another connector", place: holdOn((_, o) => ({ scope: "connector", connector: o.connector })), read: [false, false], checkout: [false, false] },
+	{ name: "action-class hold", place: holdOn((w) => ({ scope: "action_class", business: w.business, kind: "refund" })), read: [false, false], checkout: [false, false] },
+];
+
+test("G-20: every hold and stop scope blocks a call no capability covers as blockedBy() decides, and only in its scope", async () => {
+	const got: Record<string, { read: boolean; checkout: boolean }> = {};
+	for (const g of GUARDS) {
+		const w = await world();
+		const other = await world();
+		await w.deliver(w.fake.pay(4900));
+		w.salesClock.t += DAY;
+		const hold = await g.place(w, other);
+		const sent = w.fake.received.length;
+		const read = (await w.deliver(w.fake.payout(2))).status === 503;
+		const afterRead = w.fake.received.length;
+		const checkout = await openCheckout(w.receiver, { ...OFFER, order: `ord_g${Object.keys(got).length}` }).then(() => false, (e: Error) => /blocked/.test(e.message));
+		got[g.name] = { read, checkout };
+		assert.equal(afterRead === sent, read, `${g.name}: a blocked read sends nothing`);
+		assert.equal(w.fake.received.length === afterRead, checkout, `${g.name}: a blocked checkout sends nothing`);
+		// Lift it, so a portfolio or entity guard leaves the next tests alone.
+		ok(await w.a.releaseHold({ hold: hold as never, by: w.role.owner, at: T1 }));
+	}
+	assert.deepEqual(got, Object.fromEntries(GUARDS.map((g) => [g.name, { read: g.read[1], checkout: g.checkout[1] }])));
+});
+
 test("Should-fix 5: a payout's items are read only once Stripe has reconciled it, so a partial list is never stored", async () => {
 	const w = await world();
 	await w.deliver(w.fake.pay(4900));
