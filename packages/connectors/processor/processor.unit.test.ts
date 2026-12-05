@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Action } from "@theoffice/core/authority/action.ts";
-import { liveProblems, type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
+import { disputeWindowProblem, liveProblems, type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { parsePolicy, type Policy } from "@theoffice/core/treasury/policy.ts";
 import { type Call, Disallowed, guard, requestFor, urlOf } from "@theoffice/executor/connector.ts";
 import { FakeStripe } from "./fake.ts";
-import { disputeHoldback, disputeWindowProblem, refundHoldback } from "./holdback.ts";
+import { disputeHoldback, refundHoldback } from "./holdback.ts";
 import { list } from "./receive.ts";
 import { checkoutCall, idsOf, KEY_FIELD, MANIFEST, nextPage, pauseCalls, Stripe } from "./stripe.ts";
 import { form } from "./transport.ts";
@@ -144,7 +144,7 @@ test("G-14: a $49 sale holds 4,900 cents, then 490 cents plus the dispute fee on
 
 test("G-14: the policy may not release a dispute holdback before the processor's dispute window closes", () => {
 	assert.equal(m.disputes?.window_days, 120);
-	assert.equal(disputeWindowProblem(policy, m), null);
-	assert.equal(disputeWindowProblem(policyOf({ ...launch, holdbacks: { ...launch.holdbacks, dispute_days: 119 } }), m), "holdbacks.dispute_days is 119, shorter than stripe's 120-day dispute window");
-	assert.equal(disputeWindowProblem(policy, { provider: "x", disputes: null }), "x records no dispute window");
+	assert.equal(disputeWindowProblem(policy.holdbacks.dispute_days, m), null);
+	assert.equal(disputeWindowProblem(policyOf({ ...launch, holdbacks: { ...launch.holdbacks, dispute_days: 119 } }).holdbacks.dispute_days, m), "holdbacks.dispute_days is 119, shorter than stripe's 120-day dispute window");
+	assert.equal(disputeWindowProblem(120, { provider: "x", disputes: null }), "x records no dispute window");
 });

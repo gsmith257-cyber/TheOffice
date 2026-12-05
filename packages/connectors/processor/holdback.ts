@@ -1,7 +1,6 @@
 // Holdbacks on a sale (docs/spec/05-treasury.md#receipts-and-holdbacks), as data: what each one holds and when it
 // releases. The ledger opens and releases them as treasury obligations. The reference model takes holdbacks as given
 // obligations, so the tests of this file are the first check of their amounts.
-import type { Manifest } from "@theoffice/core/connector/manifest.ts";
 import type { Policy } from "@theoffice/core/treasury/policy.ts";
 
 const DAY_MS = 86_400_000;
@@ -27,9 +26,3 @@ export const disputeHoldback = (amount: number, paidAt: string, deliveredAt: str
 	amount_cents: share(amount, p.holdbacks.dispute_share_bps) + fee,
 	releases_at: daysAfter(deliveredAt && deliveredAt > paidAt ? deliveredAt : paidAt, p.holdbacks.dispute_days),
 });
-
-// G-14: the policy may not release a dispute holdback before the processor's dispute window closes.
-export function disputeWindowProblem(p: Policy, m: Pick<Manifest, "provider" | "disputes">): string | null {
-	if (!m.disputes) return `${m.provider} records no dispute window`;
-	return p.holdbacks.dispute_days < m.disputes.window_days ? `holdbacks.dispute_days is ${p.holdbacks.dispute_days}, shorter than ${m.provider}'s ${m.disputes.window_days}-day dispute window` : null;
-}

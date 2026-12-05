@@ -21,7 +21,7 @@ import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, 
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
-import { type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
+import { disputeWindowProblem, type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
 import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -122,6 +122,7 @@ export function executor(cfg: Config) {
 			const parsed = adapter ? parseManifest(adapter.manifest) : { ok: false as const, errors: [`no signed adapter for ${r.provider}`] };
 			const problems = parsed.ok ? liveProblems(parsed.value, cfg.environment) : parsed.errors;
 			if (parsed.ok && parsed.value.provider !== r.provider) problems.push(`the manifest is for ${parsed.value.provider}, not ${r.provider}`);
+			if (parsed.ok && parsed.value.rail === "processor_refund") problems.push(...[disputeWindowProblem(await disputeDays(), parsed.value)].filter((x) => x !== null));
 			const secrets = new Map<string, string>();
 			if (parsed.ok && !problems.length)
 				for (const ref of parsed.value.auth.secrets) {
@@ -144,6 +145,11 @@ export function executor(cfg: Config) {
 		if (a.kind === "purchase") return [...live.values()].find((c) => c.business === a.business && c.provider === a.vendor);
 		if (a.kind === "refund") return [...live.values()].find((c) => c.business === a.business && c.manifest.rail === "processor_refund");
 		return undefined;
+	}
+
+	// The entity's current policy's dispute_days, which a processor's dispute window bounds (G-14).
+	async function disputeDays(): Promise<number> {
+		return Number((await pool.query("select document -> 'holdbacks' ->> 'dispute_days' as days from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.days ?? 0);
 	}
 
 	async function policyVersion(c: pg.PoolClient): Promise<string> {

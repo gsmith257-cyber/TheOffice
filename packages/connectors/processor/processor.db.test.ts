@@ -428,3 +428,24 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, and the dispute
 	await postProcessorEvents(v.db, v.ctx, offerOf);
 	assert.equal(await held(v), 900);
 });
+
+test("Blocker 2, G-14: a policy whose dispute_days is shorter than the processor's dispute window is refused where the connector and the holdbacks load it", async () => {
+	const w = await world();
+	await w.deliver(w.fake.pay(4900));
+	const policy = (await s.admin.query("select document from policy_version where id = $1", [w.ctx.policyVersion])).rows[0].document;
+	for (const days of [120, 30]) {
+		await s.admin.query("insert into policy_version select $1, entity, version + 1, $2, signature from policy_version where entity = $3 order by version desc limit 1", [
+			newId("policy_version"),
+			{ ...policy, holdbacks: { ...policy.holdbacks, dispute_days: days } },
+			w.entity,
+		]);
+		const loaded = await w.ex.load();
+		if (days === 120) {
+			assert.deepEqual(loaded.refused, [], "a policy as long as the window loads");
+			continue;
+		}
+		assert.deepEqual(loaded.refused, [{ connector: w.connector, problems: ["holdbacks.dispute_days is 30, shorter than stripe's 120-day dispute window"] }]);
+		await assert.rejects(postProcessorEvents(w.db, w.ctx, offerOf), /holdbacks\.dispute_days is 30, shorter than stripe's 120-day dispute window/);
+		assert.deepEqual(await w.obligations(), [], "no holdback opens under the short policy");
+	}
+});

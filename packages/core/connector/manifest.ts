@@ -53,6 +53,13 @@ export type Manifest = {
 	disputes: { window_days: number; fee_cents: number } | null;
 };
 
+// G-14: a treasury policy may not release a dispute holdback before the processor's dispute window closes. The executor
+// checks it when it loads a processor connector, and the ledger when it loads the policy to open holdbacks.
+export function disputeWindowProblem(disputeDays: number, m: Pick<Manifest, "provider" | "disputes">): string | null {
+	if (!m.disputes) return `${m.provider} records no dispute window`;
+	return disputeDays < m.disputes.window_days ? `holdbacks.dispute_days is ${disputeDays}, shorter than ${m.provider}'s ${m.disputes.window_days}-day dispute window` : null;
+}
+
 // G-57: the words of a money-movement route. No manifest may declare a route with one in any segment, and the executor
 // refuses a request to one whatever the manifest says. A segment's words are split at `-`, `_` and `.`, so
 // `ach-transfers` and `outbound_payments` count. Every method but GET counts, and a path matches lowercased and

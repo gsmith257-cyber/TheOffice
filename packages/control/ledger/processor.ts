@@ -12,9 +12,10 @@
 // Lock order: each transaction calls lock_chain_heads() first, as ledger.ts does, then reads under the heads what it
 // decided from, so a second poster of the same event finds it posted.
 import { disputeHoldback, refundHoldback } from "@theoffice/connector-processor/holdback.ts";
-import { MANIFEST } from "@theoffice/connector-processor/stripe.ts";
+import { MANIFEST, PARSED } from "@theoffice/connector-processor/stripe.ts";
 import type { Item } from "@theoffice/connector-processor/receive.ts";
 import type { Cents } from "@theoffice/core/cents.ts";
+import { disputeWindowProblem } from "@theoffice/core/connector/manifest.ts";
 import { type BusinessId, type JournalEntryId, newId } from "@theoffice/core/ids.ts";
 import type { EventKey, Instant, ObligationKey } from "@theoffice/core/treasury/keys.ts";
 import { parsePolicy, type Policy } from "@theoffice/core/treasury/policy.ts";
@@ -41,6 +42,9 @@ async function policyOf(db: Db, entity: string): Promise<Policy> {
 	const r = await db.query("select id, document from policy_version where entity = $1 order by version desc limit 1", [entity]);
 	const p = parsePolicy(r.rows[0]?.document);
 	if (!p.ok) throw new Error(`entity ${entity} has no valid policy: ${p.errors.join("; ")}`);
+	// G-14: no holdback opens under a policy that would release a dispute holdback inside the processor's window.
+	const short = disputeWindowProblem(p.value.holdbacks.dispute_days, PARSED);
+	if (short) throw new Error(`entity ${entity}'s policy: ${short}`);
 	return p.value;
 }
 
