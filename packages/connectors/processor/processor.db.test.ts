@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import type { Action } from "@theoffice/core/authority/action.ts";
 import { digestOf } from "@theoffice/core/authority/digest.ts";
+import { parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { type ActionRequestId, type ConnectorId, newId, type TaskId } from "@theoffice/core/ids.ts";
 import type { Instant } from "@theoffice/core/treasury/keys.ts";
 import { type Call, requestFor, type Transport } from "@theoffice/executor/connector.ts";
@@ -520,11 +521,24 @@ test("Live: the fake run passes, and with a balance transaction no payout carrie
 	assert.equal(early.left, 0, "a failed run drops its scratch database");
 });
 
-test("17-audit: the database's list of Stripe operations only a capability may call is the manifest's writes the adapter does not send without one", async () => {
-	const ops = PARSED.operations;
-	const writes = Object.keys(ops).filter((o) => ops[o]?.effect === "write" && !new Stripe().writesWithoutCapability.includes(o));
-	const rows = (await s.admin.query("select operation from capability_operation where provider = 'stripe' order by operation collate \"C\"")).rows.map((r) => r.operation);
-	assert.deepEqual(rows, writes.sort());
+// The writes each adapter sends without a capability. A connector missing here has none, so each of its writes needs a
+// row, and a row the database lacks fails this test rather than letting the write record without its action request.
+const FREE_WRITES: Record<string, readonly string[]> = { stripe: new Stripe().writesWithoutCapability };
+
+test("17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability", async () => {
+	const connectors = new URL("../", import.meta.url);
+	const writes: string[] = [];
+	for (const dir of readdirSync(connectors)) {
+		const file = new URL(`${dir}/manifest.json`, connectors);
+		if (!existsSync(file)) continue;
+		const m = parseManifest(JSON.parse(readFileSync(file, "utf8")));
+		if (!m.ok) assert.fail(`${dir}/manifest.json: ${m.errors.join("; ")}`);
+		const free = FREE_WRITES[m.value.provider] ?? [];
+		for (const [op, o] of Object.entries(m.value.operations)) if (o.effect === "write" && !free.includes(op)) writes.push(`${m.value.provider} ${op}`);
+	}
+	assert.ok(writes.includes("stripe refund"));
+	const rows = (await s.admin.query("select provider || ' ' || operation as k from capability_operation")).rows.map((r) => r.k as string);
+	assert.deepEqual(rows.sort(), writes.sort());
 });
 
 test("Should-fix 5: a payout's items are read only once Stripe has reconciled it, so a partial list is never stored", async () => {

@@ -313,6 +313,10 @@ test("the rail-dependent types are the ones chainFor can move, and each needs an
 	const called = (payload: object) => sql(appendSql("provider.called", "", "chain", JSON.stringify({ connector: CON, request_sha256: "0".repeat(64), ...payload })), as("office_executor"));
 	for (const payload of [{ operation: "refund" }, { operation: "pause" }, { operation: "balance_transactions", capability: id("cap", 1) }, { operation: "balance_transactions", nonce: "n".repeat(32) }])
 		refused(called(payload), "22023", /provider\.called needs an action_request in its payload/);
+	// A row the rule cannot classify needs one too: another spelling of an operation, one that is not a string, and a
+	// connector that is missing or unknown.
+	for (const payload of [{ operation: "Refund" }, { operation: "refund " }, { operation: ["refund"] }, { operation: "balance_transactions", connector: undefined }, { operation: "balance_transactions", connector: id("con", 9) }])
+		refused(called(payload), "22023", /provider\.called needs an action_request in its payload/);
 	assert.equal(called({ operation: "balance_transactions" }).stdout.trim(), "general");
 	assert.equal(called({ operation: "checkout" }).stdout.trim(), "general");
 	assert.equal(called({ operation: "refund", action_request: REQ, capability: id("cap", 1), nonce: "n".repeat(32) }).stdout.trim(), "accounting");
