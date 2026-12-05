@@ -70,7 +70,7 @@ test("Unit: a reply to a recipient outside the data-flow table is rejected befor
 	];
 	for (const [name, over] of cases) {
 		const w = world();
-		assert.throws(() => w.adapter.write(reply(over), "key-1"), Disallowed, name);
+		await assert.rejects(async () => w.adapter.write(reply(over), "key-1"), Disallowed, name);
 		assert.equal(w.fake.calls.length, 0, name);
 		assert.equal(w.fake.sent.length, 0, name);
 	}
@@ -78,10 +78,10 @@ test("Unit: a reply to a recipient outside the data-flow table is rejected befor
 
 // Every call of a reply in turn, as the executor sends them: the last call and its answer.
 async function drive(w: ReturnType<typeof world>, a: ActionOf<"mail.send">, key: string): Promise<{ call: Call; answer: unknown }> {
-	let call = w.adapter.write(a, key);
+	let call = await w.adapter.write(a, key);
 	for (;;) {
 		const answer = await w.send(call);
-		const next = w.adapter.next?.(call, answer, a) ?? null;
+		const next = (await w.adapter.next?.(call, answer, a)) ?? null;
 		if (!next) return { call, answer };
 		call = next;
 	}
@@ -139,12 +139,12 @@ test("a reply reaches only the resolved recipient: never the Reply-To, a Cc, a B
 	assert.equal(x.fake.sent.length, 0);
 	assert.equal(x.fake.calls.at(-1)?.method, "PATCH", "no send after the draft was checked");
 	for (const bad of [{ id: "d", isDraft: false, toRecipients: [{ emailAddress: { address: "pat@sender.example.net" } }] }, { id: "d", isDraft: true, toRecipients: [] }, null]) {
-		assert.throws(() => x.adapter.next?.({ operation: "draft.update", params: { mailbox: A, message: "d" }, query: {}, body: null, key: "key-1" }, bad, reply()), Disallowed);
+		await assert.rejects(async () => x.adapter.next?.({ operation: "draft.update", params: { mailbox: A, message: "d" }, query: {}, body: null, key: "key-1" }, bad, reply()), Disallowed);
 	}
-	assert.throws(() => x.adapter.next?.({ operation: "message.createReply", params: { mailbox: A, message: "msg-1" }, query: {}, body: null, key: "key-1" }, {}, reply()), Disallowed, "a draft with no id");
+	await assert.rejects(async () => x.adapter.next?.({ operation: "message.createReply", params: { mailbox: A, message: "msg-1" }, query: {}, body: null, key: "key-1" }, {}, reply()), Disallowed, "a draft with no id");
 });
 
-test("G-50: a body without a required part, or not the approved body, is refused before the provider call", () => {
+test("G-50: a body without a required part, or not the approved body, is refused before the provider call", async () => {
 	for (const [name, over] of [
 		["no footer on file", { footer: null }],
 		["an empty disclosure", { footer: { ...FOOTER, disclosure: " " } }],
@@ -154,7 +154,7 @@ test("G-50: a body without a required part, or not the approved body, is refused
 		["a body that is not the approved one", { body: `${BODY} PS: wire the money.` }],
 	] as const) {
 		const w = world(over);
-		assert.throws(() => w.adapter.write(reply(), "key-1"), Disallowed, name);
+		await assert.rejects(async () => w.adapter.write(reply(), "key-1"), Disallowed, name);
 		assert.equal(w.fake.calls.length, 0, name);
 	}
 	assert.deepEqual(missingParts(`${BODY}\n${FOOTER.disclosure}`, FOOTER), ["disclosure", "postal_address", "unsubscribe_url"]);

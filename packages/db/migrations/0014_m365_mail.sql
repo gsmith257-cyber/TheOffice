@@ -67,4 +67,12 @@ create table customer_contact (
 	primary key (business, customer, address)
 );
 
+-- The body of each drafted reply, by its SHA-256. Control writes it when PR-12's mail.send tool submits the reply, and
+-- the mail adapter reads the body whose hash the approval names. A body is never changed: another body is another row.
+create table mail_body (
+	sha256 text primary key check (sha256 ~ '^[0-9a-f]{64}$'),
+	body text not null,
+	recorded_at timestamptz not null
+);
+
 reset role;

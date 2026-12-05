@@ -86,8 +86,9 @@ export function lookupFilter(key: string): string {
 }
 
 export type Config = {
-	// The approved body by its hash. The digest covers the hash, so a different body is refused.
-	body: (sha256: string) => string | null;
+	// The approved body by its hash, from `mail_body` (store.ts). The digest covers the hash, so a different body is
+	// refused.
+	body: (sha256: string) => Promise<string | null> | string | null;
 	// The business's disclosure and postal address, or null when it has none on file.
 	footer: (business: BusinessId) => Omit<Footer, "unsubscribe_url"> | null;
 	// The https base the unsubscribe endpoint is served at, and the key its links are signed with (unsubscribe.ts).
@@ -120,10 +121,10 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	}
 
 	// The body the reply carries, after every check that refuses it before the provider call.
-	function content(a: Reply): string {
+	async function content(a: Reply): Promise<string> {
 		const flow = dataFlowProblem(a);
 		if (flow) throw new Disallowed(`${PROVIDER}: ${flow}`);
-		const body = cfg.body(a.body_sha256);
+		const body = await cfg.body(a.body_sha256);
 		if (body === null || sha256(body) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
 		const parts = cfg.footer(a.business);
 		if (!parts) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
@@ -137,13 +138,13 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	return {
 		manifest: raw,
 		parsed: parsed.value,
-		write(action, key): Call {
+		async write(action, key): Promise<Call> {
 			const a = reply(action);
 			lookupFilter(key);
-			content(a);
+			await content(a);
 			return { operation: "message.createReply", params: { mailbox: a.thread.mailbox, message: a.thread.message }, query: {}, body: null, key };
 		},
-		next(call, answer, action): Call | null {
+		async next(call, answer, action): Promise<Call | null> {
 			const a = reply(action);
 			const mailbox = a.thread.mailbox;
 			if (call.operation === "message.createReply") {
@@ -159,7 +160,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 						toRecipients: a.recipients.map((address) => ({ emailAddress: { address } })),
 						ccRecipients: [],
 						bccRecipients: [],
-						body: { contentType: "text", content: content(a) },
+						body: { contentType: "text", content: await content(a) },
 						singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: call.key }],
 					},
 					key: call.key,
@@ -186,6 +187,16 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 				return found.length && key ? { provider_ref: `sent:${key}`, amount_cents: 0 } : null;
 			}
 			return null;
+		},
+		// A reply that ends without its effect can leave its draft in the shared mailbox's Drafts folder: refused for its
+		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed and deleted, so a
+		// person's draft is never touched. A draft whose createReply answer was lost carries no key yet, and stays.
+		discard: {
+			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key) }, body: null, key: null }),
+			remove: (answer, action) =>
+				((answer as { value?: { id?: unknown }[] })?.value ?? []).flatMap((m) =>
+					typeof m?.id === "string" && m.id ? [{ operation: "draft.delete", params: { mailbox: reply(action).thread.mailbox, message: m.id }, query: {}, body: null, key: null }] : [],
+				),
 		},
 	};
 }

@@ -346,7 +346,7 @@ export function executor(cfg: Config) {
 		if (row.state !== "ready") return refuse("not_ready");
 		const running = { p, a, conn };
 		const bound = conn.manifest.retry.max_landing_seconds * 1000;
-		let call = conn.adapter.write(a, p.idempotency_key);
+		let call = await conn.adapter.write(a, p.idempotency_key);
 		let req = request(conn, call);
 		let callId: string | null = await called(running, call, req, true);
 		// Each call of the write in turn. Only the last can have its effect, so a write stopped before its last call has
@@ -354,7 +354,10 @@ export function executor(cfg: Config) {
 		for (;;) {
 			const sentAt = clock.now();
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
-			const none = async (answer: ReceiptResult["answer"]) => finished(await receipt(running, { ...base, answer, effect: null, trigger: "no_effect_confirmed" }), false);
+			const none = async (answer: ReceiptResult["answer"]) => {
+				await discard(running);
+				return finished(await receipt(running, { ...base, answer, effect: null, trigger: "no_effect_confirmed" }), false);
+			};
 			// A capability that expired while it was claimed sends nothing more, so a later lookup can bound the landing time
 			// by the capability's expiry.
 			if (callId === null || sentAt >= Date.parse(p.expires_at)) return none("not_sent");
@@ -365,7 +368,7 @@ export function executor(cfg: Config) {
 			}
 			let next: Call | null;
 			try {
-				next = conn.adapter.next?.(call, got.answer, a) ?? null;
+				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
 				if (next) req = request(conn, next);
 			} catch (e) {
 				if (e instanceof Disallowed) return none("prepared");
@@ -391,6 +394,31 @@ export function executor(cfg: Config) {
 		}
 	}
 
+	// Before a write's end without effect is recorded, what it left at the provider under its key, such as a reply draft,
+	// is listed and removed: each call with its provider.called row first and a receipt that decides nothing. So a crash
+	// here repeats the cleanup on recovery. An owner stop keeps these calls too, and a call that fails or gets no answer
+	// ends the cleanup.
+	async function discard(run: Running): Promise<void> {
+		const d = run.conn.adapter.discard;
+		if (!d) return;
+		const once = async (call: Call): Promise<{ answer: unknown } | null> => {
+			const req = request(run.conn, call);
+			let callId: string;
+			try {
+				callId = await called(run, call, req, false);
+			} catch (e) {
+				if (e instanceof Refused && e.result.reason === "blocked") return null;
+				throw e;
+			}
+			const base = { call: callId, connector: run.conn.id, operation: call.operation, sent_at: iso(clock.now()), effect: null, trigger: null };
+			const got = await send(req).catch(() => null);
+			await receipt(run, { ...base, answer: got ? "no_effect" : "no_response" });
+			return got;
+		};
+		const listed = await once(d.list(run.p.idempotency_key, run.a));
+		for (const call of listed ? d.remove(listed.answer, run.a) : []) if (!(await once(call))) return;
+	}
+
 	// Look the effect up by the idempotency key until it is found, or until a lookup sent after the landing bound finds
 	// nothing. Under an owner stop the lookups stop too, and the call stays ambiguous as residual exposure.
 	async function resolve(run: Running, deadline: number): Promise<Outcome> {
@@ -414,7 +442,10 @@ export function executor(cfg: Config) {
 				const read = conn.adapter.read(call, got.answer);
 				const effect = read === "unknown" ? null : read;
 				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
-				if (sentAt >= deadline) return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
+				if (sentAt >= deadline) {
+					await discard(run);
+					return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
+				}
 				await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: null });
 			} else {
 				await receipt(run, { ...base, answer: "no_response", effect: null, trigger: null });

@@ -4,11 +4,11 @@
 
 | File | Holds |
 |---|---|
-| `manifest.json` | the operations: a delta round per folder, the three calls of a reply, the Sent Items lookup by key, and subscription create and renew. Every other Graph route, the one-call reply included, is refused by the executor's `guard`. |
+| `manifest.json` | the operations: a delta round per folder, the three calls of a reply, the Sent Items lookup by key, the Drafts lookup by key and a draft's deletion, and subscription create and renew. Every other Graph route, the one-call reply included, is refused by the executor's `guard`. |
 | `mail.ts` | the data shapes (`InboundMessage`, `Cursor`, `Footer`), the adapter for a `mail.send` reply, the data-flow check and the footer check (G-50) |
 | `inbound.ts` | subscriptions, the change-notification `webhook` (validation, clientState check, lifecycle events), the lifecycle table, and the delta round |
 | `link.ts` | a re-export of the executor's `callFromLink`, the one parser of `@odata.nextLink` and `@odata.deltaLink` |
-| `store.ts` | `recordRound`, as `office_executor`: a delta round's messages and its new cursor in one transaction. `openTasks`, as `office_control`: one `mail.inbound` task per new message, owned by the business's GM. This is the smallest seam for PR-12a's task system. |
+| `store.ts` | `recordRound`, as `office_executor`: a delta round's messages and its new cursor in one transaction. `openTasks`, as `office_control`: one `mail.inbound` task per new message, owned by the business's GM. This is the smallest seam for PR-12a's task system. `approvedBody`, as `office_executor`: the approved body from `mail_body`, which is `Config.body`. |
 | `unsubscribe.ts` | the signed unsubscribe link the adapter puts in each reply's footer, and the endpoint: a GET shows a confirmation form, and only a POST writes `mail_suppression`, as `office_control` (G-50) |
 | `isolation.ts` | the isolation test and the tenant-wide scan for grants that read mail, which the operator runs per [the runbook](../../../docs/runbooks/m365-bootstrap.md) |
 | `live-reply.ts` | the runbook's live reply test: a reply to a mail with a Reply-To, its Sent Items copy found by key, and the time it took to land |
@@ -39,12 +39,12 @@ The endpoint takes that one-click POST as it takes the form's.
 
 Graph keeps no idempotency keys. The reply draft carries the capability's key in a single-value extended property, and `sent.lookup` finds the Sent Items copy by it. The executor sends each of the reply's three calls once, each with its own `provider.called` row. Graph answers the send with 202 and no body, so the executor resolves it by that lookup, as it does after a lost answer, until `retry.max_landing_seconds` passes. Learn gives no landing bound; the 3600 seconds in the manifest stays until the runbook's live reply test measures it.
 
+A reply that ends unsent can leave its draft in the shared mailbox: Graph answered it with the wrong recipients, or an answer was lost and the lookup confirmed no send. Before the executor records that end, it lists the Drafts folder by the reply's key and deletes each draft found, each call with its own `provider.called` row, so a crash repeats the cleanup on recovery. A person's draft carries no key and is never touched. A draft whose `createReply` answer was lost carries no key yet, because Learn documents setting an extended property only when a message is created or updated, so it stays; nothing ever sends it. An owner stop also keeps these deletions.
+
 ## Left to later pull requests
 
 - The executor wiring of the inbound calls. `deltaRound`, `createSubscription` and `renewSubscription` take a `Graph` whose `record` must finish before each call's `send`, so no call leaves without its record (G-70). In production the executor supplies both: `record` commits the call's `provider.called` row. PR-10's `call()` does this for the delta reads once both PRs land; the two subscription writes need a `writesWithoutCapability` entry there. No build plan entry owns this wiring yet, and G-70's row records it as an open gap.
-
 - The HTTPS transport that mints the app's Graph token from the vault, and adds Graph's `Prefer: odata.maxpagesize` header: PR-17, with the executor's vault binding.
 - Serving this connector's two public HTTPS endpoints together, `webhook` and `unsubscribeEndpoint`, and the mail subscription cycle that runs a delta round on each wake, renews subscriptions, and runs the isolation test weekly: PR-09a. Until it lands, the footer's link leads to no served endpoint, so no business goes live on this connector before PR-09a.
 - A new message to a customer, which goes through SendGrid, and the confirmation link for a new `customer_contact` it would send: no plan entry yet, and G-23's row says so. Until then control refuses customer mail with `no_sender`.
-- The store of approved bodies behind `Config.body`: PR-12's `mail.send` tool writes each drafted body there by its hash.
-- A reply draft that Graph answered with the wrong recipients, or whose `createReply` or update answer was lost, stays in the shared mailbox's Drafts folder. The executor never sends it. PR-09a's mail cycle deletes drafts older than a day.
+- Writing the approved bodies: PR-12's `mail.send` tool writes each drafted body into `mail_body` by its hash, as `office_control`. The adapter reads it through `approvedBody`, as `office_executor`.

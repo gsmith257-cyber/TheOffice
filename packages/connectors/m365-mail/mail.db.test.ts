@@ -20,7 +20,7 @@ import { FakeGraph } from "./fake.ts";
 import { deltaRound } from "./inbound.ts";
 import { isolationReport } from "./isolation.ts";
 import { KEY_PROPERTY, m365Mail, MANIFEST, sha256 } from "./mail.ts";
-import { cursorOf, openTasks, recordRound } from "./store.ts";
+import { approvedBody, cursorOf, openTasks, recordRound } from "./store.ts";
 import { unsubscribeEndpoint, unsubscribeLink } from "./unsubscribe.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -78,9 +78,9 @@ async function world() {
 
 	const fake = new FakeGraph(new Map([[TOKEN_A, [A]]]));
 	fake.deliver(A, { id: `msg-${business}`, internetMessageId: "<1@sender.example.net>", from: SENDER, replyTo: "attacker@elsewhere.example.net", subject: "Where is my order?", body: "Hello, where is my order?", receivedDateTime: T0 });
-	// The approved bodies by hash. A test deletes one to show recovery needs no body.
-	const bodies = new Map([[sha256(BODY), BODY]]);
-	const adapter = m365Mail({ body: (h) => bodies.get(h) ?? null, footer: () => FOOTER, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, manifest: DEV });
+	// The approved body, which control stores when the reply is submitted. A test deletes it to show recovery needs none.
+	await s.control.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict do nothing", [sha256(BODY), BODY, T0]);
+	const adapter = m365Mail({ body: approvedBody(execPool), footer: () => FOOTER, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, manifest: DEV });
 	const send = (c: Call) => fake.send(requestFor(adapter.parsed, c, TOKEN_A));
 	// These tests record no inbound call; mail.unit.test.ts checks that each call waits for its record (G-70).
 	const io = { record: async () => {}, send };
@@ -119,7 +119,7 @@ async function world() {
 		return ex;
 	}
 
-	return { entity, business, role, connector, a, fake, bodies, adapter, send, io, sync, draft, approved, start };
+	return { entity, business, role, connector, a, fake, adapter, send, io, sync, draft, approved, start };
 }
 
 test("Result: mail to the business's shared mailbox opens a task, and an approved reply sends with the outbound footer", async () => {
@@ -232,7 +232,7 @@ test("recovery after a crash mid-reply resolves it by lookup, even when the appr
 		},
 	};
 	await assert.rejects((await w.start(crashing)).execute(cap), Crash);
-	w.bodies.clear();
+	await s.admin.query("delete from mail_body where sha256 = $1", [sha256(BODY)]);
 	const outcomes = await (await w.start()).recover();
 	assert.deepEqual(outcomes.map((o) => o.outcome.state), ["failed"]);
 	assert.equal(w.fake.sent.length, 0, "the draft is never sent");

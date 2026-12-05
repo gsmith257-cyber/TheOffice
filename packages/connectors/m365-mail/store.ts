@@ -51,6 +51,12 @@ export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; bu
 	});
 }
 
+// As office_executor: the approved body with this SHA-256, or null. It is the mail adapter's `Config.body`.
+export const approvedBody =
+	(pool: pg.Pool) =>
+	async (sha256: string): Promise<string | null> =>
+		(await pool.query("select body from mail_body where sha256 = $1", [sha256])).rows[0]?.body ?? null;
+
 export async function cursorOf(pool: pg.Pool, connector: ConnectorId, mailbox: string, folder: string): Promise<Cursor> {
 	const row = (await pool.query("select deltatoken, skiptoken from mail_cursor where connector = $1 and mailbox = $2 and folder = $3", [connector, mailbox, folder])).rows[0];
 	return { mailbox, folder, deltatoken: row?.deltatoken ?? null, skiptoken: row?.skiptoken ?? null };

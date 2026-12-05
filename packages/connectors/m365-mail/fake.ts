@@ -96,10 +96,18 @@ export class FakeGraph implements Transport {
 		if (r.method === "POST" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)\/(reply|createReply)$/.exec(path))) return this.reply(m[1] as string, m[2] as string, m[3] as "reply" | "createReply", r.body);
 		if (r.method === "PATCH" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)$/.exec(path))) return this.update(m[1] as string, m[2] as string, r.body);
 		if (r.method === "POST" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)\/send$/.exec(path))) return this.sendDraft(m[1] as string, m[2] as string);
-		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/sentitems\/messages$/.exec(path))) {
+		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/(sentitems|drafts)\/messages$/.exec(path))) {
 			const f = /^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/.exec(r.query.$filter ?? "");
 			if (!f) throw new GraphError(400, "BadRequest");
-			return { value: this.sent.filter((s) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2] && this.landed(s)).map((s) => this.message(s, false)) };
+			const has = (s: Sent) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2];
+			if (m[2] === "drafts") return { value: [...this.drafts.values()].filter(has).map((d) => this.message(d, true)) };
+			return { value: this.sent.filter((s) => has(s) && this.landed(s)).map((s) => this.message(s, false)) };
+		}
+		if (r.method === "DELETE" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/drafts\/messages\/([^/]+)$/.exec(path))) {
+			const d = this.drafts.get(m[2] as string);
+			if (!d || d.mailbox !== m[1]) throw new GraphError(404, "ErrorItemNotFound");
+			this.drafts.delete(d.id);
+			return undefined;
 		}
 		if (r.method === "POST" && path === "/v1.0/subscriptions") {
 			const b = r.body as { resource: string; expirationDateTime: string; clientState: string };

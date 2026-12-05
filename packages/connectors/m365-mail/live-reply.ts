@@ -48,10 +48,10 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		return send(requestFor(adapter.parsed, c, o.token));
 	};
 	try {
-		let call = adapter.write(action, o.key);
+		let call = await adapter.write(action, o.key);
 		for (;;) {
 			const answer = await run(call);
-			const next = adapter.next?.(call, answer, action) ?? null;
+			const next = (await adapter.next?.(call, answer, action)) ?? null;
 			if (!next) break;
 			call = next;
 		}

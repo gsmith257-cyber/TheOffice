@@ -19,11 +19,14 @@ export interface Adapter {
 	// The manifest as its manifest.json holds it. The executor parses it when it loads the connector.
 	readonly manifest: unknown;
 	// The write an action asks for, or its first call. It uses only the action's fields and resolves nothing.
-	write(action: Action, key: string): Call;
+	write(action: Action, key: string): Call | Promise<Call>;
 	// For a write that takes several calls, such as a Graph reply (createReply, PATCH, send): the call after `call`,
 	// built from its answer, or null when `call` was the last. Only the last call can have the write's effect. It throws
 	// Disallowed when the answer shows the write must not go on, and the executor then records no effect.
-	next?(call: Call, answer: unknown, action: Action): Call | null;
+	next?(call: Call, answer: unknown, action: Action): Call | null | Promise<Call | null>;
+	// For a write that can leave something at the provider when it ends without its effect, such as a reply draft: the
+	// read that lists what carries the write's key, and the calls that remove each item that answer names.
+	discard?: { list(key: string, action: Action): Call; remove(answer: unknown, action: Action): Call[] };
 	// The read that finds the write's effect by its idempotency key, with the action for the route it names (a mail
 	// reply's mailbox).
 	lookup(key: string, action: Action): Call;
