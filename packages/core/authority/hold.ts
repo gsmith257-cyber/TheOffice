@@ -3,7 +3,7 @@
 // provider call, so both check holds, stops, expiry and delegation the same way.
 import type { ActionRequestId, BusinessId, ConnectorId, DecisionId, HoldId, LegalEntityId, RoleId } from "../ids.ts";
 import type { Instant } from "../treasury/keys.ts";
-import { ACTION_KINDS, type ActionKind, type RoleTitle } from "./kinds.ts";
+import { ACTION_KINDS, type ActionKind, isActionKind, type RoleTitle } from "./kinds.ts";
 
 export type Scope =
 	| { scope: "action_class"; business: BusinessId; kind: ActionKind }
@@ -79,7 +79,7 @@ export function covers(s: Scope, x: Pick<Subject, "entity" | "business" | "kind"
 export function blockedBy(x: Subject, g: Guards, now: Instant): Blocker[] {
 	const out: Blocker[] = [];
 	const t = Date.parse(now);
-	const runbook = x.kind !== "read" && x.kind !== "write" && ACTION_KINDS[x.kind].stopRunbook;
+	const runbook = isActionKind(x.kind) && ACTION_KINDS[x.kind].stopRunbook;
 	for (const s of g.stops) if (!runbook && covers(s, x)) out.push({ blocker: "owner_stop", hold: s.id });
 	for (const h of g.holds) if (covers(h, x) && !(x.kind === "read" && (h.scope === "business" || h.scope === "entity"))) out.push({ blocker: "hold", hold: h.id, class: h.class });
 	if (x.expires_at !== null && Date.parse(x.expires_at) <= t) out.push({ blocker: "action_expired" });

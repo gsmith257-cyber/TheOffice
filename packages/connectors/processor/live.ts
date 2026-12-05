@@ -42,17 +42,16 @@ class Fail extends Error {}
 function fail(why: string): never {
 	throw new Fail(why);
 }
+// Before the scratch database exists there is nothing to drop.
+function exit(why: string): never {
+	console.error(`live: FAIL ${why}`);
+	process.exit(1);
+}
 
 const key = fake ? ["rk", "test", "fake"].join("_") : (process.env.STRIPE_TEST_KEY ?? "");
 const secret = fake ? "whsec_fake" : (process.env.STRIPE_WEBHOOK_SECRET ?? "");
-for (const why of [
-	/^(sk|rk)_test_/.test(key) ? "" : "STRIPE_TEST_KEY must be a test-mode key, rk_test_ or sk_test_",
-	secret.startsWith("whsec_") ? "" : "STRIPE_WEBHOOK_SECRET must be the whsec_ secret that `stripe listen` prints",
-])
-	if (why) {
-		console.error(`live: FAIL ${why}`);
-		process.exit(1);
-	}
+if (!/^(sk|rk)_test_/.test(key)) exit("STRIPE_TEST_KEY must be a test-mode key, rk_test_ or sk_test_");
+if (!secret.startsWith("whsec_")) exit("STRIPE_WEBHOOK_SECRET must be the whsec_ secret that `stripe listen` prints");
 const port = Number(process.env.PORT ?? 4242);
 const waitMs = Number(process.env.WAIT_HOURS ?? 120) * 3_600_000;
 
