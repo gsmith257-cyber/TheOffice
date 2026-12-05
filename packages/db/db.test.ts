@@ -301,7 +301,7 @@ test("the rail-dependent types are the ones chainFor can move, and each needs an
 	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
 	assert.deepEqual(needs, [...matrix.action_request_types].sort());
 	for (const type of inserterOf.keys()) if (needs.includes(type)) assert.notEqual(chainFor(type, true, accountingTypes), chainFor(type, false, accountingTypes), type);
-	refused(sql(appendSql("provider.called", "", "chain", `{"request": "${REQ}"}`), as("office_executor")), "22023", /provider\.called needs an action_request in its payload/);
+	refused(sql(appendSql("action.executed", "", "chain", `{"request": "${REQ}"}`), as("office_executor")), "22023", /action\.executed needs an action_request in its payload/);
 	refused(sql(appendSql("agent_run.started", "", "chain", `{"action_request": "${OTHER_REQ}"}`), as("office_runner")), "22023", /belongs to business biz_0+2 of entity ent_0+1, not business biz_0+1/);
 	refused(sql(`select append_event('${evt()}', 'agent_run.started', '${id("ent", 2)}', '${B}', '${P}', '{"action_request": "${REQ}"}');`, as("office_runner")), "22023", /not business biz_0+1 of entity ent_0+2/);
 	refused(sql(appendSql("action.requested", "", "chain", `{"action_request": "${id("req", 9)}"}`), as("office_control")), "22023", /action request req_0+9 does not exist/);

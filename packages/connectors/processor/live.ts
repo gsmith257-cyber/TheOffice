@@ -67,12 +67,12 @@ const server = createServer((req, res) => {
 });
 if (!fake) await new Promise<void>((r) => server.listen(port, "127.0.0.1", r));
 
-async function waitFor(type: string, where = "true"): Promise<Record<string, unknown>> {
+async function waitFor(what: string, where: string): Promise<Record<string, unknown>> {
 	const until = Date.now() + waitMs;
 	for (;;) {
-		const r = await s.admin.query(`select * from processor_event where connector = $1 and type = $2 and ${where} order by received_at desc limit 1`, [w.connector, type]);
+		const r = await s.admin.query(`select * from processor_event where connector = $1 and ${where} order by received_at desc limit 1`, [w.connector]);
 		if (r.rows[0]) return r.rows[0];
-		if (Date.now() > until) fail(`no ${type} within ${waitMs / 3_600_000} hours`);
+		if (Date.now() > until) fail(`no ${what} within ${waitMs / 3_600_000} hours`);
 		await clock.sleep(2000);
 	}
 }
@@ -82,7 +82,7 @@ try {
 	say(`checkout ${url}`);
 	if (stripe) await w.deliver(stripe.pay(4900, "US"));
 	else say("pay it with card 4242 4242 4242 4242 and a US billing address");
-	const sale = await waitFor("charge.succeeded");
+	const sale = await waitFor("charge.succeeded", "type = 'charge.succeeded'");
 	await postProcessorEvents(w.db, w.ctx, offerOf);
 	say(`sale ${sale.charge} ${sale.amount_cents} cents posted, holdbacks ${JSON.stringify((await w.obligations()).map((o) => [o.kind, o.amount]))}`);
 
@@ -92,11 +92,11 @@ try {
 	if (!out.ok || out.value.state !== "succeeded") fail(`refund did not succeed: ${JSON.stringify(out)}`);
 	say(`refund of 1000 cents to ${sale.charge} succeeded, recorded as ${out.value.transaction}`);
 	if (stripe) await w.deliver(stripe.refundedDelivery(String(sale.charge)));
-	await waitFor("charge.refunded", `charge = '${String(sale.charge)}'`);
+	await waitFor("charge.refunded", `type = 'charge.refunded' and charge = '${String(sale.charge)}'`);
 
 	if (stripe) await w.deliver(stripe.payout(0));
 	else say("waiting for the test account's automatic payout");
-	const payout = await waitFor("payout.paid");
+	const payout = await waitFor("a reconciled payout", "payout is not null");
 	await postProcessorEvents(w.db, w.ctx, offerOf);
 	const arrival = new Date(payout.arrival_on as Date).getTime();
 	if (arrival > Date.now()) await clock.sleep(arrival - Date.now() + 60_000);

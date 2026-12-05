@@ -17,6 +17,7 @@ import { type OfferOf, postProcessorEvents, releaseHoldbacks } from "../../contr
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe, fee } from "./fake.ts";
+import { openCheckout } from "./receive.ts";
 import { MANIFEST } from "./stripe.ts";
 import { processorWorld } from "./world.ts";
 
@@ -330,4 +331,52 @@ test("Change: a billing pause that keeps invoices as drafts voids none, one on a
 	for (const x of [crashed, silent]) assert.deepEqual((await pauseTrail(w, x.request)).triggers, ["result_unknown", "effect_found"]);
 	const resumed = (await pauseTrail(w, crashed.request)).sent.filter((r) => r.call !== null && r.answer !== "no_response").map((r) => r.at);
 	assert.ok(Math.max(...resumed) >= Date.parse(crashed.cap.payload.expires_at) + LANDING_MS, "recover() waits out the bound from the capability's expiry");
+});
+
+const OFFER = { order: "ord_chk1", name: "Fixture", amount_cents: 4900, success_url: "https://shop.example.com/ok", cancel_url: "https://shop.example.com/no" };
+// Every provider.called row of the connector, the capability-free ones included.
+const calledRows = async (w: Awaited<ReturnType<typeof world>>) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and payload ->> 'connector' = $1", [w.connector])).rows[0].count);
+
+test("G-70: every Stripe call, a payout's item reads and checkout included, has its provider.called row first, and none leaves after the owner stop", async () => {
+	const w = await world();
+	await w.deliver(w.fake.pay(4900));
+	w.salesClock.t += DAY;
+	assert.deepEqual(await w.deliver(w.fake.payout(2)), { status: 200, stored: true });
+	assert.match(await openCheckout(w.receiver, OFFER), /^https:\/\/checkout\.stripe\.com\//);
+	assert.ok(w.fake.received.length >= 2);
+	assert.equal(await calledRows(w), w.fake.received.length, "one provider.called row per call");
+	// A write a capability covers never leaves without one.
+	const refund = { operation: "refund", params: {}, query: {}, body: { charge: "ch_x1", amount: 100 }, key: "k1" };
+	assert.deepEqual(await w.ex.call(w.connector, refund), { ok: false, reason: "disallowed" });
+	assert.equal(await calledRows(w), w.fake.received.length);
+	// A stop on another business, or on one action class, leaves these calls alone.
+	const other = await world();
+	ok(await w.a.stop({ scope: { scope: "business", business: other.business, except: [] }, owner: w.role.owner, at: T1 }));
+	ok(await w.a.stop({ scope: { scope: "action_class", business: w.business, kind: "refund" }, owner: w.role.owner, at: T1 }));
+	assert.match(await openCheckout(w.receiver, { ...OFFER, order: "ord_chk3" }), /^https:/);
+	// After the owner stops the business, nothing reaches Stripe: the payout waits for Stripe's next delivery.
+	await w.deliver(w.fake.pay(2000));
+	ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: T1 }));
+	const sent = w.fake.received.length;
+	const p = w.fake.payout(2);
+	assert.deepEqual(await w.deliver(p), { status: 503, stored: false, reason: "blocked" });
+	await assert.rejects(openCheckout(w.receiver, { ...OFFER, order: "ord_chk2" }), /blocked/);
+	assert.equal(w.fake.received.length, sent, "no call after owner.stop");
+	assert.equal(await calledRows(w), sent);
+	assert.equal((await s.admin.query("select from processor_event where payout = $1", [p.payout])).rowCount, 0);
+});
+
+test("Should-fix 5: a payout's items are read only once Stripe has reconciled it, so a partial list is never stored", async () => {
+	const w = await world();
+	await w.deliver(w.fake.pay(4900));
+	await w.deliver(w.fake.pay(2000));
+	w.salesClock.t += DAY;
+	const p = w.fake.payout(2, false);
+	assert.deepEqual(await w.deliver(p), { status: 200, stored: false, reason: "not_reconciled" });
+	assert.ok(!w.fake.received.some((r) => r.path === "/v1/balance_transactions"), "nothing is read before reconciliation");
+	assert.deepEqual(await w.deliver(w.fake.reconcile(p.payout)), { status: 200, stored: true });
+	await postProcessorEvents(w.db, w.ctx, offerOf);
+	const arrival = new Date(SALE_AT + 3 * DAY).toISOString().slice(0, 10);
+	assert.deepEqual(await importStatement(w.db, w.ctx, [line(p.amount, arrival)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK }), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await w.balances(), { "1000": p.amount, "1100": 0, "4000": -6900, "5100": fee(4900) + fee(2000) });
 });

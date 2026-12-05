@@ -23,6 +23,9 @@ export class FakeStripe implements Transport {
 	// Subscriptions whose pause Stripe refuses with an error.
 	readonly refusing = new Set<string>();
 	readonly invoices = new Map<string, string>();
+	// Payouts Stripe has not yet reconciled: their balance transactions list answers only part of what they paid out.
+	readonly reconciling = new Set<string>();
+	private readonly payouts = new Map<string, Record<string, unknown>>();
 	private readonly byKey = new Map<string, unknown>();
 	private n = 0;
 	// Ids differ between fakes, as Stripe's do between accounts, so two businesses never share a charge id.
@@ -69,15 +72,26 @@ export class FakeStripe implements Transport {
 		return this.delivery("charge.refunded", this.chargeObject(c));
 	}
 
-	// An automatic payout of everything not yet paid out, arriving `days` later.
-	payout(days = 2) {
+	// An automatic payout of everything not yet paid out, arriving `days` later. Stripe reconciles an automatic payout
+	// on its own time: until then its balance transactions are incomplete, and payout.reconciliation_completed says when
+	// they are not.
+	payout(days = 2, reconciled = true) {
 		const open = this.txns.filter((t) => t.payout === null && t.type !== "payout");
 		const amount = open.reduce((s, t) => s + t.net, 0);
 		const id = this.id("po");
 		for (const t of open) t.payout = id;
 		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "payout", amount: -amount, fee: 0, net: -amount, source: id, payout: id });
 		const arrival = Math.floor(this.clock() / 86_400_000 + days) * 86_400;
-		return { payout: id, amount, ...this.delivery("payout.paid", { id, object: "payout", amount, currency: "usd", arrival_date: arrival, status: "paid" }) };
+		const object = { id, object: "payout", amount, currency: "usd", arrival_date: arrival, status: "paid", automatic: true, reconciliation_status: reconciled ? "completed" : "in_progress" };
+		this.payouts.set(id, object);
+		if (!reconciled) this.reconciling.add(id);
+		return { payout: id, amount, ...this.delivery("payout.paid", object) };
+	}
+
+	// Stripe finishes reconciling a payout.
+	reconcile(payout: string) {
+		this.reconciling.delete(payout);
+		return this.delivery("payout.reconciliation_completed", { ...this.payouts.get(payout), reconciliation_status: "completed" });
 	}
 
 	private list(data: { id: string }[], query: Record<string, string>) {
@@ -116,7 +130,12 @@ export class FakeStripe implements Transport {
 			return refund;
 		}
 		if (route === "GET /v1/refunds") return this.list(this.refunds.slice(0, Number(q.limit)), {});
-		if (route === "GET /v1/balance_transactions") return this.list(q.payout ? this.txns.filter((t) => t.payout === q.payout) : this.txns, q);
+		if (route === "GET /v1/balance_transactions") {
+			const paid = q.payout ? this.txns.filter((t) => t.payout === q.payout) : this.txns;
+			return this.list(q.payout && this.reconciling.has(q.payout) ? paid.slice(0, 1) : paid, q);
+		}
+		const one = /^GET \/v1\/refunds\/([^/]+)$/.exec(route);
+		if (one) return this.refunds.find((x) => x.id === one[1]) ?? { error: { type: "invalid_request_error", code: "resource_missing" } };
 		if (route === "GET /v1/payouts") return this.list([], q);
 		if (route === "POST /v1/checkout/sessions") {
 			const id = this.id("cs_test");

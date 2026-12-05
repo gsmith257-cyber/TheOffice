@@ -1,4 +1,4 @@
-// Stripe webhooks: verify the signature, then parse the three event types the ledger needs into typed fields. A
+// Stripe webhooks: verify the signature, then parse the event types the ledger needs into typed fields. A
 // webhook is untrusted input (docs/spec/02-architecture.md), so nothing reaches the database before it verifies, and
 // only these fields ever do: never the raw body, which carries the customer's name, email and card details (G-25).
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -10,7 +10,9 @@ export const TOLERANCE_SECONDS = 300;
 export type Sale = { id: string; type: "charge.succeeded"; at: string; charge: string; amount_cents: number; country: string | null; order: string | null };
 // Stripe reports a charge's refunds as a running total, so two deliveries in either order post the larger total once.
 export type Refunded = { id: string; type: "charge.refunded"; at: string; charge: string; refunded_cents: number };
-export type Payout = { id: string; type: "payout.paid"; at: string; payout: string; amount_cents: number; arrival_on: string };
+// A payout's balance transactions are complete only once Stripe has reconciled it (`reconciliation_status`
+// `completed`), which payout.reconciliation_completed announces. payout.paid may arrive before that.
+export type Payout = { id: string; type: "payout.paid" | "payout.reconciliation_completed"; at: string; payout: string; amount_cents: number; arrival_on: string; reconciled: boolean };
 export type ProcessorEvent = Sale | Refunded | Payout;
 
 export type Verified = { ok: true; event: ProcessorEvent } | { ok: false; reason: "bad_signature" | "stale" | "live_mode" | "malformed" | "ignored" };
@@ -71,11 +73,12 @@ export function verify(secret: string, header: string, body: string, nowSeconds:
 			if (typeof o.id !== "string" || !CHARGE.test(o.id) || !refunded || !usd) return { ok: false, reason: "malformed" };
 			return { ok: true, event: { id, type: e.type, at, charge: o.id, refunded_cents: refunded } };
 		}
-		case "payout.paid": {
+		case "payout.paid":
+		case "payout.reconciliation_completed": {
 			const amount = cents(o.amount);
 			const arrival = instant(o.arrival_date);
 			if (typeof o.id !== "string" || !PAYOUT.test(o.id) || !amount || !arrival || !usd) return { ok: false, reason: "malformed" };
-			return { ok: true, event: { id, type: e.type, at, payout: o.id, amount_cents: amount, arrival_on: arrival.slice(0, 10) } };
+			return { ok: true, event: { id, type: e.type, at, payout: o.id, amount_cents: amount, arrival_on: arrival.slice(0, 10), reconciled: o.reconciliation_status === "completed" } };
 		}
 		default:
 			return { ok: false, reason: "ignored" };

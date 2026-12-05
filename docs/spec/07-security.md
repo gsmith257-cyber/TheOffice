@@ -74,7 +74,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `account` | the migrations, with the launch chart of accounts | nobody. A new account is a new migration. |
 | `closed_period` | `control`, when the Controller closes a month | nobody. A closed period stays closed. |
 | `statement_line` | `control`, when it imports a bank statement | nobody. Its match is fixed, and its suspense item opens and clears as events. |
-| `processor_event` | `executor`, from a merchant processor webhook whose signature it verified, with the payout's items from the processor's balance transactions | nobody. A second delivery of an event changes nothing. |
+| `processor_event` | `executor`, from a merchant processor webhook whose signature it verified, with a payout's items from the processor's balance transactions once the processor reconciled the payout | nobody. A second delivery of an event changes nothing. |
 | `processor_posting` | `control`, with the ledger entry it posts from a processor event | nobody. Each event posts once. |
 | `holdback` | `control`, with the treasury obligation each sale's holdback is | nobody. Its obligation's `closed_at` records the release. |
 | `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |

@@ -3,13 +3,14 @@ set role office_owner;
 -- The merchant processor's own records, as the executor received them (build plan PR-10). One row per verified
 -- webhook event, keyed by the provider's event id, so a second delivery of an event changes nothing. Typed fields
 -- only, never the raw body (G-25). A sale and a refund name their charge; a refund carries the charge's running
--- refund total; a payout carries what it paid out, each item read from the processor's balance transactions.
+-- refund total; a payout carries what it paid out, each item read from the processor's balance transactions once the
+-- processor reconciled it, from whichever of its two events said so first.
 create table processor_event (
 	connector text not null references connector,
 	id text not null check (id ~ '^evt_[A-Za-z0-9]{1,64}$'),
 	entity text not null references entity,
 	business text not null references business,
-	type text not null check (type in ('charge.succeeded', 'charge.refunded', 'payout.paid')),
+	type text not null check (type in ('charge.succeeded', 'charge.refunded', 'payout.paid', 'payout.reconciliation_completed')),
 	charge text check (charge ~ '^(ch|py)_[A-Za-z0-9]{1,64}$'),
 	payout text check (payout ~ '^po_[A-Za-z0-9]{1,64}$'),
 	amount_cents bigint not null check (amount_cents > 0),
@@ -20,8 +21,8 @@ create table processor_event (
 	items jsonb check (jsonb_typeof(items) = 'array'),
 	received_at timestamptz not null default now(),
 	primary key (connector, id),
-	check ((type = 'payout.paid') = (payout is not null and arrival_on is not null and items is not null)),
-	check ((type = 'payout.paid') = (charge is null))
+	check ((type like 'payout.%') = (payout is not null and arrival_on is not null and items is not null)),
+	check ((type like 'payout.%') = (charge is null))
 );
 create unique index processor_event_payout on processor_event (connector, payout) where payout is not null;
 create index processor_event_charge on processor_event (connector, charge) where charge is not null;

@@ -5,7 +5,6 @@ import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { RoleTitle } from "@theoffice/core/authority/kinds.ts";
 import { signDocument } from "@theoffice/core/authority/signed.ts";
-import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type PolicyVersionId, type RoleId, type TaskId } from "@theoffice/core/ids.ts";
 import type { Instant } from "@theoffice/core/treasury/keys.ts";
 import type { Clock, Transport } from "@theoffice/executor/connector.ts";
@@ -66,9 +65,6 @@ export async function processorWorld(o: Options) {
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
 	// The owner has run the recovery check on this test account.
 	const raw = { ...MANIFEST, account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-11-30T00:00:00.000Z" } };
-	const parsed = parseManifest(raw);
-	if (!parsed.ok) throw new Error(parsed.errors.join("; "));
-	const manifest: Manifest = parsed.value;
 	const ex = executor({
 		pool: o.execPool,
 		entity,
@@ -81,7 +77,7 @@ export async function processorWorld(o: Options) {
 	});
 	const loaded = await ex.load();
 	if (loaded.refused.length) throw new Error(`the executor refused the connector: ${JSON.stringify(loaded.refused)}`);
-	const receiver: Receiver = { pool: o.execPool, connector, manifest, credential: o.credential, webhookSecret: o.webhookSecret, transport: o.transport, environment: "development", now: o.now };
+	const receiver: Receiver = { pool: o.execPool, connector, webhookSecret: o.webhookSecret, call: (c) => ex.call(connector, c), environment: "development", now: o.now };
 	const ctx = { entity, policyVersion, role: role.controller };
 	const db = await s.control.connect();
 	const deliver = (d: { header: string; body: string }) => receive(receiver, d.header, d.body);

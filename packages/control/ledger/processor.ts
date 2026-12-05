@@ -160,7 +160,7 @@ export async function payoutLinks(db: Db, entity: string): Promise<Link[]> {
 			array(select s.charge from processor_event s join processor_posting x on x.connector = s.connector and x.event = s.id
 				where s.connector = e.connector and s.type = 'charge.succeeded' and s.order_ref is not null) as sales
 		from processor_event e
-		where e.entity = $1 and e.type = 'payout.paid'
+		where e.entity = $1 and e.payout is not null
 		and exists (select from processor_posting x where x.connector = e.connector and x.event = e.id)
 		and not exists (select from statement_line l where l.entity = $1 and l.payout = e.payout)`,
 		[entity],

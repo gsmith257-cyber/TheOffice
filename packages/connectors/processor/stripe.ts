@@ -9,7 +9,7 @@ export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL
 export const HOST = "api.stripe.com";
 const parsed = parseManifest(MANIFEST);
 if (!parsed.ok) throw new Error(`stripe: manifest.json: ${parsed.errors.join("; ")}`);
-const PARSED: Manifest = parsed.value;
+export const PARSED: Manifest = parsed.value;
 
 // A refund carries exactly these fields. Anything else could name a destination (Stripe's `origin`,
 // `instructions_email`, a customer balance) and is refused before the call.
@@ -63,6 +63,9 @@ export async function pages(m: Manifest, first: Call, read: (call: Call) => Prom
 
 export class Stripe implements Adapter {
 	readonly manifest: unknown = MANIFEST;
+	// A hosted checkout session moves no money: the customer pays on Stripe's page, and launch-gate passes (G-49, PR-14)
+	// decide which offers may open one.
+	readonly writesWithoutCapability = ["checkout"];
 
 	write(action: Action, key: string): Call {
 		if (action.kind === "refund") return refundCall(action, key);

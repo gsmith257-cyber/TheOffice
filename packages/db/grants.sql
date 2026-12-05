@@ -277,7 +277,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('period.closed', 'office_control', true, false),
 	('platform.deployed', 'office_control', false, false),
 	('policy.published', 'office_control', false, false),
-	('provider.called', 'office_executor', false, true),
+	('provider.called', 'office_executor', false, false),
 	('provisioning.planned', 'office_control', false, false),
 	('provisioning.step_done', 'office_control', false, false),
 	('provisioning.step_failed', 'office_control', false, false),

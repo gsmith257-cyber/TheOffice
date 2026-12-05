@@ -29,6 +29,9 @@ export interface Adapter {
 	// already done, and each write sets a state rather than adding one, so a plan made again from fresh reads sends
 	// nothing that already landed, and an empty plan confirms the effect.
 	runbook?(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Call[]>;
+	// The write operations no capability covers, which the executor's `call` may send: a hosted checkout session, which
+	// moves no money. Every other write runs only under a capability.
+	readonly writesWithoutCapability?: readonly string[];
 }
 
 // Milliseconds since the epoch. Tests pass a virtual clock, so waiting out a landing bound takes no real time.

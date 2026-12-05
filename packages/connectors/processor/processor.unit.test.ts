@@ -80,13 +80,14 @@ test("a list continues from its last item until Stripe says it has no more, and 
 	const fake = new FakeStripe("whsec_test", () => Date.parse("2026-12-01T00:00:00Z"));
 	fake.pageSize = 2;
 	for (const amount of [1000, 2000, 3000, 4000, 5000]) fake.pay(amount);
-	const all = await list({ manifest: m, credential: "k", transport: fake } as never, { ...first, query: {} });
+	const through = (maxPages?: number) => ({ call: async (c: Call) => ({ ok: true as const, answer: await fake.send(requestFor(m, c, "k")) }), maxPages }) as never;
+	const all = await list(through(), { ...first, query: {} });
 	assert.equal(all.length, 5);
 	assert.deepEqual(
 		fake.received.map((r) => urlOf(r)),
 		["", `&starting_after=${fake.txns[1]?.id}`, `&starting_after=${fake.txns[3]?.id}`].map((q) => `https://api.stripe.com/v1/balance_transactions?limit=100${q}`),
 	);
-	await assert.rejects(list({ manifest: m, credential: "k", transport: fake, maxPages: 2 } as never, { ...first, query: {} }), /more than 2 pages/);
+	await assert.rejects(list(through(2), { ...first, query: {} }), /more than 2 pages/);
 });
 
 test("checkout is hosted, card-only and collects the billing address; billing pause pauses each subscription", () => {
@@ -125,7 +126,7 @@ test("a webhook is verified before anything is read from it, and only typed fiel
 	const broken = JSON.stringify({ ...JSON.parse(paid.body), data: { object: { id: "ch_1", amount: 4900, currency: "eur" } } });
 	assert.deepEqual(verify(SECRET, sign(broken), broken, NOW / 1000, "development"), { ok: false, reason: "malformed" });
 	const p = fake.payout(2);
-	assert.deepEqual(verify(SECRET, p.header, p.body, NOW / 1000, "development"), { ok: true, event: { id: JSON.parse(p.body).id, type: "payout.paid", at: "2026-12-01T12:00:00.000Z", payout: p.payout, amount_cents: p.amount, arrival_on: "2026-12-03" } });
+	assert.deepEqual(verify(SECRET, p.header, p.body, NOW / 1000, "development"), { ok: true, event: { id: JSON.parse(p.body).id, type: "payout.paid", at: "2026-12-01T12:00:00.000Z", payout: p.payout, amount_cents: p.amount, arrival_on: "2026-12-03", reconciled: true } });
 });
 
 // Expected amounts come from the launch policy and the build plan's G-14 example, not from holdback.ts.
