@@ -133,7 +133,7 @@ const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 // replaced by a fresh one (openResumes, issue).
 const RESUME_HOURS = 7 * 24;
 // A billing.resume that may still run or has run. The unique index action_request_one_resume holds one per pause.
-const LIVE_RESUME = "action ->> 'kind' = 'billing.resume' and state not in ('rejected', 'returned', 'expired', 'failed')";
+const LIVE_RESUME = "select id from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state not in ('rejected', 'returned', 'expired', 'failed')";
 
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
@@ -256,7 +256,7 @@ export function authority(cfg: Config) {
 			[d.pause, d.business, d.connector],
 		);
 		if (!pause) return refuse("nothing_to_resume");
-		if (await one(c, `select from action_request where ${LIVE_RESUME} and action ->> 'pause' = $1`, [d.pause])) return refuse("resume_open");
+		if (await one(c, LIVE_RESUME, [d.pause])) return refuse("resume_open");
 		const rows = (
 			await c.query(
 				`select distinct on (e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params') e.payload -> 'restore' as restore from event e
@@ -664,7 +664,7 @@ export function authority(cfg: Config) {
 		return h.class === "stop" ? ({ ...s, id: h.id, class: "stop", placed_at } as OwnerStop) : ({ ...s, id: h.id, class: h.class, blocks: h.action_request, placed_at } as Hold);
 	};
 
-	const subjectOf = (a: Action) => ({ entity, business: a.business, kind: a.kind, connector: "connector" in a ? a.connector : null, ...(a.kind === "billing.pause" ? { stop: a.stop } : {}) });
+	const subjectOf = (a: Action) => ({ entity, business: a.business, kind: a.kind, connector: "connector" in a ? a.connector : null, ...("stop" in a ? { stop: a.stop } : {}) });
 
 	async function guards(c: Db, approvals: readonly Decision[], kind: ActionKind): Promise<Guards> {
 		const all = (await c.query("select * from hold where released_at is null")).rows.map(holdOf);
@@ -853,7 +853,7 @@ export function authority(cfg: Config) {
 		for (const p of pauses) {
 			const a = p.action as ActionOf<"billing.pause">;
 			if (!covers(lifted, { entity, business: a.business, kind: "billing.resume", connector: a.connector })) continue;
-			const live = await one(c, `select id from action_request where ${LIVE_RESUME} and action ->> 'pause' = $1`, [p.id]);
+			const live = await one(c, LIVE_RESUME, [p.id]);
 			if (live && !(await expireResume(c, live.id as ActionRequestId, at))) continue;
 			await openResume(c, p.id as ActionRequestId, at);
 		}

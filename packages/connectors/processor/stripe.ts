@@ -55,7 +55,8 @@ export function nextPage(m: Manifest, call: Call, answer: unknown): Call | null 
 
 // Every row of a list, page by page through nextPage, with `read` sending each call. A list longer than `maxPages`
 // is refused, so a provider that never ends a list cannot keep the executor reading.
-export async function pages(m: Manifest, first: Call, read: (call: Call) => Promise<unknown>, maxPages = 50): Promise<Record<string, unknown>[]> {
+// `until`: a row after whose page the list stops, such as one older than what a newest-first read needs.
+export async function pages(m: Manifest, first: Call, read: (call: Call) => Promise<unknown>, maxPages = 50, until?: (row: Record<string, unknown>) => boolean): Promise<Record<string, unknown>[]> {
 	const out: Record<string, unknown>[] = [];
 	let call: Call | null = first;
 	for (let page = 0; call; page++) {
@@ -64,7 +65,7 @@ export async function pages(m: Manifest, first: Call, read: (call: Call) => Prom
 		const data = (answer as { data?: unknown } | null)?.data;
 		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
 		out.push(...(data as Record<string, unknown>[]));
-		call = nextPage(m, call, answer);
+		call = until && (data as Record<string, unknown>[]).some(until) ? null : nextPage(m, call, answer);
 	}
 	return out;
 }

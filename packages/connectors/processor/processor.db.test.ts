@@ -795,6 +795,8 @@ test("Backfill: after a stop longer than Stripe's webhook retries, the sales and
 	const w = await world();
 	const first = w.fake.pay(4900);
 	await w.deliver(first);
+	// A sale before the stop whose webhook never came is older than the backfill's start, and stays out of it.
+	w.fake.pay(1200);
 	w.salesClock.t += DAY;
 	const since = Math.floor(w.salesClock.t / 1000);
 	const stop = ok(await businessStop(w));

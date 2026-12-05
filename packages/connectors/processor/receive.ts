@@ -7,7 +7,7 @@ import type { ConnectorId } from "@theoffice/core/ids.ts";
 import type { Call } from "@theoffice/executor/connector.ts";
 import type { Answer } from "@theoffice/executor/executor.ts";
 import type pg from "pg";
-import { CHARGE, checkoutCall, nextPage, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
+import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
 import { type ProcessorEvent, parseEvent, verify } from "./webhook.ts";
 
 // One balance transaction a payout paid out: a sale with its fee, a refund with the charge it refunded, or anything
@@ -41,8 +41,9 @@ async function send(r: Receiver, call: Call): Promise<unknown> {
 	return a.answer;
 }
 
-// Every page of a list operation.
-export const list = (r: Receiver, first: Call): Promise<Record<string, unknown>[]> => pages(PARSED, first, (call) => send(r, call), r.maxPages);
+// Every page of a list operation, or those up to the first that holds a row `until` matches.
+export const list = (r: Receiver, first: Call, until?: (row: Record<string, unknown>) => boolean): Promise<Record<string, unknown>[]> =>
+	pages(PARSED, first, (call) => send(r, call), r.maxPages, until);
 
 // A payout's items: every balance transaction it paid out except the payout itself. A refund's balance transaction
 // names the refund, so its charge is read from the refund, and a refund Stripe does not confirm is unexplained.
@@ -93,18 +94,10 @@ export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_4
 	let stored = 0;
 	try {
 		for (const type of BACKFILLED) {
-			let call: Call | null = { operation: "events", params: {}, query: { type }, body: null, key: null };
-			for (let page = 0; call; page++) {
-				if (page === (r.maxPages ?? 50)) throw new Error(`stripe: events of ${type} have more than ${page} pages`);
-				const answer = await send(r, call);
-				const data = (answer as { data?: unknown } | null)?.data;
-				if (!Array.isArray(data)) throw new Error("stripe: events did not answer with a list");
-				const recent = (data as Record<string, unknown>[]).filter((e) => Number(e.created) >= since);
-				for (const e of recent) {
-					const v = parseEvent(e, r.environment);
-					if (v.ok && (await store(r, v.event)).stored) stored++;
-				}
-				call = recent.length < data.length ? null : nextPage(PARSED, call, answer);
+			const events = await list(r, { operation: "events", params: {}, query: { type }, body: null, key: null }, (e) => Number(e.created) < since);
+			for (const e of events.filter((e) => Number(e.created) >= since)) {
+				const v = parseEvent(e, r.environment);
+				if (v.ok && (await store(r, v.event)).stored) stored++;
 			}
 		}
 	} catch (err) {

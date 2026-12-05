@@ -247,7 +247,7 @@ export function executor(cfg: Config) {
 		connector: conn.id,
 		expires_at: null,
 		approvals: [],
-		...(a.kind === "billing.pause" ? { stop: a.stop } : {}),
+		...("stop" in a ? { stop: a.stop } : {}),
 	});
 
 	// The request a call sends, with the credential from memory.
