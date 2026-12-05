@@ -652,6 +652,32 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	for (const sql of ["update owner_passkey set document = '{}'", "delete from owner_passkey"]) await assert.rejects(s.control.query(`${sql} where entity is not null`), { code: "42501" }, sql);
 });
 
+test("Rows nobody signed in owner_passkey never block the owner's signed enrollment or removal", async () => {
+	const w = await world();
+	const [a, b] = [softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173")];
+	const forge = (p: typeof a, act: string) => s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, $3, '{}')", [w.entity, p.passkey.credentialId, act]);
+	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
+	await forge(a, "removed");
+	await forge(a, "enrolled");
+	await forge(b, "enrolled");
+	assert.equal(ok(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey))), a.passkey.credentialId, "a forged removal does not refuse a signed enrollment");
+	assert.equal(ok(await w.a.enrollPasskey(by(a, b.record))), b.passkey.credentialId);
+	assert.deepEqual(await w.a.passkeys(), [a.passkey.credentialId, b.passkey.credentialId], "a forged enrollment does not stand in for a signed one");
+	await forge(b, "removed");
+	const removeA = signDocument({ credential_id: a.passkey.credentialId, removed_at: T1 }, owner.privateKey);
+	ok(await w.a.removePasskey(removeA));
+	assert.equal(reason(await w.a.removePasskey(removeA)), "wrong_state");
+	await forge(a, "enrolled");
+	assert.deepEqual(await w.a.passkeys(), [b.passkey.credentialId], "the signed removal takes effect, and the forged rows add or hide nothing");
+	assert.equal(reason(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey))), "passkey_removed", "a removed passkey never returns");
+	const events = (await s.admin.query("select type, payload ->> 'credential_id' as id from event where entity = $1 and type like 'owner.passkey_%' order by chain, seq", [w.entity])).rows;
+	assert.deepEqual(events.map((e) => [e.type, e.id]), [
+		["owner.passkey_enrolled", a.passkey.credentialId],
+		["owner.passkey_enrolled", b.passkey.credentialId],
+		["owner.passkey_removed", a.passkey.credentialId],
+	]);
+});
+
 test("The owner releases by hand only an open one-off reservation the policy in force would not approve: never one it approves, a subscription's month or a claimed one (05-treasury)", async () => {
 	const w = await world();
 	const session = { id: "sess-r", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };

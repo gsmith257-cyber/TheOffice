@@ -319,6 +319,8 @@ test("The passkey page lists the passkeys control verifies, not the owner_passke
 		assert.match((await c.post("/passkey/enroll", { document: h.operatorSigns(b.record) })).html, /Enrolled\./);
 		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', '{}')", [h.entity, b.passkey.credentialId]);
 		assert.deepEqual(await credentials(), [b.passkey.credentialId], "a forged removal hides no passkey control still accepts");
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: b.passkey.credentialId, removed_at: new Date().toISOString() }) })).html, /Removed\./, "nor blocks the owner's signed removal");
+		assert.deepEqual(await credentials(), []);
 	} finally {
 		await h.close();
 	}
