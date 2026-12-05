@@ -354,3 +354,12 @@ test("a sender that is not one mail address is recorded with no sender, and neve
 	);
 	assert.equal(r.cursor.deltatoken, "5");
 });
+
+test("the webhook refuses a validation token that holds markup or control characters, or is over 1024 characters", () => {
+	const subs = new Map<string, Subscription>();
+	const echo = (token: string) => webhook({ method: "POST", url: `/hooks/m365?validationToken=${encodeURIComponent(token)}`, body: "" }, subs);
+	for (const bad of ["<script>alert(1)</script>", "a&b", 'say "hi"', "it's", "line\nbreak", "x".repeat(1025), ""]) assert.deepEqual([echo(bad).status, echo(bad).body], [400, ""], JSON.stringify(bad.slice(0, 30)));
+	const ok = "Validation: Testing client application reachability for subscription Request-Id: 9f1c2d3e-0000-4000-8000-000000000000";
+	assert.deepEqual([echo(ok).status, echo(ok).contentType, echo(ok).body], [200, "text/plain", ok]);
+	assert.equal(echo("x".repeat(1024)).status, 200);
+});

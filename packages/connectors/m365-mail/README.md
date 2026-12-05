@@ -43,5 +43,6 @@ Graph keeps no idempotency keys. The reply draft carries the capability's key in
 
 - The HTTPS transport that mints the app's Graph token from the vault, and adds Graph's `Prefer: odata.maxpagesize` header: PR-17, with the executor's vault binding.
 - Serving this connector's two public HTTPS endpoints together, `webhook` and `unsubscribeEndpoint`, and the mail subscription cycle that runs a delta round on each wake, renews subscriptions, and runs the isolation test weekly: PR-09a. Until it lands, the footer's link leads to no served endpoint, so no business goes live on this connector before PR-09a.
-- A new message to a customer, which goes through SendGrid, and the confirmation link for a new `customer_contact` it would send: no plan entry yet. Until then control refuses customer mail with `no_sender`.
-- The store of approved bodies behind `Config.body`: the caller supplies it; no plan entry names it yet.
+- A new message to a customer, which goes through SendGrid, and the confirmation link for a new `customer_contact` it would send: no plan entry yet, and G-23's row says so. Until then control refuses customer mail with `no_sender`.
+- The store of approved bodies behind `Config.body`: PR-12's `mail.send` tool writes each drafted body there by its hash.
+- A reply draft that Graph answered with the wrong recipients, or whose `createReply` or update answer was lost, stays in the shared mailbox's Drafts folder. The executor never sends it. PR-09a's mail cycle deletes drafts older than a day.

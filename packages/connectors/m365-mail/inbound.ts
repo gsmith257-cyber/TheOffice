@@ -14,8 +14,8 @@
 //     5 December 2026)
 //   - the notification URL is validated by a POST with ?validationToken=, which must be answered within 10 seconds
 //     with 200, text/plain and the decoded token; a notification is answered 202 at once and validated after, and an
-//     invalid one is ignored (https://learn.microsoft.com/graph/change-notifications-delivery-webhooks, read
-//     4 December 2026)
+//     invalid one is ignored. Graph never sends a token that holds HTML or JavaScript, and escaping it is good
+//     practice (https://learn.microsoft.com/graph/change-notifications-delivery-webhooks, read 4 and 5 December 2026)
 import { timingSafeEqual } from "node:crypto";
 import type { Manifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -73,12 +73,17 @@ export function notifications(payload: unknown, subs: ReadonlyMap<string, Subscr
 
 export type HookResponse = { status: number; contentType: string; body: string };
 
-// The webhook endpoint for both notificationUrl and lifecycleNotificationUrl. A validation request echoes its token; a
+// The webhook endpoint for both notificationUrl and lifecycleNotificationUrl. A validation request echoes its token, and
+// a token with markup or control characters, or over 1024 characters, is refused with 400 and echoes nothing. A
 // notification collection is answered 202 whatever it holds, and only items whose clientState matches wake a resync.
+const VALIDATION_TOKEN = /^[^<>&"'\p{Cc}]{1,1024}$/u;
 export function webhook(req: { method: string; url: string; body: string }, subs: ReadonlyMap<string, Subscription>): HookResponse & { wakes: Wake[]; rejected: number } {
 	if (req.method !== "POST") return { status: 405, contentType: "text/plain", body: "", wakes: [], rejected: 0 };
 	const token = new URL(req.url, "https://hooks.invalid").searchParams.get("validationToken");
-	if (token !== null) return { status: 200, contentType: "text/plain", body: token, wakes: [], rejected: 0 };
+	if (token !== null) {
+		const valid = VALIDATION_TOKEN.test(token);
+		return { status: valid ? 200 : 400, contentType: "text/plain", body: valid ? token : "", wakes: [], rejected: 0 };
+	}
 	let payload: unknown = null;
 	try {
 		payload = JSON.parse(req.body);
