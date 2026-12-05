@@ -623,6 +623,28 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, the dispute hol
 	assert.deepEqual((await u.obligations()).map((o) => [o.kind, o.amount, o.closed_at]), [["dispute", FEE, null]]);
 });
 
+test("Holdback: a delivery after payment moves each dispute holdback's release to dispute_days after the delivery", async () => {
+	const delivered = iso(SALE_AT + 10 * DAY);
+	const deliveredOf: OfferOf = () => ({ refund_window_days: REFUND_WINDOW_DAYS, delivered_at: delivered });
+	const releases = iso(Date.parse(delivered) + launch.holdbacks.dispute_days * DAY);
+	const disputes = async (v: Awaited<ReturnType<typeof world>>) => (await v.obligations()).filter((o) => o.kind === "dispute").map((o) => o.releases_at.toISOString());
+	// The dispute holdback that replaces the refund holdback when the refund window closes.
+	const w = await world();
+	await w.deliver(w.fake.pay(4900));
+	await postProcessorEvents(w.db, w.ctx, deliveredOf);
+	await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + REFUND_WINDOW_DAYS * DAY), deliveredOf);
+	assert.deepEqual(await disputes(w), [releases]);
+	// The dispute fee a sale refunded in full holds from its refund on.
+	const u = await world();
+	const gone = u.fake.pay(4900);
+	await u.deliver(gone);
+	await postProcessorEvents(u.db, u.ctx, deliveredOf);
+	ok(await u.ex.execute(ok(await u.refundRequest(gone.charge, 4900)).cap));
+	await u.deliver(u.fake.refundedDelivery(gone.charge));
+	await postProcessorEvents(u.db, u.ctx, deliveredOf);
+	assert.deepEqual(await disputes(u), [releases]);
+});
+
 test("Blocker 2, G-14: a policy whose dispute_days is shorter than the processor's dispute window is refused where the connector and the holdbacks load it", async () => {
 	const w = await world();
 	await w.deliver(w.fake.pay(4900));
