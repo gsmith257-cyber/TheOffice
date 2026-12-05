@@ -296,7 +296,7 @@ test("append_event picks the chain as chainFor does for every event type, and as
 	assert.ok(rows.some((e) => e.actor === `${REQUESTER}@office_control`));
 });
 
-test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business", () => {
+test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business, as does a provider.called that uses a capability", () => {
 	seed();
 	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
 	assert.deepEqual(needs, [...matrix.action_request_types].sort());
@@ -306,6 +306,16 @@ test("the rail-dependent types are the ones chainFor can move, and each needs an
 	refused(sql(`select append_event('${evt()}', 'agent_run.started', '${id("ent", 2)}', '${B}', '${P}', '{"action_request": "${REQ}"}');`, as("office_runner")), "22023", /not business biz_0+1 of entity ent_0+2/);
 	refused(sql(appendSql("action.requested", "", "chain", `{"action_request": "${id("req", 9)}"}`), as("office_control")), "22023", /action request req_0+9 does not exist/);
 	assert.equal(sql(appendSql("agent_run.started", "", "chain", `{"action_request": "${REQ}"}`), as("office_runner")).stdout.trim(), "accounting");
+	// 17-audit: a provider call that uses a capability, or that only a capability may make, belongs to its action
+	// request, so a refund's lands in the accounting chain. A read, which no capability covers, records without one.
+	const CON = id("con", 1);
+	ok(sql(`insert into connector (id, business, provider, state) values ('${CON}', '${B}', 'stripe', 'live') on conflict do nothing;`));
+	const called = (payload: object) => sql(appendSql("provider.called", "", "chain", JSON.stringify({ connector: CON, request_sha256: "0".repeat(64), ...payload })), as("office_executor"));
+	for (const payload of [{ operation: "refund" }, { operation: "pause" }, { operation: "balance_transactions", capability: id("cap", 1) }, { operation: "balance_transactions", nonce: "n".repeat(32) }])
+		refused(called(payload), "22023", /provider\.called needs an action_request in its payload/);
+	assert.equal(called({ operation: "balance_transactions" }).stdout.trim(), "general");
+	assert.equal(called({ operation: "checkout" }).stdout.trim(), "general");
+	assert.equal(called({ operation: "refund", action_request: REQ, capability: id("cap", 1), nonce: "n".repeat(32) }).stdout.trim(), "accounting");
 });
 
 test("the database's hash function reproduces the two golden hashes of spec/audit/check.ts", () => {

@@ -18,7 +18,7 @@ import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe, fee } from "./fake.ts";
 import { openCheckout } from "./receive.ts";
-import { MANIFEST } from "./stripe.ts";
+import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
 import { processorWorld } from "./world.ts";
 
 const launch = JSON.parse(readFileSync(new URL("../../../spec/treasury/policy.launch.json", import.meta.url), "utf8"));
@@ -425,6 +425,13 @@ test("G-20: every hold and stop scope blocks a call no capability covers as bloc
 		ok(await w.a.releaseHold({ hold: hold as never, by: w.role.owner, at: T1 }));
 	}
 	assert.deepEqual(got, Object.fromEntries(GUARDS.map((g) => [g.name, { read: g.read[1], checkout: g.checkout[1] }])));
+});
+
+test("17-audit: the database's list of Stripe operations only a capability may call is the manifest's writes the adapter does not send without one", async () => {
+	const ops = PARSED.operations;
+	const writes = Object.keys(ops).filter((o) => ops[o]?.effect === "write" && !new Stripe().writesWithoutCapability.includes(o));
+	const rows = (await s.admin.query("select operation from capability_operation where provider = 'stripe' order by operation collate \"C\"")).rows.map((r) => r.operation);
+	assert.deepEqual(rows, writes.sort());
 });
 
 test("Should-fix 5: a payout's items are read only once Stripe has reconciled it, so a partial list is never stored", async () => {
