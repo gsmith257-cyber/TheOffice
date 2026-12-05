@@ -137,24 +137,25 @@ export const dueForRenewal = (s: Subscription, at: Instant): boolean => Date.par
 const instant = (v: unknown): Instant | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? (new Date(Date.parse(v)).toISOString() as Instant) : null);
 
 // Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a message without an id. A
-// sender or Reply-To that is not one mail address is dropped, so `from` may be null. A message without a usable
-// receivedDateTime takes its sentDateTime, or else `at`, the time of the round. So one odd message never stops the
-// round.
+// sender or Reply-To that is not one mail address is dropped, so `from` may be null. The subject, body and Internet
+// message id lose any NUL, which Postgres text cannot hold. A message without a usable receivedDateTime takes its
+// sentDateTime, or else `at`, the time of the round. So one odd message never stops the round.
 export function parseMessage(raw: unknown, mailbox: string, folder: string, at: Instant): InboundMessage | null {
 	const m = raw as Record<string, unknown> & { from?: { emailAddress?: { address?: unknown } }; body?: { content?: unknown }; replyTo?: { emailAddress?: { address?: unknown } }[] };
 	if (typeof m !== "object" || m === null || "@removed" in m) return null;
 	const id = m.id;
 	if (typeof id !== "string" || !id) return null;
 	const address = (v: unknown): string | null => (typeof v === "string" && ADDRESS.test(v) ? v.toLowerCase() : null);
-	const body = typeof m.body?.content === "string" ? m.body.content : "";
+	const text = (v: unknown): string | null => (typeof v === "string" ? v.replaceAll("\u0000", "") : null);
+	const body = text(m.body?.content) ?? "";
 	return {
 		graph_id: id,
-		internet_message_id: typeof m.internetMessageId === "string" ? m.internetMessageId : id,
+		internet_message_id: text(m.internetMessageId) ?? id,
 		mailbox,
 		folder,
 		from: address(m.from?.emailAddress?.address),
 		reply_to: (m.replyTo ?? []).flatMap((r) => address(r.emailAddress?.address) ?? []),
-		subject: typeof m.subject === "string" ? m.subject : "",
+		subject: text(m.subject) ?? "",
 		body,
 		body_sha256: sha256(body),
 		received_at: instant(m.receivedDateTime) ?? instant(m.sentDateTime) ?? at,

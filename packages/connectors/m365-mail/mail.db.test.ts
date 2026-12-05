@@ -494,3 +494,41 @@ test("a message whose sender is no mail address is recorded, the cursor moves on
 	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
 	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { lead: `msg-x500-${w.business}` } }), at: T1 })), "unknown_lead");
 });
+
+test("a NUL in a subject, body or sender never stops a folder: each field is stored without it, and the cursor moves on", async () => {
+	for (const [label, m] of [
+		["subject", { subject: "hi\u0000there", from: SENDER, body: "b" }],
+		["body", { subject: "s", from: SENDER, body: "b\u0000b" }],
+		["sender", { subject: "s", from: "pat\u0000@sender.example.net", body: "b" }],
+		["sender control character", { subject: "s", from: "pat\u0007@sender.example.net", body: "b" }],
+	] as const) {
+		const w = await world();
+		const id = `nul-${w.business}`;
+		w.fake.deliver(A, { id, internetMessageId: "<nul\u0000@sender.example.net>", ...m, receivedDateTime: T0 });
+		assert.equal(await w.sync(), 2, label);
+		assert.equal((await cursorOf(execPool, w.connector, A, "inbox")).deltatoken, "2", label);
+		const row = (await s.admin.query("select from_address, subject, body, body_sha256, internet_message_id from mail_message where graph_id = $1", [id])).rows[0];
+		const body = m.body.replace("\u0000", "");
+		assert.deepEqual(row, { from_address: label.startsWith("sender") ? null : SENDER, subject: m.subject.replace("\u0000", ""), body, body_sha256: sha256(body), internet_message_id: "<nul@sender.example.net>" }, label);
+	}
+});
+
+test("a message Postgres cannot store is set aside with why, the rest of its round is stored, and the cursor moves on", async () => {
+	const w = await world();
+	const round = await deltaRound(w.adapter.parsed, w.io, await cursorOf(execPool, w.connector, A, "inbox"), T0);
+	const [good] = round.messages;
+	assert.ok(good);
+	const bad = [
+		{ ...good, graph_id: `bad\u0000id-${w.business}` },
+		{ ...good, graph_id: `bad-subject-${w.business}`, subject: "x\u0000y" },
+	];
+	const record = (messages: typeof round.messages) => recordRound(execPool, { connector: w.connector, business: w.business, messages, cursor: round.cursor, at: T0 });
+	assert.equal(await record([bad[0], good, bad[1]] as typeof round.messages), 1);
+	assert.equal((await cursorOf(execPool, w.connector, A, "inbox")).deltatoken, "1");
+	const aside = (await s.admin.query("select graph_id, mailbox, folder, reason from mail_set_aside where connector = $1 order by graph_id collate \"C\"", [w.connector])).rows;
+	assert.deepEqual(aside.map((r) => [r.graph_id, r.mailbox, r.folder]), [[`bad-subject-${w.business}`, A, "inbox"], [`bad\\u0000id-${w.business}`, A, "inbox"]]);
+	for (const r of aside) assert.match(r.reason, /^22021: invalid byte sequence/);
+	assert.equal(await record(bad as typeof round.messages), 0, "a repeat adds nothing");
+	assert.equal((await s.admin.query("select count(*)::int as n from mail_set_aside where connector = $1", [w.connector])).rows[0].n, 2);
+	assert.equal((await openTasks(s.control, w.entity)).length, 1, "only the stored message opens a task");
+});

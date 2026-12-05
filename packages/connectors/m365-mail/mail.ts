@@ -65,9 +65,10 @@ const MAY_RECEIVE: Record<"lead" | "customer", readonly DataClass[]> = {
 	lead: ["public", "business_internal"],
 	customer: ["public", "business_internal", "customer_personal"],
 };
-// One address: no space, angle bracket, quote, comma or semicolon, which a mail client reads as a list or a display
-// name. The top-level domain is letters, or an internationalized one as its xn-- label.
-export const ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i;
+// One address: no space, control character, angle bracket, quote, comma or semicolon, which a mail client reads as a
+// list or a display name, and Postgres cannot store a NUL. The top-level domain is letters, or an internationalized one
+// as its xn-- label. No `u` flag: with it, `i` would let [a-z] match non-ASCII letters that fold to ASCII.
+export const ADDRESS = /^[^\s\x00-\x1f\x7f-\x9f@<>",;]+@[^\s\x00-\x1f\x7f-\x9f@<>",;]+\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i;
 
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";

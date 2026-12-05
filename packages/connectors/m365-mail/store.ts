@@ -28,19 +28,44 @@ export async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T
 	}
 }
 
-// As office_executor. Returns how many messages were new.
+// Whether Postgres refused one message's own data: a data exception (class 22, such as a NUL in text) or a failed check.
+// Any other error, such as a missing connector row, would refuse every message, and fails the round.
+const refusedData = (e: unknown): e is { code: string; message: string } => {
+	const code = (e as { code?: unknown } | null)?.code;
+	return typeof code === "string" && (code.startsWith("22") || code === "23514");
+};
+
+// As office_executor. Returns how many messages were new. A message Postgres refuses is set aside in mail_set_aside
+// with the reason, under its Graph id with control characters escaped, so the rest of the round and its cursor are
+// stored and the folder moves on.
 export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; business: BusinessId; messages: readonly InboundMessage[]; cursor: Cursor; at: Instant }): Promise<number> {
 	return tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
 		let added = 0;
-		for (const m of r.messages)
-			added += (
-				await c.query(
-					`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
-					values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
-					[r.connector, r.business, m.mailbox, m.folder, m.graph_id, m.internet_message_id, m.from, m.reply_to, m.subject, m.body, m.body_sha256, m.received_at],
-				)
-			).rowCount ?? 0;
+		for (const m of r.messages) {
+			await c.query("savepoint message");
+			try {
+				added +=
+					(
+						await c.query(
+							`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+							values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
+							[r.connector, r.business, m.mailbox, m.folder, m.graph_id, m.internet_message_id, m.from, m.reply_to, m.subject, m.body, m.body_sha256, m.received_at],
+						)
+					).rowCount ?? 0;
+			} catch (e) {
+				if (!refusedData(e)) throw e;
+				await c.query("rollback to savepoint message");
+				await c.query("insert into mail_set_aside (connector, mailbox, folder, graph_id, reason, recorded_at) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [
+					r.connector,
+					m.mailbox,
+					m.folder,
+					JSON.stringify(m.graph_id).slice(1, -1),
+					`${e.code}: ${e.message}`,
+					r.at,
+				]);
+			}
+		}
 		if (r.cursor.deltatoken !== null || r.cursor.skiptoken !== null)
 			await c.query(
 				`insert into mail_cursor (connector, mailbox, folder, deltatoken, skiptoken, updated_at) values ($1, $2, $3, $4, $5, $6)

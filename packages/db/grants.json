@@ -36,6 +36,7 @@
 		"mail_suppression": {"office_control": ["SELECT", "INSERT"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
 		"customer_contact": {"office_control": ["SELECT", "INSERT", "UPDATE (state, confirmed_at)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"mail_body": {"office_control": ["SELECT", "INSERT"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
+		"mail_set_aside": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT"], "office_console": ["SELECT"]},
 		"compliance_case": {"office_control": ["SELECT", "INSERT", "UPDATE (state, review_on)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"hold": {"office_control": ["SELECT", "INSERT", "UPDATE (released_at, released_by)"], "office_runner": ["SELECT"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
 		"approval_hop": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},

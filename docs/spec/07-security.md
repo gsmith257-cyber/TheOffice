@@ -52,6 +52,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `mail_suppression` | `control`, when a recipient confirms an unsubscribe link with a POST. A GET only shows the form. | nobody. G-50 refuses a send to it. |
 | `customer_contact` | `control`, when a customer gives a contact | `control`, only `state` and `confirmed_at`, when the customer confirms it through the old contact |
 | `mail_body` | `control`, when PR-12's `mail.send` tool submits a drafted reply, keyed by the body's SHA-256 | nobody. Another body is another row. |
+| `mail_set_aside` | `executor`, when Postgres refuses an inbound message's data, with the reason, so its delta round and cursor are still stored | nobody |
 | `compliance_case` | `control` | `control`, only `state` and `review_on` |
 | `hold` | `control` | `control`, only `released_at` and `released_by`, when a role with `hold.release` for its class releases it. A trigger refuses the role whose request it blocks. |
 | `approval_hop` | `control`, when it routes or escalates a request | nobody. An escalation is a new hop, and the hop cap is 4. |
