@@ -217,6 +217,7 @@ test("G-16: a reply whose draft answer was lost sends nothing, and the lookup co
 	assert.equal(out.state, "failed");
 	assert.equal(w.fake.sent.length, 0);
 	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 1, "the createReply is never resent and the draft never sent");
+	assert.equal(w.fake.drafts.size, 0, "the draft createReply left, addressed by Graph, is deleted by the key it was created with");
 	assert.deepEqual((await receipts(request)).at(-1), ["sent.lookup", "no_effect", "no_effect_found"]);
 });
 

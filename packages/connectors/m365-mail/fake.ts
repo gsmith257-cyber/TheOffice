@@ -6,7 +6,9 @@
 //   - message: reply and message: createReply address the reply to the original's replyTo when it has one, else to its
 //     from; a toRecipients in the call's `message` adds recipients (https://learn.microsoft.com/graph/api/message-reply,
 //     https://learn.microsoft.com/graph/api/message-createreply). reply answers 202 with no body; createReply answers
-//     201 with the draft.
+//     201 with the draft. createReply's `message` sets the draft's singleValueExtendedProperties, which an extended
+//     property can be created with in a new message
+//     (https://learn.microsoft.com/graph/api/singlevaluelegacyextendedproperty-post-singlevalueextendedproperties).
 //   - Update message: toRecipients, ccRecipients, bccRecipients, body and singleValueExtendedProperties are updatable
 //     only while isDraft is true. It answers 200 with the message, without its extended properties
 //     (https://learn.microsoft.com/graph/api/message-update).
@@ -59,6 +61,8 @@ export class FakeGraph implements Transport {
 	// The next draft createReply makes already holds this Cc and Bcc recipient. Learn does not say a reply draft's Cc
 	// and Bcc start empty, so the adapter must not rely on it.
 	draftCopy: string | null = null;
+	// The next createReply drops the extended properties its `message` names, as a tenant that ignored them would.
+	dropCreateProps = false;
 	// The next sent message reaches Sent Items only after this many lookups have missed it. Learn gives no time for a
 	// sent message to land there.
 	landAfterLookups = 0;
@@ -161,14 +165,16 @@ export class FakeGraph implements Transport {
 	// reply sends at once; createReply makes a draft. Both address the original's Reply-To, else its sender, and add any
 	// toRecipients the call names.
 	private reply(mailbox: string, message: string, op: "reply" | "createReply", body: unknown): unknown {
-		const b = (body ?? {}) as { comment?: unknown; message?: { toRecipients?: unknown; ccRecipients?: unknown; body?: { content?: unknown } } };
+		const b = (body ?? {}) as { comment?: unknown; message?: { toRecipients?: unknown; ccRecipients?: unknown; body?: { content?: unknown }; singleValueExtendedProperties?: { id: string; value: string }[] } };
 		if (b.comment !== undefined && b.message?.body !== undefined) throw new GraphError(400, "BadRequest");
 		const original = (this.inbox.get(mailbox) ?? []).find((x) => x.id === message);
 		if (!original) throw new GraphError(404, "ErrorItemNotFound");
 		const to = [...new Set([original.replyTo ?? original.from, ...list(b.message?.toRecipients)])];
 		const content = typeof b.message?.body?.content === "string" ? b.message.body.content : `${String(b.comment ?? "")}\n\n> ${original.body}`;
 		const id = `${op}-${this.drafts.size + this.sent.length + 1}`;
-		const draft: Draft = { mailbox, id, inReplyTo: message, to, cc: list(b.message?.ccRecipients), bcc: [], content, props: {} };
+		const props = this.dropCreateProps ? {} : Object.fromEntries((b.message?.singleValueExtendedProperties ?? []).map((p) => [p.id, p.value]));
+		this.dropCreateProps = false;
+		const draft: Draft = { mailbox, id, inReplyTo: message, to, cc: list(b.message?.ccRecipients), bcc: [], content, props };
 		if (op === "reply") {
 			this.sent.push(draft);
 			this.lose("reply");

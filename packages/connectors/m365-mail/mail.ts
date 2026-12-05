@@ -110,6 +110,12 @@ export const addresses = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map(
 //   draft.send           POST  .../messages/{draft}/send          -> 202 and no body (message: send)
 // Graph keeps no idempotency keys. The key rides in a single-value extended property set on the draft, and sent.lookup
 // finds the Sent Items copy by it (G-16). A 202 says nothing of the effect, so read() leaves it to that lookup.
+// createReply already stamps the key, through its `message` parameter, which takes "any writeable properties to update
+// in the reply message" (message: createReply, beta, whose v1.0 page names the same parameter), and an extended
+// property can be created "in a new or existing message" (Create single-value extended property), both read
+// 5 December 2026. So a draft whose createReply answer was lost carries the key too, and discard finds and deletes it
+// instead of leaving a draft that Graph addressed to the original's Reply-To. The live reply test checks in the real
+// tenant that Graph keeps the stamp.
 export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	const raw = { ...MANIFEST, ...cfg.manifest };
 	const parsed = parseManifest(raw);
@@ -143,7 +149,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 			const a = reply(action);
 			lookupFilter(key);
 			await content(a);
-			return { operation: "message.createReply", params: { mailbox: a.thread.mailbox, message: a.thread.message }, query: {}, body: null, key };
+			return { operation: "message.createReply", params: { mailbox: a.thread.mailbox, message: a.thread.message }, query: {}, body: { message: { singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: key }] } }, key };
 		},
 		async next(call, answer, action): Promise<Call | null> {
 			const a = reply(action);
@@ -191,7 +197,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		},
 		// A reply that ends without its effect can leave its draft in the shared mailbox's Drafts folder: refused for its
 		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed and deleted, so a
-		// person's draft is never touched. A draft whose createReply answer was lost carries no key yet, and stays.
+		// person's draft is never touched. createReply stamps the key, so a draft whose createReply answer was lost goes too.
 		discard: {
 			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key) }, body: null, key: null }),
 			remove: (answer, action) => {

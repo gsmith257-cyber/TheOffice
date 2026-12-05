@@ -9,7 +9,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, Disallowed, NoResponse, requestFor } from "../../executor/connector.ts";
 import { FakeGraph, GRAPH, GraphError } from "./fake.ts";
 import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, renewSubscription, type Subscription, webhook } from "./inbound.ts";
-import { ADDRESS, type Footer, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
+import { ADDRESS, type Footer, KEY_PROPERTY, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
 import { unsubscribeLink, verifyToken } from "./unsubscribe.ts";
 
 const A = "support@a.example.com";
@@ -120,6 +120,7 @@ test("a reply reaches only the resolved recipient: never the Reply-To, a Cc, a B
 		v.fake.calls.map((c) => `${c.method} ${c.path.replace(/^.*\/messages\//, "")}`),
 		["POST msg-1/createReply", "PATCH createReply-1", "POST createReply-1/send"],
 	);
+	assert.deepEqual(v.fake.calls[0]?.body, { message: { singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: "key-1" }] } }, "createReply stamps the key, so a lost answer leaves no unkeyed draft");
 	assert.equal(v.adapter.read(call, answer), "unknown", "a 202 with no body is not an effect, and not no effect: the lookup decides");
 	assert.equal(v.adapter.read(call, { status: 202 }), "unknown");
 
