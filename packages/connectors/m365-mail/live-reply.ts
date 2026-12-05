@@ -9,6 +9,7 @@
 // recipients of the Sent Items copy as Graph reports them, and the seconds from the send to the lookup that found it.
 // Exit 0 when the copy was found and went to --to alone; 1 when it went to anyone else, never landed within the
 // manifest's landing bound, or a call failed or was refused, which the report's `error` names; 2 on a refused run.
+import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import type { ActionOf } from "../../core/authority/action.ts";
 import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
@@ -24,7 +25,9 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 	const body = `TheOffice live reply test, ${new Date(clock.now()).toISOString()}. No action is needed.`;
 	const adapter = m365Mail({
 		body: () => body,
-		footer: () => ({ disclosure: "This is a test reply sent by an AI agent's mail connector.", postal_address: "Test only, no postal address", unsubscribe_url: "https://example.com/unsubscribe/test" }),
+		footer: () => ({ disclosure: "This is a test reply sent by an AI agent's mail connector.", postal_address: "Test only, no postal address" }),
+		// A throwaway key, so the test reply's link unsubscribes nobody.
+		unsubscribe: { base: "https://example.com/unsubscribe", key: randomBytes(32) },
 	});
 	const action: ActionOf<"mail.send"> = {
 		kind: "mail.send",

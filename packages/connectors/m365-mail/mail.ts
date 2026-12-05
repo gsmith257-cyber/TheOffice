@@ -9,9 +9,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Action, ActionOf } from "../../core/authority/action.ts";
 import type { DataClass } from "../../core/authority/kinds.ts";
+import type { BusinessId } from "../../core/ids.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Adapter, type Call, Disallowed, type Effect } from "../../executor/connector.ts";
+import { unsubscribeLink } from "./unsubscribe.ts";
 
 export const PROVIDER = "m365-mail";
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -42,7 +44,7 @@ export type InboundMessage = {
 export type Cursor = { mailbox: string; folder: string; deltatoken: string | null; skiptoken: string | null };
 
 // The footer every outbound message carries: the AI disclosure first, then the O-11 postal address and an unsubscribe
-// link (G-50).
+// link (G-50). The adapter signs the link itself, for the reply's business and recipient.
 export type Footer = { disclosure: string; postal_address: string; unsubscribe_url: string };
 
 export const render = (body: string, f: Footer): string => `${f.disclosure}\n\n${body}\n\n--\n${f.postal_address}\nUnsubscribe: ${f.unsubscribe_url}\n`;
@@ -86,8 +88,10 @@ export function lookupFilter(key: string): string {
 export type Config = {
 	// The approved body by its hash. The digest covers the hash, so a different body is refused.
 	body: (sha256: string) => string | null;
-	// The business's footer for one recipient, or null when the business has none on file.
-	footer: (a: ActionOf<"mail.send">) => Footer | null;
+	// The business's disclosure and postal address, or null when it has none on file.
+	footer: (business: BusinessId) => Omit<Footer, "unsubscribe_url"> | null;
+	// The https base the unsubscribe endpoint is served at, and the key its links are signed with (unsubscribe.ts).
+	unsubscribe: { base: string; key: Buffer };
 	// Tests and the development executor override manifest fields such as `environment`.
 	manifest?: Record<string, unknown>;
 };
@@ -121,8 +125,9 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (flow) throw new Disallowed(`${PROVIDER}: ${flow}`);
 		const body = cfg.body(a.body_sha256);
 		if (body === null || sha256(body) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
-		const f = cfg.footer(a);
-		if (!f) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
+		const parts = cfg.footer(a.business);
+		if (!parts) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
+		const f = { ...parts, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.recipients[0] ?? "" }) };
 		const rendered = render(body, f);
 		const missing = missingParts(rendered, f);
 		if (missing.length) throw new Disallowed(`${PROVIDER}: the body lacks ${missing.join(", ")}`);

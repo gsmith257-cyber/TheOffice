@@ -202,7 +202,7 @@
 		},
 		{
 			"id": "PR-09a",
-			"change": "Loop cycles, the mail subscription cycle, watchdog and dead-man's switch",
+			"change": "Loop cycles, the mail subscription cycle and the mail connector's public endpoints, watchdog and dead-man's switch",
 			"depends_on": [
 				"PR-06",
 				"PR-09",

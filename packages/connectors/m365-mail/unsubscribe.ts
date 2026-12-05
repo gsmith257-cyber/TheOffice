@@ -1,5 +1,7 @@
-// The unsubscribe link every outbound message carries (G-50). Following it writes a `mail_suppression` row, as
-// office_control, and the executor refuses any later send to that address before the provider call.
+// The unsubscribe link every outbound message carries (G-50). The mail adapter signs it into each reply's footer.
+// Opening it shows a confirmation form; posting that form, or a one-click List-Unsubscribe-Post (RFC 8058), writes a
+// `mail_suppression` row, as office_control, and the executor refuses any later send to that address before the
+// provider call. A GET writes nothing, so a mail gateway that fetches every link to scan it unsubscribes nobody.
 //
 // The link names the business and the address, with an HMAC-SHA256 over both under control's unsubscribe key, so only
 // a link the business sent to that address can unsubscribe it: changing either part, or guessing a link, fails the MAC.
@@ -33,16 +35,21 @@ export function verifyToken(key: Buffer, token: string): Unsubscribe | null {
 	return { business: v[0] as BusinessId, address: v[1] };
 }
 
-// The endpoint: GET (the link in the body) or POST (a one-click List-Unsubscribe-Post) to <base>/<token>. A valid
-// link writes the row once; following it again changes nothing. Any other request is refused and writes nothing.
-export async function unsubscribeEndpoint(pool: pg.Pool, key: Buffer, req: { method: string; url: string }, at: Instant): Promise<{ status: number; body: string }> {
-	if (req.method !== "GET" && req.method !== "POST") return { status: 405, body: "method not allowed" };
+const CONFIRM = `<!doctype html><meta charset="utf-8"><title>Unsubscribe</title><form method="post"><p>Stop all mail from this business to this address?</p><button type="submit" name="List-Unsubscribe" value="One-Click">Unsubscribe</button></form>`;
+
+// The endpoint at <base>/<token>. A GET with a valid link answers the confirmation form, which posts back to the same
+// URL. A POST with a valid link writes the row once; posting again changes nothing. Any other request is refused and
+// writes nothing. PR-09a serves it, with the change-notification webhook.
+export async function unsubscribeEndpoint(pool: pg.Pool, key: Buffer, req: { method: string; url: string }, at: Instant): Promise<{ status: number; contentType: string; body: string }> {
+	const text = (status: number, body: string) => ({ status, contentType: "text/plain; charset=utf-8", body });
+	if (req.method !== "GET" && req.method !== "POST") return text(405, "method not allowed");
 	const token = new URL(req.url, "https://unsubscribe.invalid").pathname.split("/").at(-1) ?? "";
 	const u = verifyToken(key, token);
-	if (!u) return { status: 404, body: "this unsubscribe link is not valid" };
+	if (!u) return text(404, "this unsubscribe link is not valid");
+	if (req.method === "GET") return { status: 200, contentType: "text/html; charset=utf-8", body: CONFIRM };
 	await tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
 		await c.query("insert into mail_suppression (business, address, suppressed_at) values ($1, $2, $3) on conflict do nothing", [u.business, u.address, at]);
 	});
-	return { status: 200, body: "You are unsubscribed. This business will send you no more mail." };
+	return text(200, "You are unsubscribed. This business will send you no more mail.");
 }

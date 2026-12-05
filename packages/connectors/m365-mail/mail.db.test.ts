@@ -19,7 +19,7 @@ import { virtualClock } from "../../executor/fake.ts";
 import { FakeGraph } from "./fake.ts";
 import { deltaRound } from "./inbound.ts";
 import { isolationReport } from "./isolation.ts";
-import { type Footer, m365Mail, MANIFEST, sha256 } from "./mail.ts";
+import { m365Mail, MANIFEST, sha256 } from "./mail.ts";
 import { cursorOf, openTasks, recordRound } from "./store.ts";
 import { unsubscribeEndpoint, unsubscribeLink } from "./unsubscribe.ts";
 
@@ -49,9 +49,7 @@ const TOKEN_A = "fixture-token-a";
 const BODY = "Thanks for writing. Your order ships tomorrow.";
 const UNSUBSCRIBE = "https://mail.example.com/unsubscribe";
 const UNSUBSCRIBE_KEY = Buffer.from("fixture unsubscribe key, never a real one");
-const FOOTER: Footer = { disclosure: "This reply was written by an AI agent of Fixture Shop.", postal_address: "Fixture Shop, 1 Example Way, Springfield", unsubscribe_url: `${UNSUBSCRIBE}/fixture-token` };
-// The footer of one reply, with its recipient's own signed unsubscribe link.
-const footerFor = (a: { business: BusinessId; recipients: readonly string[] }): Footer => ({ ...FOOTER, unsubscribe_url: unsubscribeLink(UNSUBSCRIBE, UNSUBSCRIBE_KEY, { business: a.business, address: a.recipients[0] ?? "" }) });
+const FOOTER = { disclosure: "This reply was written by an AI agent of Fixture Shop.", postal_address: "Fixture Shop, 1 Example Way, Springfield" };
 const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller", "compliance", "independent_reviewer"];
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
@@ -82,7 +80,7 @@ async function world() {
 	fake.deliver(A, { id: `msg-${business}`, internetMessageId: "<1@sender.example.net>", from: SENDER, replyTo: "attacker@elsewhere.example.net", subject: "Where is my order?", body: "Hello, where is my order?", receivedDateTime: T0 });
 	// The approved bodies by hash. A test deletes one to show recovery needs no body.
 	const bodies = new Map([[sha256(BODY), BODY]]);
-	const adapter = m365Mail({ body: (h) => bodies.get(h) ?? null, footer: footerFor, manifest: DEV });
+	const adapter = m365Mail({ body: (h) => bodies.get(h) ?? null, footer: () => FOOTER, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, manifest: DEV });
 	const send = (c: Call) => fake.send(requestFor(adapter.parsed, c, TOKEN_A));
 
 	// The executor's inbound sync: one delta round, recorded with its cursor.
@@ -145,7 +143,7 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	assert.equal(w.fake.sent.length, 1);
 	const [sent] = w.fake.sent;
 	assert.deepEqual(sent?.to, [SENDER]);
-	assert.ok(sent?.content.startsWith(FOOTER.disclosure) && sent.content.includes(BODY) && sent.content.includes(FOOTER.postal_address) && sent.content.includes(footerFor({ business: w.business, recipients: [SENDER] }).unsubscribe_url));
+	assert.ok(sent?.content.startsWith(FOOTER.disclosure) && sent.content.includes(BODY) && sent.content.includes(FOOTER.postal_address) && sent.content.includes(unsubscribeLink(UNSUBSCRIBE, UNSUBSCRIBE_KEY, { business: w.business, address: SENDER })));
 	// One receipt per call: the draft, its update, the send that Graph accepted with no body, and the lookup that found
 	// the Sent Items copy by its key.
 	assert.deepEqual(await receipts(request), [
@@ -296,11 +294,19 @@ test("G-50: the footer's unsubscribe link writes a suppression row, and the next
 	const [payload, sig] = (link.split("/").at(-1) ?? "").split(".");
 	const forged = (business: string, address: string) => `${UNSUBSCRIBE}/${Buffer.from(JSON.stringify([business, address])).toString("base64url")}.${sig}`;
 	for (const url of [forged(w.business, "victim@elsewhere.example.net"), forged(newId("business"), SENDER), `${UNSUBSCRIBE}/${payload}.${"A".repeat(43)}`, `${UNSUBSCRIBE}/${payload}`, unsubscribeLink(UNSUBSCRIBE, Buffer.from("another key"), { business: w.business, address: SENDER })])
-		assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "GET", url }, T1)).status, 404, url);
+		for (const method of ["GET", "POST"]) assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method, url }, T1)).status, 404, `${method} ${url}`);
 	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "DELETE", url: link }, T1)).status, 405);
 	assert.deepEqual(await suppressed(w.business), []);
 
-	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "GET", url: link }, T1)).status, 200);
+	// A GET, such as a mail gateway that fetches every link to scan it, only shows the confirmation form. Its POST, or
+	// a one-click List-Unsubscribe-Post (RFC 8058), writes the row.
+	for (let i = 0; i < 2; i++) {
+		const page = await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "GET", url: link }, T1);
+		assert.deepEqual([page.status, page.contentType], [200, "text/html; charset=utf-8"]);
+		assert.match(page.body, /<form method="post">/);
+	}
+	assert.deepEqual(await suppressed(w.business), [], "a GET writes nothing");
+	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "POST", url: link }, T1)).status, 200);
 	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "POST", url: link }, T1)).status, 200, "a second click changes nothing");
 	assert.deepEqual(await suppressed(w.business), [SENDER]);
 
@@ -324,7 +330,7 @@ test("G-50: a recipient stored as the database's own lower() matches its suppres
 	).rows[0].from_address;
 	w.fake.deliver(A, { id, internetMessageId: "<u@sender.example.net>", from, subject: "s", body: "b", receivedDateTime: T0 });
 	assert.equal(ok(await (await w.start()).execute((await w.approved({ to: { lead: id } })).cap)).state, "succeeded");
-	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "GET", url: linkIn(w.fake.sent[0]?.content) }, T1)).status, 200);
+	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "POST", url: linkIn(w.fake.sent[0]?.content) }, T1)).status, 200);
 	assert.deepEqual(await suppressed(w.business), [from]);
 	assert.equal(reason(await (await w.start()).execute((await w.approved({ to: { lead: id } })).cap)), "suppressed");
 });

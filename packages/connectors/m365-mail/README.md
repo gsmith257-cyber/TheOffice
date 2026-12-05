@@ -9,7 +9,7 @@
 | `inbound.ts` | subscriptions, the change-notification `webhook` (validation, clientState check, lifecycle events), the lifecycle table, and the delta round |
 | `link.ts` | a re-export of the executor's `callFromLink`, the one parser of `@odata.nextLink` and `@odata.deltaLink` |
 | `store.ts` | `recordRound`, as `office_executor`: a delta round's messages and its new cursor in one transaction. `openTasks`, as `office_control`: one `mail.inbound` task per new message, owned by the business's GM. This is the smallest seam for PR-12a's task system. |
-| `unsubscribe.ts` | each reply's signed unsubscribe link, and the endpoint that writes `mail_suppression` as `office_control` (G-50) |
+| `unsubscribe.ts` | the signed unsubscribe link the adapter puts in each reply's footer, and the endpoint: a GET shows a confirmation form, and only a POST writes `mail_suppression`, as `office_control` (G-50) |
 | `isolation.ts` | the isolation test and the tenant-wide scan for grants that read mail, which the operator runs per [the runbook](../../../docs/runbooks/m365-bootstrap.md) |
 | `live-reply.ts` | the runbook's live reply test: a reply to a mail with a Reply-To, its Sent Items copy found by key, and the time it took to land |
 | `mail.db.test.ts` | the build plan's Result, the Unit item through control, and the gate tests of G-16, G-23, G-27 and G-50 |
@@ -22,6 +22,19 @@
 3. **Inbound message**: sender, Reply-To kept apart, subject, body and its hash, labelled `untrusted`. It can open a task; it cannot change a registry. A sender that is not one mail address, such as an Exchange X.500 name, is stored as null: the message still opens a task, and control refuses a reply to it as `unknown_lead`.
 4. **Reply**: a `mail.send` whose `thread` names the inbound message and the connector it came through. The adapter refuses it before any call when the data-flow table forbids a data class for the recipient, when there is not exactly one recipient address, when the stored body does not hash to the approved `body_sha256`, or when the footer lacks a part. Graph's one-call reply goes to a Reply-To and adds recipients, so the adapter creates a reply draft, sets every recipient field to the resolved recipient, checks the draft Graph answers with, and only then sends it.
 
+## Unsubscribe
+
+The adapter renders each reply's footer itself: the business's disclosure and postal address from `Config.footer`, and an unsubscribe link signed for the reply's business and recipient with `Config.unsubscribe.key`. Opening the link shows a confirmation form and writes nothing, because mail gateways fetch links to scan them. Posting the form writes the suppression row.
+
+A reply through Graph cannot carry the one-click headers: Graph sets only custom headers whose names start with `x-` ([message resource type](https://learn.microsoft.com/graph/api/resources/message?view=graph-rest-1.0), read 5 December 2026). A new message, which goes through SendGrid, should carry both headers of RFC 8058, with the same signed link:
+
+```text
+List-Unsubscribe: <https://<unsubscribe host>/unsubscribe/<token>>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+```
+
+The endpoint takes that one-click POST as it takes the form's.
+
 ## Idempotency
 
 Graph keeps no idempotency keys. The reply draft carries the capability's key in a single-value extended property, and `sent.lookup` finds the Sent Items copy by it. The executor sends each of the reply's three calls once, each with its own `provider.called` row. Graph answers the send with 202 and no body, so the executor resolves it by that lookup, as it does after a lost answer, until `retry.max_landing_seconds` passes. Learn gives no landing bound; the 3600 seconds in the manifest stays until the runbook's live reply test measures it.
@@ -29,6 +42,6 @@ Graph keeps no idempotency keys. The reply draft carries the capability's key in
 ## Left to later pull requests
 
 - The HTTPS transport that mints the app's Graph token from the vault, and adds Graph's `Prefer: odata.maxpagesize` header: PR-17, with the executor's vault binding.
-- The mail subscription cycle that serves `webhook`, runs a delta round on each wake, renews subscriptions, and runs the isolation test weekly: PR-09a.
+- Serving this connector's two public HTTPS endpoints together, `webhook` and `unsubscribeEndpoint`, and the mail subscription cycle that runs a delta round on each wake, renews subscriptions, and runs the isolation test weekly: PR-09a. Until it lands, the footer's link leads to no served endpoint, so no business goes live on this connector before PR-09a.
 - A new message to a customer, which goes through SendGrid, and the confirmation link for a new `customer_contact` it would send: no plan entry yet. Until then control refuses customer mail with `no_sender`.
 - The store of approved bodies behind `Config.body`: the caller supplies it; no plan entry names it yet.

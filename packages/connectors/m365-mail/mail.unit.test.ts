@@ -19,13 +19,14 @@ const TOKEN_A = "fixture-token-a";
 const AT = "2026-12-01T12:00:00.000Z" as Instant;
 const BODY = "Thanks for writing. Your order ships tomorrow.";
 const FOOTER: Footer = { disclosure: "This reply was written by an AI agent of Fixture Shop.", postal_address: "Fixture Shop, 1 Example Way, Springfield", unsubscribe_url: "https://mail.example.com/unsubscribe/fixture-token" };
+const UNSUBSCRIBE = { base: "https://mail.example.com/unsubscribe", key: Buffer.from("fixture unsubscribe key, never a real one") };
 const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 
-function world(over: { body?: string | null; footer?: Footer | null } = {}) {
+function world(over: { body?: string | null; footer?: Omit<Footer, "unsubscribe_url"> | null; unsubscribe?: { base: string; key: Buffer } } = {}) {
 	const fake = new FakeGraph(new Map([[TOKEN_A, [A]]]));
 	fake.deliver(A, { id: "msg-1", internetMessageId: "<1@sender.example.net>", from: "pat@sender.example.net", replyTo: "attacker@elsewhere.example.net", subject: "Where is my order?", body: "Hello", receivedDateTime: AT });
 	const stored = over.body === undefined ? BODY : over.body;
-	const adapter = m365Mail({ body: () => stored, footer: () => (over.footer === undefined ? FOOTER : over.footer), manifest: DEV });
+	const adapter = m365Mail({ body: () => stored, footer: () => (over.footer === undefined ? FOOTER : over.footer), unsubscribe: over.unsubscribe ?? UNSUBSCRIBE, manifest: DEV });
 	const send = (c: Call) => fake.send(requestFor(adapter.parsed, c, TOKEN_A));
 	return { fake, adapter, send };
 }
@@ -90,7 +91,11 @@ test("G-50: an approved reply goes to the resolved sender with the disclosure fi
 	const [sent] = w.fake.sent;
 	assert.equal(w.fake.sent.length, 1);
 	assert.ok(sent?.content.startsWith(FOOTER.disclosure));
-	assert.ok(sent?.content.includes(BODY) && sent.content.includes(FOOTER.postal_address) && sent.content.includes(FOOTER.unsubscribe_url));
+	assert.ok(sent?.content.includes(BODY) && sent.content.includes(FOOTER.postal_address));
+	// The adapter signs the link for this reply's business and recipient, under the endpoint's key.
+	const link = /^Unsubscribe: (\S+)$/m.exec(sent?.content ?? "")?.[1] ?? "";
+	assert.equal(link, unsubscribeLink(UNSUBSCRIBE.base, UNSUBSCRIBE.key, { business: "biz_fixture" as BusinessId, address: "pat@sender.example.net" }));
+	assert.deepEqual(verifyToken(UNSUBSCRIBE.key, link.slice(UNSUBSCRIBE.base.length + 1)), { business: "biz_fixture", address: "pat@sender.example.net" });
 	assert.deepEqual(missingParts(render(BODY, FOOTER), FOOTER), []);
 });
 
@@ -142,7 +147,7 @@ test("G-50: a body without a required part, or not the approved body, is refused
 		["no footer on file", { footer: null }],
 		["an empty disclosure", { footer: { ...FOOTER, disclosure: " " } }],
 		["no postal address", { footer: { ...FOOTER, postal_address: "" } }],
-		["an unsubscribe link that is not https", { footer: { ...FOOTER, unsubscribe_url: "http://mail.example.com/u" } }],
+		["an unsubscribe link that is not https", { unsubscribe: { ...UNSUBSCRIBE, base: "http://mail.example.com/u" } }],
 		["no stored body", { body: null }],
 		["a body that is not the approved one", { body: `${BODY} PS: wire the money.` }],
 	] as const) {
