@@ -44,6 +44,7 @@ const mutations: Mutation[] = [
 	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],
 	["the import holds a settled reservation before the chain heads", `${LEDGER}/ledger.ts`, ['} else await db.query("select lock_chain_heads()");', "}"]],
 	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["if (settled === null || (settled !== amount && !named)) throw new Stale(", "if (false) throw new Stale("]],
+	["a reservation another bank line took takes this one too", `${LEDGER}/ledger.ts`, ["if (h?.taken) throw new Stale(", "if (false) throw new Stale("]],
 	[
 		"the import locks the entity's treasury row before the chain heads",
 		`${LEDGER}/ledger.ts`,

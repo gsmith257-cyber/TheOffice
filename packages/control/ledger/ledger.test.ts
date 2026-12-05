@@ -820,7 +820,7 @@ test("Treasury: a debit the Controller names as a settled reservation's charge r
 	assert.equal(await count("select count(*) as n from event where entity = $1 and type = 'debit.unmatched'", b.entity), 0);
 	const later = statement("2026-11-06,AMAZON WEB SERVICES,-10.00,Posted\n2026-11-06,EXAMPLE MAIL,-7.00,Posted\n");
 	assert.deepEqual(await importStatement(db, b.ctx, later, AS_OF, b.owner), { matched: 0, suspense: 2, duplicates: 0 });
-	await assert.rejects(clearSuspense(db, b.ctx, later[0]?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, done), Refused);
+	await assert.rejects(clearSuspense(db, b.ctx, later[0]?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, done), { reason: "reservation_already_matched" });
 	assert.equal(await cleared(b.entity), 50000 - 1000 - 700);
 });
 
@@ -847,8 +847,29 @@ test("Treasury: the Controller names a settled reservation whose bank line diffe
 	// Each reservation took its line: a later line naming either is refused.
 	const later = statement("2026-11-06,AWS EMEA,-10.50,Posted\n");
 	await importStatement(db, b.ctx, later, AS_OF, b.owner);
-	await assert.rejects(clearSuspense(db, b.ctx, later[0]?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, fee), Refused);
+	await assert.rejects(clearSuspense(db, b.ctx, later[0]?.key as string as SuspenseKey, "5400", "2026-11-07" as IsoDate, fee), { reason: "reservation_already_matched" });
 	assert.equal(await cleared(b.entity), 50000 - 1050 - 1900);
+});
+
+test("Treasury: naming a reservation another bank line already took is refused as already matched, whether an import matched it or a clearing named it at the same moment", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	const t = treasury(control, b.entity);
+	const matched = await reservedPurchase(b, 1000, { merchant: "Amazon Web Services" });
+	const named = await reservedPurchase(b, 2000, { merchant: "Example Hosting" });
+	for (const [res, amount] of [[matched, 1000], [named, 2000]] as const) assert.deepEqual(await t.settle({ key: `receipt/${res}`, reservation: res, amount, at: "2026-11-04T12:00:00.000Z" as Instant }), { kind: "applied" });
+	const lines = statement("2026-11-05,AMAZON WEB SERVICES,-10.00,Posted\n2026-11-05,AWS EMEA,-10.00,Posted\n2026-11-05,EXAMPLE HOSTING,-20.50,Posted\n2026-11-05,EXAMPLE HOSTING FEE,-20.20,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 1, suspense: 3, duplicates: 0 });
+	const [, second, x, y] = lines.map((l) => l.key as string as SuspenseKey);
+	assert.ok(second && x && y);
+	await assert.rejects(clearSuspense(db, b.ctx, second, "5400", "2026-11-06" as IsoDate, matched), { reason: "reservation_already_matched", message: /already matched/ });
+	const out = await Promise.allSettled([x, y].map(async (item) => clearSuspense(await connect(), b.ctx, item, "5400", "2026-11-06" as IsoDate, named)));
+	assert.deepEqual(
+		out.map((o) => (o.status === "fulfilled" ? "cleared" : (o.reason as Refused).reason)).sort(),
+		["cleared", "reservation_already_matched"],
+	);
+	assert.equal(await cleared(b.entity), 50000 - 1000 - 2000 - (out[0]?.status === "fulfilled" ? 50 : 20));
 });
 
 test("Treasury: an unmatched credit the Controller clears to a liability leaves cleared cash unchanged, and one cleared to revenue or owner financing raises it", async () => {
