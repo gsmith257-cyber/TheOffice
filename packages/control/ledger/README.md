@@ -69,4 +69,4 @@ DATABASE_URL=postgresql://postgres@localhost:5432/postgres pnpm --filter @theoff
 DATABASE_URL=postgresql://postgres@localhost:5432/postgres node packages/control/ledger/mutations.ts
 ```
 
-The database tests and the mutations need a Postgres 16 superuser URL. Each run creates its own database and drops it. Run the mutations alone: migrations change cluster-wide roles, and two at once collide.
+The database tests and the mutations need a Postgres 16 superuser URL. Each run creates its own database and drops it. Run the mutations alone: migrations change cluster-wide roles, and two at once collide. Each mutant runs in a copy that holds every workspace package the tests import, found by following their imports, so a new import needs no change here. A mutant of the processor's postings runs the processor connector's database tests, which exercise them; every other mutant runs this package's tests. CI does not run this suite.
