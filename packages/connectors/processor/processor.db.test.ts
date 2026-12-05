@@ -423,7 +423,7 @@ test("G-70: every Stripe call, a payout's item reads and checkout included, has 
 	assert.equal(await calledRows(w), w.fake.received.length);
 	// A stop on another business, or on one action class, leaves these calls alone.
 	const other = await world();
-	ok(await w.a.stop({ scope: { scope: "business", business: other.business, except: [] }, owner: w.role.owner, at: T1 }));
+	ok(await other.a.stop({ scope: { scope: "business", business: other.business, except: [] }, owner: other.role.owner, at: T1 }));
 	ok(await w.a.stop({ scope: { scope: "action_class", business: w.business, kind: "refund" }, owner: w.role.owner, at: T1 }));
 	assert.match(await openCheckout(w.receiver, { ...OFFER, order: "ord_chk3" }), /^https:/);
 	// After the owner stops the business, nothing reaches Stripe: the payout waits for Stripe's next delivery.
@@ -443,23 +443,34 @@ test("G-70: every Stripe call, a payout's item reads and checkout included, has 
 // freezes what docs/spec/03-domain-model.md#holds says: a connector or portfolio hold every call, a business or
 // entity hold every external write, so checkout but not a read, and an action-class hold only its own kind.
 type W = Awaited<ReturnType<typeof world>>;
-type Guard = { name: string; place: (w: W, other: W) => Promise<string>; read: [before: boolean, after: boolean]; checkout: [before: boolean, after: boolean] };
-const stopOn = (scope: (w: W, other: W) => object) => async (w: W, other: W) => ok(await w.a.stop({ scope: scope(w, other) as never, owner: w.role.owner, at: T1 }));
-const holdOn = (scope: (w: W, other: W) => object) => async (w: W, other: W) => ok(await w.a.placeHold({ scope: scope(w, other) as never, class: "compliance", by: w.role.compliance, at: T1 }));
+// A guard on the other entity is placed, and lifted, by that entity's own owner or compliance role.
+type Guard = { name: string; place: (w: W, other: W) => Promise<{ hold: string; by: W }>; read: [before: boolean, after: boolean]; checkout: [before: boolean, after: boolean] };
+const stopOn =
+	(scope: (w: W, other: W) => object, theirs = false) =>
+	async (w: W, other: W) => {
+		const by = theirs ? other : w;
+		return { hold: ok(await by.a.stop({ scope: scope(w, other) as never, owner: by.role.owner, at: T1 })), by };
+	};
+const holdOn =
+	(scope: (w: W, other: W) => object, theirs = false) =>
+	async (w: W, other: W) => {
+		const by = theirs ? other : w;
+		return { hold: ok(await by.a.placeHold({ scope: scope(w, other) as never, class: "compliance", by: by.role.compliance, at: T1 })), by };
+	};
 // [before, after]: true when the guard blocks the call.
 const GUARDS: Guard[] = [
 	{ name: "portfolio stop", place: stopOn(() => ({ scope: "portfolio" })), read: [true, true], checkout: [true, true] },
 	{ name: "entity stop", place: stopOn((w) => ({ scope: "entity", entity: w.entity })), read: [true, true], checkout: [true, true] },
-	{ name: "entity stop on another entity", place: stopOn((_, o) => ({ scope: "entity", entity: o.entity })), read: [false, false], checkout: [false, false] },
+	{ name: "entity stop on another entity", place: stopOn((_, o) => ({ scope: "entity", entity: o.entity }), true), read: [false, false], checkout: [false, false] },
 	{ name: "business stop", place: stopOn((w) => ({ scope: "business", business: w.business, except: ["refund", "billing.pause"] })), read: [true, true], checkout: [true, true] },
-	{ name: "business stop on another business", place: stopOn((_, o) => ({ scope: "business", business: o.business, except: [] })), read: [false, false], checkout: [false, false] },
+	{ name: "business stop on another business", place: stopOn((_, o) => ({ scope: "business", business: o.business, except: [] }), true), read: [false, false], checkout: [false, false] },
 	{ name: "action-class stop", place: stopOn((w) => ({ scope: "action_class", business: w.business, kind: "refund" })), read: [false, false], checkout: [false, false] },
 	{ name: "portfolio hold", place: holdOn(() => ({ scope: "portfolio" })), read: [false, true], checkout: [false, true] },
 	{ name: "entity hold", place: holdOn((w) => ({ scope: "entity", entity: w.entity })), read: [false, false], checkout: [false, true] },
 	{ name: "business compliance hold", place: holdOn((w) => ({ scope: "business", business: w.business, except: [] })), read: [false, false], checkout: [false, true] },
 	{ name: "business hold that lets refunds through", place: holdOn((w) => ({ scope: "business", business: w.business, except: ["refund"] })), read: [false, false], checkout: [false, true] },
 	{ name: "connector hold", place: holdOn((w) => ({ scope: "connector", connector: w.connector })), read: [false, true], checkout: [false, true] },
-	{ name: "hold on another connector", place: holdOn((_, o) => ({ scope: "connector", connector: o.connector })), read: [false, false], checkout: [false, false] },
+	{ name: "hold on another connector", place: holdOn((_, o) => ({ scope: "connector", connector: o.connector }), true), read: [false, false], checkout: [false, false] },
 	{ name: "action-class hold", place: holdOn((w) => ({ scope: "action_class", business: w.business, kind: "refund" })), read: [false, false], checkout: [false, false] },
 ];
 
@@ -470,7 +481,7 @@ test("G-20: every hold and stop scope blocks a call no capability covers as bloc
 	for (const g of GUARDS) {
 		await w.deliver(w.fake.pay(4900));
 		w.salesClock.t += DAY;
-		const hold = await g.place(w, other);
+		const { hold, by } = await g.place(w, other);
 		const sent = w.fake.received.length;
 		const read = (await w.deliver(w.fake.payout(2))).status === 503;
 		const afterRead = w.fake.received.length;
@@ -479,7 +490,7 @@ test("G-20: every hold and stop scope blocks a call no capability covers as bloc
 		assert.equal(afterRead === sent, read, `${g.name}: a blocked read sends nothing`);
 		assert.equal(w.fake.received.length === afterRead, checkout, `${g.name}: a blocked checkout sends nothing`);
 		// Lift it, so the next guard and a later test start with none.
-		ok(await w.a.releaseHold({ hold: hold as never, by: w.role.owner, at: T1 }));
+		ok(await by.a.releaseHold({ hold: hold as never, by: by.role.owner, at: T1 }));
 	}
 	assert.deepEqual(got, Object.fromEntries(GUARDS.map((g) => [g.name, { read: g.read[1], checkout: g.checkout[1] }])));
 });
