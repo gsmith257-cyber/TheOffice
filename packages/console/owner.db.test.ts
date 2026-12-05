@@ -239,6 +239,37 @@ test("The owner enrolls a first passkey through the operator's step, adds a seco
 	}
 });
 
+test("The owner who lost the only passkey removes it with the owner key from the passkey page, enrolls a new one the same way, and signs with it", async () => {
+	const h = await harness("recovery");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator.passkey.credentialId;
+		const page = (await c.get("/passkey")).html;
+		const shown = new RegExp(`<pre class="doc" data-removal="${a}">([^<]*)</pre>`).exec(page)?.[1] ?? "";
+		const record = shown.replace(/&(quot|#39|lt|gt|amp);/g, (_, e: string) => ({ quot: '"', "#39": "'", lt: "<", gt: ">", amp: "&" })[e] as string);
+		assert.deepEqual(Object.keys(JSON.parse(record || "{}")), ["credential_id", "removed_at"], "the page shows the removal record's canonical body for the operator");
+		assert.equal(record, canonical(JSON.parse(record)));
+		assert.match(page, /<form method="post" action="\/passkey\/remove" class="editor">.*<textarea id="document" name="document"/s, "and a box for the record the operator signs with the owner key");
+		assert.doesNotMatch(page, /pkcs8|importKey|name="(private|key)"/i, "the page never asks for a private key");
+		// The operator's step, offline: passkey.ts signs the record with the owner key.
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns(JSON.parse(record)) })).html, /Removed\./);
+		const again = await c.post("/passkey/remove", { document: h.operatorSigns(JSON.parse(record)) });
+		assert.deepEqual([again.status, /Control refused: wrong state\./.test(again.html)], [200, true], "a second removal of the same passkey is refused, not an error");
+		const none = (await c.get("/passkey")).html;
+		assert.match(none, /No passkey is enrolled yet/);
+		const b = softPasskey("localhost", h.base);
+		assert.match((await c.post("/passkey/enroll", { document: h.operatorSigns(b.record) })).html, /Enrolled\./);
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		const body = field((await c.post("/decisions/preview", { document: JSON.stringify(decisions) })).html, "body");
+		assert.match((await c.post("/decisions/sign", { body, signature: h.authenticator.sign(body) })).html, /Control refused: owner signature required\./, "the lost passkey signs nothing");
+		assert.match((await c.post("/decisions/sign", { body, signature: b.sign(body) })).html, /Signed\. The owner decision record is version 1\./);
+		assert.deepEqual(await h.a.startRefusals("production", "2026-12-05" as never), []);
+	} finally {
+		await h.close();
+	}
+});
+
 test("The inbox shows only this entity's requests", async () => {
 	const c = await signedIn();
 	const mine = await w.submit("example-hosting");
