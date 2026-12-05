@@ -107,19 +107,29 @@ export function approvalState(titles: readonly RoleTitle[], digest: Digest, deci
 // Each request has a hop cap of 4, counting its first routing as hop 1.
 export const HOP_CAP = 4;
 
+// A kind whose approvers are fixed (a card action, a wind-down, an owner act). Only they may decide it, so it never
+// escalates: no one above them could.
+const fixedApproval = (k: ActionKind): boolean => ACTION_KINDS[k].approval.mode === "all";
+
+export type ReturnStep = { kind: "return" } | { kind: "escalate"; repeated: readonly ReturnableField[] } | { kind: "reject"; reason: "returned_twice"; repeated: readonly ReturnableField[] };
+
 // A return names fields. A second return of one request chain for the same field is not a return: the approver must
-// answer or escalate, so control escalates it.
-export function returnOrEscalate(earlier: readonly (readonly ReturnableField[])[], fields: readonly ReturnableField[]): { kind: "return" } | { kind: "escalate"; repeated: readonly ReturnableField[] } {
+// answer or escalate, so control escalates it. A kind with fixed approvers cannot escalate, so the request is rejected
+// back to its requester instead.
+export function returnOrEscalate(k: ActionKind, earlier: readonly (readonly ReturnableField[])[], fields: readonly ReturnableField[]): ReturnStep {
 	const seen = new Set(earlier.flat());
 	const repeated = fields.filter((f) => seen.has(f));
-	return repeated.length ? { kind: "escalate", repeated } : { kind: "return" };
+	if (!repeated.length) return { kind: "return" };
+	return fixedApproval(k) ? { kind: "reject", reason: "returned_twice", repeated } : { kind: "escalate", repeated };
 }
 
-export type Escalation = Exclude<Route, { route: "refused" }> | { route: "refused"; reason: "owner_must_answer" };
+export type Escalation = Exclude<Route, { route: "refused" }> | { route: "refused"; reason: "owner_must_answer" | "fixed_approver" };
 
 // One escalation: the next hop's approver, or an owner exception at the hop cap or when the question reaches the owner.
-// Nothing is above the owner, so the owner, who holds every request at the cap, answers instead.
-export function escalate(hops: number, from: RoleTitle, requester: RoleTitle, active: readonly RoleTitle[]): Escalation {
+// Nothing is above the owner, so the owner, who holds every request at the cap, answers instead. A kind with fixed
+// approvers never escalates.
+export function escalate(k: ActionKind, hops: number, from: RoleTitle, requester: RoleTitle, active: readonly RoleTitle[]): Escalation {
+	if (fixedApproval(k)) return { route: "refused", reason: "fixed_approver" };
 	if (from === "owner" || hops >= HOP_CAP) return { route: "refused", reason: "owner_must_answer" };
 	if (hops + 1 >= HOP_CAP) return { route: "owner_exception", reason: "hop_cap" };
 	const next = nextUp(from, requester, active);

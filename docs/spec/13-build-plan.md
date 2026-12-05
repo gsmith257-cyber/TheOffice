@@ -174,7 +174,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/authority/`, `packages/control/authority/`.
 - [ ] Change: typed action requests with registry-resolved destinations, canonical digests, decisions, routing, holds, the owner stop flag and Ed25519 capabilities.
 - [ ] Result: a request moves through `pending_approval`, `approved`, `ready` and `executing` in a test, with an event at each step.
-- [ ] Unit: changing any field of an approved request changes its digest, and the old approval does not cover it. A GM's own request routes to the next approver. A role cannot change a delegation or policy. The triggering role cannot release a hold. A request bounced twice for the same field escalates. A request at the hop cap becomes an owner exception.
+- [ ] Unit: changing any field of an approved request changes its digest, and the old approval does not cover it. A GM's own request routes to the next approver. A role cannot change a delegation or policy. The triggering role cannot release a hold. A request bounced twice for the same field escalates, and one of a kind with fixed approvers, which never escalates, is rejected back to its requester. A request at the hop cap becomes an owner exception.
 - [ ] Live: none until PR-08.
 - [ ] Perf: none.
 

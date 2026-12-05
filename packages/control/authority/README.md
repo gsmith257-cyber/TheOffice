@@ -17,6 +17,8 @@
 | `submit` | `pending_approval`; `approved` for an auto-approved kind, or for a request routed to the owner that a live standing authorization covers. A task of another entity is `wrong_entity`, and a GM or worker of another business is `requester_in_other_business` | `action.requested`, then `approval.requested` for hop 1, then `approval.decided` citing the `sta_` id when one covers it |
 | `decide` | `approved` once every routed title approved this digest; `rejected`; `returned` | `approval.decided` |
 | `escalate`, or a second return for the same field | unchanged, at the next hop | `approval.requested`, or `owner.exception_opened` at the hop cap |
+| `escalate` of a kind with fixed approvers | unchanged, refused as `fixed_approver` | none |
+| a second return for the same field, of a kind with fixed approvers | `rejected`, by a decision whose reason is `returned_twice` | `approval.decided` |
 | `reserve` | `ready`, or `rejected` when treasury rejects, refused as `treasury_rejected` with treasury's reason | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
 | `issue` | `ready`. A retry returns the same capability until it is claimed (`already_issued`). Once it expires unclaimed, `expired`, refused as `capability_expired`, and treasury releases the reservations | `capability.issued`, once; then `action.transitioned` and treasury's `reservation.released` |
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
