@@ -26,6 +26,17 @@ test("the live reply goes to the sender alone, and the lookup finds it by its ke
 	assert.deepEqual(fake.sent.map((s) => [s.to, s.cc, s.bcc]), [[[SENDER], [], []]]);
 });
 
+test("each run signs its reply's unsubscribe link with a fresh throwaway key, so the link unsubscribes nobody", async () => {
+	const links = [];
+	for (let i = 0; i < 2; i++) {
+		const fake = tenant();
+		await liveReply((q) => fake.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
+		links.push(/https:\/\/example\.com\/unsubscribe\/\S+/.exec(fake.sent[0]?.content ?? "")?.[0]);
+	}
+	assert.ok(links[0] && links[1], "the reply carries the link");
+	assert.notEqual(links[0], links[1], "two runs, same time and recipient: a fixed key would sign the same link");
+});
+
 test("the report measures the landing time, and fails a reply that never lands or reached anyone else", async () => {
 	// Sent Items shows the copy only after 45 seconds.
 	const late = tenant();

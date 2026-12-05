@@ -8,7 +8,7 @@ import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, Disallowed, NoResponse, requestFor } from "../../executor/connector.ts";
 import { FakeGraph, GRAPH, GraphError } from "./fake.ts";
-import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, renewSubscription, type Subscription, webhook } from "./inbound.ts";
+import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, parseMessage, renewSubscription, type Subscription, webhook } from "./inbound.ts";
 import { ADDRESS, type Footer, KEY_PROPERTY, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
 import { unsubscribeLink, verifyToken } from "./unsubscribe.ts";
 
@@ -402,6 +402,44 @@ test("a gone token never stops a folder: the failed call spends no page, and a r
 	};
 	const r = await deltaRound(v.adapter.parsed, { ...v.io, send }, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT, 2);
 	assert.deepEqual([r.messages.map((m) => m.graph_id), r.cursor.skiptoken], [["msg-2", "msg-3", "msg-1", "msg-2"], "2"]);
+});
+
+test("a round restarts as a full sync once: a token gone again in that sync fails the round, for the next to retry", async () => {
+	const w = world();
+	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: AT });
+	// Graph loses the token three times in a row; only a round that restarts more than once would get past it.
+	const gone = new GraphError(410, "syncStateNotFound");
+	let lost = 0;
+	const send = (c: Call) => {
+		if (Object.keys(c.query).length && lost < 3) {
+			lost++;
+			throw gone;
+		}
+		return w.send(c);
+	};
+	await assert.rejects(deltaRound(w.adapter.parsed, { ...w.io, send }, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT, 10), (e) => e === gone);
+	assert.equal(lost, 2, "the stored token, then the full sync's $skiptoken: no second restart");
+});
+
+test("a Reply-To that is not one mail address is dropped, and one that is is lowercased", async () => {
+	const w = world();
+	for (const [i, replyTo] of ["undisclosed recipients", "Pat <pat@x.example.net>", "", "Pat@X.Example.NET"].entries())
+		w.fake.deliver(A, { id: `rt-${i}`, internetMessageId: `<rt${i}@x.example.net>`, from: "pat@x.example.net", replyTo, subject: "s", body: "b", receivedDateTime: AT });
+	const r = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	assert.deepEqual(
+		r.messages.slice(1).map((m) => [m.graph_id, m.reply_to]),
+		[
+			["rt-0", []],
+			["rt-1", []],
+			["rt-2", []],
+			["rt-3", ["pat@x.example.net"]],
+		],
+	);
+});
+
+test("a message without a Graph id is skipped, since nothing could reply to it or record it twice", () => {
+	for (const id of ["", undefined, null, 7]) assert.equal(parseMessage({ id, from: { emailAddress: { address: "pat@x.example.net" } }, subject: "s", body: { content: "b" } }, A, "inbox", AT), null, String(id));
+	assert.equal(parseMessage({ id: "m", subject: "s" }, A, "inbox", AT)?.graph_id, "m");
 });
 
 test("a sender that is not one mail address is recorded with no sender, and never stops the round", async () => {
