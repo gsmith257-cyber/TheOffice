@@ -34,6 +34,7 @@ test("Unit: a request bounced twice for the same field escalates", () => {
 	assert.deepEqual(returnOrEscalate("purchase", [], ["terms"]), { kind: "return" });
 	assert.deepEqual(returnOrEscalate("purchase", [["vendor"]], ["terms"]), { kind: "return" });
 	assert.deepEqual(returnOrEscalate("purchase", [["vendor"], ["terms"]], ["account", "terms"]), { kind: "escalate", repeated: ["terms"] });
+	assert.deepEqual(returnOrEscalate("purchase", [["terms"], ["vendor"]], ["terms"]), { kind: "escalate", repeated: ["terms"] }, "any earlier return counts, not only the latest");
 });
 
 test("Unit: a kind with fixed approvers never escalates, and a field returned twice rejects it back to its requester", () => {
@@ -44,6 +45,7 @@ test("Unit: a kind with fixed approvers never escalates, and a field returned tw
 		for (const from of ["ceo", "controller", "owner"] as const) assert.deepEqual(escalate(kind, 1, from, "gm", all), { route: "refused", reason: "fixed_approver" }, `${kind} from ${from}`);
 		assert.deepEqual(returnOrEscalate(kind, [], [field]), { kind: "return" });
 		assert.deepEqual(returnOrEscalate(kind, [[field]], ["expires_at", field]), { kind: "reject", reason: "returned_twice", repeated: [field] }, kind);
+		assert.deepEqual(returnOrEscalate(kind, [[field], ["expires_at"]], [field]), { kind: "reject", reason: "returned_twice", repeated: [field] }, `${kind}: a field returned two returns ago`);
 	}
 	// A kind whose approver is routed, or picked from a list that ends at the owner, still escalates.
 	assert.deepEqual(escalate("ledger.correction", 1, "controller", "worker", all), { route: "owner_exception", reason: "reached_owner" });

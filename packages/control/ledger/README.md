@@ -39,7 +39,7 @@ A line matches only its own entity's records. A reservation belongs to the entit
 | anything else, or a line with two candidates | nothing | Dr or Cr 1900 Suspense against 1000, and `suspense.opened` with the item, amount, owner and deadline |
 | any line dated in a closed period | nothing | the suspense entry, dated the first day of the next open period |
 
-The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names. It refuses 1000 and 1900, which say nothing about the line, with the reason `cash_or_suspense_account`. For a debit that pays a reservation, the owner names the reservation too.
+The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names. It refuses 1000 and 1900, which say nothing about the line, with the reason `cash_or_suspense_account`. For a debit that pays a reservation, the owner names the reservation too, and a reservation another bank line already took is refused with the reason `reservation_already_matched`.
 
 ## What a line tells treasury
 

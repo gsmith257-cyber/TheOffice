@@ -315,15 +315,19 @@ test("Unit: a card action or a wind-down never escalates, and a field returned t
 		["card.unfreeze", { card: "card-1" }, "card", "ceo"],
 		["venture.wind_down", { reason: "thesis falsified" }, "reason", "ceo"],
 	];
+	// A request's state, its hop count and its owner exceptions.
+	const trail = async (req: string) => [
+		await w.stateOf(req),
+		(await s.admin.query("select count(*)::int as n from approval_hop where action_request = $1", [req])).rows[0].n,
+		(await s.admin.query("select count(*)::int as n from owner_exception where action_request = $1", [req])).rows[0].n,
+	];
 	for (const [kind, fields, field, second] of kinds) {
 		const wind = kind === "venture.wind_down";
 		const draft = { kind, entity: w.entity, business: wind ? w.business : null, ...fields, expires_at: WEEK };
 		const where = wind ? {} : { task: w.entityTask };
-		const hops = async (req: string) => (await s.admin.query("select hop, approvers from approval_hop where action_request = $1 order by hop", [req])).rows.length;
-		const exceptions = async (req: string) => (await s.admin.query("select count(*)::int as n from owner_exception where action_request = $1", [req])).rows[0].n;
 		const a = ok(await w.submit("gm", draft, where));
 		assert.equal(reason(await w.a.escalate({ request: a.request, by: w.role.ceo, at: T1 })), "fixed_approver", kind);
-		assert.deepEqual([await w.stateOf(a.request), await hops(a.request), await exceptions(a.request)], ["pending_approval", 1, 0], kind);
+		assert.deepEqual(await trail(a.request), ["pending_approval", 1, 0], kind);
 		const b = ok(await w.submit("gm", draft, where));
 		assert.equal(ok(await w.a.decide({ request: b.request, approver: w.role.ceo, outcome: { outcome: "returned", fields: [field as never] }, at: T1 })).state, "returned");
 		const c = ok(await w.submit("gm", draft, { ...where, resubmits: b.request }));
@@ -332,7 +336,7 @@ test("Unit: a card action or a wind-down never escalates, and a field returned t
 		assert.deepEqual([out.escalated, out.owner_exception], [null, null]);
 		const d = (await s.admin.query("select outcome, reason, approver, fields from decision where id = $1", [out.decision])).rows[0];
 		assert.deepEqual(d, { outcome: "rejected", reason: "returned_twice", approver: w.role[second], fields: null }, kind);
-		assert.deepEqual([await w.stateOf(c.request), await hops(c.request), await exceptions(c.request)], ["rejected", 1, 0], kind);
+		assert.deepEqual(await trail(c.request), ["rejected", 1, 0], kind);
 		assert.deepEqual((await w.events(c.request)).slice(-1), ["approval.decided"]);
 	}
 });
