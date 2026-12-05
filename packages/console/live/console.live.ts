@@ -1,7 +1,8 @@
 // Build plan PR-09, Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with
-// Chromium's virtual authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, and a
-// passkey-signed policy change. It checks each step in the database and writes the screenshots in live/screenshots/.
-// It runs on a throwaway database with the fake Entra tenant, so no real tenant or credential is involved.
+// Chromium's virtual authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, a
+// passkey-signed policy change, and recovery from a lost passkey with the owner key. It checks each step in the
+// database and writes the screenshots in live/screenshots/. It runs on a throwaway database with the fake Entra
+// tenant, so no real tenant or credential is involved.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
 // Playwright and its Chromium come from the machine, not the workspace: `npm install -g playwright` and
 // `npx playwright install chromium` once, or a runner image that has them.
@@ -237,14 +238,43 @@ try {
 
 	await page.goto(`${w.base}/standing`);
 	await shot("17-standing", "the standing authorization editor");
-	await page.goto(`${w.base}/decisions`);
-	await page.locator("#document").fill(JSON.stringify(Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }])), null, 2));
-	await page.getByRole("button", { name: "Review and sign" }).click();
-	await page.getByRole("button", { name: "Sign with passkey" }).click();
-	await banner(/^Signed\. The owner decision record is version 1\./);
+	const signDecisions = async (version: number) => {
+		await page.goto(`${w.base}/decisions`);
+		await page.locator("#document").fill(JSON.stringify(Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }])), null, 2));
+		await page.getByRole("button", { name: "Review and sign" }).click();
+		await page.getByRole("button", { name: "Sign with passkey" }).click();
+		await banner(new RegExp(`^Signed\\. The owner decision record is version ${version}\\.`));
+	};
+	await signDecisions(1);
 	await shot("18-decisions", "the owner decision record, signed with the passkey like a policy");
 	const today = new Date().toISOString().slice(0, 10) as never;
 	assert.deepEqual(await w.a.startRefusals("production", today), []);
+
+	// The owner loses the only passkey: the authenticator forgets it. The page shows its removal record, which the
+	// operator signs with the owner key offline, and takes the signed removal back.
+	await cdp.send("WebAuthn.clearCredentials", { authenticatorId });
+	await page.goto(`${w.base}/passkey`);
+	const removal = JSON.parse((await page.locator("pre[data-removal]").first().textContent()) ?? "");
+	assert.equal(removal.credential_id, (await w.s.admin.query("select credential_id from owner_passkey where entity = $1", [w.entity])).rows[0].credential_id);
+	await page.locator("#document").fill(w.operatorSigns(removal));
+	await shot("21-passkey-lost", "the only passkey is lost: the page shows its removal record, and the operator's owner-key signature of it is pasted back");
+	await page.getByRole("button", { name: "Remove with the owner key" }).click();
+	await banner(/^Removed\./);
+	assert.equal((await w.a.startRefusals("production", today)).length, OWNER_DECISION_IDS.length, "start refuses the record the lost passkey signed");
+	await page.goto(`${w.base}/decisions`);
+	await page.getByText(/Version 1 is not in force: its signature no longer verifies/).waitFor();
+	await shot("22-decisions-not-in-force", "the decisions page says what start says: version 1's signer was removed, so it must be signed again");
+	// A new passkey, enrolled the way the first was, then the record signed again with it.
+	await page.goto(`${w.base}/passkey`);
+	await page.getByRole("button", { name: "Create a passkey" }).click();
+	await page.getByText("Passkey created.").waitFor();
+	await page.locator("#document").fill(w.operatorSigns(JSON.parse((await page.locator("pre[data-passkey-record]").textContent()) ?? "")));
+	await page.getByRole("button", { name: "Enroll" }).click();
+	await banner(/^Enrolled\./);
+	await signDecisions(2);
+	assert.deepEqual(await w.a.startRefusals("production", today), [], "the record the new passkey signed is in force");
+	await page.goto(`${w.base}/decisions`);
+	await shot("23-passkey-recovered", "a new passkey, enrolled with the operator's owner-key signature, signed version 2, and production starts again");
 
 	// A second passkey: the browser creates it, and the enrolled one signs its record, so it takes effect at once. The
 	// record the first passkey signed stays in force, so production still starts.
@@ -252,7 +282,7 @@ try {
 	await page.getByRole("button", { name: "Add a passkey" }).click();
 	await banner(/^Enrolled\./);
 	assert.equal(((await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials as unknown[]).length, 2);
-	assert.equal(await count("select count(*)::int as n from owner_passkey where entity = $1 and act = 'enrolled'", [w.entity]), 2);
+	assert.equal(await count("select count(*)::int as n from owner_passkey e where entity = $1 and act = 'enrolled' and not exists (select from owner_passkey r where r.entity = e.entity and r.credential_id = e.credential_id and r.act = 'removed')", [w.entity]), 2);
 	assert.deepEqual(await w.a.startRefusals("production", today), [], "adding a passkey keeps the decision record in force");
 	await shot("20-passkey-added", "a second passkey, signed by the first; each enrolled passkey has its own Remove");
 
