@@ -189,6 +189,34 @@ test("The owner releases by hand a one-off reservation the policy in force would
 	}
 });
 
+test("The policy page offers no Release for a flagged one-off whose capability an executor already claimed (05-treasury)", async () => {
+	const h = await harness("claimed");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const q = async (sql: string, values: unknown[] = []) => (await h.s.admin.query(sql, values)).rows;
+		const at = new Date().toISOString() as never;
+		const once = await h.submitOnce();
+		assert.ok((await h.a.decide({ request: once.request, approver: h.role.gm, outcome: { outcome: "approved", expires_at: h.purchase().expires_at as never }, at })).ok);
+		const reserved = await h.a.reserve({ request: once.request, at });
+		assert.ok(reserved.ok && reserved.value.reservation);
+		const one = reserved.value.reservation;
+		assert.ok((await h.a.issue({ request: once.request, at })).ok);
+		// The executor's claim: the capability's claimed_at, which control's release checks.
+		await q("update capability set claimed_at = now() where action_request = $1", [once.request]);
+		const policy = (await q("select document from policy_version where entity = $1 order by version desc limit 1", [h.entity]))[0].document;
+		const high = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
+		const body = field((await c.post("/policy/preview", { document: JSON.stringify(high) })).html, "body");
+		assert.match((await c.post("/policy/publish", { body, signature: h.signBody(body) })).html, /Published\./);
+		const row = new RegExp(`<tr data-reservation="${one}">.*?</tr>`).exec((await c.get("/policy")).html)?.[0] ?? "";
+		assert.match(row, /An executor claimed it/);
+		assert.doesNotMatch(row, /<form/);
+		assert.match((await c.post("/reservations/release", { reservation: one })).html, /Control refused: capability claimed\./);
+	} finally {
+		await h.close();
+	}
+});
+
 test("The passkey page enrolls the owner's passkey in the browser, and no page takes a private key", async () => {
 	const c = await signedIn();
 	const page = await c.get("/passkey");
