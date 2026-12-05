@@ -286,7 +286,9 @@ test("Billing pause: it pauses each subscription that can still charge and takes
 	for (const status of [...CHARGING, ...NOT_CHARGING]) w.fake.subscriptions.set(`sub_${status.replace("_", "")}`, { status, paused: null });
 	w.fake.invoices.set("in_first1", "open");
 	const r = ok(await w.pauseRequest(true));
-	assert.equal(ok(await w.ex.execute(r.cap)).state, "applied");
+	const done = ok(await w.ex.execute(r.cap));
+	assert.equal(done.state, "applied");
+	assert.ok(!("left" in done), "every subscription it tried took the pause");
 	const paused = subscriptionsOf(w);
 	for (const status of CHARGING) assert.equal(paused[`sub_${status.replace("_", "")}`], "void", status);
 	for (const status of NOT_CHARGING) assert.equal(paused[`sub_${status.replace("_", "")}`], null, status);
@@ -498,12 +500,13 @@ test("G-20: every hold and stop scope blocks a call no capability covers as bloc
 // The Live script against the fake Stripe, as the operator runs it against the sandbox, on this suite's cluster.
 async function live(...args: string[]): Promise<{ code: number; out: string; left: number }> {
 	const admin = Object.assign(new URL(s.url), { pathname: "/postgres" }).toString();
+	const scratch = async () => Number((await s.admin.query("select count(*) from pg_database where datname like 'office_treasury_live_%'")).rows[0].count);
+	const before = await scratch();
 	const r = await promisify(execFile)(process.execPath, [fileURLToPath(new URL("./live.ts", import.meta.url)), "--fake", ...args], { env: { ...process.env, DATABASE_URL: admin } }).then(
 		(x) => ({ code: 0, out: x.stdout + x.stderr }),
 		(e: { code: number; stdout: string; stderr: string }) => ({ code: e.code, out: e.stdout + e.stderr }),
 	);
-	const left = Number((await s.admin.query("select count(*) from pg_database where datname like 'office_treasury_live_%'")).rows[0].count);
-	return { ...r, left };
+	return { ...r, left: (await scratch()) - before };
 }
 
 test("Live: the fake run passes, and with a balance transaction no payout carried it stops at once, leaving no scratch database", async () => {

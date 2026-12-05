@@ -109,6 +109,10 @@ test("checkout is hosted, card-only and collects the billing address; billing pa
 	assert.deepEqual(form(calls[1]?.body), ["pause_collection%5Bbehavior%5D=void", "pause_collection%5Bresumes_at%5D="]);
 	assert.deepEqual(form(calls[0]?.restore?.body), ["pause_collection="]);
 	assert.deepEqual(pauseCalls(subs.slice(0, 1), ["in_1"], false, "req_9").map((x) => x.body), [{ pause_collection: { behavior: "keep_as_draft" } }]);
+	// Only a subscription that can still charge and takes the update is paused: incomplete takes only metadata and
+	// default_source, unpaid closes its invoices, and the rest generate none.
+	const idle = ["incomplete", "incomplete_expired", "unpaid", "paused", "canceled"].map((status, i) => ({ id: `sub_n${i}`, status, pause_collection: null }));
+	assert.deepEqual(pauseCalls(idle, [], true, "req_9"), []);
 	assert.deepEqual(idsOf({ object: "list", data: [{ id: "sub_1" }, { id: "../x" }] }), ["sub_1"]);
 	assert.throws(() => requestFor(m, { operation: "pause", params: { subscription: "sub_1/../../payouts" }, query: {}, body: null, key: null }, "k"), Disallowed);
 });
