@@ -236,7 +236,7 @@ The owner edits the policy in the console. A policy version is a JSON document w
 - Before saving, the console previews F, the envelopes and the limits at the current balance under both versions, side by side.
 - Validation: every amount is a nonnegative integer, the four shares sum to 10,000, the GM limit is at most the director limit, and the director limit is at most the CEO limit. Each policy applies to one entity.
 - A new version applies to the next decision. Every decision keeps the policy version it was made under.
-- A version takes effect only after the latest one. `control` refuses a version whose effective time is not later than the latest version's, as `stale_policy`, so a replayed earlier version cannot roll the policy back.
+- A version takes effect only after the latest one. `control` refuses a version whose effective time is not later than the latest version's, or whose signature an earlier version carries, as `stale_policy`, so a replayed earlier version cannot roll the policy back. The signature check also covers versions recorded before their effective time was stored.
 - Editing the policy cannot create a deposit or rewrite history. Later owner deposits are new financing events.
 
 ## Requesting more owner capital

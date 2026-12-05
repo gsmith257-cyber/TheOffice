@@ -781,11 +781,14 @@ export function authority(cfg: Config) {
 			const p = verifySignedPolicy(signed, await owner(c));
 			if (!p.ok) return refuse("owner_signature_required");
 			const id = newId("policy_version");
-			const latest = await one(c, "select coalesce(max(version), 0) + 1 as v, max(effective_at) as at from policy_version where entity = $1", [entity]);
-			// A version takes effect after the latest one, so a replayed earlier version cannot roll the policy back.
-			if (latest?.at && Date.parse(p.value.effective_at) <= (latest.at as Date).getTime()) return refuse("stale_policy");
+			const signature = JSON.parse(signed).signature;
+			const latest = await one(c, "select coalesce(max(version), 0) + 1 as v, bool_or(signature = $2) as replayed, max(effective_at) as at from policy_version where entity = $1", [entity, signature]);
+			// A version takes effect after the latest one, and carries no earlier version's signature, so a replayed
+			// earlier version cannot roll the policy back. The signature check covers versions recorded before 0012,
+			// which have no effective time.
+			if (latest?.replayed || (latest?.at && Date.parse(p.value.effective_at) <= (latest.at as Date).getTime())) return refuse("stale_policy");
 			const v = Number(latest?.v);
-			await c.query("insert into policy_version (id, entity, version, document, signature, effective_at) values ($1, $2, $3, $4, $5, $6)", [id, entity, v, p.value.policy, JSON.parse(signed).signature, p.value.effective_at]);
+			await c.query("insert into policy_version (id, entity, version, document, signature, effective_at) values ($1, $2, $3, $4, $5, $6)", [id, entity, v, p.value.policy, signature, p.value.effective_at]);
 			await append(c, "policy.published", null, { policy_version: id, version: v, ...withSession(session) });
 			return id;
 		});
