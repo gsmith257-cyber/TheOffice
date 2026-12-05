@@ -568,7 +568,8 @@ test("Blocker 4: a later payout's refund counts with the charge's earlier ones, 
 	assert.deepEqual(await bank(second.amount, on(4)), { matched: 0, suspense: 1, duplicates: 0 });
 });
 
-test("Should-fix 7: a refund shrinks the sale's refund holdback, and the dispute holdback holds only what is left", async () => {
+test("Should-fix 7: a refund shrinks the sale's refund holdback, the dispute holdback holds only what is left, and a sale refunded in full holds the dispute fee", async () => {
+	const FEE = (MANIFEST.disputes as { fee_cents: number }).fee_cents;
 	const w = await world();
 	const held = async (v: Awaited<ReturnType<typeof world>>) => [...(await v.t.snapshot(T0)).state.obligations.values()].reduce((x, y) => x + y, 0);
 	const refundCloses = iso(SALE_AT + REFUND_WINDOW_DAYS * DAY);
@@ -583,10 +584,11 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, and the dispute
 	await w.deliver(w.fake.refundedDelivery(full.charge));
 	await w.deliver(w.fake.refundedDelivery(part.charge));
 	await postProcessorEvents(w.db, w.ctx, offerOf);
-	assert.equal(await held(w), 3900, "the fully refunded sale holds nothing, the other what it has left");
+	// A refunded payment can still be disputed, and Stripe keeps its dispute fee (05-treasury, receipts and holdbacks).
+	assert.equal(await held(w), 3900 + FEE, "the fully refunded sale holds the dispute fee from its refund on, the other what it has left");
 	await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf);
-	// 10% of the 3,900 cents left, plus the fee; nothing for the sale refunded in full.
-	assert.equal(await held(w), 390 + (MANIFEST.disputes as { fee_cents: number }).fee_cents);
+	// 10% of the 3,900 cents left plus the fee, and the fee for the sale refunded in full.
+	assert.equal(await held(w), 390 + FEE + FEE);
 	// A refund posted before its sale sizes the sale's holdback when the sale posts.
 	const v = await world();
 	const late = v.fake.pay(4900);
@@ -596,6 +598,15 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, and the dispute
 	await s.admin.query("update processor_event set received_at = received_at + interval '1 hour' where connector = $1 and type = 'charge.succeeded'", [v.connector]);
 	await postProcessorEvents(v.db, v.ctx, offerOf);
 	assert.equal(await held(v), 900);
+	// A sale whose refund in full posted first holds the dispute fee alone.
+	const u = await world();
+	const gone = u.fake.pay(4900);
+	await u.deliver(gone);
+	ok(await u.ex.execute(ok(await u.refundRequest(gone.charge, 4900)).cap));
+	await u.deliver(u.fake.refundedDelivery(gone.charge));
+	await s.admin.query("update processor_event set received_at = received_at + interval '1 hour' where connector = $1 and type = 'charge.succeeded'", [u.connector]);
+	await postProcessorEvents(u.db, u.ctx, offerOf);
+	assert.deepEqual((await u.obligations()).map((o) => [o.kind, o.amount, o.closed_at]), [["dispute", FEE, null]]);
 });
 
 test("Blocker 2, G-14: a policy whose dispute_days is shorter than the processor's dispute window is refused where the connector and the holdbacks load it", async () => {
