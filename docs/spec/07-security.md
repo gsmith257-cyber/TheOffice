@@ -151,7 +151,7 @@ The stop runs these steps in order:
 
 The stop's exit test fails on any provider charge or authenticated call after the stop timestamp other than stop-runbook actions. It reads executor receipts and, where available, the provider's own logs. Reporting residual exposure does not pass the test.
 
-`owner.resume` reverses the stop scope by scope. Writes resume only after reconciliation shows no unexplained difference.
+`owner.resume` reverses the stop scope by scope. Writes resume only after reconciliation shows no unexplained difference. Billing restarts only with the owner's approval: for each billing pause in the lifted scope, `control` opens a `billing.resume` action request that lists each subscription whose pause landed, or whose answer was lost, with the `pause_collection` it had before. It is not a stop-runbook action, so a stop still in force over the business blocks it. The executor restores a subscription only while its `pause_collection` is still what the pause set, and resumes collection when the subscription's own resume date has passed. A subscription canceled or changed since stays as it is, and the receipt lists it as left. Voided invoices stay void.
 
 ## Backups, restore and replay
 

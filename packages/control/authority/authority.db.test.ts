@@ -552,7 +552,7 @@ test("G-31: starting production with O-7 unset exits with owner_decision_missing
 });
 
 test("G-19: the action_kind table holds the registry's rows", async () => {
-	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail from action_kind order by kind collate "C"`)).rows;
+	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail, runbook from action_kind order by kind collate "C"`)).rows;
 	const want = Object.entries(ACTION_KINDS)
 		.sort(([a], [b]) => (a < b ? -1 : 1))
 		.map(([kind, k]) => ({
@@ -565,6 +565,7 @@ test("G-19: the action_kind table holds the registry's rows", async () => {
 			approvers: k.approval.mode === "routed" ? null : [...k.approval.titles],
 			stop_runbook: k.stopRunbook,
 			rail: k.rail,
+			runbook: k.runbook,
 		}));
 	assert.deepEqual(rows, want);
 });

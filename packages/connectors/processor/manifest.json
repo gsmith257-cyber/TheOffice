@@ -28,7 +28,7 @@
 	"price": "stripe.com/pricing, read 5 December 2026: a 15-dollar dispute received fee, never returned, a 15-dollar dispute countered fee, returned when the dispute is won, and a 15-dollar dispute appealed fee for appealing a lost one. disputes.fee_cents holds the received and countered fees, what a dispute costs up to its first decision; an appeal costs 15 dollars more. The standard US card pricing was not read: the operator confirms it on the sandbox run.",
 	"rate_limits": "Stripe's documented test-mode limits, confirmed on the sandbox run",
 	"retry": { "idempotency": true, "lookup": "refunds", "max_landing_seconds": 120, "key_lifetime_seconds": 86400 },
-	"approvals": ["refund", "billing.pause"],
+	"approvals": ["refund", "billing.pause", "billing.resume"],
 	"audit_fields": ["provider_ref", "amount_cents"],
 	"usage_feed": { "none": "a processor charges per sale, and the ledger records each sale from its own events" },
 	"effects_feed": { "operation": "balance_transactions" },

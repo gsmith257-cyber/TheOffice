@@ -388,7 +388,7 @@ export function executor(cfg: Config) {
 		if (row.claimed_at !== null) return refuse("already_claimed");
 		if (row.state !== "ready") return refuse("not_ready");
 		const running = { p, a, conn };
-		if (ACTION_KINDS[a.kind].stopRunbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
+		if (ACTION_KINDS[a.kind].runbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
 		const call = conn.adapter.write(a, p.idempotency_key);
 		const req = request(conn, call);
 		const callId = await called(running, call, req, true);
@@ -406,15 +406,16 @@ export function executor(cfg: Config) {
 		return resolve(running, sentAt + conn.manifest.retry.max_landing_seconds * 1000);
 	}
 
-	// A stop runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,
-	// read or write, has its provider.called row first and a receipt after. A round whose plan is empty confirms the
-	// effect. A lost answer makes the action ambiguous, and the next round starts only once that call can no longer
-	// land, so its fresh reads see it if it did and nothing is sent twice (G-16). The owner stop does not halt it, since
-	// it is the stop's own runbook. When its plan still has writes after `lookupsAfterBound` answered rounds, it ends
-	// applied if a write it sent has landed, with the writes left in its outcome and receipt, and fails with them in its
-	// receipt if none has. A write landed when the adapter reads its answer as landed, or, for one whose answer was lost,
-	// when a later plan no longer holds it; a write the provider refused has not landed, whatever the plan holds. It stays ambiguous after `lookupsAfterBound` rounds with a lost answer. Its receipts
-	// show which calls landed, and each write's receipt carries the write's restore.
+	// A runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,
+	// read or write, has its provider.called row first and a receipt after. A round whose plan has nothing to send
+	// confirms the effect, with the writes the adapter marked `left`. A lost answer makes the action ambiguous, and the
+	// next round starts only once that call can no longer land, so its fresh reads see it if it did and nothing is sent
+	// twice (G-16). The owner stop does not halt a stop runbook kind. When its plan still has writes after
+	// `lookupsAfterBound` answered rounds, it ends applied if a write it sent has landed, with the writes left in its
+	// outcome and receipt, and fails with them in its receipt if none has. A write landed when the adapter reads its
+	// answer as landed, or, for one whose answer was lost, when a later plan no longer holds it; a write the provider
+	// refused has not landed, whatever the plan holds. It stays ambiguous after `lookupsAfterBound` rounds with a lost
+	// answer. Its receipts show which calls landed, and each write's receipt carries the write's restore.
 	// recover() starts it claimed and ambiguous, after the capability's expiry plus the landing bound.
 	async function runbook(run: Running, from: { claimed: boolean; ambiguous: boolean; deadline: number }): Promise<Outcome> {
 		const { a, p, conn } = run;
@@ -456,10 +457,15 @@ export function executor(cfg: Config) {
 		};
 		for (;;) {
 			try {
-				const plan = await adapter.runbook(a, p.idempotency_key, one);
-				if (!plan.length) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect"), writes };
+				const steps = await adapter.runbook(a, p.idempotency_key, one, clock.now());
+				const plan = steps.filter((s) => !s.left);
+				const skipped = steps.filter((s) => s.left).map(({ restore, left, ...c }) => c);
+				if (!plan.length) {
+					const done = { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", skipped), writes } as const;
+					return skipped.length ? { ...done, left: skipped } : done;
+				}
 				if (++full > limit) {
-					const left = plan.map(({ restore, ...c }) => c);
+					const left = [...plan.map(({ restore, left, ...c }) => c), ...skipped];
 					if (landed.size || [...lost].some((k) => !plan.some((c) => c.key === k))) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", left), writes, left };
 					return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect", left) };
 				}
@@ -528,7 +534,7 @@ export function executor(cfg: Config) {
 			const conn = connectorFor(a);
 			if (!conn) continue;
 			const run = { p, a, conn };
-			if (ACTION_KINDS[a.kind].stopRunbook) {
+			if (ACTION_KINDS[a.kind].runbook) {
 				const sent_at = iso(Date.parse(String(r.claimed_at)));
 				if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at, answer: "no_response", effect: null, trigger: "result_unknown" });
 				out.push({ capability: p.capability, outcome: await runbook(run, { claimed: true, ambiguous: true, deadline: Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000 }) });

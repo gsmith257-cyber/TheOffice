@@ -1,7 +1,7 @@
 // The Stripe adapter (build plan PR-10): the calls each action maps to, and how to read Stripe's answers. Every call
 // is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
 import { readFileSync } from "node:fs";
-import type { Action } from "@theoffice/core/authority/action.ts";
+import type { Action, Restore } from "@theoffice/core/authority/action.ts";
 import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type Step } from "@theoffice/executor/connector.ts";
 
@@ -83,7 +83,8 @@ export class Stripe implements Adapter {
 	// open invoice when the owner chose to void them. Stripe lists every subscription that is not canceled when the
 	// list names no status, and a paused one keeps its status and shows its pause_collection, so a plan made again after
 	// the pause landed is empty.
-	async runbook(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Step[]> {
+	async runbook(action: Action, key: string, read: (call: Call) => Promise<unknown>, now: number): Promise<Step[]> {
+		if (action.kind === "billing.resume") return resumeCalls(await pages(PARSED, listCall("subscriptions"), read), action.restores, action.void_open_invoices, key, now);
 		if (action.kind !== "billing.pause") throw new Disallowed(`stripe: ${action.kind} is not a runbook of this connector`);
 		const listed = await pages(PARSED, listCall("subscriptions"), read);
 		const open = action.void_open_invoices ? await pages(PARSED, listCall("open_invoices"), read) : [];
@@ -150,19 +151,40 @@ const collectionSetBy = (call: Call): PauseCollection => {
 };
 const sameCollection = (a: PauseCollection, b: PauseCollection): boolean => (a ?? null) === (b ?? null) || (!!a && !!b && a.behavior === b.behavior && (a.resumes_at ?? null) === (b.resumes_at ?? null));
 export function pauseCalls(subscriptions: readonly Record<string, unknown>[], invoices: readonly string[], voidOpen: boolean, key: string): Step[] {
-	const chosen = voidOpen ? "void" : "keep_as_draft";
-	const pause = (subscription: string, body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription }, query: {}, body, key: k });
+	const pause =(subscription: string, body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription }, query: {}, body, key: k });
 	const pauses = subscriptions.flatMap((s): Step[] => {
 		const id = s.id;
 		if (typeof id !== "string" || !PROVIDER_ID.test(id) || !CHARGES.has(String(s.status))) return [];
 		const had = s.pause_collection as PauseCollection;
 		const resumes = had?.resumes_at ?? null;
-		const behavior = had?.behavior === "mark_uncollectible" ? "mark_uncollectible" : chosen;
+		const behavior = pausedTo(had, voidOpen);
 		if (had?.behavior === behavior && resumes === null) return [];
 		const restore = pause(id, { pause_collection: had ? { behavior: had.behavior, resumes_at: resumes ?? "" } : "" }, null);
 		return [{ ...pause(id, { pause_collection: resumes === null ? { behavior } : { behavior, resumes_at: "" } }, `${key}/pause/${id}`), restore }];
 	});
 	return [...pauses, ...(voidOpen ? invoices.map((i): Call => ({ operation: "void_invoice", params: { invoice: i }, query: {}, body: null, key: `${key}/void/${i}` })) : [])];
+}
+
+// The behavior a pause sets, with no resumes_at: an uncollectible pause stays one, and any other takes the owner's
+// choice.
+const pausedTo = (had: PauseCollection, voidOpen: boolean) => (had?.behavior === "mark_uncollectible" ? "mark_uncollectible" : voidOpen ? "void" : "keep_as_draft");
+
+// owner.resume's billing restore (docs/spec/07-security.md#the-owner-stop), for each restore the owner approved, from
+// the subscription as Stripe lists it now. One still as the pause left it gets its restore, which resumes collection
+// when its own resumes_at has passed. One already restored needs nothing. One canceled, changed since the pause, or
+// that the pause never reached is left as it is. Voided invoices stay void.
+export function resumeCalls(subscriptions: readonly Record<string, unknown>[], restores: readonly Restore[], voidOpen: boolean, key: string, now: number): Step[] {
+	const listed = new Map(subscriptions.map((s) => [s.id, s.pause_collection as PauseCollection]));
+	return restores.flatMap((r): Step[] => {
+		const id = r.params.subscription;
+		const had = (r.body?.pause_collection || null) as PauseCollection;
+		const passed = typeof had?.resumes_at === "number" && had.resumes_at * 1000 <= now;
+		const call: Call = { ...r, body: passed ? { pause_collection: "" } : r.body, key: `${key}/restore/${id}` };
+		const current = listed.get(id);
+		if (current !== undefined && sameCollection(current, collectionSetBy(call))) return [];
+		const asPaused = r.operation === "pause" && current !== undefined && sameCollection(current, { behavior: pausedTo(had, voidOpen), resumes_at: null });
+		return [asPaused ? call : { ...call, left: true }];
+	});
 }
 
 export const idsOf = (answer: unknown): string[] => rows(answer).flatMap((r) => (typeof r.id === "string" && PROVIDER_ID.test(r.id) ? [r.id] : []));

@@ -68,6 +68,17 @@ create table capability_operation (
 );
 insert into capability_operation values ('stripe', 'pause'), ('stripe', 'refund'), ('stripe', 'void_invoice');
 
+-- G-19: a runbook kind is several calls its adapter plans in rounds. Each stop runbook kind is one, and so is
+-- billing.resume, which owner.resume opens for each billing pause a stop left (docs/spec/07-security.md#the-owner-stop).
+-- It is owner-approved and not a stop runbook kind, so a stop still in force blocks it. One pause has at most one live
+-- resume, so a second owner.resume over the same business opens none.
+alter table action_kind add column runbook boolean not null default false;
+update action_kind set runbook = true where stop_runbook;
+insert into action_kind (kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail, runbook) values
+	('billing.resume', false, 'data', 'external', false, 'all', '{owner}', false, null, true);
+create unique index action_request_one_resume on action_request ((action ->> 'pause'))
+where action ->> 'kind' = 'billing.resume' and state not in ('rejected', 'returned', 'expired', 'failed');
+
 create or replace function event_chain(p_type text, p_entity text, p_business text, p_payload jsonb) returns text language plpgsql stable set search_path = public, pg_temp as $$
 declare
 	t public.event_type;
