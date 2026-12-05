@@ -63,6 +63,14 @@ test("a policy signed by the owner verifies to the parsed policy", () => {
 	assert.deepEqual(r.value, { policy: p.value, editor: "owner", effective_at: "2026-12-01T00:00:00.000Z" });
 });
 
+test("G-08: a signed new version with a key the policy does not define is refused, and a stored one reads without it", () => {
+	for (const extra of [{ ...launch, burst_cents: 1 }, changed(["velocity_cap", "burst_cents"], 1), { ...launch, __proto__: 1 }])
+		assert.deepEqual(refusal(signed(body(extra))), [SIGNED_POLICY_REFUSALS.unknown_key], JSON.stringify(extra).slice(-60));
+	const stored = parsePolicy(changed(["velocity_cap", "burst_cents"], 1));
+	assert.ok(stored.ok);
+	assert.deepEqual(stored.value, (parsePolicy(launch) as { ok: true; value: unknown }).value);
+});
+
 test("changing the input after parsing leaves the parsed policy unchanged", () => {
 	const raw = structuredClone(launch) as { shrink_order: string[]; reserve: { floor_cents: number } };
 	const p = parsePolicy(raw);

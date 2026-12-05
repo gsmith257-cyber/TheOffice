@@ -569,6 +569,19 @@ test("A policy version takes effect after the latest one: a replayed earlier ver
 	assert.deepEqual(await floor(), { version: 4, floor: "50000" });
 });
 
+test("G-08: control refuses a new policy version with a key the policy does not define, and still reads a stored one", async () => {
+	const w = await world();
+	const extra = { ...(vectors.policy as object), burst_cents: 1 };
+	assert.equal(reason(await w.a.publishPolicy(signDocument({ editor: "owner", effective_at: hoursAfter(T0, 24), policy: extra }, owner.privateKey))), "unknown_policy_key");
+	assert.equal(await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]), 1, "a refused version writes nothing");
+	// A version stored with such a key, as a later control could write: this one reads it without the key.
+	await s.admin.query("insert into policy_version (id, entity, version, document, signature) values ($1, $2, 2, $3, 'fixture')", [newId("policy_version"), w.entity, extra]);
+	const { policy } = await treasury(s.control, w.entity).snapshot(T1);
+	assert.equal(policy.velocity_cap.max_cents, (vectors.policy as { velocity_cap: { max_cents: number } }).velocity_cap.max_cents);
+	assert.ok(!("burst_cents" in policy));
+	await readyPurchase(w);
+});
+
 test("A policy version recorded before migration 0012 has no effective time, and its replay is refused from the first publish after it", async () => {
 	const w = await world();
 	const policy = vectors.policy as { reserve: object };
