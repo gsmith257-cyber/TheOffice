@@ -396,9 +396,32 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 }
 
 // Parse an owner-signed policy at the boundary. Every rule here protects an invariant the vectors rely on.
+// Every key a policy defines. parsePolicy refuses any other, as control refuses a new version that holds one, so the
+// owner never signs a rule that nothing enforces (docs/spec/05-treasury.md#owner-settings).
+const limitKeys = { share_of_free_cash_bps: true, max_cents: true };
+const POLICY_KEYS: Record<keyof Policy, unknown> = {
+	entity: true,
+	reserve: { floor_cents: true, share_bps: true },
+	free_cash_shares_bps: Object.fromEntries(CATEGORIES.map((c) => [c, true])),
+	single_action_limits: { gm: limitKeys, director: limitKeys, ceo: limitKeys },
+	shrink_order: true,
+	bank_feed_max_age_hours: true,
+	related_spend_window_hours: true,
+	velocity_cap: { window_hours: true, max_cents: true },
+	forecast_horizon_months: true,
+	holdbacks: { refund_window_share_bps: true, dispute_share_bps: true, dispute_days: true },
+	paid_inference_overage_cents_per_month: true,
+};
+const unknownKeys = (r: unknown, known: unknown, at: string): string[] =>
+	typeof r === "object" && r !== null && !Array.isArray(r)
+		? Object.keys(r).flatMap((k) =>
+				typeof known === "object" && known !== null && Object.hasOwn(known, k) ? unknownKeys((r as Record<string, unknown>)[k], (known as Record<string, unknown>)[k], `${at}${k}.`) : [`${at}${k}`],
+			)
+		: [];
+
 export function parsePolicy(raw: unknown): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
 	const p = raw as Policy;
-	const errors: string[] = [];
+	const errors: string[] = unknownKeys(raw, POLICY_KEYS, "").map((k) => `${k} is not a policy key`);
 	const nat = (path: string, v: unknown) => {
 		if (!Number.isInteger(v) || (v as number) < 0) errors.push(`${path} must be a nonnegative integer`);
 	};
