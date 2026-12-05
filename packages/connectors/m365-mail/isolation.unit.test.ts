@@ -10,6 +10,12 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { type ExchangeRows, exchangeChecks, GRAPH_APP_ID } from "./isolation.ts";
 
+// The Office 365 Exchange Online resource, whose application roles include EWS's full_access_as_app, with its
+// application id and role id as Learn gives them (Authenticate an EWS application by using OAuth).
+const EXCHANGE_APP_ID = "00000002-0000-0ff1-ce00-000000000000";
+const EWS_ROLE = "dc890d15-9560-4a4c-9b7f-a736ec74ec40";
+const MANAGE_AS_APP = "dc50a0fb-09a3-484d-be87-e023b12c6440";
+
 const A = "support@a.example.com";
 const B = "support@b.example.com";
 const OWNER = "owner@owner.example.org";
@@ -19,7 +25,7 @@ const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
 const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], status: 200, foreignNext: false, hosts: [] as string[] };
+const tenant = { reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [{ appRoleId: MANAGE_AS_APP, principalDisplayName: "exchange admin automation" }] as { appRoleId: string; principalDisplayName: string }[], status: 200, foreignNext: false, hosts: [] as string[] };
 
 let server: Server;
 let base: string;
@@ -42,6 +48,9 @@ before(async () => {
 		if (token !== "fixture-scan") return json(401, { error: { code: "InvalidAuthenticationToken" } });
 		if (url.pathname === "/v1.0/servicePrincipals" && url.searchParams.get("$filter") === `appId eq '${GRAPH_APP_ID}'`)
 			return json(200, { value: [{ id: "graph-sp", appRoles: [{ id: MAIL_READ, value: "Mail.Read" }, { id: "df021288-bdef-4463-88db-98f22de89214", value: "User.Read.All" }, ...OTHER_READERS.map((value) => ({ id: `role-${value}`, value }))] }] });
+		if (url.pathname === "/v1.0/servicePrincipals" && url.searchParams.get("$filter") === `appId eq '${EXCHANGE_APP_ID}'`)
+			return json(200, { value: [{ id: "exo-sp", appRoles: [{ id: EWS_ROLE, value: "full_access_as_app" }, { id: MANAGE_AS_APP, value: "Exchange.ManageAsApp" }] }] });
+		if (url.pathname === "/v1.0/servicePrincipals/exo-sp/appRoleAssignedTo") return json(200, { value: tenant.exchangeGrants });
 		if (url.pathname === "/v1.0/servicePrincipals/graph-sp/appRoleAssignedTo") {
 			const page = Number(url.searchParams.get("page") ?? 0);
 			const rest = tenant.grants.slice(page, page + 1);
@@ -184,4 +193,16 @@ test("the Graph checks refuse to run within 2 hours of a scope change, and throt
 	}
 	const elsewhere = await run(["--graph-base", "http://graph.evil.example"]);
 	assert.equal(elsewhere.code, 2);
+});
+
+test("G-27: an app with EWS's full_access_as_app on the Office 365 Exchange Online resource fails the scan", async () => {
+	tenant.exchangeGrants.push({ appRoleId: EWS_ROLE, principalDisplayName: "fixture EWS app" });
+	try {
+		const r = await run();
+		assert.equal(r.code, 1);
+		assert.deepEqual(failed(r), [SCAN]);
+		assert.match(JSON.stringify(r.report), /fixture EWS app/);
+	} finally {
+		tenant.exchangeGrants.pop();
+	}
 });

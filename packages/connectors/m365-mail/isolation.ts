@@ -1,7 +1,7 @@
 // The mailbox isolation test and the tenant-wide Mail.* scan (docs/runbooks/m365-bootstrap.md, gate G-27). The
 // operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
 //
-//   M365_TOKEN_APP=<business A's app token> M365_TOKEN_SCAN=<directory reader token> \
+//   M365_TOKEN_APP=<business A's app token> M365_TOKEN_SCAN=<a token of an app with only Application.Read.All> \
 //   node packages/connectors/m365-mail/isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> \
 //     --last-scope-change <ISO time> [--exchange <Test-ServicePrincipalAuthorization results.json>]
 //
@@ -14,14 +14,19 @@
 //     that cache (https://learn.microsoft.com/exchange/permissions-exo/application-rbac#limitations)
 //   - Entra grants and RBAC grants are a union, so a tenant-wide grant that reads mail defeats the scope (same page,
 //     FAQ). The permissions that read mail in every mailbox are those of the supported application roles that read
-//     mail: Mail.*, Mail-Advanced.*, MailboxItem.* and EWS.AccessAsApp (same page, Supported Application Roles), and
-//     EWS's legacy full_access_as_app.
-//   - the Microsoft Graph service principal's appRoleAssignedTo lists every app granted Graph application permissions
+//     mail: Mail.*, Mail-Advanced.*, MailboxItem.* and EWS.AccessAsApp (same page, Supported Application Roles).
+//   - EWS's full_access_as_app is an application role of the Office 365 Exchange Online resource, application id
+//     00000002-0000-0ff1-ce00-000000000000, not of Microsoft Graph
+//     (https://learn.microsoft.com/exchange/client-developer/exchange-web-services/how-to-authenticate-an-ews-application-by-using-oauth,
+//     https://learn.microsoft.com/exchange/permissions-exo/application-access-policies, read 5 December 2026). EWS in
+//     Exchange Online retires completely in April 2027, after which that grant reads nothing.
+//   - a service principal's appRoleAssignedTo lists every app granted its application permissions
 //     (https://learn.microsoft.com/graph/api/serviceprincipal-list-approleassignedto?view=graph-rest-1.0)
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 export const GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000";
+export const EXCHANGE_APP_ID = "00000002-0000-0ff1-ce00-000000000000";
 export const SETTLE_HOURS = 2;
 
 export type Get = (url: string, token: string) => Promise<{ status: number; json: unknown }>;
@@ -43,26 +48,40 @@ async function read(get: Get, base: string, token: string, mailbox: string): Pro
 	return [401, 403, 404].includes(status) ? "denied" : "unknown";
 }
 
-// Every app with an application permission on Microsoft Graph that reads mail. Pages follow @odata.nextLink only on the
-// base's own host: a link to any other host leaves the scan unknown, and the scan token is never sent there.
+// Every app with an application permission that reads mail, on Microsoft Graph or on Office 365 Exchange Online. A
+// tenant always has Graph's service principal; one without Exchange Online's has no grant on it. Pages follow
+// @odata.nextLink only on the base's own host: a link to any other host leaves the scan unknown, and the scan token is
+// never sent there.
 export async function tenantWideMail(get: Get, base: string, token: string): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
-	const sp = await get(`${base}/v1.0/servicePrincipals?$filter=${encodeURIComponent(`appId eq '${GRAPH_APP_ID}'`)}&$select=id,appRoles`, token);
-	if (sp.status !== 200) return { ok: false, status: sp.status };
-	const graph = (sp.json as { value?: { id: string; appRoles?: { id: string; value?: string }[] }[] }).value?.[0];
-	if (!graph) return { ok: false, status: 404 };
-	const mailRoles = new Set((graph.appRoles ?? []).filter((r) => readsMail(r.value)).map((r) => r.id));
 	const apps: string[] = [];
-	let url: string | undefined = `${base}/v1.0/servicePrincipals/${graph.id}/appRoleAssignedTo`;
+	for (const appId of [GRAPH_APP_ID, EXCHANGE_APP_ID]) {
+		const sp = await get(`${base}/v1.0/servicePrincipals?$filter=${encodeURIComponent(`appId eq '${appId}'`)}&$select=id,appRoles`, token);
+		if (sp.status !== 200) return { ok: false, status: sp.status };
+		const resource = (sp.json as { value?: { id: string; appRoles?: { id: string; value?: string }[] }[] }).value?.[0];
+		if (!resource) {
+			if (appId === GRAPH_APP_ID) return { ok: false, status: 404 };
+			continue;
+		}
+		const failed = await assignedMail(get, base, token, resource, apps);
+		if (failed !== null) return { ok: false, status: failed };
+	}
+	return { ok: true, apps: [...new Set(apps)].sort() };
+}
+
+// Adds to `apps` each app assigned one of the resource's roles that reads mail. Null, or why the listing failed.
+async function assignedMail(get: Get, base: string, token: string, resource: { id: string; appRoles?: { id: string; value?: string }[] }, apps: string[]): Promise<number | string | null> {
+	const mailRoles = new Set((resource.appRoles ?? []).filter((r) => readsMail(r.value)).map((r) => r.id));
+	let url: string | undefined = `${base}/v1.0/servicePrincipals/${resource.id}/appRoleAssignedTo`;
 	while (url) {
 		const page = await get(url, token);
-		if (page.status !== 200) return { ok: false, status: page.status };
+		if (page.status !== 200) return page.status;
 		const body = page.json as { value?: { appRoleId?: string; principalDisplayName?: string; principalId?: string }[]; "@odata.nextLink"?: string };
 		for (const a of body.value ?? []) if (a.appRoleId && mailRoles.has(a.appRoleId)) apps.push(a.principalDisplayName ?? a.principalId ?? "unnamed app");
 		const next = body["@odata.nextLink"];
-		if (next !== undefined && (typeof next !== "string" || !URL.canParse(next) || new URL(next).origin !== new URL(base).origin)) return { ok: false, status: "a nextLink to another host" };
+		if (next !== undefined && (typeof next !== "string" || !URL.canParse(next) || new URL(next).origin !== new URL(base).origin)) return "a nextLink to another host";
 		url = next;
 	}
-	return { ok: true, apps: [...new Set(apps)].sort() };
+	return null;
 }
 
 // What Exchange's own test says: every role that reads mail in scope for the business's mailbox, out of scope for each
