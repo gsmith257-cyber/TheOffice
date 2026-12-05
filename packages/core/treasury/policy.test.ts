@@ -13,7 +13,7 @@ const body = (policy: unknown = launch) => ({ policy, editor: "owner", effective
 const signed = (b: Record<string, unknown>, key: KeyObject = owner.privateKey) =>
 	canonical({ ...b, signature: sign(null, Buffer.from(canonical(b)), key).toString("base64") });
 const refusal = (text: string, key: KeyObject = owner.publicKey) => {
-	const r = verifySignedPolicy(text, { key, passkey: null });
+	const r = verifySignedPolicy(text, { key, passkeys: [] });
 	return r.ok ? "accepted" : r.errors;
 };
 
@@ -57,7 +57,7 @@ test("G-30: a signed split summing to 9,900 is refused", () => {
 });
 
 test("a policy signed by the owner verifies to the parsed policy", () => {
-	const r = verifySignedPolicy(signed(body()), { key: owner.publicKey, passkey: null });
+	const r = verifySignedPolicy(signed(body()), { key: owner.publicKey, passkeys: [] });
 	const p = parsePolicy(launch);
 	assert.ok(r.ok && p.ok);
 	assert.deepEqual(r.value, { policy: p.value, editor: "owner", effective_at: "2026-12-01T00:00:00.000Z" });

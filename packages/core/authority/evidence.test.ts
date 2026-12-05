@@ -80,13 +80,13 @@ const allDecided = (review_on = "2027-11-30"): OwnerDecisions =>
 test("G-31: starting production with O-7 unset exits with owner_decision_missing:O-7", () => {
 	const { "O-7": _, ...rest } = allDecided();
 	const text = signDocument({ editor: "owner", effective_at: "2026-11-30T00:00:00Z", decisions: rest }, keys.privateKey);
-	const signed = verifyOwnerDecisions(text, { key: keys.publicKey, passkey: null });
+	const signed = verifyOwnerDecisions(text, { key: keys.publicKey, passkeys: [] });
 	assert.ok(signed.ok);
 	assert.deepEqual(startRefusals(signed.value.decisions, day("2026-12-01")), ["owner_decision_missing:O-7"]);
 	assert.deepEqual(startRefusals(allDecided("2026-12-01"), day("2026-12-01")).length, 21, "every decision past its review date");
 	assert.deepEqual(startRefusals(allDecided(), day("2026-12-01")), []);
-	assert.equal(verifyOwnerDecisions(text, { key: other.publicKey, passkey: null }).ok, false, "signed by someone else");
-	assert.equal(verifyOwnerDecisions(text.replace("O-8", "O-9"), { key: keys.publicKey, passkey: null }).ok, false);
+	assert.equal(verifyOwnerDecisions(text, { key: other.publicKey, passkeys: [] }).ok, false, "signed by someone else");
+	assert.equal(verifyOwnerDecisions(text.replace("O-8", "O-9"), { key: keys.publicKey, passkeys: [] }).ok, false);
 });
 
 function* markdown(dir: string): Generator<string> {

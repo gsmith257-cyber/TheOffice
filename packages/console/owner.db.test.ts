@@ -4,7 +4,10 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/owner.db.test.ts
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { canonical } from "../core/authority/digest.ts";
 import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
+import { signDocument } from "../core/authority/signed.ts";
+import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { client, type Harness, harness, OWNER } from "./harness.ts";
 
 let w: Harness;
@@ -142,6 +145,43 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js"]) {
 		const html = (await c.get(path)).html;
 		assert.doesNotMatch(html, /pkcs8|importKey|name="(private|key)"/i, path);
+	}
+});
+
+test("The owner enrolls a first passkey through the operator's step, adds a second that the first signs, and removes the first; a record the first signed stays in force until then", async () => {
+	const h = await harness("passkeys", { enrolled: false });
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator;
+		const empty = await c.get("/passkey");
+		assert.match(empty.html, /No passkey is enrolled yet/);
+		assert.match(empty.html, /<form method="post" action="\/passkey\/enroll"/, "the operator's signed record is pasted here");
+		assert.match((await c.post("/passkey/enroll", { document: canonical({ ...a.record, signature: a.sign(canonical(a.record)) }) })).html, /Control refused: owner signature required\./, "a passkey cannot enroll itself");
+		assert.match((await c.post("/passkey/enroll", { document: signDocument(a.record, h.owner.privateKey) })).html, /Enrolled\./);
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		const body = field((await c.post("/decisions/preview", { document: JSON.stringify(decisions) })).html, "body");
+		assert.match((await c.post("/decisions/sign", { body, signature: a.sign(body) })).html, /Signed\./);
+		const today = "2026-12-05" as never;
+		assert.deepEqual(await h.a.startRefusals("production", today), []);
+		const b = softPasskey("localhost", h.base);
+		const one = await c.get("/passkey");
+		assert.match(one.html, new RegExp(`data-enroll data-rp-id="localhost" data-owner="[^"]*" data-credentials="${a.passkey.credentialId}"`), "the enrolled passkey signs the next one");
+		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: b.sign(canonical(b.record)) })).html, /Control refused: owner signature required\./);
+		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: a.sign(canonical(b.record)) })).html, /Enrolled\./);
+		assert.deepEqual(await h.a.startRefusals("production", today), [], "replacing the passkey keeps the record A signed in force");
+		const two = await c.get("/passkey");
+		assert.match(two.html, new RegExp(`data-credentials="${a.passkey.credentialId} ${b.passkey.credentialId}"`));
+		const removal = field(two.html, "body");
+		assert.deepEqual(Object.keys(JSON.parse(removal)), ["credential_id", "removed_at"]);
+		assert.equal(JSON.parse(removal).credential_id, a.passkey.credentialId);
+		assert.match((await c.post("/passkey/remove", { body: removal, signature: b.sign(removal) })).html, /Removed\./);
+		assert.doesNotMatch((await c.get("/passkey")).html, new RegExp(`data-credentials="[^"]*${a.passkey.credentialId}`));
+		assert.equal((await h.a.startRefusals("production", today)).length, OWNER_DECISION_IDS.length, "the README's stated effect: what A signed no longer verifies");
+		const events = (await h.s.admin.query("select type, payload from event where type like 'owner.passkey_%' order by chain, seq")).rows;
+		assert.deepEqual(events.map((e) => [e.type, e.payload.session.oid]), [["owner.passkey_enrolled", OWNER.oid], ["owner.passkey_enrolled", OWNER.oid], ["owner.passkey_removed", OWNER.oid]]);
+	} finally {
+		await h.close();
 	}
 });
 

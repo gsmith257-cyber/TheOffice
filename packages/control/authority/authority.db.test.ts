@@ -15,6 +15,7 @@ import type { Scope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, fixedApprovers, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
+import { softPasskey } from "../../core/authority/soft-passkey.ts";
 import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
@@ -541,6 +542,40 @@ test("An owner decision record takes effect after the latest one: a replayed ear
 	assert.equal(ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }, owner.privateKey))), 2);
 	assert.equal(reason(await w.a.signOwnerDecisions(old)), "stale_record");
 	assert.deepEqual(await w.a.startRefusals("production", today), [], "the latest record stays in force");
+});
+
+test("The owner replaces a passkey: the new one takes effect once the owner key or an enrolled passkey signs it, and records the old one signed keep verifying until the owner removes it", async () => {
+	const w = await world();
+	const today = "2026-12-01" as IsoDay;
+	const [a, b, stranger] = [softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173")];
+	const session = { id: "sess-1", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };
+	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
+	assert.equal(reason(await w.a.enrollPasskey(by(a, a.record), session)), "owner_signature_required", "a passkey cannot enroll itself");
+	assert.equal(reason(await w.a.enrollPasskey(signDocument(a.record, ceoKey.privateKey), session)), "owner_signature_required");
+	assert.equal(ok(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey), session)), a.passkey.credentialId, "the operator's step binds the first passkey to the owner key");
+	const decided = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+	ok(await w.a.signOwnerDecisions(by(a, { editor: "owner", effective_at: T1, decisions: decided }), session));
+	assert.deepEqual(await w.a.startRefusals("production", today), []);
+	assert.equal(reason(await w.a.enrollPasskey(by(stranger, b.record), session)), "owner_signature_required", "a passkey nobody enrolled cannot bind another");
+	assert.equal(ok(await w.a.enrollPasskey(by(a, b.record), session)), b.passkey.credentialId);
+	assert.equal(ok(await w.a.enrollPasskey(by(a, b.record), session)), b.passkey.credentialId, "a replay changes nothing");
+	assert.deepEqual(await w.a.startRefusals("production", today), [], "the record A signed still verifies after B is enrolled");
+	ok(await w.a.publishPolicy(by(b, { editor: "owner", effective_at: T1, policy: vectors.policy }), session));
+	const removeA = { credential_id: a.passkey.credentialId, removed_at: T1 };
+	assert.equal(reason(await w.a.removePasskey(by(stranger, removeA), session)), "owner_signature_required");
+	ok(await w.a.removePasskey(by(b, removeA), session));
+	assert.deepEqual(await w.a.startRefusals("production", today), OWNER_DECISION_IDS.map((id) => `owner_decision_missing:${id}`), "a removed passkey verifies nothing it signed");
+	assert.equal(reason(await w.a.signOwnerDecisions(by(a, { editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }), session)), "owner_signature_required");
+	ok(await w.a.signOwnerDecisions(by(b, { editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }), session));
+	assert.deepEqual(await w.a.startRefusals("production", today), []);
+	assert.equal(reason(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey), session)), "passkey_removed", "a removed passkey never returns");
+	const events = (await s.admin.query("select type, payload from event where entity = $1 and type like 'owner.passkey_%' order by chain, seq", [w.entity])).rows;
+	assert.deepEqual(events.map((e) => [e.type, e.payload.credential_id, e.payload.session.id]), [
+		["owner.passkey_enrolled", a.passkey.credentialId, "sess-1"],
+		["owner.passkey_enrolled", b.passkey.credentialId, "sess-1"],
+		["owner.passkey_removed", a.passkey.credentialId, "sess-1"],
+	]);
+	for (const sql of ["update owner_passkey set document = '{}'", "delete from owner_passkey"]) await assert.rejects(s.control.query(`${sql} where entity is not null`), { code: "42501" }, sql);
 });
 
 test("G-19: the action_kind table holds the registry's rows", async () => {
