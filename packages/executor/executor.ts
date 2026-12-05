@@ -197,6 +197,11 @@ export function executor(cfg: Config) {
 	async function holds(c: pg.PoolClient): Promise<(Hold | OwnerStop)[]> {
 		return (await c.query("select * from hold where released_at is null")).rows.map(holdOf);
 	}
+	const guardsOf = (all: readonly (Hold | OwnerStop)[], revoked: ReadonlySet<RoleId>): Guards => ({
+		holds: all.filter((h): h is Hold => h.class !== "stop"),
+		stops: all.filter((h): h is OwnerStop => h.class === "stop"),
+		revoked,
+	});
 
 	// What blockedBy() checks: the action on the connector it runs through, and each approval of its digest.
 	async function subjectOf(c: pg.PoolClient, p: CapabilityPayload, a: Action, conn: Live): Promise<{ subject: Subject; revoked: Set<RoleId> }> {
@@ -224,7 +229,7 @@ export function executor(cfg: Config) {
 		return { subject, revoked };
 	}
 
-	const stopsOn = (all: readonly (Hold | OwnerStop)[], s: Pick<Subject, "entity" | "business" | "kind" | "connector">): Blocker[] =>
+	const stopsOn = (all: readonly (Hold | OwnerStop)[], s: Pick<Subject, "entity" | "business" | "connector"> & { kind: ActionKind }): Blocker[] =>
 		ACTION_KINDS[s.kind].stopRunbook ? [] : all.filter((h): h is OwnerStop => h.class === "stop" && covers(h, s)).map((h) => ({ blocker: "owner_stop", hold: h.id }));
 
 	// The request a call sends, with the credential from memory.
@@ -252,8 +257,7 @@ export function executor(cfg: Config) {
 			const now = iso(clock.now());
 			if (claim) {
 				const { subject, revoked } = await subjectOf(c, p, a, conn);
-				const guards: Guards = { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
-				const blockers = blockedBy(subject, guards, now);
+				const blockers = blockedBy(subject, guardsOf(all, revoked), now);
 				if (blockers.length) refuse("blocked", blockers);
 				if (p.reservation) {
 					const r = await treasury(within(c), entity).recheck(p.reservation, now);
@@ -326,22 +330,22 @@ export function executor(cfg: Config) {
 
 	// A call no capability covers: a read, such as a payout's items for a webhook the executor verified, or a write the
 	// adapter declares needs none, such as a hosted checkout session, which moves no money. Its provider.called row,
-	// with no action request, commits first, and in that transaction an owner stop over the connector's business, its
-	// entity or the portfolio refuses it, so no such call leaves after the stop (docs/spec/07-security.md#the-owner-stop).
+	// with no action request, commits first, and in that transaction blockedBy() refuses it under every hold and stop
+	// that covers it, as it does a capability (G-20), so no such call leaves after the stop
+	// (docs/spec/07-security.md#the-owner-stop).
 	async function call(id: ConnectorId, c: Call): Promise<Answer> {
 		try {
 			const conn = live.get(id);
 			if (!conn) return refuse("no_connector");
-			if (conn.manifest.operations[c.operation]?.effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation))
-				throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
+			const effect = conn.manifest.operations[c.operation]?.effect ?? "write";
+			if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
 			const req = request(conn, c);
 			await tx(async (db) => {
 				const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) };
 				await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]);
-				const stops = (await holds(db)).filter(
-					(h) => h.class === "stop" && (h.scope === "portfolio" || (h.scope === "entity" && h.entity === entity) || (h.scope === "business" && h.business === conn.business)),
-				);
-				if (stops.length) refuse("blocked", stops.map((h) => ({ blocker: "owner_stop" as const, hold: h.id })));
+				const subject: Subject = { entity, business: conn.business, kind: effect, connector: conn.id, expires_at: null, approvals: [] };
+				const blockers = blockedBy(subject, guardsOf(await holds(db), new Set()), iso(clock.now()));
+				if (blockers.length) refuse("blocked", blockers);
 			});
 			const got = await send(req);
 			return got ? { ok: true, answer: got.answer } : { ok: false, reason: "no_response" };

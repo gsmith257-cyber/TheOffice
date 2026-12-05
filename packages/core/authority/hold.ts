@@ -33,13 +33,17 @@ export const RELEASERS: Record<HoldClass | "stop", readonly RoleTitle[]> = {
 	stop: ["owner"],
 };
 
-// What blockedBy() checks: the action, and each approval it rests on with its approver.
+// A provider call no action request covers: a read, or a write that moves no money, such as a hosted checkout session.
+export type CallKind = "read" | "write";
+
+// What blockedBy() checks: the action, and each approval it rests on with its approver. A call no action request
+// covers has a call kind, no expiry and no approvals.
 export type Subject = {
 	entity: LegalEntityId;
 	business: BusinessId | null;
-	kind: ActionKind;
+	kind: ActionKind | CallKind;
 	connector: ConnectorId | null;
-	expires_at: Instant;
+	expires_at: Instant | null;
 	approvals: readonly { decision: DecisionId; role: RoleId; expires_at: Instant }[];
 };
 
@@ -61,7 +65,7 @@ export function covers(s: Scope, x: Pick<Subject, "entity" | "business" | "kind"
 		case "connector":
 			return s.connector === x.connector;
 		case "business":
-			return s.business === x.business && !s.except.includes(x.kind);
+			return s.business === x.business && !(s.except as readonly string[]).includes(x.kind);
 		case "entity":
 			return s.entity === x.entity;
 		case "portfolio":
@@ -69,13 +73,16 @@ export function covers(s: Scope, x: Pick<Subject, "entity" | "business" | "kind"
 	}
 }
 
-// Every reason the action may not run at `now`. Empty means it may. An expiry equal to now has passed.
+// Every reason the action may not run at `now`. Empty means it may. An expiry equal to now has passed. A stop blocks
+// every provider call in its scope, reads included; a business or entity hold freezes commitments and external
+// writes, not reads (docs/spec/03-domain-model.md#holds).
 export function blockedBy(x: Subject, g: Guards, now: Instant): Blocker[] {
 	const out: Blocker[] = [];
 	const t = Date.parse(now);
-	for (const s of g.stops) if (!ACTION_KINDS[x.kind].stopRunbook && covers(s, x)) out.push({ blocker: "owner_stop", hold: s.id });
-	for (const h of g.holds) if (covers(h, x)) out.push({ blocker: "hold", hold: h.id, class: h.class });
-	if (Date.parse(x.expires_at) <= t) out.push({ blocker: "action_expired" });
+	const runbook = x.kind !== "read" && x.kind !== "write" && ACTION_KINDS[x.kind].stopRunbook;
+	for (const s of g.stops) if (!runbook && covers(s, x)) out.push({ blocker: "owner_stop", hold: s.id });
+	for (const h of g.holds) if (covers(h, x) && !(x.kind === "read" && (h.scope === "business" || h.scope === "entity"))) out.push({ blocker: "hold", hold: h.id, class: h.class });
+	if (x.expires_at !== null && Date.parse(x.expires_at) <= t) out.push({ blocker: "action_expired" });
 	for (const a of x.approvals) {
 		if (Date.parse(a.expires_at) <= t) out.push({ blocker: "approval_expired", decision: a.decision });
 		if (g.revoked.has(a.role)) out.push({ blocker: "delegation_revoked", role: a.role });

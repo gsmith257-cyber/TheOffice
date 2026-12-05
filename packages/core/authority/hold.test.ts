@@ -45,6 +45,17 @@ test("G-20: a hold or stop on something else blocks nothing, a business hold spa
 	assert.deepEqual(blockedBy(runbook, { ...none, holds: [hold({ scope: "portfolio" })] }, NOW), [{ blocker: "hold", hold: H, class: "compliance" }]);
 });
 
+test("G-20: a call no action request covers: every stop in scope blocks it, a business or entity hold blocks only a write, and it never expires", () => {
+	const call = (kind: "read" | "write"): Subject => ({ ...subject, kind, expires_at: null, approvals: [] });
+	const blocked = (x: Subject, g: Partial<Guards>) => blockedBy(x, { ...none, ...g }, LATER).length > 0;
+	for (const s of SCOPES) {
+		if (s.scope !== "connector") for (const kind of ["read", "write"] as const) assert.equal(blocked(call(kind), { stops: [stop(s)] }), s.scope !== "action_class", `${s.scope} stop, ${kind}`);
+		assert.equal(blocked(call("write"), { holds: [hold(s)] }), s.scope !== "action_class", `${s.scope} hold, write`);
+		assert.equal(blocked(call("read"), { holds: [hold(s)] }), s.scope === "connector" || s.scope === "portfolio", `${s.scope} hold, read`);
+	}
+	assert.deepEqual(blockedBy(call("write"), none, LATER), []);
+});
+
 test("G-20: an expired approval, an expired action and a revoked delegation block", () => {
 	assert.deepEqual(blockedBy(subject, none, LATER), [{ blocker: "action_expired" }, { blocker: "approval_expired", decision: DEC }]);
 	assert.deepEqual(blockedBy(subject, { ...none, revoked: new Set([CEO]) }, NOW), [{ blocker: "delegation_revoked", role: CEO }]);
