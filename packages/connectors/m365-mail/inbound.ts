@@ -8,6 +8,10 @@
 //     (https://learn.microsoft.com/graph/change-notifications-overview#subscription-lifetime)
 //   - delta rounds page by @odata.nextLink with $skiptoken and end with @odata.deltaLink with $deltatoken
 //     (https://learn.microsoft.com/graph/delta-query-messages)
+//   - a message's delta token lives only while Graph's token cache holds it. A token it no longer holds is answered
+//     with a 4xx such as syncStateNotFound, or with 410 Gone, and the app must start a full sync
+//     (https://learn.microsoft.com/graph/delta-query-overview#synchronization-reset and #token-duration, read
+//     5 December 2026)
 //   - the notification URL is validated by a POST with ?validationToken=, which must be answered within 10 seconds
 //     with 200, text/plain and the decoded token; a notification is answered 202 at once and validated after, and an
 //     invalid one is ignored (https://learn.microsoft.com/graph/change-notifications-delivery-webhooks, read
@@ -17,7 +21,7 @@ import type { Manifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, Disallowed } from "../../executor/connector.ts";
 import { callFromLink } from "./link.ts";
-import { type Cursor, type InboundMessage, PROVIDER, sha256 } from "./mail.ts";
+import { ADDRESS, type Cursor, type InboundMessage, PROVIDER, sha256 } from "./mail.ts";
 
 // One subscription per mailbox folder. The clientState is a secret: only its SHA-256 is stored.
 export type Subscription = { id: string; mailbox: string; folder: string; expires_at: Instant; client_state_sha256: string };
@@ -116,23 +120,23 @@ export const dueForRenewal = (s: Subscription, at: Instant): boolean => Date.par
 
 const instant = (v: unknown): Instant | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? (new Date(Date.parse(v)).toISOString() as Instant) : null);
 
-// Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a message without an id or a
-// sender. A message without a usable receivedDateTime takes its sentDateTime, or else `at`, the time of the round, so
+// Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a message without an id. A
+// sender or Reply-To that is not one mail address is dropped, so `from` may be null. A message without a usable receivedDateTime takes its sentDateTime, or else `at`, the time of the round, so
 // one odd message never stops the round.
 export function parseMessage(raw: unknown, mailbox: string, folder: string, at: Instant): InboundMessage | null {
 	const m = raw as Record<string, unknown> & { from?: { emailAddress?: { address?: unknown } }; body?: { content?: unknown }; replyTo?: { emailAddress?: { address?: unknown } }[] };
 	if (typeof m !== "object" || m === null || "@removed" in m) return null;
-	const from = m.from?.emailAddress?.address;
 	const id = m.id;
-	if (typeof id !== "string" || typeof from !== "string") return null;
+	if (typeof id !== "string" || !id) return null;
+	const address = (v: unknown): string | null => (typeof v === "string" && ADDRESS.test(v) ? v.toLowerCase() : null);
 	const body = typeof m.body?.content === "string" ? m.body.content : "";
 	return {
 		graph_id: id,
 		internet_message_id: typeof m.internetMessageId === "string" ? m.internetMessageId : id,
 		mailbox,
 		folder,
-		from: from.toLowerCase(),
-		reply_to: (m.replyTo ?? []).map((r) => String(r.emailAddress?.address ?? "").toLowerCase()).filter(Boolean),
+		from: address(m.from?.emailAddress?.address),
+		reply_to: (m.replyTo ?? []).flatMap((r) => address(r.emailAddress?.address) ?? []),
 		subject: typeof m.subject === "string" ? m.subject : "",
 		body,
 		body_sha256: sha256(body),
@@ -141,24 +145,41 @@ export function parseMessage(raw: unknown, mailbox: string, folder: string, at: 
 	};
 }
 
+// Whether an error answer says Graph no longer holds the delta state: 410 Gone, or a 4xx with a sync-state code.
+const RESYNC_CODES: ReadonlySet<unknown> = new Set(["syncStateNotFound", "syncStateInvalid", "resyncRequired"]);
+export function syncReset(e: unknown): boolean {
+	const { status, code } = (e ?? {}) as { status?: unknown; code?: unknown };
+	return status === 410 || (typeof status === "number" && status >= 400 && status < 500 && RESYNC_CODES.has(code));
+}
+
 // One delta round: from the cursor's $skiptoken when a round stopped part way, else its $deltatoken, or a full sync
 // without either, page by nextLink until a deltaLink closes the round. Each link becomes a Call through callFromLink,
 // so no URL from Graph is sent as it came. After `maxPages` pages the round stops and returns the next page's
-// $skiptoken with the messages so far, so the caller records both and the next round goes on from there. A failure
-// part way returns nothing, so the next round repeats the pages; the caller records messages by graph id, so a repeat
-// adds nothing.
+// $skiptoken with the messages so far, so the caller records both and the next round goes on from there. When Graph
+// no longer holds the round's token, the round starts again as a full sync, once. Any other failure part way returns
+// nothing, so the next round repeats the pages; the caller records messages by graph id, so a repeat adds nothing.
+// `fetch` throws a Graph error answer as an error with its HTTP `status` and the body's `error.code`.
 export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknown>, cursor: Cursor, at: Instant, maxPages = 100): Promise<{ messages: InboundMessage[]; cursor: Cursor }> {
 	const params = { mailbox: cursor.mailbox, folder: cursor.folder };
 	const query = cursor.skiptoken !== null ? { $skiptoken: cursor.skiptoken } : cursor.deltatoken !== null ? { $deltatoken: cursor.deltatoken } : {};
 	let call: Call = { operation: "messages.delta", params, query, body: null, key: null };
 	const messages: InboundMessage[] = [];
+	let restarted = false;
 	for (let page = 0; ; page++) {
 		if (page === maxPages) {
 			const skiptoken = call.query.$skiptoken;
 			if (!skiptoken) throw new Disallowed(`${PROVIDER}: a nextLink without a $skiptoken`);
 			return { messages, cursor: { ...cursor, skiptoken } };
 		}
-		const answer = (await fetch(call)) as { value?: unknown[]; "@odata.nextLink"?: unknown; "@odata.deltaLink"?: unknown };
+		let answer: { value?: unknown[]; "@odata.nextLink"?: unknown; "@odata.deltaLink"?: unknown };
+		try {
+			answer = (await fetch(call)) as typeof answer;
+		} catch (e) {
+			if (restarted || !Object.keys(call.query).length || !syncReset(e)) throw e;
+			restarted = true;
+			call = { ...call, query: {} };
+			continue;
+		}
 		for (const raw of answer?.value ?? []) {
 			const msg = parseMessage(raw, cursor.mailbox, cursor.folder, at);
 			if (msg) messages.push(msg);

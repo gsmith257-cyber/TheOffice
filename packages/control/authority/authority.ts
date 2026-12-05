@@ -197,7 +197,7 @@ export function authority(cfg: Config) {
 	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
 		const open: readonly DataClass[] = ["public", "business_internal"];
 		if ("lead" in d.to) {
-			const m = await one(pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2", [d.business, d.to.lead]);
+			const m = await one(pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.to.lead]);
 			if (!m) return refuse("unknown_lead");
 			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
 			return { ...d, recipients: [String(m.from_address)], in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) } };

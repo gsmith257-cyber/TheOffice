@@ -313,3 +313,39 @@ test("the webhook echoes a validation token, answers 202 to every notification, 
 	);
 	assert.deepEqual([webhook({ method: "POST", url: "/hooks/m365", body: "not json" }, subs).status, webhook({ method: "GET", url: "/hooks/m365", body: "" }, subs).status], [202, 405]);
 });
+
+test("a token Graph no longer holds starts a full sync in the same round; any other error leaves the cursor for a retry", async () => {
+	for (const gone of [new GraphError(410, "syncStateNotFound"), new GraphError(400, "syncStateNotFound"), new GraphError(400, "resyncRequired"), new GraphError(410, "Gone")]) {
+		const w = world();
+		for (let i = 2; i <= 3; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: AT });
+		w.fake.tokenGone = gone;
+		const r = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "2", skiptoken: null }, AT);
+		assert.deepEqual([r.messages.map((m) => m.graph_id), r.cursor.deltatoken, r.cursor.skiptoken], [["msg-1", "msg-2", "msg-3"], "3", null], gone.message);
+		w.fake.tokenGone = gone;
+		const s = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: "2" }, AT);
+		assert.deepEqual([s.messages.length, s.cursor.deltatoken], [3, "3"], `a stored $skiptoken: ${gone.message}`);
+	}
+	for (const other of [new GraphError(503, "serviceUnavailable"), new GraphError(429, "TooManyRequests"), new GraphError(400, "BadRequest"), new NoResponse("lost")]) {
+		const w = world();
+		w.fake.tokenGone = other;
+		await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT), (e) => e === other);
+	}
+});
+
+test("a sender that is not one mail address is recorded with no sender, and never stops the round", async () => {
+	const w = world();
+	for (const [i, from] of ["/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS/CN=PAT", "undisclosed", "", "Pat <pat@x.example.net>"].entries())
+		w.fake.deliver(A, { id: `odd-${i}`, internetMessageId: `<odd${i}@x.example.net>`, from, subject: "s", body: "b", receivedDateTime: AT });
+	const r = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	assert.deepEqual(
+		r.messages.map((m) => [m.graph_id, m.from]),
+		[
+			["msg-1", "pat@sender.example.net"],
+			["odd-0", null],
+			["odd-1", null],
+			["odd-2", null],
+			["odd-3", null],
+		],
+	);
+	assert.equal(r.cursor.deltatoken, "5");
+});

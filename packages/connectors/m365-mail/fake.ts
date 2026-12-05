@@ -19,11 +19,14 @@ import { NoResponse, urlOf } from "../../executor/connector.ts";
 
 export const GRAPH = "graph.microsoft.com";
 
+// An error answer as Graph sends it: the HTTP status and the body's `error.code`.
 export class GraphError extends Error {
 	readonly status: number;
+	readonly code: string;
 	constructor(status: number, code: string) {
 		super(`${status} ${code}`);
 		this.status = status;
+		this.code = code;
 	}
 }
 
@@ -56,6 +59,9 @@ export class FakeGraph implements Transport {
 	// The next sent message reaches Sent Items only after this many lookups have missed it. Learn gives no time for a
 	// sent message to land there.
 	landAfterLookups = 0;
+	// The next delta call that carries a $deltatoken or $skiptoken answers this error, as Graph answers a token it no
+	// longer holds.
+	tokenGone: Error | null = null;
 	private readonly landing = new Map<Sent, number>();
 
 	private readonly scopes: ReadonlyMap<string, readonly string[]>;
@@ -111,6 +117,11 @@ export class FakeGraph implements Transport {
 
 	// $skiptoken and $deltatoken are both an offset into the folder, in this fake only.
 	private delta(mailbox: string, folder: string, q: Readonly<Record<string, string>>): unknown {
+		if (this.tokenGone && (q.$deltatoken !== undefined || q.$skiptoken !== undefined)) {
+			const e = this.tokenGone;
+			this.tokenGone = null;
+			throw e;
+		}
 		const all = folder === "inbox" ? (this.inbox.get(mailbox) ?? []) : [];
 		const from = Number(q.$skiptoken ?? q.$deltatoken ?? 0);
 		const page = all.slice(from, from + 2);

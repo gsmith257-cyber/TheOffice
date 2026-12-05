@@ -3,7 +3,8 @@ set role office_owner;
 -- Microsoft 365 mail (docs/spec/08-connectors.md#microsoft-365-mail, build plan PR-11).
 
 -- An inbound message, recorded by the executor from Graph's delta answers. Untrusted evidence: a reply names it as
--- its lead, and control opens one task for it. It changes no registry.
+-- its lead, and control opens one task for it. It changes no registry. from_address is null when the sender is not one
+-- mail address, such as an Exchange X.500 name; such a message opens a task and no reply can name it.
 create table mail_message (
 	connector text not null references connector,
 	business text not null references business,
@@ -11,7 +12,7 @@ create table mail_message (
 	folder text not null,
 	graph_id text not null check (graph_id <> ''),
 	internet_message_id text not null,
-	from_address text not null check (from_address = lower(from_address) and from_address like '%@%'),
+	from_address text check (from_address = lower(from_address) and from_address like '%@%'),
 	reply_to text[] not null,
 	subject text not null,
 	body text not null,

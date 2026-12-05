@@ -20,13 +20,14 @@ export const sha256 = (s: string): string => createHash("sha256").update(s, "utf
 
 // An inbound message as the connector records it. Untrusted evidence: it can open a task or a case, never change a
 // registry. `reply_to` is kept apart from `from`, because a reply goes to the sender and never to a Reply-To header an
-// outsider set.
+// outsider set. `from` is null when Graph's sender is not one mail address, such as an Exchange X.500 name or an
+// empty one: the message still opens a task, and no reply can name it.
 export type InboundMessage = {
 	graph_id: string;
 	internet_message_id: string;
 	mailbox: string;
 	folder: string;
-	from: string;
+	from: string | null;
 	reply_to: readonly string[];
 	subject: string;
 	body: string;
@@ -64,7 +65,7 @@ const MAY_RECEIVE: Record<"lead" | "customer", readonly DataClass[]> = {
 };
 // One address: no space, angle bracket, quote, comma or semicolon, which a mail client reads as a list or a display
 // name.
-const ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.[a-z]{2,}$/i;
+export const ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.[a-z]{2,}$/i;
 
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";

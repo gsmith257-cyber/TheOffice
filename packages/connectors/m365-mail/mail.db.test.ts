@@ -413,3 +413,14 @@ test("a round stopped at its page limit stores its $skiptoken, and the next roun
 	assert.deepEqual([c.deltatoken, c.skiptoken], ["5", null]);
 	assert.equal((await s.admin.query("select count(*)::int as n from mail_message where connector = $1", [w.connector])).rows[0].n, 5);
 });
+
+test("a message whose sender is no mail address is recorded, the cursor moves on, and no reply can name it", async () => {
+	const w = await world();
+	w.fake.deliver(A, { id: `msg-x500-${w.business}`, internetMessageId: "<x500@a.example.com>", from: "/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS/CN=PAT", subject: "s", body: "b", receivedDateTime: T0 });
+	w.fake.deliver(A, { id: `msg-empty-${w.business}`, internetMessageId: "<empty@a.example.com>", from: "", subject: "s", body: "b", receivedDateTime: T0 });
+	assert.equal(await w.sync(), 3);
+	assert.equal((await cursorOf(execPool, w.connector, A, "inbox")).deltatoken, "3");
+	assert.equal((await openTasks(s.control, w.entity)).length, 3, "a task for each, so a person can read it");
+	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft({ to: { lead: `msg-x500-${w.business}` } }), at: T1 })), "unknown_lead");
+});
