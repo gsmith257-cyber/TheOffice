@@ -404,6 +404,15 @@ test("Billing pause: a write answered as landed counts while a lagging read stil
 	const lagging = ok(await w.pauseRequest(true));
 	assert.equal(ok(await w.ex.execute(lagging.cap)).state, "applied", "the landed answer counts though the plan still holds its target");
 	assert.deepEqual((await writesOf(lagging.request)).sort(), [...Array(3).fill("pause sub_ign no_effect"), ...Array(3).fill("pause sub_lag effect"), ...Array(3).fill("void_invoice - no_effect")]);
+
+	// A pause whose answer was lost landed when a later plan no longer holds it, though no answer said so.
+	w.fake.subscriptions.delete("sub_lag");
+	w.fake.invoices.delete("in_keep");
+	w.fake.subscriptions.set("sub_lost", { status: "active", paused: null });
+	w.fake.lose.push(/^POST \/v1\/subscriptions\/sub_lost$/);
+	const lost = ok(await w.pauseRequest(false));
+	assert.equal(ok(await w.ex.execute(lost.cap)).state, "applied", "the lost pause landed");
+	assert.equal(w.fake.subscriptions.get("sub_lost")?.paused, "keep_as_draft");
 });
 
 test("Change: a billing pause that keeps invoices as drafts voids none, one on another business's connector is refused, a provider that stops answering leaves it ambiguous, and recover() finishes a crashed one without resending", async () => {
