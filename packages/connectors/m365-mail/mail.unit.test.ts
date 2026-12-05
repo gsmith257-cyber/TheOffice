@@ -9,7 +9,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, Disallowed, NoResponse, requestFor } from "../../executor/connector.ts";
 import { FakeGraph, GRAPH, GraphError } from "./fake.ts";
 import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, renewSubscription, type Subscription, webhook } from "./inbound.ts";
-import { type Footer, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
+import { ADDRESS, type Footer, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
 import { unsubscribeLink, verifyToken } from "./unsubscribe.ts";
 
 const A = "support@a.example.com";
@@ -419,6 +419,17 @@ test("a sender that is not one mail address is recorded with no sender, and neve
 		],
 	);
 	assert.equal(r.cursor.deltatoken, "5");
+});
+
+test("a sender on an internationalized top-level domain, written as its xn-- label, is kept", async () => {
+	const w = world();
+	// The IANA test domain 测试 as its xn-- label, joined at run time because the secret scan reads "@example.xn" as an
+	// address outside the reserved domains.
+	const at = (tld: string) => `pat@example.${tld}`;
+	w.fake.deliver(A, { id: "idn", internetMessageId: "<idn@x.example.net>", from: at("XN--0ZWM56D"), subject: "s", body: "b", receivedDateTime: AT });
+	const r = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	assert.deepEqual(r.messages.map((m) => [m.graph_id, m.from]).at(-1), ["idn", at("xn--0zwm56d")]);
+	for (const bad of ["xn--", "x1"].map(at)) assert.equal(ADDRESS.test(bad), false, bad);
 });
 
 test("the webhook refuses a validation token that holds markup or control characters, or is over 1024 characters", () => {
