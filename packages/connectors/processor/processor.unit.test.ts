@@ -88,6 +88,8 @@ test("a list continues from its last item until Stripe says it has no more, and 
 		["", `&starting_after=${fake.txns[1]?.id}`, `&starting_after=${fake.txns[3]?.id}`].map((q) => `https://api.stripe.com/v1/balance_transactions?limit=100${q}`),
 	);
 	await assert.rejects(list(through(2), { ...first, query: {} }), /more than 2 pages/);
+	// A newest-first read stops after the page that holds the first row it no longer needs.
+	assert.equal((await list(through(), { ...first, query: {} }, (t) => t.id === fake.txns[1]?.id)).length, 2);
 });
 
 test("checkout is hosted, card-only and collects the billing address; billing pause pauses each subscription", () => {

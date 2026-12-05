@@ -582,8 +582,15 @@ test("Billing resume: a stop still in force blocks the restore, and a second res
 	assert.deepEqual(blocked.ok ? null : [blocked.reason, blocked.blockers], ["blocked", [{ blocker: "owner_stop", hold: entity }]]);
 	ok(await w.a.releaseHold({ hold: entity, by: w.role.owner, at: T1 }));
 	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.id), [resume?.id], "the second resume opens no second request");
+	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
+	const again = await w.a.submit({ requester: w.role.compliance, task, draft: { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: pause.request, expires_at: WEEK }, at: T1 });
+	assert.equal(reason(again), "resume_open", "nor does a direct submit while one is live");
 	assert.equal(ok(await w.ex.execute(ok(await w.a.issue({ request: resume?.id as never, at: T1 })))).state, "applied");
 	assert.deepEqual(collections(w), { sub_a1: [null, null] });
+	// The executor claimed it, so a later resume past its window neither expires it nor opens another, even before
+	// control records the claim.
+	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: hoursAfter(T1, 8 * 24) }));
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => [r.id, r.state]), [[resume?.id, "ready"]]);
 });
 
 // The owner approves a request at `at`, with an approval that lasts a day from then, and control issues its capability.
@@ -610,6 +617,22 @@ test("Billing resume: one the owner approves after its window ends expired, and 
 	assert.deepEqual(after.map((r) => r.state), ["expired", "pending_approval"]);
 	assert.deepEqual(restored(after[1]), restored(first));
 	assert.equal(ok(await w.ex.execute(ok(await approveAt(w, String(after[1]?.id), late)))).state, "applied");
+	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null] });
+});
+
+test("Billing resume: one whose approval expires before treasury reserves it expires, and a fresh one opens", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [first] = await w.resumeOf(pause.request);
+	ok(await w.a.decide({ request: first?.id as never, approver: w.role.owner, outcome: { outcome: "approved", expires_at: hoursAfter(T1, 24) }, at: T1 }));
+	assert.equal(reason(await w.a.reserve({ request: first?.id as never, at: hoursAfter(T1, 25) })), "approval_expired");
+	const after = await w.resumeOf(pause.request);
+	assert.deepEqual(after.map((r) => r.state), ["expired", "pending_approval"]);
+	assert.equal(ok(await w.ex.execute(ok(await approveAt(w, String(after[1]?.id), hoursAfter(T1, 25))))).state, "applied");
 	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null] });
 });
 
@@ -648,8 +671,9 @@ test("Billing resume: owner.resume while the stop's pause is still running stops
 	const pause = ok(await w.pauseRequest(true));
 	hook.on = async () => void ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
 	const sent = w.fake.received.length;
-	await w.ex.execute(pause.cap);
+	const out = ok(await w.ex.execute(pause.cap));
 	assert.deepEqual(postsSince(w, sent), ["/v1/subscriptions/sub_a1", "/v1/subscriptions/sub_b1"], "no pause leaves once the stop is lifted");
+	assert.deepEqual([out.state, ((out as { left?: Call[] }).left ?? []).map((c) => c.params.subscription)], ["applied", ["sub_c1"]], "the pause it never sent is named left");
 	const [resume] = await w.resumeOf(pause.request);
 	assert.deepEqual(restored(resume), ["sub_a1", "sub_b1"]);
 	ok(await w.ex.execute(ok(await w.approveResume(String(resume?.id), T1))));
@@ -663,6 +687,9 @@ test("Billing resume: a pause made outside any stop gets none, and a resume the 
 	ok(await w.ex.execute(own.cap));
 	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: T1 }));
 	assert.deepEqual(await w.resumeOf(own.request), [], "a pause no stop made");
+	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
+	const direct = await w.a.submit({ requester: w.role.compliance, task, draft: { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: own.request, expires_at: WEEK }, at: T1 });
+	assert.equal(reason(direct), "nothing_to_resume", "nor by a direct submit");
 	w.fake.subscriptions.set("sub_b1", { status: "active", paused: null });
 	const s1 = ok(await businessStop(w));
 	const pause = ok(await w.pauseRequest(true));
@@ -715,6 +742,23 @@ test("Billing resume: a stop placed while the restore runs keeps every later res
 	await w.ex.execute(cap);
 	assert.deepEqual(postsSince(w, sent), [], "no restore after the stop");
 	assert.deepEqual(stateOf(w), { sub_a1: ["active", "void", null], sub_b1: ["active", "void", null] });
+});
+
+test("Billing resume: a stop placed after its capability is issued refuses the claim, before any Stripe call", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const first = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: first, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	const cap = ok(await w.approveResume(String(resume?.id), T1));
+	const second = ok(await businessStop(w));
+	const sent = w.fake.received.length;
+	const out = await w.ex.execute(cap);
+	assert.deepEqual(out.ok ? out.value.state : [out.reason, (out as { blockers?: unknown }).blockers], ["blocked", [{ blocker: "owner_stop", hold: second }]]);
+	assert.equal(w.fake.received.length, sent, "no call, not even the subscriptions read");
+	assert.deepEqual(stateOf(w), { sub_a1: ["active", "void", null] });
 });
 
 test("Billing resume: lifting a stop that does not cover a pause leaves its resume alone", async () => {
