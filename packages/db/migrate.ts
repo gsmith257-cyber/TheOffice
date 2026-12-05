@@ -31,11 +31,15 @@ function run(url: string, sql: string): string {
 // One run at a time per cluster. Two runs at once, even on two databases, update the same pg_authid rows and one fails
 // with "tuple concurrently updated", and two on one database apply a migration twice. An advisory lock is per
 // database, so the run holds this self-conflicting lock on the shared role catalog in a transaction of its own until
-// it ends. It does not conflict with the row locks an alter role or a login takes.
+// it ends. It does not conflict with the row locks an alter role or a login takes. The session sits idle in that
+// transaction while psql applies the migrations, so it turns off the idle timeout a database may set, and a server
+// that still ends it only ends the lock early: each migration commits on its own, so the run goes on.
 export async function migrate(url: string): Promise<string[]> {
 	const lock = new pg.Client({ connectionString: url });
+	lock.on("error", (e) => console.error(`migrate: the lock's session ended: ${e.message}`));
 	await lock.connect();
 	try {
+		await lock.query("set idle_in_transaction_session_timeout = 0");
 		await lock.query("begin");
 		await lock.query("lock table pg_catalog.pg_authid in share update exclusive mode");
 		return apply(url);
