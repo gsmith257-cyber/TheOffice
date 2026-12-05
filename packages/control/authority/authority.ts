@@ -6,12 +6,12 @@
 // transactions with the same order, so reserve() calls it between two of ours, never inside one.
 import { type KeyObject, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField } from "../../core/authority/action.ts";
+import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, type Restore, RETURNABLE_FIELDS, type ReturnableField } from "../../core/authority/action.ts";
 import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
 import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
 import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrEscalate, route, treasuryApprover } from "../../core/authority/decision.ts";
-import { digestOf } from "../../core/authority/digest.ts";
+import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
@@ -37,6 +37,9 @@ export type Refusal =
 	| "quote_mismatch"
 	| "no_payment_details"
 	| "registry_unavailable"
+	| "unknown_charge"
+	| "refund_above_charge"
+	| "unknown_connector"
 	| "card_limit_above_envelopes"
 	| "requester_is_fixed_approver"
 	| "wrong_state"
@@ -72,6 +75,8 @@ export type Refusal =
 	| "invalid_passkey"
 	| "passkey_removed"
 	| Kept
+	| "nothing_to_resume"
+	| "resume_open"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -119,6 +124,10 @@ type Request = { id: ActionRequestId; task: TaskId; requester: RoleId; digest: s
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
 const plusHours = (at: Instant, h: number) => new Date(Date.parse(at) + h * 3_600_000).toISOString() as Instant;
 const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
+// How long the owner has to approve the billing.resume that owner.resume opens.
+const RESUME_HOURS = 7 * 24;
+// A receipt `r` of a pause write whose restore a resume sends: the write landed, or its answer was lost.
+const RESTORABLE = "r.result ? 'restore' and r.result ->> 'answer' in ('effect', 'no_response')";
 
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
@@ -201,10 +210,44 @@ export function authority(cfg: Config) {
 			case "ledger.correction":
 			case "venture.wind_down":
 				return d;
+			case "refund":
+				return resolveRefund(d);
+			case "billing.pause":
+				// The stop runbook pauses billing on a live connector of the request's own business.
+				return { ...d, provider: await liveProvider(pool, d) };
+			case "billing.resume":
+				return resolveResume(pool, d);
 			default:
-				// The customer, charge and connector registries arrive with PR-10 and PR-11.
+				// The customer and connector registries arrive with PR-11.
 				return refuse("registry_unavailable");
 		}
+	}
+
+	async function liveProvider(c: Db | pg.Pool, d: { business: BusinessId; connector: string }): Promise<string> {
+		const r = await one(c, "select c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.business = $2 and c.id = $3 and c.state = 'live'", [entity, d.business, d.connector]);
+		return r ? String(r.provider) : refuse("unknown_connector");
+	}
+
+	// The billing a stop paused, to restart (docs/spec/07-security.md#the-owner-stop): the restore each pause write
+	// recorded, from the receipts of the writes that landed or whose answer was lost, the first per target, in one
+	// order. The adapter sends a restore only where the subscription is still as the pause left it. A pause with
+	// nothing to restore, or with a resume already live, resolves to none.
+	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">): Promise<ActionOf<"billing.resume">> {
+		const provider = await liveProvider(c, d);
+		const pause = await one(c, "select action from action_request where id = $1 and action ->> 'kind' = 'billing.pause' and action ->> 'business' = $2 and action ->> 'connector' = $3", [d.pause, d.business, d.connector]);
+		if (!pause) return refuse("nothing_to_resume");
+		if (await one(c, "select from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state not in ('rejected', 'returned', 'expired', 'failed')", [d.pause])) return refuse("resume_open");
+		const rows = (
+			await c.query(
+				`select distinct on (result -> 'restore' -> 'operation', result -> 'restore' -> 'params') result -> 'restore' as restore from receipt r
+				where action_request = $1 and ${RESTORABLE} order by result -> 'restore' -> 'operation', result -> 'restore' -> 'params', recorded_at, id`,
+				[d.pause],
+			)
+		).rows.map((r) => r.restore as Restore);
+		if (!rows.length) return refuse("nothing_to_resume");
+		const target = (x: Restore) => canonical({ operation: x.operation, params: x.params });
+		const restores = rows.sort((x, y) => (target(x) < target(y) ? -1 : 1));
+		return { ...d, provider, void_open_invoices: (pause.action as ActionOf<"billing.pause">).void_open_invoices, restores };
 	}
 
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details
@@ -229,8 +272,27 @@ export function authority(cfg: Config) {
 		};
 	}
 
-	// The amount routing and materiality judge. A refund joins with its charge registry in PR-10.
-	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" ? a.amount_cents : null);
+	// The charge registry is the processor's own record of its sales, as the executor stored them from verified
+	// webhooks. A refund names a charge of its own business, for no more than the charge has left to refund, and its
+	// destination is that charge (docs/spec/05-treasury.md#payment-rails). What is left counts the refunds Stripe
+	// reported, or, if more, the refund requests still open or done, so two requests before a webhook cannot both pass.
+	async function resolveRefund(d: DraftOf<"refund">): Promise<ActionOf<"refund">> {
+		const c = await one(
+			pool,
+			`select s.charge, s.amount_cents, greatest(
+				coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0),
+				coalesce((select sum((q.action ->> 'amount_cents')::bigint) from action_request q where q.action ->> 'kind' = 'refund' and q.action ->> 'original_charge' = s.charge
+					and q.state in ('pending_approval', 'approved', 'ready', 'executing', 'succeeded', 'ambiguous')), 0)) as refunded
+			from processor_event s where s.entity = $1 and s.business = $2 and s.charge = $3 and s.type = 'charge.succeeded'`,
+			[entity, d.business, d.charge],
+		);
+		if (!c) return refuse("unknown_charge");
+		if (d.amount_cents <= 0 || d.amount_cents > Number(c.amount_cents) - Number(c.refunded)) return refuse("refund_above_charge");
+		return { ...d, original_charge: String(c.charge), currency: "USD" };
+	}
+
+	// The amount routing and materiality judge.
+	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" || a.kind === "refund" ? a.amount_cents : null);
 
 	async function openException(c: Db, q: Request, act: string, at: Instant): Promise<OwnerExceptionId> {
 		const ox = newId("owner_exception");
@@ -269,11 +331,12 @@ export function authority(cfg: Config) {
 			requester = who.title;
 			action = await resolve(d, r.at);
 			active = await activeTitles(pool);
-			if (action.kind === "purchase")
+			// A refund routes by its amount on the same ladder. It reserves nothing: its sale's holdback already covers it.
+			if (action.kind === "purchase" || action.kind === "refund")
 				spend = await t.route({
 					amount: action.amount_cents,
 					business: action.business as never,
-					vendor: action.vendor,
+					vendor: action.kind === "purchase" ? action.vendor : (`refund/${action.original_charge}` as VendorKey),
 					at: r.at,
 					...(LADDER.includes(requester as Approver) ? { requester: requester as Approver } : {}),
 					active: APPROVERS.filter((a) => active.includes(a as RoleTitle)),
@@ -284,21 +347,25 @@ export function authority(cfg: Config) {
 		}
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
+		return run((c) => record(c, { ...r, action, routed }));
+	}
+
+	// Record a resolved, routed request: the request, its first hop and their events.
+	async function record(c: Db, r: { requester: RoleId; task: TaskId; action: Action; routed: Exclude<ReturnType<typeof route>, { route: "refused" }>; at: Instant; resubmits?: ActionRequestId }): Promise<Submitted> {
+		const { action, routed } = r;
 		const digest = digestOf(action);
 		const auto = cfg.operating.auto_approve_action_kinds.includes(action.kind) && checkAutoApprove([action.kind]).length === 0;
 		const id = newId("action_request");
-		return run(async (c) => {
-			const state = auto ? "approved" : "pending_approval";
-			await c.query("insert into action_request (id, task, requester, digest, action, state, resubmits) values ($1, $2, $3, $4, $5, $6, $7)", [id, r.task, r.requester, digest, action, state, r.resubmits ?? null]);
-			const q = await load(c, id);
-			await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester }, r.requester);
-			if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
-			const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
-			await addHop(c, q, 1, approvers, "routed");
-			const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: nobody below the owner can approve it`, r.at) : null;
-			const standing = routed.route === "approvers" && approvers.length === 1 && approvers[0] === "owner" ? await approveUnderStanding(c, q, r.at) : null;
-			return { request: id, digest, state: standing ? "approved" : state, approvers, owner_exception: ox, standing };
-		});
+		const state = auto ? "approved" : "pending_approval";
+		await c.query("insert into action_request (id, task, requester, digest, action, state, resubmits) values ($1, $2, $3, $4, $5, $6, $7)", [id, r.task, r.requester, digest, action, state, r.resubmits ?? null]);
+		const q = await load(c, id);
+		await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester }, r.requester);
+		if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
+		const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
+		await addHop(c, q, 1, approvers, "routed");
+		const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: nobody below the owner can approve it`, r.at) : null;
+		const standing = routed.route === "approvers" && approvers.length === 1 && approvers[0] === "owner" ? await approveUnderStanding(c, q, r.at) : null;
+		return { request: id, digest, state: standing ? "approved" : state, approvers, owner_exception: ox, standing };
 	}
 
 	const standingOf = (row: Row): StandingAuthorization => ({ ...(row as StandingAuthorization), signed_at: iso(row.signed_at as Date), expires_at: iso(row.expires_at as Date) });
@@ -707,6 +774,7 @@ export function authority(cfg: Config) {
 			if (h.class === "stop" && (await stateOn(c, entity, r.at)).state.suspense.size > 0) return refuse("open_suspense");
 			await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [r.hold, r.at, r.by]);
 			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold, ...withSession(r.session) }, r.by);
+			if (h.class === "stop") await openResumes(c, hold, r.at);
 			return null;
 		});
 	}
@@ -717,6 +785,33 @@ export function authority(cfg: Config) {
 		if (s.scope === "entity") return s.entity === entity;
 		if (s.scope === "action_class" && !Object.hasOwn(ACTION_KINDS, s.kind)) return false;
 		return (await one(c, "select entity from business where id = $1", [s.business]))?.entity === entity;
+	}
+
+	// owner.resume opens a billing.resume for each billing pause in the lifted stop's scope that has something to
+	// restore and no live resume, so nobody has to remember it. The pause's requester asks, and the owner approves.
+	async function openResumes(c: Db, stop: Hold | OwnerStop, at: Instant): Promise<void> {
+		const pauses = (
+			await c.query(
+				`select q.id, q.requester, q.task, q.action from action_request q where q.action ->> 'kind' = 'billing.pause' and q.action ->> 'entity' = $1
+				and exists (select from receipt r where r.action_request = q.id and ${RESTORABLE}) order by q.id`,
+				[entity],
+			)
+		).rows;
+		const active = await activeTitles(c);
+		for (const p of pauses) {
+			const a = p.action as ActionOf<"billing.pause">;
+			const draft: DraftOf<"billing.resume"> = { kind: "billing.resume", entity, business: a.business, connector: a.connector, pause: p.id, expires_at: plusHours(at, RESUME_HOURS) };
+			if (!covers(stop, draft)) continue;
+			let action: ActionOf<"billing.resume">;
+			try {
+				action = await resolveResume(c, draft);
+			} catch (e) {
+				if (e instanceof Refused) continue;
+				throw e;
+			}
+			const routed = route({ kind: draft.kind, requester: (await titleOf(c, p.requester)).title, active, spend: null, inPattern: false });
+			if (routed.route !== "refused") await record(c, { requester: p.requester, task: p.task, action, routed, at });
+		}
 	}
 
 	// The owner stop: records owner.stop, and from then on no capability in scope is issued.

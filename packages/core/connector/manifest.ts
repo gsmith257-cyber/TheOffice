@@ -47,7 +47,18 @@ export type Manifest = {
 	expiry: string;
 	revocation: string;
 	recovery: string;
+	// G-14: a processor's dispute window for the payment methods its checkout accepts, and its fee per dispute. A
+	// connector on the `processor_refund` rail must record it, and the treasury policy may not hold a dispute holdback
+	// for fewer days. A manifest may leave it out, and it parses to null.
+	disputes: { window_days: number; fee_cents: number } | null;
 };
+
+// G-14: a treasury policy may not release a dispute holdback before the processor's dispute window closes. The executor
+// checks it when it loads a processor connector, and the ledger when it loads the policy to open holdbacks.
+export function disputeWindowProblem(disputeDays: number, m: Pick<Manifest, "provider" | "disputes">): string | null {
+	if (!m.disputes) return `${m.provider} records no dispute window`;
+	return disputeDays < m.disputes.window_days ? `holdbacks.dispute_days is ${disputeDays}, shorter than ${m.provider}'s ${m.disputes.window_days}-day dispute window` : null;
+}
 
 // G-57: the words of a money-movement route. No manifest may declare a route with one in any segment, and the executor
 // refuses a request to one whatever the manifest says. A segment's words are split at `-`, `_` and `.`, so
@@ -120,6 +131,8 @@ const nullable =
 	<T>(p: Parser<T>): Parser<T | null> =>
 	(raw, path) =>
 		raw === null ? ok(null) : p(raw, path);
+const days: Parser<number> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) > 0 ? ok(raw as number) : fail(path, "a positive whole number of days"));
+const cents: Parser<number> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw as number) : fail(path, "a nonnegative whole number of cents"));
 
 function object<T>(spec: { [K in keyof T]: Parser<T[K]> }): Parser<T> {
 	return (raw, path) => {
@@ -192,6 +205,7 @@ const MANIFEST = object<Manifest>({
 	expiry: text,
 	revocation: text,
 	recovery: text,
+	disputes: (raw, path) => (raw === undefined ? ok(null) : nullable(object({ window_days: days, fee_cents: cents }))(raw, path)),
 });
 
 // The schema, and the rules any manifest must keep whether or not it is live.
@@ -209,6 +223,7 @@ export function parseManifest(raw: unknown): Parsed<Manifest> {
 	const lookup = m.retry.lookup === null ? undefined : m.operations[m.retry.lookup];
 	if (writes && !(m.retry.idempotency && lookup?.effect === "read")) errors.push("manifest.retry: a connector that writes needs an idempotency key and a read operation that looks an effect up by it (G-16)");
 	if (m.retry.key_lifetime_seconds < m.retry.max_landing_seconds) errors.push("manifest.retry: the idempotency key must outlive the landing bound, or a late request could land as a new one (G-16)");
+	if (m.rail === "processor_refund" && m.disputes === null) errors.push("manifest.disputes: a processor records its dispute window and fee (G-14)");
 	for (const f of [m.usage_feed, m.effects_feed]) if ("operation" in f && m.operations[f.operation]?.effect !== "read") errors.push(`manifest: feed operation ${f.operation} is not a read operation`);
 	return errors.length ? { ok: false, errors } : parsed;
 }

@@ -264,7 +264,26 @@
 				"PR-06"
 			],
 			"may_touch": [
-				"packages/connectors/processor/"
+				"packages/connectors/processor/",
+				"packages/core/connector/",
+				"packages/executor/",
+				"packages/control/ledger/",
+				"packages/control/authority/",
+				"packages/db/",
+				"pnpm-workspace.yaml",
+				"pnpm-lock.yaml",
+				".github/CODEOWNERS",
+				"docs/spec/02-architecture.md",
+				"docs/spec/05-treasury.md",
+				"docs/spec/07-security.md",
+				"docs/spec/08-connectors.md",
+				"docs/spec/13-build-plan.md",
+				"docs/spec/15-gates.md",
+				"docs/spec/17-audit-and-transcripts.md",
+				"docs/spec/plan.json",
+				"docs/spec/README.md",
+				"packages/core/authority/",
+				"docs/spec/14-operating-loop.md"
 			],
 			"review_gated": true
 		},

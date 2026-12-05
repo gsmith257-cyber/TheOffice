@@ -2,10 +2,11 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node packages/control/ledger/mutations.ts
 // The URL's user must be a superuser. Each mutant's database tests create and drop their own database.
 import { execFile } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -13,6 +14,11 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const LEDGER = "packages/control/ledger";
 const TREASURY = "packages/control/treasury";
 const MIGRATION = "packages/db/migrations/0005_ledger.sql";
+// The processor's postings are tested by the processor connector's suite, so their mutants run it instead.
+const POSTINGS = `${LEDGER}/processor.ts`;
+const LEDGER_TESTS = ["statement.test.ts", "match.test.ts", "ledger.test.ts"].map((f) => `${LEDGER}/${f}`);
+const POSTINGS_TESTS = ["packages/connectors/processor/processor.db.test.ts"];
+const testsFor = (file: string) => (file === POSTINGS ? POSTINGS_TESTS : LEDGER_TESTS);
 
 // name, file, then [from, to] pairs applied in order. Each from must occur exactly once.
 type Mutation = [name: string, file: string, ...edits: [from: string, to: string][]];
@@ -122,23 +128,72 @@ const mutations: Mutation[] = [
 	["a statement line can be imported twice", MIGRATION, ["\tprimary key (entity, key),\n", ""]],
 	["a reservation can match two lines", MIGRATION, ["reservation text unique references reservation", "reservation text references reservation"]],
 	["a financing record can match two lines", MIGRATION, ["financing text unique references event", "financing text references event"]],
+	["a sale posts to revenue as a debit", POSTINGS, ['pair(CLEARING, "4000", amount, e.business)', 'pair("4000", CLEARING, amount, e.business)']],
+	["a second post of an event posts it again", POSTINGS, ["if ((await db.query(\"select from processor_posting where connector = $1 and event = $2\", [e.connector, e.id])).rowCount) return false;", ""]],
+	["a refund total posts in full, not what it adds", POSTINGS, ["const added = amount - (await refundedOf(db, e.connector, e.charge));", "const added = amount;"]],
+	["a refund leaves the refund holdback whole", POSTINGS, ["await shrinkRefundHoldback(db, ctx, e, amount, at, offerOf, p);", ""]],
+	["a sale refunded in full holds no dispute fee", POSTINGS, ["\telse await openHoldback(db, ctx, e.connector, h.sale, feeOnly(h, offerOf, p), at, `/${e.id}`);", ""]],
+	["a sale refunded in full before it posts holds no dispute fee", POSTINGS, ["\t\t\telse await openHoldback(db, ctx, e.connector, e.id, feeOnly(e, offerOf, p), at);", ""]],
+	["a sale refunded before it posts holds its whole refund holdback", POSTINGS, ["const left = Math.min(h.amount_cents, amount - (await refundedOf(db, e.connector, e.charge)));", "const left = h.amount_cents;"]],
+	["a sale outside the checkout countries opens no case", POSTINGS, ["if (!e.country || !CHECKOUT_COUNTRIES.includes(e.country)) await openCountryCase(db, ctx, e);", ""]],
+	["a payout's fees are not posted", POSTINGS, ["if (fees > 0) entry = await writeEntry(", "if (false) entry = await writeEntry("]],
+	["a released refund holdback opens no dispute holdback", POSTINGS, ['if (h.kind !== "refund") return;', "return;"]],
+	["the dispute holdback ignores the sale's refunds", POSTINGS, ["const left = Number(s.amount_cents) - (await refundedOf(db, h.connector, s.charge));", "const left = Number(s.amount_cents);"]],
+	["a holdback opens under a policy shorter than the dispute window", POSTINGS, ["if (short) throw new Error(`entity ${entity}'s policy: ${short}`);", ""]],
+	["a payout matches without its sales posted", POSTINGS, ["sales.every((i) => sold.has(i.source))", "true"]],
+	["a payout matches without its refunds posted", POSTINGS, ["if (total > (posted.get(k) ?? 0)) ok = false;", ""]],
+	["a payout matches an amount its items do not explain", POSTINGS, ["&& net === amount;", ";"]],
+	["a payout with an unexplained item matches", POSTINGS, ['items.every((i) => i.type !== "other") && ', ""]],
+	["a payout a bank line took offers its chain again", POSTINGS, ["\n\t\tand not exists (select from statement_line l where l.entity = $1 and l.payout = e.payout)", ""]],
 ];
+
+// Every file the tests reach: their imports, resolved as Node resolves them, and each file they read through
+// `new URL(..., import.meta.url)`. A workspace package reached is copied whole and any other file alone, so the copy
+// follows the packages' imports and needs no list kept by hand.
+function reached(tests: readonly string[]): string[] {
+	const seen = new Set<string>();
+	const todo = tests.map((t) => join(repo, t));
+	for (let file = todo.pop(); file !== undefined; file = todo.pop()) {
+		if (seen.has(file)) continue;
+		seen.add(file);
+		if (!file.endsWith(".ts")) continue;
+		const src = readFileSync(file, "utf8");
+		const from = createRequire(file);
+		for (const [, spec] of src.matchAll(/(?:from|import)\s*\(?\s*"([^"]+)"/g)) {
+			if (spec?.startsWith("node:")) continue;
+			const path = realpathSync(from.resolve(spec as string));
+			if (!relative(repo, path).split("/").includes("node_modules")) todo.push(path);
+		}
+		for (const [, rel] of src.matchAll(/new URL\("([^"]+)", import\.meta\.url\)/g)) {
+			const path = fileURLToPath(new URL(rel as string, pathToFileURL(file)));
+			if (existsSync(path) && statSync(path).isFile()) todo.push(path);
+		}
+	}
+	return [...seen];
+}
+
+// The workspace package a file belongs to, or null for a file outside every package.
+function packageOf(file: string): string | null {
+	for (let dir = dirname(file); dir.startsWith(join(repo, "packages")); dir = dirname(dir)) if (existsSync(join(dir, "package.json"))) return dir;
+	return null;
+}
+
+const COPIED = [...new Set(reached([...LEDGER_TESTS, ...POSTINGS_TESTS]).map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
 
 function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));
-	for (const dir of ["packages/core", "packages/db", LEDGER, TREASURY]) cpSync(join(repo, dir), join(tmp, dir), { recursive: true, verbatimSymlinks: true });
-	for (const file of ["docs/spec/05-treasury.md", "spec/treasury/policy.launch.json"]) {
-		mkdirSync(join(tmp, dirname(file)), { recursive: true });
-		cpSync(join(repo, file), join(tmp, file));
+	for (const path of COPIED) {
+		mkdirSync(join(tmp, dirname(path)), { recursive: true });
+		cpSync(join(repo, path), join(tmp, path), { recursive: true, verbatimSymlinks: true });
 	}
 	symlinkSync(join(repo, "node_modules"), join(tmp, "node_modules"));
 	return tmp;
 }
 
 // The failing tests' names, or "" when every test passes.
-async function suite(tmp: string): Promise<string> {
+async function suite(tmp: string, tests: readonly string[]): Promise<string> {
 	try {
-		await run(process.execPath, ["--test", "--test-reporter=tap", "statement.test.ts", "match.test.ts", "ledger.test.ts"], { cwd: join(tmp, LEDGER), maxBuffer: 1 << 26 });
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-reporter=tap", ...tests], { cwd: tmp, maxBuffer: 1 << 26 });
 		return "";
 	} catch (e) {
 		const out = String((e as { stdout?: string }).stdout ?? e);
@@ -156,7 +211,7 @@ async function mutant([name, file, ...edits]: Mutation): Promise<string> {
 	const tmp = copy();
 	try {
 		writeFileSync(join(tmp, file), source);
-		const failed = await suite(tmp);
+		const failed = await suite(tmp, testsFor(file));
 		return failed ? `ok   ${name}: ${failed.slice(0, 160)}` : `FAIL ${name}: the tests still pass`;
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
@@ -165,7 +220,7 @@ async function mutant([name, file, ...edits]: Mutation): Promise<string> {
 
 const started = performance.now();
 const baseline = copy();
-const broken = await suite(baseline);
+const broken = await suite(baseline, [...LEDGER_TESTS, ...POSTINGS_TESTS]);
 rmSync(baseline, { recursive: true, force: true });
 if (broken) {
 	console.log(`FAIL the unmutated copy fails: ${broken}`);

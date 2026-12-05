@@ -1,0 +1,127 @@
+// The executor's side of the processor: it holds the webhook secret, so it verifies each delivery, reads a payout's
+// items from the processor, and stores typed rows in processor_event as office_executor. control posts them to the
+// ledger (packages/control/ledger/processor.ts). Every call goes through the executor's `call`, which commits its
+// provider.called row and checks the owner stop first, and builds it with requestFor. A list's pages continue through
+// nextPage, so no URL from Stripe is ever sent as it came.
+import type { ConnectorId } from "@theoffice/core/ids.ts";
+import type { Call } from "@theoffice/executor/connector.ts";
+import type { Answer } from "@theoffice/executor/executor.ts";
+import type pg from "pg";
+import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
+import { type ProcessorEvent, verify } from "./webhook.ts";
+
+// One balance transaction a payout paid out: a sale with its fee, a refund with the charge it refunded, or anything
+// else, which leaves the payout unexplained until the Controller looks at it.
+export type Item = { source: string; type: "sale" | "refund" | "other"; amount_cents: number; fee_cents: number; charge?: string };
+
+export type Receiver = {
+	pool: pg.Pool;
+	connector: ConnectorId;
+	// The webhook endpoint's secret, from the business's vault scope. It stays in memory.
+	webhookSecret: string;
+	// The executor's `call` on this connector.
+	call(call: Call): Promise<Answer>;
+	environment: "development" | "production";
+	// Seconds since the epoch.
+	now(): number;
+	// The most pages one list may take, so a provider that never ends a list cannot keep the executor reading.
+	maxPages?: number;
+};
+
+const SALE = new Set(["charge", "payment"]);
+const REFUND = new Set(["refund", "payment_refund"]);
+
+// A call the executor refused or whose answer was lost. Nothing is stored, and the delivery answers 503, so Stripe
+// delivers it again: after the owner resumes, when the stop refused it.
+export class Unsent extends Error {}
+
+async function send(r: Receiver, call: Call): Promise<unknown> {
+	const a = await r.call(call);
+	if (!a.ok) throw new Unsent(a.reason);
+	return a.answer;
+}
+
+// Every page of a list operation.
+export const list = (r: Receiver, first: Call): Promise<Record<string, unknown>[]> => pages(PARSED, first, (call) => send(r, call), r.maxPages);
+
+// A payout's items: every balance transaction it paid out except the payout itself. A refund's balance transaction
+// names the refund, so its charge is read from the refund, and a refund Stripe does not confirm is unexplained.
+async function itemsOf(r: Receiver, payout: string): Promise<Item[]> {
+	const rows = await list(r, { operation: "balance_transactions", params: {}, query: { payout }, body: null, key: null });
+	const items = rows
+		.filter((t) => t.type !== "payout")
+		.map((t): Item => {
+			const [amount, fee] = [Number(t.amount), Number(t.fee)];
+			const typed = Number.isSafeInteger(amount) && Number.isSafeInteger(fee) && typeof t.source === "string" && PROVIDER_ID.test(t.source);
+			const type = !typed ? "other" : SALE.has(String(t.type)) && amount > 0 ? "sale" : REFUND.has(String(t.type)) && amount < 0 ? "refund" : "other";
+			return { source: typed ? String(t.source) : "unknown", type, amount_cents: typed ? Math.abs(amount) : 0, fee_cents: typed ? fee : 0 };
+		});
+	for (const i of items) {
+		if (i.type !== "refund") continue;
+		const re = (await send(r, { operation: "refund_of", params: { refund: i.source }, query: {}, body: null, key: null })) as Record<string, unknown> | null;
+		if (re?.object === "refund" && re.id === i.source && re.amount === i.amount_cents && typeof re.charge === "string" && CHARGE.test(re.charge)) i.charge = re.charge;
+		else i.type = "other";
+	}
+	return items;
+}
+
+export type Received = { status: 200 | 400 | 503; stored: boolean; reason?: string };
+
+// One delivery. A bad or stale signature, a live-mode event in development and a malformed body answer 400, and an
+// event type the ledger does not need answers 200 with nothing stored. A payout is stored once Stripe has reconciled
+// it, with its items, from payout.paid or payout.reconciliation_completed, whichever says so first; before that its
+// delivery stores nothing. A second delivery of a stored event or payout stores nothing. A call the executor refused
+// answers 503. The row's entity and business come from the connector's own row, never from the delivery.
+export async function receive(r: Receiver, header: string, body: string): Promise<Received> {
+	const v = verify(r.webhookSecret, header, body, r.now(), r.environment);
+	if (!v.ok) return v.reason === "ignored" || v.reason === "not_usd" ? { status: 200, stored: false, reason: v.reason } : { status: 400, stored: false, reason: v.reason };
+	const e: ProcessorEvent = v.event;
+	const payout = "payout" in e ? e : null;
+	if (payout && !payout.reconciled) return { status: 200, stored: false, reason: "not_reconciled" };
+	if (payout && (await r.pool.query("select from processor_event where connector = $1 and payout = $2", [r.connector, payout.payout])).rowCount) return { status: 200, stored: false };
+	let items: Item[] | null = null;
+	try {
+		if (payout) items = await itemsOf(r, payout.payout);
+	} catch (err) {
+		if (err instanceof Unsent) return { status: 503, stored: false, reason: err.message };
+		throw err;
+	}
+	const c = await r.pool.connect();
+	try {
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		const stored = await c.query(
+			`insert into processor_event (connector, id, entity, business, type, charge, payout, amount_cents, country, order_ref, occurred_at, arrival_on, items)
+			select k.id, $2, b.entity, b.id, $3, $4, $5, $6, $7, $8, $9, $10, $11 from connector k join business b on b.id = k.business where k.id = $1
+			on conflict do nothing`,
+			[
+				r.connector,
+				e.id,
+				e.type,
+				"charge" in e ? e.charge : null,
+				payout ? payout.payout : null,
+				e.type === "charge.refunded" ? e.refunded_cents : e.amount_cents,
+				e.type === "charge.succeeded" ? e.country : null,
+				e.type === "charge.succeeded" ? e.order : null,
+				e.at,
+				payout ? payout.arrival_on : null,
+				items === null ? null : JSON.stringify(items),
+			],
+		);
+		await c.query("commit");
+		return { status: 200, stored: stored.rowCount === 1 };
+	} catch (err) {
+		await c.query("rollback");
+		throw err;
+	} finally {
+		c.release();
+	}
+}
+
+// Hosted checkout for one order: the session's page on Stripe, where the customer pays. Nothing is stored until the
+// sale's webhook arrives. Launch-gate passes (G-49, PR-14) decide whether an offer may open one.
+export async function openCheckout(r: Receiver, o: Offer): Promise<string> {
+	const answer = (await send(r, checkoutCall(o, `checkout/${o.order}`))) as { url?: unknown };
+	if (typeof answer.url !== "string" || !answer.url.startsWith("https://checkout.stripe.com/")) throw new Error("stripe: the checkout session has no Stripe-hosted page");
+	return answer.url;
+}

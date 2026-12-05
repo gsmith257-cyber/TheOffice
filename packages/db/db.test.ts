@@ -71,7 +71,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `account=16,action_kind=14,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
+	assert.equal(r.stdout.trim(), `account=16,action_kind=15,capability_operation=3,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
 	assert.deepEqual(migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -252,8 +252,9 @@ test("append_event picks the chain as chainFor does for every event type, and as
 		{ payload: `{"action_request": "${id("req", 2)}"}`, rail: false },
 		{ payload: `{"action_request": "${id("req", 9)}"}`, rail: "missing" },
 	];
+	// A provider.called row with no action request needs a connector and an operation the rule can classify.
 	const expected = (type: string, rail: (typeof payloads)[number]["rail"]) =>
-		rail === "missing" || (rail === "none" && matrix.action_request_types.includes(type)) ? "22023" : chainFor(type, rail === true, accountingTypes);
+		rail === "missing" || (rail === "none" && (matrix.action_request_types.includes(type) || type === "provider.called")) ? "22023" : chainFor(type, rail === true, accountingTypes);
 	for (const role of matrix.roles) {
 		const mine = types.filter((t) => t.inserter === role).map((t) => t.type).sort();
 		if (!mine.length) continue;
@@ -296,16 +297,30 @@ test("append_event picks the chain as chainFor does for every event type, and as
 	assert.ok(rows.some((e) => e.actor === `${REQUESTER}@office_control`));
 });
 
-test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business", () => {
+test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business, as does a provider.called that uses a capability", () => {
 	seed();
 	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
 	assert.deepEqual(needs, [...matrix.action_request_types].sort());
 	for (const type of inserterOf.keys()) if (needs.includes(type)) assert.notEqual(chainFor(type, true, accountingTypes), chainFor(type, false, accountingTypes), type);
-	refused(sql(appendSql("provider.called", "", "chain", `{"request": "${REQ}"}`), as("office_executor")), "22023", /provider\.called needs an action_request in its payload/);
+	refused(sql(appendSql("action.executed", "", "chain", `{"request": "${REQ}"}`), as("office_executor")), "22023", /action\.executed needs an action_request in its payload/);
 	refused(sql(appendSql("agent_run.started", "", "chain", `{"action_request": "${OTHER_REQ}"}`), as("office_runner")), "22023", /belongs to business biz_0+2 of entity ent_0+1, not business biz_0+1/);
 	refused(sql(`select append_event('${evt()}', 'agent_run.started', '${id("ent", 2)}', '${B}', '${P}', '{"action_request": "${REQ}"}');`, as("office_runner")), "22023", /not business biz_0+1 of entity ent_0+2/);
 	refused(sql(appendSql("action.requested", "", "chain", `{"action_request": "${id("req", 9)}"}`), as("office_control")), "22023", /action request req_0+9 does not exist/);
 	assert.equal(sql(appendSql("agent_run.started", "", "chain", `{"action_request": "${REQ}"}`), as("office_runner")).stdout.trim(), "accounting");
+	// 17-audit: a provider call that uses a capability, or that only a capability may make, belongs to its action
+	// request, so a refund's lands in the accounting chain. A read, which no capability covers, records without one.
+	const CON = id("con", 1);
+	ok(sql(`insert into connector (id, business, provider, state) values ('${CON}', '${B}', 'stripe', 'live') on conflict do nothing;`));
+	const called = (payload: object) => sql(appendSql("provider.called", "", "chain", JSON.stringify({ connector: CON, request_sha256: "0".repeat(64), ...payload })), as("office_executor"));
+	for (const payload of [{ operation: "refund" }, { operation: "pause" }, { operation: "balance_transactions", capability: id("cap", 1) }, { operation: "balance_transactions", nonce: "n".repeat(32) }])
+		refused(called(payload), "22023", /provider\.called needs an action_request in its payload/);
+	// A row the rule cannot classify needs one too: another spelling of an operation, one that is not a string, and a
+	// connector that is missing or unknown.
+	for (const payload of [{ operation: "Refund" }, { operation: "refund " }, { operation: ["refund"] }, { operation: undefined }, { operation: "balance_transactions", connector: undefined }, { operation: "balance_transactions", connector: id("con", 9) }])
+		refused(called(payload), "22023", /provider\.called needs an action_request in its payload/);
+	assert.equal(called({ operation: "balance_transactions" }).stdout.trim(), "general");
+	assert.equal(called({ operation: "checkout" }).stdout.trim(), "general");
+	assert.equal(called({ operation: "refund", action_request: REQ, capability: id("cap", 1), nonce: "n".repeat(32) }).stdout.trim(), "accounting");
 });
 
 test("the database's hash function reproduces the two golden hashes of spec/audit/check.ts", () => {

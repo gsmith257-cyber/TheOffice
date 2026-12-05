@@ -21,6 +21,7 @@ Every connector has a `manifest.json` that `control` validates on load. A connec
 | `audit_fields` | the fields each receipt records |
 | `usage_feed` | the provider operation that reports usage, used to find idle subscriptions, or the reason there is none. See [venture infrastructure](18-venture-infrastructure.md). |
 | `effects_feed` | the provider operation that lists the provider's own record of effects, for daily reconciliation against the trail, or the reason there is none. See [audit](17-audit-and-transcripts.md). |
+| `disputes` | for a connector on the `processor_refund` rail, which must have it: the dispute window in days for the payment methods its checkout accepts, and the fee per dispute. The treasury policy's `holdbacks.dispute_days` may not be shorter (G-14), and the dispute holdback adds the fee. |
 | `account` | the account directory entry. It needs `owner_recoverable_verified_at`. |
 | `bootstrap_steps` | the manual steps the owner did, and the interventions expected later |
 | `expiry`, `revocation`, `recovery` | when the grant ends, how to revoke it, how the owner recovers the account |
@@ -38,7 +39,7 @@ Agents look for missing capabilities. A GM proposes a connector with the hours o
 | Model providers | `runner` | inference on the registered routes | create the Console organizations, link plan credits if O-7 allows, issue API keys |
 | Bank read feed | `executor` | import cleared transactions. A CSV the owner uploads is acceptable. | open the account, designate the operating account |
 | Card on vendor accounts | `executor` | buy or change plans through the vendor's API or billing page | create each vendor account with the owner's login, attach the capped card |
-| Merchant processor: Stripe, under O-3 | `executor` | hosted checkout, webhooks, refunds to the original charge, payouts, billing pause | create the account and pass KYC, connect the payout account |
+| Merchant processor: Stripe, under O-3 | `executor` | hosted checkout, card only, with a required billing address; signed webhooks for sales, refunds and payouts; refunds to the original charge; payouts read for reconciliation and never written, since Stripe pays out on its own schedule and a payout route is a send-money route (G-57); billing pause | create the account and pass KYC, connect the payout account |
 | Shopify, for a venture that chooses it | `executor` | the store's products, orders, refunds, payouts and webhooks, through Shopify's Admin API. Before it goes live, its manifest must show what the Stripe connector shows: refunds only to the original payment, payouts readable for reconciliation, an `effects_feed`, and terms that allow automated access. | create the store account and complete Shopify's payment onboarding, through an onboarding packet |
 | Microsoft Graph mail | `executor` | read approved folders, draft and reply for one business mailbox, for inbound and support mail | create the shared mailbox in Outlook, register the app, assign the RBAC scope |
 | SendGrid | `executor` | send transactional and marketing email, and manage suppressions and unsubscribe groups | create the account with the owner's login, authenticate the sending domain, and issue a key with only the sending and suppression permissions, never Full Access or Billing Access |

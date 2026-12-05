@@ -75,6 +75,10 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `account` | the migrations, with the launch chart of accounts | nobody. A new account is a new migration. |
 | `closed_period` | `control`, when the Controller closes a month | nobody. A closed period stays closed. |
 | `statement_line` | `control`, when it imports a bank statement | nobody. Its match is fixed, and its suspense item opens and clears as events. |
+| `processor_event` | `executor`, from a merchant processor webhook whose signature it verified, with a payout's items from the processor's balance transactions once the processor reconciled the payout | nobody. A second delivery of an event changes nothing. |
+| `processor_posting` | `control`, with the ledger entry it posts from a processor event | nobody. Each event posts once. |
+| `holdback` | `control`, with the treasury obligation each sale's holdback is | nobody. Its obligation's `closed_at` records the release. |
+| `capability_operation` | the migrations, with each provider operation only a capability may call | the migrations |
 | `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |
 | `event` | `append_event()`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
 | `chain_head` | the migrations | `append_event()` and `restore_events()` only |
@@ -157,7 +161,7 @@ The stop runs these steps in order:
 
 The stop's exit test fails on any provider charge or authenticated call after the stop timestamp other than stop-runbook actions. It reads executor receipts and, where available, the provider's own logs. Reporting residual exposure does not pass the test.
 
-`owner.resume` reverses the stop scope by scope. Writes resume only after reconciliation shows no unexplained difference.
+`owner.resume` reverses the stop scope by scope. Writes resume only after reconciliation shows no unexplained difference. Billing restarts only with the owner's approval: for each billing pause in the lifted scope, `control` opens a `billing.resume` action request that lists each subscription whose pause landed, or whose answer was lost, with the `pause_collection` it had before. It is not a stop-runbook action, so a stop still in force over the business blocks it. The executor restores a subscription only while its `pause_collection` is still what the pause set, and resumes collection when the subscription's own resume date has passed. A subscription canceled or changed since stays as it is, and the receipt lists it as left. Voided invoices stay void.
 
 ## Backups, restore and replay
 

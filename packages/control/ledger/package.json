@@ -8,6 +8,7 @@
 		"test:db": "node --test ledger.test.ts"
 	},
 	"dependencies": {
+		"@theoffice/connector-processor": "workspace:*",
 		"@theoffice/core": "workspace:*",
 		"pg": "8.23.1"
 	},

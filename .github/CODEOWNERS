@@ -60,6 +60,10 @@
 /infra/audit/ @gsmith257-cyber
 /packages/console/audit/ @gsmith257-cyber
 /packages/connectors/processor/ @gsmith257-cyber
+/docs/spec/02-architecture.md @gsmith257-cyber
+/docs/spec/08-connectors.md @gsmith257-cyber
+/docs/spec/15-gates.md @gsmith257-cyber
+/docs/spec/README.md @gsmith257-cyber
 /packages/connectors/m365-mail/ @gsmith257-cyber
 /packages/core/staffing/ @gsmith257-cyber
 /packages/control/staffing/ @gsmith257-cyber

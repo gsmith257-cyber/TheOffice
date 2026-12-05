@@ -240,7 +240,7 @@ Every night, a synthetic venture runs the whole loop in test mode on a compresse
 - Each cycle runs and must produce its output by its compressed deadline.
 - The live treasury functions run against the synthetic ledger, and the invariants must hold.
 - Reconciliation must end with no unexplained difference.
-- Once a week the rehearsal includes the owner stop drill. It passes only with zero provider calls after the stop, other than stop-runbook actions.
+- Once a week the rehearsal includes the owner stop drill. It passes only with zero provider calls after the stop, other than stop-runbook actions. After `owner.resume`, the billing the drill paused restarts only through the `billing.resume` the owner approves ([the owner stop](07-security.md#the-owner-stop)).
 
 A failed rehearsal blocks deploys until it passes again. The rehearsal runs in CI with Postgres in Docker, the processor's test mode and the small tier, through the Batch API where it can. It may use at most 5% of a route's week.
 

@@ -29,7 +29,9 @@ export interface KindRule {
 	effect: "external" | "internal";
 	standingCover: boolean;
 	approval: Approval;
+	// A stop runbook kind runs under an owner stop. A runbook kind is several calls its adapter plans in rounds.
 	stopRunbook: boolean;
+	runbook: boolean;
 	rail: Rail | null;
 	challenge: ChallengeRule | null;
 }
@@ -40,6 +42,7 @@ const kind = (k: Partial<KindRule> & Pick<KindRule, "permission">): KindRule => 
 	standingCover: false,
 	approval: { mode: "routed" },
 	stopRunbook: false,
+	runbook: false,
 	rail: null,
 	challenge: null,
 	...k,
@@ -61,13 +64,16 @@ export const ACTION_KINDS = {
 	"card.raise_limit": kind({ permission: "spend", approval: CARD }),
 	"card.unfreeze": kind({ permission: "spend", approval: CARD }),
 	// The stop runbook: the only capabilities the executor accepts under an owner stop.
-	"billing.pause": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, stopRunbook: true }),
-	"ads.pause": kind({ permission: "spend", approval: OWNER, stopRunbook: true }),
-	"mail.cancel_scheduled": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, stopRunbook: true }),
+	"billing.pause": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, stopRunbook: true, runbook: true }),
+	"ads.pause": kind({ permission: "spend", approval: OWNER, stopRunbook: true, runbook: true }),
+	"mail.cancel_scheduled": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, stopRunbook: true, runbook: true }),
 	// docs/spec/05-treasury.md#ledger: an independent role reviews a correction.
 	"ledger.correction": kind({ permission: "spend", effect: "internal", approval: { mode: "first", titles: ["controller", "independent_reviewer", "owner"] } }),
 	// A wind-down is the CEO's, after an independent challenge.
 	"venture.wind_down": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "wind_down" }),
+	// owner.resume opens it for each billing pause a stop left: it restarts charges, so the owner approves it, and a
+	// stop still in force blocks it (docs/spec/07-security.md#the-owner-stop).
+	"billing.resume": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, runbook: true }),
 } as const satisfies Record<string, KindRule>;
 
 export type ActionKind = keyof typeof ACTION_KINDS;
