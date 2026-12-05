@@ -10,7 +10,7 @@
 import type pg from "pg";
 import { newId, type ActionRequestId, type BusinessId, type CeilingId, type ExperimentId, type LegalEntityId, type ReservationId, type RoleId, type SubscriptionId } from "../../core/ids.ts";
 import type { CeilingKey, Instant, ObligationKey, ReservationKey, SuspenseKey, VendorKey } from "../../core/treasury/keys.ts";
-import { CATEGORIES, parsePolicy, type Approver, type Category, type Policy } from "../../core/treasury/policy.ts";
+import { APPROVAL_LADDER, CATEGORIES, parsePolicy, type Approver, type Category, type Policy } from "../../core/treasury/policy.ts";
 import { apply, emptyState, recheck as recheckState, routeApprover, type Ceiling, type Event, type Outcome as CoreOutcome, type RecheckResult, type Rejection, type Reservation, type RouteRequest, type State } from "../../core/treasury/treasury.ts";
 
 export type Outcome = CoreOutcome | { kind: "rejected"; reason: "missing_ceiling" | "action_request_mismatch" };
@@ -53,6 +53,15 @@ class Refused extends Error {
 	}
 }
 class Duplicate extends Error {}
+// Why a release leaves a reservation open.
+export type Kept = "capability_claimed" | "subscription_month" | "not_flagged";
+class KeptOpen extends Error {
+	readonly reason: Kept;
+	constructor(reason: Kept) {
+		super(reason);
+		this.reason = reason;
+	}
+}
 
 const n = (v: unknown) => Number(v);
 const iso = (d: Date) => d.toISOString() as Instant;
@@ -374,6 +383,20 @@ export async function persist(c: pg.ClientBase, entity: LegalEntityId, b: State,
 	}
 }
 
+// An open reservation whose approver could not approve it under policy p, and the approver it would need, or null
+// when nobody's limit covers it (docs/spec/05-treasury.md#recheck-before-execution). Each is routed again as if it were
+// requested now without itself: its approver's limit must still cover it with the related spend of its window.
+export type Unapproved = Reservation & { reservation: ReservationKey; needs: Approver | null };
+// A standing authorization approves up to the owner's limit, so it ranks with the owner.
+const rank = (a: Approver | null) => (a === null ? APPROVAL_LADDER.length : APPROVAL_LADDER.indexOf(a === "standing" ? "owner" : a));
+export function unapproved(state: State, p: Policy, at: Instant): Unapproved[] {
+	return [...state.reservations].flatMap(([k, r]) => {
+		const without = apply(state, p, { type: "reservation.released", id: key(`flag/${k}`), reservation: k, at }).state;
+		const needs = routeApprover(without, p, { amount: r.amount, business: r.business, vendor: r.vendor, at: r.at });
+		return rank(needs) > rank(r.approver) ? [{ ...r, reservation: k, needs }] : [];
+	});
+}
+
 // The treasury state and its policy, read on c inside the caller's transaction. A transaction that holds the chain heads
 // reads here, never through a second pool connection, which could wait on a pool its own commit would free.
 export async function stateOn(c: pg.ClientBase, entity: LegalEntityId, at: Instant): Promise<{ state: State; policy: Policy }> {
@@ -484,19 +507,36 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		return own(e, await businessOf(pool, r.reservation), {}, async (tx) => tx.step({ event: e }));
 	}
 
-	// A release that leaves alone a reservation whose capability an executor claimed, since that provider call may
-	// still land (G-16). The claim is checked under the chain heads, which the executor's claim takes first too. null
-	// when it is claimed. `extra` goes on the event, such as the owner's session.
-	const claimed = new Error("claimed");
-	async function releaseUnclaimed(r: { key: string; reservation: ReservationId; at: Instant; extra?: Record<string, unknown> }): Promise<Outcome | null> {
+	// A release that leaves the reservation open for the reason `keep` gives. keep runs under the chain heads, on the
+	// state and policy this transaction loaded. `extra` goes on the event, such as the owner's session.
+	type Release = { key: string; reservation: ReservationId; at: Instant; extra?: Record<string, unknown> };
+	async function releaseUnless(r: Release, keep: (tx: Tx) => Promise<Kept | null>): Promise<Outcome | { kept: Kept }> {
 		const e: Of<"reservation.released"> = { type: "reservation.released", id: key(r.key), reservation: key(r.reservation), at: r.at };
 		return own(e, await businessOf(pool, r.reservation), r.extra ?? {}, async (tx) => {
-			const k = await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [r.reservation]);
-			if (k.rowCount) throw claimed;
+			const why = await keep(tx);
+			if (why) throw new KeptOpen(why);
 			return tx.step({ event: e });
 		}).catch((err) => {
-			if (err === claimed) return null;
+			if (err instanceof KeptOpen) return { kept: err.reason };
 			throw err;
+		});
+	}
+
+	// A capability an executor claimed keeps its reservation, since that provider call may still land (G-16). The
+	// executor's claim takes the chain heads first too.
+	const claimedIn = async (tx: Tx, reservation: string): Promise<Kept | null> =>
+		(await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [reservation])).rowCount ? "capability_claimed" : null;
+
+	// The owner's release by hand (docs/spec/05-treasury.md#recheck-before-execution): an open one-off reservation that
+	// the policy in force would not approve, flagged again here. A subscription's month stays reserved: the plan's
+	// capability names no reservation for the executor to recheck, so only cancelling the subscription ends it. A
+	// reservation that is not open goes to the core, which rejects it.
+	async function releaseByHand(r: Release): Promise<Outcome | { kept: Kept }> {
+		return releaseUnless(r, async (tx) => {
+			const why = await claimedIn(tx, r.reservation);
+			if (why || !tx.state.reservations.has(key(r.reservation))) return why;
+			if ((await tx.c.query("select from reservation where id = $1 and subscription is not null", [r.reservation])).rowCount) return "subscription_month";
+			return unapproved(tx.state, tx.policy, r.at).some((u) => u.reservation === key<ReservationKey>(r.reservation)) ? null : "not_flagged";
 		});
 	}
 
@@ -523,7 +563,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		charge,
 		settle,
 		release,
-		releaseUnclaimed,
+		releaseByHand,
 		review: (r: { key: string; at: Instant }) => post({ type: "treasury.reviewed", id: key(r.key), at: r.at }),
 		post,
 		snapshot,
@@ -539,7 +579,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		// Run when control starts. A one-off reservation whose capability no executor has claimed has no task left
 		// to finish it. Settle it when the bank shows the charge, keyed by the bank transaction, and otherwise release
 		// it. A claimed capability belongs to the executor, which waits out the provider's landing bound (G-16).
-		// The read takes no lock, so an executor can claim a capability after it, and releaseUnclaimed checks again.
+		// The read takes no lock, so an executor can claim a capability after it, and the release checks again.
 		async recover(at: Instant): Promise<{ reservation: string; as: "settled" | "released"; outcome: Outcome }[]> {
 			const orphans = await pool.query(
 				`select r.id, t.id as txn, abs(t.amount_cents) as amount from reservation r
@@ -555,8 +595,8 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 					out.push({ reservation: o.id, as: "settled" as const, outcome: await settle({ key: o.txn, reservation: o.id, amount: n(o.amount), at }) });
 					continue;
 				}
-				const outcome = await releaseUnclaimed({ key: `recover/${o.id}`, reservation: o.id, at });
-				if (outcome) out.push({ reservation: o.id, as: "released" as const, outcome });
+				const outcome = await releaseUnless({ key: `recover/${o.id}`, reservation: o.id, at }, (tx) => claimedIn(tx, o.id));
+				if (!("kept" in outcome)) out.push({ reservation: o.id, as: "released" as const, outcome });
 			}
 			return out;
 		},

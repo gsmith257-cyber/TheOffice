@@ -24,7 +24,7 @@ import { type ActionRequestId, type BusinessId, type CapabilityId, type Decision
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
-import { commitmentCents, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
+import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
 	| "invalid_draft"
@@ -70,7 +70,7 @@ export type Refusal =
 	| "stale_record"
 	| "invalid_passkey"
 	| "passkey_removed"
-	| "capability_claimed"
+	| Kept
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -729,12 +729,12 @@ export function authority(cfg: Config) {
 		});
 	}
 
-	// 05-treasury: a policy change cancels no reservation, and the owner may release one by hand. Treasury's release
-	// records it with the owner's session, and refuses a reservation whose capability an executor claimed.
+	// 05-treasury: a policy change cancels no reservation, and the owner may release by hand an open one-off one the
+	// policy in force would not approve. Treasury checks that again and records the release with the owner's session.
 	async function releaseReservation(r: { reservation: ReservationId; owner: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
 		if ((await titleOf(pool, r.owner).catch((e) => (e instanceof Refused ? null : Promise.reject(e))))?.title !== "owner") return { ok: false, reason: "not_owner" };
-		const o = await t.releaseUnclaimed({ key: `owner/${r.reservation}`, reservation: r.reservation, at: r.at, extra: withSession(r.session) });
-		if (!o) return { ok: false, reason: "capability_claimed" };
+		const o = await t.releaseByHand({ key: `owner/${r.reservation}`, reservation: r.reservation, at: r.at, extra: withSession(r.session) });
+		if ("kept" in o) return { ok: false, reason: o.kept };
 		return o.kind === "rejected" ? { ok: false, reason: "treasury_rejected", treasury: o.reason } : { ok: true, value: null };
 	}
 

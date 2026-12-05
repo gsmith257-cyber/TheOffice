@@ -123,7 +123,7 @@ An approval is judged once, under the policy version it was made under. The exec
 
 `control` separately checks, at capability issue and again at execution, that no hold or owner stop covers the action, that the approval has not expired, and that the approving role's delegation is still active.
 
-A policy change never cancels a signed reservation. The console flags each open reservation that the new policy would not approve, and the owner can release it by hand. A raised reserve floor applies at once to new reservations. It can create a shortfall, which the console shows, but it does not block a signed commitment that cash still covers.
+A policy change never cancels a signed reservation. The console flags each open reservation that the new policy would not approve, and the owner can release a flagged one-off reservation by hand. `control` checks the flag again under the policy in force before it releases one. A subscription's months stay reserved until the subscription is cancelled, because the subscription's capability names no reservation for the executor to recheck. A raised reserve floor applies at once to new reservations. It can create a shortfall, which the console shows, but it does not block a signed commitment that cash still covers.
 
 ## Feed freshness
 

@@ -167,11 +167,17 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return r.map((p) => String(p.credential_id));
 	}
 
+	// The open reservations that are a subscription's months, which only cancelling the subscription ends.
+	async function subscriptionMonths(): Promise<Set<string>> {
+		const r = await rows(`select r.id from reservation r join business b on b.id = r.business where b.entity = $1 and r.state = 'open' and r.subscription is not null`);
+		return new Set(r.map((x) => String(x.id)));
+	}
+
 	async function businesses(): Promise<{ id: BusinessId; name: string }[]> {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, passkeys, businesses };
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, passkeys, subscriptionMonths, businesses };
 }
 
 export type Reads = ReturnType<typeof reads>;

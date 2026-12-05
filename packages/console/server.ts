@@ -15,6 +15,7 @@ import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, Reservat
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { unapproved } from "../control/treasury/treasury.ts";
 import { previewPolicy } from "./preview.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
@@ -158,8 +159,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/standing":
 					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
 				case "/policy": {
-					const p = await cfg.reads.policy();
-					return show("Policy", policyPage(p.document, p.version, session.csrf, null, null));
+					const [p, { state, policy }, months, businesses] = await Promise.all([cfg.reads.policy(), cfg.reads.state(at), cfg.reads.subscriptionMonths(), cfg.reads.businesses()]);
+					return show("Policy", policyPage(p.document, p.version, session.csrf, null, null, { rows: unapproved(state, policy, at), months, businesses }));
 				}
 				case "/decisions": {
 					const d = await cfg.reads.decisions();
@@ -227,7 +228,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const preview = previewPolicy(state, policy, doc, at);
 				if (!preview.ok) return show("Policy", policyPage(p.document, p.version, session.csrf, preview.errors, draft), 422);
 				const body = canonical({ editor: "owner", effective_at: at, policy: doc });
-				return show("Policy preview", previewPage(preview.value, await cfg.reads.businesses(), session.csrf, body, await signer()));
+				return show("Policy preview", previewPage(preview.value, await cfg.reads.businesses(), await cfg.reads.subscriptionMonths(), session.csrf, body, await signer()));
 			}
 			case "/reservations/release": {
 				const r = await cfg.control.releaseReservation({ reservation: f.get("reservation") as ReservationId, owner: cfg.owner, at, session: by });
