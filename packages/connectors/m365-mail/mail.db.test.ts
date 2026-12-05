@@ -19,7 +19,7 @@ import { virtualClock } from "../../executor/fake.ts";
 import { FakeGraph } from "./fake.ts";
 import { deltaRound } from "./inbound.ts";
 import { isolationReport } from "./isolation.ts";
-import { m365Mail, MANIFEST, sha256 } from "./mail.ts";
+import { KEY_PROPERTY, m365Mail, MANIFEST, sha256 } from "./mail.ts";
 import { cursorOf, openTasks, recordRound } from "./store.ts";
 import { unsubscribeEndpoint, unsubscribeLink } from "./unsubscribe.ts";
 
@@ -268,6 +268,41 @@ test("a draft Graph answers with another recipient, or an owner stop placed duri
 		["message.createReply", "prepared", null],
 		["draft.update", "not_sent", "no_effect_confirmed"],
 	]);
+});
+
+test("a reply that ends without its effect deletes the drafts that carry its key, and never a person's draft", async () => {
+	const w = await world();
+	await w.sync();
+	// A person's own reply draft, and a draft that carries another capability's key, stay whatever happens.
+	const person = { mailbox: A, id: "person-draft", inReplyTo: `msg-${w.business}`, to: [SENDER], cc: [], bcc: [], content: "A person's reply", props: {} };
+	w.fake.drafts.set(person.id, person);
+	w.fake.drafts.set("other-key", { ...person, id: "other-key", props: { [KEY_PROPERTY]: "another-capability-key" } });
+	const kept = ["other-key", "person-draft"];
+
+	const refused = await w.approved();
+	w.fake.keepCc = "attacker@elsewhere.example.net";
+	assert.equal(ok(await (await w.start()).execute(refused.cap)).state, "failed");
+	assert.deepEqual([...w.fake.drafts.keys()].sort(), kept, "a draft Graph answered with another recipient is deleted");
+
+	const lost = await w.approved();
+	w.fake.loseAnswerOf = "update";
+	assert.equal(ok(await (await w.start()).execute(lost.cap)).state, "failed");
+	assert.deepEqual([...w.fake.drafts.keys()].sort(), kept, "a draft whose update answer was lost is deleted once the lookup confirms no send");
+	assert.equal(w.fake.sent.length, 0);
+	for (const { request } of [refused, lost]) {
+		const ops = (await receipts(request)).map((r) => r[0]);
+		assert.deepEqual([ops.includes("drafts.lookup"), ops.includes("draft.delete")], [true, true], request);
+	}
+});
+
+test("the approved body comes from mail_body, which control writes and the executor reads", async () => {
+	const w = await world();
+	await w.sync();
+	const body = "Another approved body, from the store.";
+	await s.control.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3)", [sha256(body), body, T1]);
+	assert.equal(ok(await (await w.start()).execute((await w.approved({ body_sha256: sha256(body) })).cap)).state, "succeeded");
+	assert.match(w.fake.sent[0]?.content ?? "", /Another approved body, from the store\./);
+	await assert.rejects(execPool.query("insert into mail_body (sha256, body, recorded_at) values ($1, 'x', $2)", [sha256("x"), T1]), /permission denied/);
 });
 
 test("G-50: a recipient who unsubscribed after the approval is refused before the provider call", async () => {
