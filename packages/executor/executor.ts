@@ -10,8 +10,8 @@
 //   resolve  after a lost answer: look the effect up by its key until it is found, or until the provider's landing
 //            bound has passed and it can no longer land (G-16). The write is never sent again.
 //
-// Every provider call, the lookups and the calls no capability covers included (`call`), has its provider.called row
-// committed first, and the owner stop is checked again before each one. Each transaction takes the chain heads before it writes a row, in the order control
+// Every provider call, the lookups included, has its provider.called row committed first, and the owner stop is
+// checked again before each one. Each transaction takes the chain heads before it writes a row, in the order control
 // and treasury take them (docs/spec/17-audit-and-transcripts.md): it appends its event first, or, for a lookup's
 // receipt that decides nothing and so has no event, calls lock_chain_heads().
 import type { KeyObject } from "node:crypto";
@@ -63,9 +63,6 @@ export type Outcome =
 	| { state: "ambiguous"; why: "owner_stop" | "no_answer" };
 
 export type Result = { ok: true; value: Outcome } | { ok: false; reason: Refusal; blockers?: Blocker[]; recheck?: RecheckResult };
-
-// The answer to a call no capability covers, or why it was not sent. `no_response`: it was sent and its answer lost.
-export type Answer = { ok: true; answer: unknown } | { ok: false; reason: Refusal | "no_response"; blockers?: Blocker[] };
 
 // A receipt's result: which call, what was sent, and what came back. Typed fields only (G-25).
 export type ReceiptResult = {
@@ -153,9 +150,9 @@ export function executor(cfg: Config) {
 		return String((await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id);
 	}
 
-	async function append(c: pg.PoolClient, type: string, business: BusinessId | null, payload: object): Promise<string> {
+	async function append(c: pg.PoolClient, type: string, a: Action, payload: object): Promise<string> {
 		const id = newId("event");
-		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [id, type, entity, business, await policyVersion(c), payload]);
+		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [id, type, entity, a.business, await policyVersion(c), payload]);
 		return id;
 	}
 
@@ -236,7 +233,7 @@ export function executor(cfg: Config) {
 	async function called(run: Running, call: Call, req: Request, claim: boolean): Promise<string> {
 		return tx(async (c) => {
 			const { p, a, conn } = run;
-			const id = await append(c, "provider.called", a.business, {
+			const id = await append(c, "provider.called", a, {
 				action_request: p.request,
 				capability: p.capability,
 				nonce: p.nonce,
@@ -292,7 +289,7 @@ export function executor(cfg: Config) {
 		await tx(async (c) => {
 			if (r.trigger) {
 				const type = r.trigger === "result_unknown" ? "action.ambiguous" : "action.executed";
-				await append(c, type, a.business, { action_request: p.request, capability: p.capability, receipt: id, trigger: r.trigger, ...(txn ? { transaction: txn } : {}) });
+				await append(c, type, a, { action_request: p.request, capability: p.capability, receipt: id, trigger: r.trigger, ...(txn ? { transaction: txn } : {}) });
 			} else await c.query("select lock_chain_heads()");
 			await c.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, $4, $5)", [id, p.request, p.capability, r, iso(clock.now())]);
 			if (txn && r.effect)
@@ -332,7 +329,8 @@ export function executor(cfg: Config) {
 				throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
 			const req = request(conn, c);
 			await tx(async (db) => {
-				await append(db, "provider.called", conn.business, { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) });
+				const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) };
+				await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]);
 				const stops = (await holds(db)).filter(
 					(h) => h.class === "stop" && (h.scope === "portfolio" || (h.scope === "entity" && h.entity === entity) || (h.scope === "business" && h.business === conn.business)),
 				);
@@ -516,3 +514,6 @@ export function executor(cfg: Config) {
 }
 
 export type Executor = ReturnType<typeof executor>;
+
+// The answer to a call no capability covers, or why it was not sent. `no_response`: it was sent and its answer lost.
+export type Answer = { ok: true; answer: unknown } | { ok: false; reason: Refusal | "no_response"; blockers?: Blocker[] };
