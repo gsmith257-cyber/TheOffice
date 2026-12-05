@@ -157,6 +157,7 @@ export type Rbac = {
 	scopes: { Name?: string; RecipientFilter?: string }[];
 	in_scope: string[];
 };
+type Principal = Rbac["principals"][number];
 
 const inScope = (v: unknown): boolean => v === true || v === "True";
 const array = <T>(v: unknown): T[] | null => (Array.isArray(v) ? (v as T[]) : null);
@@ -167,14 +168,15 @@ const array = <T>(v: unknown): T[] | null => (Array.isArray(v) ? (v as T[]) : nu
 // runbook's and holds the business's mailbox alone. A PowerShell 5.1 file, whose arrays ConvertTo-Json wraps in an
 // object, fails every check.
 export function rbacChecks(r: Rbac, own: { app: string; scope: string; mailbox: string }): Check[] {
-	const principals = array<Rbac["principals"][number]>(r?.principals);
+	const principals = array<Principal>(r?.principals);
 	const assignments = array<Rbac["assignments"][number]>(r?.assignments);
-	const ids = (p: Rbac["principals"][number]) => [p.AppId, p.ObjectId, p.DisplayName].filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase());
+	const ids = (p: Principal) => [p.AppId, p.ObjectId, p.DisplayName].filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase());
 	const tested = new Set((principals ?? []).flatMap(ids));
 	const untested = (assignments ?? []).filter((a) => !tested.has(String(a.RoleAssigneeName ?? "").toLowerCase()) || !String(a.Role ?? "").startsWith("Application "));
 	const errored = (principals ?? []).filter((p) => typeof p.Error === "string" && p.Error.trim() !== "");
-	const mailRows = (p: Rbac["principals"][number]) => (array<Row>(p.Rows) ?? []).filter((x) => readsMail(x.GrantedPermissions));
-	const isOwn = (p: Rbac["principals"][number]) => String(p.AppId ?? "").toLowerCase() === own.app.toLowerCase();
+	const mailRows = (p: Principal) => (array<Row>(p.Rows) ?? []).filter((x) => readsMail(x.GrantedPermissions));
+	const app = own.app.toLowerCase();
+	const isOwn = (p: Principal) => String(p.AppId ?? "").toLowerCase() === app;
 	const others = (principals ?? []).filter((p) => !isOwn(p)).flatMap((p) => mailRows(p).filter((x) => inScope(x.InScope) || x.ScopeType === "Organization").map((x) => [p.DisplayName ?? p.AppId, x.RoleName, x.AllowedResourceScope]));
 	const mine = (principals ?? []).filter(isOwn).flatMap(mailRows);
 	const scope = (array<Rbac["scopes"][number]>(r?.scopes) ?? []).filter((x) => x.Name === own.scope);

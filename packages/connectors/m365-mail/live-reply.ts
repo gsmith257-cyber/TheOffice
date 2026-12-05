@@ -56,7 +56,7 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 	const discard = async (e: unknown) => {
 		try {
 			const keyed = adapter.discard!.remove(await run(adapter.discard!.list(o.key, action)), action);
-			const byId: Call[] = draft && !keyed.some((c) => c.params.message === draft) ? [{ operation: "draft.delete", params: { mailbox: o.mailbox, message: draft }, query: {}, body: null, key: null }] : [];
+			const byId = draft && !keyed.some((c) => c.params.message === draft) ? adapter.discard!.remove({ value: [{ id: draft }] }, action) : [];
 			for (const c of [...keyed, ...byId]) await run(c);
 		} catch (d) {
 			if (e instanceof Error) e.message += `; and the draft cleanup failed: ${d instanceof Error ? d.message : String(d)}`;
