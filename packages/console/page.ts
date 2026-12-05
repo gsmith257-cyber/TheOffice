@@ -2,6 +2,7 @@
 import type { Derived } from "../core/treasury/treasury.ts";
 import { CATEGORIES } from "../core/treasury/policy.ts";
 import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
+import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
 import type { BatchItem, BusinessRow, Cash, DecisionsRow, InboxRow, StandingRow, StopRow } from "./read.ts";
@@ -188,10 +189,26 @@ ${ROWS.map(([label, f]) => h`<tr><td>${label}</td>${cell(p.current, f, f(p.curre
 ${signPanel("/policy/publish", body, csrf, "the policy version", signer)}`;
 }
 
-// The owner decision record (G-31): what is in force, and an editor whose draft the owner signs with the passkey.
-export function decisionsPage(d: DecisionsRow, csrf: string, errors: string[] | null, draft: string | null): Html {
+// What G-31's start check says of the latest record, in the owner's words.
+function startVerdict(c: StartCheck): Html {
+	if (c.version === null) return h`<p class="meta">No owner decision record is signed yet. Production will not start without one. A change is a new version you sign with your passkey.</p>`;
+	if (!c.verifies)
+		return h`<p class="banner refused" role="alert">Version ${c.version} is not in force: its signature no longer verifies under the owner key or any enrolled passkey, because the passkey that signed it was removed. Production will not start until you sign it again with an enrolled passkey.</p>`;
+	if (c.refusals.length) {
+		const why = c.refusals.map((r) => {
+			const [kind, id] = r.split(":");
+			return `${id} ${kind === "owner_decision_stale" ? "is past its review date" : "is missing"}`;
+		});
+		return h`<p class="banner refused" role="alert">Version ${c.version} is signed, but production will not start: ${why.join(", ")}. Sign a new version that answers ${why.length === 1 ? "it" : "them"}.</p>`;
+	}
+	return h`<p class="meta">Version ${c.version} is in force. A change is a new version you sign with your passkey.</p>`;
+}
+
+// The owner decision record (G-31): what control's start check says of it, and an editor whose draft the owner signs
+// with the passkey.
+export function decisionsPage(d: DecisionsRow, check: StartCheck, csrf: string, errors: string[] | null, draft: string | null): Html {
 	const current = d?.decisions ?? {};
-	return h`<p class="meta">${d ? `Version ${d.version} is in force.` : "No owner decision record is signed yet. Production will not start without one."} A change is a new version you sign with your passkey.</p>
+	return h`${startVerdict(check)}
 <section class="panel"><table><thead><tr><th scope="col">Decision</th><th scope="col">Answer</th><th scope="col">Decided</th><th scope="col">Review by</th></tr></thead><tbody>
 ${OWNER_DECISION_IDS.map((id) => {
 	const x = current[id];

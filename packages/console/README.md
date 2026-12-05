@@ -16,7 +16,7 @@
 | `stops()` | `StopRow[]`: unreleased holds of class `stop` | `hold` |
 | `standing(now)` | `StandingRow[]`: every standing authorization, live or lapsed | `standing_authorization` |
 | `policy()`, `state(now)` | the latest policy version, and the treasury state with its policy | `policy_version`, treasury's loader |
-| `decisions()` | the latest owner decision record's version and decisions | `owner_decision_record` |
+| `decisions()` | the latest owner decision record's version and decisions. Whether it is in force is control's own `startCheck`, which the page shows: a signature that no longer verifies, or a decision missing or past its review date, with the version to sign again | `owner_decision_record` |
 | `passkeys()` | the credential ids of the enrolled passkeys not removed, oldest first, for the browser's allowed credentials | `owner_passkey` |
 
 ### Commands: `server.ts`
@@ -61,7 +61,7 @@ Passkeys follow [the owner's signature](../../docs/spec/07-security.md#the-owner
 | Command | Does |
 |---|---|
 | `pnpm --filter @theoffice/console test` | `tsc`, then `entra.unit.test.ts`, `preview.unit.test.ts` and `timer.unit.test.ts` |
-| `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | `console.db.test.ts`: the Result, the preview against a real state, G-08, G-10, G-70, the weekly batch, the standing editor, and the Perf item. `owner.db.test.ts`: the four stop scopes, the owner's session on events, the owner decision record, the reservation flag, enrolling, adding and removing passkeys, and the session, cookie, sign-in and banner rules |
+| `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | `console.db.test.ts`: the Result, the preview against a real state, G-08, G-10, G-70, the weekly batch, the standing editor, and the Perf item. `owner.db.test.ts`: the four stop scopes, the owner's session on events, the owner decision record and what the start check refuses of it, the reservation flag and the release by hand, enrolling, adding and removing passkeys, recovery with the owner key, and the session, cookie, sign-in and banner rules |
 | `DATABASE_URL=... node packages/console/perf.ts` | the inbox load at 500, 2,000 and 5,000 open requests, split into the HTTP load, the query and the render |
 | `DATABASE_URL=... node packages/console/live/console.live.ts` | the Live item: Playwright drives the console in Chromium with its virtual authenticator through sign-in, passkey enrollment, approve, the batch's owner minutes, each stop scope and resume, and a passkey-signed policy change, and writes `live/screenshots/` |
 

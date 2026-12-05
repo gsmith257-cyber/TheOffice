@@ -108,6 +108,7 @@ export type Config = {
 // The owner's console session, which every event of a console command carries (docs/spec/17-audit-and-transcripts.md):
 // the session's public id, never its cookie, the owner's Entra object id and when the owner signed in.
 export type OwnerSession = { id: string; oid: string; signed_in_at: Instant };
+export type StartCheck = { version: number | null; verifies: boolean; refusals: string[] };
 const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
 
 type Row = Record<string, unknown>;
@@ -804,12 +805,17 @@ export function authority(cfg: Config) {
 		});
 	}
 
+	// G-31's check of the latest owner decision record: its version, whether its signature verifies under the owner
+	// key and the passkeys enrolled now, and why production may not start. The console's decisions page shows it.
+	async function startCheck(today: IsoDay): Promise<StartCheck> {
+		const r = await one(pool, "select version, document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
+		const signed = r ? verifyOwnerDecisions(String(r.document), await owner(pool)) : null;
+		return { version: r ? Number(r.version) : null, verifies: signed?.ok ?? false, refusals: startRefusals(signed?.ok ? signed.value.decisions : {}, today) };
+	}
+
 	// G-31: why control may not start. Outside production nothing blocks it.
 	async function startRefusalsFor(env: string, today: IsoDay): Promise<string[]> {
-		if (env !== "production") return [];
-		const r = await one(pool, "select document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
-		const signed = r ? verifyOwnerDecisions(String(r.document), await owner(pool)) : null;
-		return startRefusals(signed?.ok ? signed.value.decisions : {}, today);
+		return env === "production" ? (await startCheck(today)).refusals : [];
 	}
 
 	// A passkey takes effect once the owner key or an enrolled passkey signs its record: the operator's step signs the
@@ -900,6 +906,7 @@ export function authority(cfg: Config) {
 		enrollPasskey,
 		removePasskey,
 		startRefusals: startRefusalsFor,
+		startCheck,
 		registerVendor,
 		recordQuote,
 		applyPaymentDetails,

@@ -9,7 +9,7 @@ import type { Authority, OwnerSession } from "../control/authority/authority.ts"
 import { canonical } from "../core/authority/digest.ts";
 import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
-import { parseOwnerDecisions } from "../core/authority/owner-decisions.ts";
+import { type IsoDay, parseOwnerDecisions } from "../core/authority/owner-decisions.ts";
 import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -21,7 +21,7 @@ import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
-export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation">;
+export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck">;
 
 export type ConsoleConfig = {
 	entity: LegalEntityId;
@@ -141,6 +141,9 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			session.notice = r.ok ? { kind: "done", text: done } : { kind: "refused", text: refusedText(r.reason) };
 			return redirect(to);
 		};
+		// The record in force and control's own start check of it, for the decisions page.
+		const decisions = async (errors: string[] | null, draft: string | null) =>
+			decisionsPage(await cfg.reads.decisions(), await cfg.control.startCheck(now().slice(0, 10) as IsoDay), session.csrf, errors, draft);
 		// Read only by the pages that ask a passkey to sign.
 		const signer = async () => ({ rpId: cfg.rpId, credentials: await cfg.reads.passkeys() });
 
@@ -162,10 +165,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					const [p, { state, policy }, months, businesses] = await Promise.all([cfg.reads.policy(), cfg.reads.state(at), cfg.reads.subscriptionMonths(), cfg.reads.businesses()]);
 					return show("Policy", policyPage(p.document, p.version, session.csrf, null, null, { rows: unapproved(state, policy, at), months, businesses }));
 				}
-				case "/decisions": {
-					const d = await cfg.reads.decisions();
-					return show("Owner decisions", decisionsPage(d, session.csrf, null, null));
-				}
+				case "/decisions":
+					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, session.csrf, at));
 			}
@@ -241,9 +242,9 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			case "/decisions/preview": {
 				const draft = f.get("document") ?? "";
 				const doc = json(draft);
-				if (doc === NOT_JSON) return show("Owner decisions", decisionsPage(await cfg.reads.decisions(), session.csrf, ["the document is not JSON"], draft), 422);
+				if (doc === NOT_JSON) return show("Owner decisions", await decisions(["the document is not JSON"], draft), 422);
 				const d = parseOwnerDecisions(doc);
-				if (!d.ok) return show("Owner decisions", decisionsPage(await cfg.reads.decisions(), session.csrf, d.errors, draft), 422);
+				if (!d.ok) return show("Owner decisions", await decisions(d.errors, draft), 422);
 				const body = canonical({ decisions: d.value, editor: "owner", effective_at: at });
 				return show("Sign the owner decisions", signPanel("/decisions/sign", body, session.csrf, "the owner decision record", await signer()));
 			}
