@@ -732,7 +732,7 @@ export function authority(cfg: Config) {
 	// 05-treasury: a policy change cancels no reservation, and the owner may release one by hand. Treasury's release
 	// records it with the owner's session, and refuses a reservation whose capability an executor claimed.
 	async function releaseReservation(r: { reservation: ReservationId; owner: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
-		if ((await titleOf(pool, r.owner).catch(() => null))?.title !== "owner") return { ok: false, reason: "not_owner" };
+		if ((await titleOf(pool, r.owner).catch((e) => (e instanceof Refused ? null : Promise.reject(e))))?.title !== "owner") return { ok: false, reason: "not_owner" };
 		const o = await t.releaseUnclaimed({ key: `owner/${r.reservation}`, reservation: r.reservation, at: r.at, extra: withSession(r.session) });
 		if (!o) return { ok: false, reason: "capability_claimed" };
 		return o.kind === "rejected" ? { ok: false, reason: "treasury_rejected", treasury: o.reason } : { ok: true, value: null };

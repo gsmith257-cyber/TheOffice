@@ -140,7 +140,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			session.notice = r.ok ? { kind: "done", text: done } : { kind: "refused", text: refusedText(r.reason) };
 			return redirect(to);
 		};
-		const signer = { rpId: cfg.rpId, credentials: await cfg.reads.passkeys() };
+		// Read only by the pages that ask a passkey to sign.
+		const signer = async () => ({ rpId: cfg.rpId, credentials: await cfg.reads.passkeys() });
 
 		if (req.method === "GET") {
 			const at = now();
@@ -165,7 +166,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", decisionsPage(d, session.csrf, null, null));
 				}
 				case "/passkey":
-					return show("Passkey", passkeyPage(signer, session.owner.name, session.csrf, at));
+					return show("Passkey", passkeyPage(await signer(), session.owner.name, session.csrf, at));
 			}
 			return send(404, "text/plain", "not found");
 		}
@@ -226,7 +227,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const preview = previewPolicy(state, policy, doc, at);
 				if (!preview.ok) return show("Policy", policyPage(p.document, p.version, session.csrf, preview.errors, draft), 422);
 				const body = canonical({ editor: "owner", effective_at: at, policy: doc });
-				return show("Policy preview", previewPage(preview.value, await cfg.reads.businesses(), session.csrf, body, signer));
+				return show("Policy preview", previewPage(preview.value, await cfg.reads.businesses(), session.csrf, body, await signer()));
 			}
 			case "/reservations/release": {
 				const r = await cfg.control.releaseReservation({ reservation: f.get("reservation") as ReservationId, owner: cfg.owner, at, session: by });
@@ -243,7 +244,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const d = parseOwnerDecisions(doc);
 				if (!d.ok) return show("Owner decisions", decisionsPage(await cfg.reads.decisions(), session.csrf, d.errors, draft), 422);
 				const body = canonical({ decisions: d.value, editor: "owner", effective_at: at });
-				return show("Sign the owner decisions", signPanel("/decisions/sign", body, session.csrf, "the owner decision record", signer));
+				return show("Sign the owner decisions", signPanel("/decisions/sign", body, session.csrf, "the owner decision record", await signer()));
 			}
 			case "/decisions/sign": {
 				const r = await cfg.control.signOwnerDecisions(signed(f), by);
@@ -276,7 +277,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				};
 				const p = parseStanding(JSON.parse(JSON.stringify(body)));
 				if (!p.ok) return back("/standing", { ok: false, reason: `${p.reason}: ${p.errors.join("; ")}` }, "");
-				return show("Sign a standing authorization", signPanel("/standing/sign", canonical(p.value as never), session.csrf, "the standing authorization", signer));
+				return show("Sign a standing authorization", signPanel("/standing/sign", canonical(p.value as never), session.csrf, "the standing authorization", await signer()));
 			}
 			case "/standing/sign": {
 				const r = await cfg.control.signStanding(signed(f), by);
