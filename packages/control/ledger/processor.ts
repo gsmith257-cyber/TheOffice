@@ -67,12 +67,18 @@ async function refundedOf(db: Db, connector: string, charge: string | null): Pro
 	return Number(r.rows[0]?.total ?? 0);
 }
 
+// A sale refunded in full holds no refund holdback but its dispute holdback at once, of the dispute fee alone: a
+// refunded payment can still be disputed, and the processor keeps its dispute fee whatever the outcome.
+function feeOnly(sale: { occurred_at: Date; business: BusinessId; order_ref: string | null }, offerOf: OfferOf, p: Policy) {
+	return disputeHoldback(0, sale.occurred_at.toISOString(), offerOf({ business: sale.business, order: sale.order_ref }).delivered_at, DISPUTE_FEE_CENTS, p);
+}
+
 // The refund holdback never holds more than the sale has left to refund, so a refund shrinks it: the open one closes,
-// and one for what is left opens with the same release date. A fully refunded sale holds nothing.
-async function shrinkRefundHoldback(db: Db, ctx: Ctx, e: Row, refunded: number, at: Instant): Promise<void> {
+// and one for what is left opens with the same release date, or, for a sale refunded in full, the fee alone.
+async function shrinkRefundHoldback(db: Db, ctx: Ctx, e: Row, refunded: number, at: Instant, offerOf: OfferOf, p: Policy): Promise<void> {
 	const h = (
-		await db.query<{ obligation: string; sale: string; sale_cents: string; held: string; releases_at: Date }>(
-			`select h.obligation, h.sale, s.amount_cents as sale_cents, o.amount_cents as held, h.releases_at from holdback h
+		await db.query<{ obligation: string; sale: string; sale_cents: string; held: string; releases_at: Date; occurred_at: Date; business: BusinessId; order_ref: string | null }>(
+			`select h.obligation, h.sale, s.amount_cents as sale_cents, o.amount_cents as held, h.releases_at, s.occurred_at, s.business, s.order_ref from holdback h
 			join obligation o on o.id = h.obligation join processor_event s on s.connector = h.connector and s.id = h.sale
 			where h.connector = $1 and s.charge = $2 and h.kind = 'refund' and o.closed_at is null`,
 			[e.connector, e.charge],
@@ -84,6 +90,7 @@ async function shrinkRefundHoldback(db: Db, ctx: Ctx, e: Row, refunded: number, 
 	const { outcome } = await within(db, ctx.entity, ctx.role).post({ type: "obligation.cancelled", id: `${h.obligation}/refunded/${e.id}` as EventKey, obligation: h.obligation as unknown as ObligationKey, at });
 	if (outcome.kind !== "applied") throw new Error(`treasury did not shrink holdback ${h.obligation}: ${JSON.stringify(outcome)}`);
 	if (left > 0) await openHoldback(db, ctx, e.connector, h.sale, { kind: "refund", amount_cents: left, releases_at: h.releases_at.toISOString() }, at, `/${e.id}`);
+	else await openHoldback(db, ctx, e.connector, h.sale, feeOnly(h, offerOf, p), at, `/${e.id}`);
 }
 
 // G-51: a sale billed outside the checkout countries opens a compliance case naming the charge, which compliance
@@ -119,6 +126,7 @@ async function postOne(db: Db, ctx: Ctx, e: Row, offerOf: OfferOf, p: Policy): P
 			const h = refundHoldback(amount, at, offer.refund_window_days, p);
 			const left = Math.min(h.amount_cents, amount - (await refundedOf(db, e.connector, e.charge)));
 			if (left > 0) await openHoldback(db, ctx, e.connector, e.id, { ...h, amount_cents: left }, at);
+			else await openHoldback(db, ctx, e.connector, e.id, feeOnly(e, offerOf, p), at);
 			if (!e.country || !CHECKOUT_COUNTRIES.includes(e.country)) await openCountryCase(db, ctx, e);
 		} else if (e.type === "charge.refunded") {
 			// Stripe reports the charge's refund total, so only what it adds over the largest total posted posts.
@@ -126,7 +134,7 @@ async function postOne(db: Db, ctx: Ctx, e: Row, offerOf: OfferOf, p: Policy): P
 			if (added > 0) {
 				entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("refund"), legs: pair("4900", CLEARING, added, e.business) }, ref);
 				refunded = amount;
-				await shrinkRefundHoldback(db, ctx, e, amount, at);
+				await shrinkRefundHoldback(db, ctx, e, amount, at, offerOf, p);
 			}
 		} else {
 			const fees = (e.items ?? []).reduce((s, i) => s + (i.type === "other" ? 0 : i.fee_cents), 0);
