@@ -257,6 +257,37 @@ test("subscriptions are created for the business's own mailbox, renewed a day be
 	await assert.rejects(w.send(createSubscription({ mailbox: B, folder: "inbox", notification_url: "https://hooks.example.com/m365", client_state: "x", at: AT })), (e: unknown) => e instanceof GraphError && e.status === 403);
 });
 
+test("G-70: every inbound and subscription call is recorded before it is sent, and a failed record sends nothing", async () => {
+	const w = world();
+	const log: string[] = [];
+	const io = {
+		record: async (c: Call) => {
+			log.push(`record ${c.operation}`);
+		},
+		send: (c: Call) => {
+			log.push(`send ${c.operation}`);
+			return w.send(c);
+		},
+	};
+	const sub = { mailbox: A, folder: "inbox", notification_url: "https://hooks.example.com/m365", client_state: "fixture-client-state", at: AT };
+	const created = (await createSubscription(io, sub)) as { id: string; expirationDateTime: string };
+	await renewSubscription(io, { id: created.id, mailbox: A, folder: "inbox", expires_at: AT, client_state_sha256: sha256("fixture-client-state") }, AT);
+	w.fake.tokenGone = new GraphError(410, "syncStateNotFound");
+	await deltaRound(w.adapter.parsed, io, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT);
+	assert.deepEqual(log, ["subscription.create", "subscription.renew", "messages.delta", "messages.delta"].flatMap((op) => [`record ${op}`, `send ${op}`]));
+	const sent = w.fake.calls.length;
+	const unrecorded = {
+		record: async () => {
+			throw new Error("the database is unreachable");
+		},
+		send: w.send,
+	};
+	await assert.rejects(createSubscription(unrecorded, sub), /unreachable/);
+	await assert.rejects(renewSubscription(unrecorded, { id: created.id, mailbox: A, folder: "inbox", expires_at: AT, client_state_sha256: sha256("x") }, AT), /unreachable/);
+	await assert.rejects(deltaRound(w.adapter.parsed, unrecorded, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT), /unreachable/);
+	assert.equal(w.fake.calls.length, sent, "no call reached Graph");
+});
+
 test("business A's app reads A's mailbox and is denied B's and the owner's", async () => {
 	const w = world();
 	assert.ok((await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT)).messages.length > 0);
