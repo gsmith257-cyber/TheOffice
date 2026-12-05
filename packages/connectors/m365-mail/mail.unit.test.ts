@@ -28,7 +28,9 @@ function world(over: { body?: string | null; footer?: Omit<Footer, "unsubscribe_
 	const stored = over.body === undefined ? BODY : over.body;
 	const adapter = m365Mail({ body: () => stored, footer: () => (over.footer === undefined ? FOOTER : over.footer), unsubscribe: over.unsubscribe ?? UNSUBSCRIBE, manifest: DEV });
 	const send = (c: Call) => fake.send(requestFor(adapter.parsed, c, TOKEN_A));
-	return { fake, adapter, send };
+	// The inbound calls' Graph. These tests record nothing; the G-70 test checks that each call waits for its record.
+	const io = { record: async () => {}, send };
+	return { fake, adapter, send, io };
 }
 
 const reply = (over: Partial<ActionOf<"mail.send">> = {}): ActionOf<"mail.send"> => ({
@@ -179,7 +181,7 @@ test("G-16: a reply whose send answer was lost is found by its key in Sent Items
 test("delta rounds page by nextLink, end at a deltaLink, and resume from the stored $deltatoken", async () => {
 	const w = world();
 	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: `s${i}`, body: `b${i}`, receivedDateTime: AT });
-	const first = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	const first = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
 	assert.deepEqual(
 		first.messages.map((m) => m.graph_id),
 		["msg-1", "msg-2", "msg-3", "msg-4", "msg-5"],
@@ -188,7 +190,7 @@ test("delta rounds page by nextLink, end at a deltaLink, and resume from the sto
 	assert.equal(first.messages[0]?.label, "untrusted");
 	assert.deepEqual(first.messages[0]?.reply_to, ["attacker@elsewhere.example.net"]);
 	w.fake.deliver(A, { id: "msg-6", internetMessageId: "<6@x.example.net>", from: "p6@x.example.net", subject: "s6", body: "b6", receivedDateTime: AT });
-	const second = await deltaRound(w.adapter.parsed, w.send, first.cursor, AT);
+	const second = await deltaRound(w.adapter.parsed, w.io, first.cursor, AT);
 	assert.deepEqual(
 		second.messages.map((m) => m.graph_id),
 		["msg-6"],
@@ -207,7 +209,7 @@ test("a link from Graph is parsed into a call, never sent as it came", async () 
 		w.fake.deliver(A, { id: "msg-2", internetMessageId: "<2@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 		w.fake.deliver(A, { id: "msg-3", internetMessageId: "<3@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 		w.fake.hostileLink = link;
-		await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT), Disallowed, name);
+		await assert.rejects(deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT), Disallowed, name);
 		assert.equal(w.fake.calls.length, 1, `${name}: only the first page was fetched`);
 	}
 	// A link's path is never read: a link to another mailbox continues this mailbox's round.
@@ -215,7 +217,7 @@ test("a link from Graph is parsed into a call, never sent as it came", async () 
 	w.fake.deliver(A, { id: "msg-2", internetMessageId: "<2@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 	w.fake.deliver(A, { id: "msg-3", internetMessageId: "<3@x.example.net>", from: "p@x.example.net", subject: "s", body: "b", receivedDateTime: AT });
 	w.fake.hostileLink = `https://${GRAPH}/v1.0/users/${encodeURIComponent(B)}/mailFolders/inbox/messages/delta?$skiptoken=2`;
-	await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
 	assert.ok(w.fake.calls.every((c) => c.path.includes(encodeURIComponent(A))));
 });
 
@@ -246,15 +248,15 @@ test("notifications: a matching clientState wakes a resync; a forged or unknown 
 
 test("subscriptions are created for the business's own mailbox, renewed a day before expiry, and refused for another", async () => {
 	const w = world();
-	const created = (await w.send(createSubscription({ mailbox: A, folder: "inbox", notification_url: "https://hooks.example.com/m365", client_state: "fixture-client-state", at: AT }))) as { id: string; expirationDateTime: string };
+	const created = (await createSubscription(w.io, { mailbox: A, folder: "inbox", notification_url: "https://hooks.example.com/m365", client_state: "fixture-client-state", at: AT })) as { id: string; expirationDateTime: string };
 	assert.ok(Date.parse(created.expirationDateTime) - Date.parse(AT) < 10_080 * 60_000);
 	const sub: Subscription = { id: created.id, mailbox: A, folder: "inbox", expires_at: created.expirationDateTime as Instant, client_state_sha256: sha256("fixture-client-state") };
 	assert.equal(dueForRenewal(sub, AT), false);
 	const later = new Date(Date.parse(created.expirationDateTime) - 3_600_000).toISOString() as Instant;
 	assert.equal(dueForRenewal(sub, later), true);
-	await w.send(renewSubscription(sub, later));
+	await renewSubscription(w.io, sub, later);
 	assert.ok(Date.parse(w.fake.subscriptions.get(created.id)?.expirationDateTime ?? "") > Date.parse(created.expirationDateTime));
-	await assert.rejects(w.send(createSubscription({ mailbox: B, folder: "inbox", notification_url: "https://hooks.example.com/m365", client_state: "x", at: AT })), (e: unknown) => e instanceof GraphError && e.status === 403);
+	await assert.rejects(createSubscription(w.io, { mailbox: B, folder: "inbox", notification_url: "https://hooks.example.com/m365", client_state: "x", at: AT }), (e: unknown) => e instanceof GraphError && e.status === 403);
 });
 
 test("G-70: every inbound and subscription call is recorded before it is sent, and a failed record sends nothing", async () => {
@@ -290,8 +292,8 @@ test("G-70: every inbound and subscription call is recorded before it is sent, a
 
 test("business A's app reads A's mailbox and is denied B's and the owner's", async () => {
 	const w = world();
-	assert.ok((await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT)).messages.length > 0);
-	for (const box of [B, OWNER]) await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: box, folder: "inbox", deltatoken: null, skiptoken: null }, AT), (e: unknown) => e instanceof GraphError && e.status === 403, box);
+	assert.ok((await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT)).messages.length > 0);
+	for (const box of [B, OWNER]) await assert.rejects(deltaRound(w.adapter.parsed, w.io, { mailbox: box, folder: "inbox", deltatoken: null, skiptoken: null }, AT), (e: unknown) => e instanceof GraphError && e.status === 403, box);
 });
 
 test("an unsubscribe link carries its business and address under a MAC, and any change to it is refused", () => {
@@ -311,7 +313,7 @@ test("a backlog longer than one round's page limit syncs over several rounds, ea
 	const ids: string[] = [];
 	let cursor = { mailbox: A, folder: "inbox", deltatoken: null as string | null, skiptoken: null as string | null };
 	for (let round = 0; round < 3 && cursor.deltatoken === null; round++) {
-		const r = await deltaRound(w.adapter.parsed, w.send, cursor, AT, 2);
+		const r = await deltaRound(w.adapter.parsed, w.io, cursor, AT, 2);
 		ids.push(...r.messages.map((m) => m.graph_id));
 		cursor = r.cursor;
 	}
@@ -322,10 +324,10 @@ test("a backlog longer than one round's page limit syncs over several rounds, ea
 test("a deltaLink without a $deltatoken is refused, and a message without a receivedDateTime still syncs", async () => {
 	const w = world();
 	w.fake.hostileDeltaLink = `https://${GRAPH}/v1.0/users/${encodeURIComponent(A)}/mailFolders/inbox/messages/delta`;
-	await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT), Disallowed);
+	await assert.rejects(deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT), Disallowed);
 	const v = world();
 	v.fake.deliver(A, { id: "msg-undated", internetMessageId: "<u@x.example.net>", from: "p@x.example.net", subject: "s", body: "b" });
-	const r = await deltaRound(v.adapter.parsed, v.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	const r = await deltaRound(v.adapter.parsed, v.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
 	assert.deepEqual(
 		r.messages.map((m) => [m.graph_id, m.received_at]),
 		[
@@ -355,23 +357,23 @@ test("a token Graph no longer holds starts a full sync in the same round; any ot
 		const w = world();
 		for (let i = 2; i <= 3; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: AT });
 		w.fake.tokenGone = gone;
-		const r = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "2", skiptoken: null }, AT);
+		const r = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: "2", skiptoken: null }, AT);
 		assert.deepEqual([r.messages.map((m) => m.graph_id), r.cursor.deltatoken, r.cursor.skiptoken], [["msg-1", "msg-2", "msg-3"], "3", null], gone.message);
 		w.fake.tokenGone = gone;
-		const s = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: "2" }, AT);
+		const s = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: "2" }, AT);
 		assert.deepEqual([s.messages.length, s.cursor.deltatoken], [3, "3"], `a stored $skiptoken: ${gone.message}`);
 	}
 	// Graph's codes in any case, and a code nested in innererror, as graph/errors tells apps to read them.
 	for (const gone of [new GraphError(400, "SyncStateNotFound"), new GraphError(400, "ErrorInvalidSyncStateData"), new GraphError(400, "badRequest", { code: "syncStateInvalid" }), new GraphError(404, "badRequest", { code: "other", innerError: { code: "RESYNCREQUIRED" } })]) {
 		const w = world();
 		w.fake.tokenGone = gone;
-		const r = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT);
+		const r = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT);
 		assert.deepEqual([r.messages.length, r.cursor.deltatoken], [1, "1"], JSON.stringify(gone));
 	}
 	for (const other of [new GraphError(503, "serviceUnavailable"), new GraphError(429, "TooManyRequests"), new GraphError(400, "BadRequest"), new GraphError(503, "x", { code: "syncStateNotFound" }), new NoResponse("lost")]) {
 		const w = world();
 		w.fake.tokenGone = other;
-		await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT), (e) => e === other);
+		await assert.rejects(deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT), (e) => e === other);
 	}
 });
 
@@ -383,7 +385,7 @@ test("a gone token never stops a folder: the failed call spends no page, and a r
 	let cursor = { mailbox: A, folder: "inbox", deltatoken: "3" as string | null, skiptoken: null as string | null };
 	const ids: string[] = [];
 	for (let round = 0; round < 3; round++) {
-		const r = await deltaRound(w.adapter.parsed, w.send, cursor, AT, 1);
+		const r = await deltaRound(w.adapter.parsed, w.io, cursor, AT, 1);
 		ids.push(...r.messages.map((m) => m.graph_id));
 		cursor = r.cursor;
 	}
@@ -397,7 +399,7 @@ test("a gone token never stops a folder: the failed call spends no page, and a r
 		if (++n === 2) v.fake.tokenGone = new GraphError(400, "syncStateNotFound");
 		return v.send(c);
 	};
-	const r = await deltaRound(v.adapter.parsed, send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT, 2);
+	const r = await deltaRound(v.adapter.parsed, { ...v.io, send }, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT, 2);
 	assert.deepEqual([r.messages.map((m) => m.graph_id), r.cursor.skiptoken], [["msg-2", "msg-3", "msg-1", "msg-2"], "2"]);
 });
 
@@ -405,7 +407,7 @@ test("a sender that is not one mail address is recorded with no sender, and neve
 	const w = world();
 	for (const [i, from] of ["/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS/CN=PAT", "undisclosed", "", "Pat <pat@x.example.net>"].entries())
 		w.fake.deliver(A, { id: `odd-${i}`, internetMessageId: `<odd${i}@x.example.net>`, from, subject: "s", body: "b", receivedDateTime: AT });
-	const r = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	const r = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
 	assert.deepEqual(
 		r.messages.map((m) => [m.graph_id, m.from]),
 		[

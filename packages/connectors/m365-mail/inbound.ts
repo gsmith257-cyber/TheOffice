@@ -96,8 +96,17 @@ export function webhook(req: { method: string; url: string; body: string }, subs
 
 const minutesAfter = (at: Instant, minutes: number): Instant => new Date(Date.parse(at) + minutes * 60_000).toISOString() as Instant;
 
-export function createSubscription(c: { mailbox: string; folder: string; notification_url: string; client_state: string; at: Instant }): Call {
-	return {
+// How the inbound calls reach Graph (G-70). `record` commits the call's provider.called row, and each call waits for it
+// before `send`, so a call whose record fails is never sent. `send` throws a Graph error answer as an error with its
+// HTTP `status`, and the body's `error.code` and `error.innererror`.
+export type Graph = { record: (c: Call) => Promise<void>; send: (c: Call) => Promise<unknown> };
+const recorded = async (g: Graph, c: Call): Promise<unknown> => {
+	await g.record(c);
+	return g.send(c);
+};
+
+export function createSubscription(g: Graph, c: { mailbox: string; folder: string; notification_url: string; client_state: string; at: Instant }): Promise<unknown> {
+	return recorded(g, {
 		operation: "subscription.create",
 		params: {},
 		query: {},
@@ -110,17 +119,18 @@ export function createSubscription(c: { mailbox: string; folder: string; notific
 			clientState: c.client_state,
 		},
 		key: null,
-	};
+	});
 }
 
 // A PATCH with a new expiry both renews and reauthorizes a subscription.
-export const renewSubscription = (s: Subscription, at: Instant): Call => ({
-	operation: "subscription.renew",
-	params: { subscription: s.id },
-	query: {},
-	body: { expirationDateTime: minutesAfter(at, MAX_LIFETIME_MINUTES - 1) },
-	key: null,
-});
+export const renewSubscription = (g: Graph, s: Subscription, at: Instant): Promise<unknown> =>
+	recorded(g, {
+		operation: "subscription.renew",
+		params: { subscription: s.id },
+		query: {},
+		body: { expirationDateTime: minutesAfter(at, MAX_LIFETIME_MINUTES - 1) },
+		key: null,
+	});
 
 export const dueForRenewal = (s: Subscription, at: Instant): boolean => Date.parse(s.expires_at) - Date.parse(at) <= RENEW_BEFORE_MINUTES * 60_000;
 
@@ -174,8 +184,7 @@ export function syncReset(e: unknown): boolean {
 // $skiptoken with the messages so far, so the caller records both and the next round goes on from there. When Graph
 // no longer holds the round's token, the round starts again as a full sync, once. Any other failure part way returns
 // nothing, so the next round repeats the pages; the caller records messages by graph id, so a repeat adds nothing.
-// `fetch` throws a Graph error answer as an error with its HTTP `status` and the body's `error.code`.
-export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknown>, cursor: Cursor, at: Instant, maxPages = 100): Promise<{ messages: InboundMessage[]; cursor: Cursor }> {
+export async function deltaRound(m: Manifest, g: Graph, cursor: Cursor, at: Instant, maxPages = 100): Promise<{ messages: InboundMessage[]; cursor: Cursor }> {
 	const params = { mailbox: cursor.mailbox, folder: cursor.folder };
 	const query = cursor.skiptoken !== null ? { $skiptoken: cursor.skiptoken } : cursor.deltatoken !== null ? { $deltatoken: cursor.deltatoken } : {};
 	let call: Call = { operation: "messages.delta", params, query, body: null, key: null };
@@ -189,8 +198,9 @@ export async function deltaRound(m: Manifest, fetch: (c: Call) => Promise<unknow
 			return { messages, cursor: { ...cursor, skiptoken } };
 		}
 		let answer: { value?: unknown[]; "@odata.nextLink"?: unknown; "@odata.deltaLink"?: unknown };
+		await g.record(call);
 		try {
-			answer = (await fetch(call)) as typeof answer;
+			answer = (await g.send(call)) as typeof answer;
 		} catch (e) {
 			if (restarted || !Object.keys(call.query).length || !syncReset(e)) throw e;
 			restarted = true;

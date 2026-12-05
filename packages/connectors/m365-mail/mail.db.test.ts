@@ -82,10 +82,12 @@ async function world() {
 	const bodies = new Map([[sha256(BODY), BODY]]);
 	const adapter = m365Mail({ body: (h) => bodies.get(h) ?? null, footer: () => FOOTER, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, manifest: DEV });
 	const send = (c: Call) => fake.send(requestFor(adapter.parsed, c, TOKEN_A));
+	// These tests record no inbound call; mail.unit.test.ts checks that each call waits for its record (G-70).
+	const io = { record: async () => {}, send };
 
 	// The executor's inbound sync: one delta round, recorded with its cursor.
 	async function sync(): Promise<number> {
-		const round = await deltaRound(adapter.parsed, send, await cursorOf(execPool, connector, A, "inbox"), T0);
+		const round = await deltaRound(adapter.parsed, io, await cursorOf(execPool, connector, A, "inbox"), T0);
 		return recordRound(execPool, { connector, business, messages: round.messages, cursor: round.cursor, at: T0 });
 	}
 
@@ -117,7 +119,7 @@ async function world() {
 		return ex;
 	}
 
-	return { entity, business, role, connector, a, fake, bodies, adapter, send, sync, draft, approved, start };
+	return { entity, business, role, connector, a, fake, bodies, adapter, send, io, sync, draft, approved, start };
 }
 
 test("Result: mail to the business's shared mailbox opens a task, and an approved reply sends with the outbound footer", async () => {
@@ -125,7 +127,7 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	assert.equal(await w.sync(), 1);
 	assert.equal(await w.sync(), 0, "the next round starts from the stored cursor");
 	// A round that failed before its cursor was stored is repeated in full, and adds nothing.
-	const again = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, T0);
+	const again = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, T0);
 	assert.equal(await recordRound(execPool, { connector: w.connector, business: w.business, messages: again.messages, cursor: again.cursor, at: T0 }), 0);
 	const tasks = await openTasks(s.control, w.entity);
 	assert.equal(tasks.length, 1);
@@ -409,7 +411,7 @@ test("a round stopped at its page limit stores its $skiptoken, and the next roun
 	const w = await world();
 	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}-${w.business}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: T0 });
 	const round = async () => {
-		const r = await deltaRound(w.adapter.parsed, w.send, await cursorOf(execPool, w.connector, A, "inbox"), T0, 1);
+		const r = await deltaRound(w.adapter.parsed, w.io, await cursorOf(execPool, w.connector, A, "inbox"), T0, 1);
 		await recordRound(execPool, { connector: w.connector, business: w.business, messages: r.messages, cursor: r.cursor, at: T0 });
 		return cursorOf(execPool, w.connector, A, "inbox");
 	};
