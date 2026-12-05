@@ -516,6 +516,21 @@ test("G-31: starting production with O-7 unset exits with owner_decision_missing
 	assert.deepEqual(await w.a.startRefusals("production", today), []);
 });
 
+test("A policy version takes effect after the latest one: a replayed earlier version is refused and rolls nothing back", async () => {
+	const w = await world();
+	const floor = async () => (await s.admin.query("select version, document -> 'reserve' ->> 'floor_cents' as floor from policy_version where entity = $1 order by version desc limit 1", [w.entity])).rows[0];
+	const at = (floor_cents: number, effective_at: Instant) => signDocument({ editor: "owner", effective_at, policy: { ...vectors.policy, reserve: { ...vectors.policy.reserve, floor_cents } } }, owner.privateKey);
+	const a = at(30_000, hoursAfter(T0, 24));
+	ok(await w.a.publishPolicy(a));
+	ok(await w.a.publishPolicy(at(40_000, hoursAfter(T0, 48))));
+	assert.deepEqual(await floor(), { version: 3, floor: "40000" });
+	assert.equal(reason(await w.a.publishPolicy(a)), "stale_policy", "a replay of an earlier signed version");
+	assert.equal(reason(await w.a.publishPolicy(at(50_000, hoursAfter(T0, 48)))), "stale_policy", "the same effective time as the latest");
+	assert.deepEqual(await floor(), { version: 3, floor: "40000" }, "a refused version writes nothing");
+	ok(await w.a.publishPolicy(at(50_000, hoursAfter(T0, 49))));
+	assert.deepEqual(await floor(), { version: 4, floor: "50000" });
+});
+
 test("G-19: the action_kind table holds the registry's rows", async () => {
 	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail from action_kind order by kind collate "C"`)).rows;
 	const want = Object.entries(ACTION_KINDS)
