@@ -585,6 +585,25 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	for (const sql of ["update owner_passkey set document = '{}'", "delete from owner_passkey"]) await assert.rejects(s.control.query(`${sql} where entity is not null`), { code: "42501" }, sql);
 });
 
+test("The owner releases an open reservation by hand through treasury's release, unless its capability was claimed (05-treasury)", async () => {
+	const w = await world();
+	const session = { id: "sess-r", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };
+	const request = await readyPurchase(w);
+	const reservation = (await s.admin.query("select id from reservation where action_request = $1", [request])).rows[0].id;
+	assert.equal(reason(await w.a.releaseReservation({ reservation, owner: w.role.ceo, at: T1, session })), "not_owner");
+	ok(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }));
+	assert.equal((await s.admin.query("select state from reservation where id = $1", [reservation])).rows[0].state, "released");
+	const e = (await s.admin.query("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reservation])).rows;
+	assert.deepEqual(e.map((x) => x.payload.session), [session], "the owner's session is on treasury's event");
+	assert.deepEqual(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }), { ok: false, reason: "treasury_rejected", treasury: "unknown_reservation" }, "a released reservation stays released");
+	const claimed = await readyPurchase(w);
+	const cap = ok(await w.a.issue({ request: claimed, at: T1 }));
+	await executorClaims(w, claimed, cap.capability);
+	const held = (await s.admin.query("select id from reservation where action_request = $1", [claimed])).rows[0].id;
+	assert.equal(reason(await w.a.releaseReservation({ reservation: held, owner: w.role.owner, at: T1, session })), "capability_claimed", "the provider call may land");
+	assert.equal((await s.admin.query("select state from reservation where id = $1", [held])).rows[0].state, "open");
+});
+
 test("G-19: the action_kind table holds the registry's rows", async () => {
 	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail from action_kind order by kind collate "C"`)).rows;
 	const want = Object.entries(ACTION_KINDS)

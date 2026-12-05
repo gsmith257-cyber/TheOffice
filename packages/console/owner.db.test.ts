@@ -132,7 +132,12 @@ test("The policy preview flags each open reservation the proposed policy would n
 	assert.match(same.html, /No open reservation needs a higher approver under this policy\./);
 	const lower = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
 	const flagged = await c.post("/policy/preview", { document: JSON.stringify(lower) });
-	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td></tr>`));
+	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td><td><form method="post" action="/reservations/release">`));
+	// 05-treasury: the owner can release a flagged reservation by hand, through control and treasury's release.
+	assert.match((await c.post("/reservations/release", { reservation: reserved.value.reservation })).html, /Released\. Its money is free again\./);
+	assert.equal((await rows("select state from reservation where id = $1", [reserved.value.reservation]))[0].state, "released");
+	assert.equal((await rows("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reserved.value.reservation]))[0].payload.session.oid, OWNER.oid);
+	assert.match((await c.post("/reservations/release", { reservation: reserved.value.reservation })).html, /Control refused: treasury rejected\./);
 });
 
 test("The passkey page enrolls the owner's passkey in the browser, and no page takes a private key", async () => {
