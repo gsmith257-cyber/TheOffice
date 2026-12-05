@@ -76,6 +76,54 @@ test("the migration gives an empty schema, and a rerun applies nothing", () => {
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
 
+// Roles belong to the cluster, so two migrate runs on two of its databases update the same pg_authid rows. Runner A
+// waits in 0001 on a table a test transaction holds, after its own alter role; runners B, on another new database,
+// and C, on A's database, start then. Without a lock for the whole run, B's alter role waits for A and then fails
+// with "tuple concurrently updated", and C applies 0001 a second time.
+test("migrate runs started together on one cluster, on two databases and on one, all succeed", async () => {
+	const dbs = [`${name}_a`, `${name}_b`];
+	const at = (db: string) => Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
+	ok(psql(admin, dbs.map((d) => `create database ${d};`).join("\n")));
+	const waiting = async (db: string, n: number) => {
+		for (let i = 0; i < 300; i++) {
+			if (Number(psql(admin, `select count(*) from pg_stat_activity where datname = '${db}' and wait_event_type = 'Lock';`).stdout) >= n) return;
+			await wait(50);
+		}
+		assert.fail(`no migrate run waits on ${db}`);
+	};
+	const blocker = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", at(dbs[0] as string)]);
+	const runs: Promise<Result>[] = [];
+	const start = (db: string) =>
+		runs.push(
+			new Promise<Result>((resolve) => {
+				const p = spawn(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at(db) } });
+				let stdout = "";
+				let stderr = "";
+				p.stdout.on("data", (d) => (stdout += d));
+				p.stderr.on("data", (d) => (stderr += d));
+				p.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
+			}),
+		);
+	try {
+		blocker.stdin.write("begin;\ncreate table public.entity (id int);\n\\echo held\n");
+		await new Promise((resolve) => blocker.stdout.once("data", resolve));
+		start(dbs[0] as string);
+		await waiting(dbs[0] as string, 1);
+		start(dbs[1] as string);
+		await waiting(dbs[1] as string, 1);
+		start(dbs[0] as string);
+		await waiting(dbs[0] as string, 2);
+		blocker.stdin.end("rollback;\n");
+		const results = await Promise.all(runs);
+		for (const r of results) ok(r);
+		for (const d of dbs) assert.equal(psql(at(d), "select count(*) from schema_migration;").stdout.trim(), String(migrations), d);
+	} finally {
+		blocker.kill();
+		await Promise.all(runs);
+		psql(admin, dbs.map((d) => `drop database if exists ${d} with (force);`).join("\n"));
+	}
+});
+
 test("migrating a cluster where a process role could reach the owner leaves no login role that can", () => {
 	const other = `${name}_roles`;
 	const otherUrl = Object.assign(new URL(admin), { pathname: `/${other}` }).toString();
