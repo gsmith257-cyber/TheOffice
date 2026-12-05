@@ -193,10 +193,10 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		// person's draft is never touched. A draft whose createReply answer was lost carries no key yet, and stays.
 		discard: {
 			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key) }, body: null, key: null }),
-			remove: (answer, action) =>
-				((answer as { value?: { id?: unknown }[] })?.value ?? []).flatMap((m) =>
-					typeof m?.id === "string" && m.id ? [{ operation: "draft.delete", params: { mailbox: reply(action).thread.mailbox, message: m.id }, query: {}, body: null, key: null }] : [],
-				),
+			remove: (answer, action) => {
+				const { mailbox } = reply(action).thread;
+				return ((answer as { value?: { id?: unknown }[] })?.value ?? []).flatMap((m) => (typeof m?.id === "string" && m.id ? [{ operation: "draft.delete", params: { mailbox, message: m.id }, query: {}, body: null, key: null }] : []));
+			},
 		},
 	};
 }
