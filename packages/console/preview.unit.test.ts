@@ -95,3 +95,16 @@ test("Unit: each preview number on the page matches derive() for the same state"
 	assert.ok(reviewed > 0, "some states preview the next review");
 	assert.ok(checked > 10_000, `${checked} numbers checked`);
 });
+
+test("A reservation approved under a standing authorization ranks with the owner, so the same policy flags none", () => {
+	let seen = 0;
+	for (const s of states()) {
+		if (!s.reservations.size) continue;
+		seen++;
+		const standing: State = { ...s, reservations: new Map([...s.reservations].map(([k, r]) => [k, { ...r, approver: "standing" as const }])) };
+		const p = previewPolicy(standing, current, vectors.policy, AT);
+		assert.ok(p.ok);
+		assert.deepEqual(p.value.unapproved.filter((u) => u.needs !== null), []);
+	}
+	assert.ok(seen > 0, "some vector state holds an open reservation");
+});

@@ -160,6 +160,11 @@ test("The weekly batch lists open owner exceptions by the value each blocks, and
 	await c.post("/batch/clear", { exception: oxStale });
 	// Each item shows the exact act, its deep link and what resumes when it is done (14-operating-loop).
 	assert.match(batch.html, new RegExp(`<a href="/approvals#${large.request}">`));
+	// A request that has left pending_approval is no longer in Approvals, so its item links nowhere.
+	assert.ok((await w.a.decide({ request: small.request, approver: w.role.owner, outcome: { outcome: "rejected", reason: "not now" }, at: new Date().toISOString() as never })).ok);
+	const decided = (await c.get("/batch")).html;
+	assert.match(decided, new RegExp(`data-exception="${oxSmall}"`));
+	assert.doesNotMatch(decided, new RegExp(`href="/approvals#${small.request}"`));
 	assert.match(batch.html, /Resumes: the worker&#39;s task .*purchase request from Example Analytics waits on this/);
 	assert.match(batch.html, new RegExp(`data-exception="${oxLarge}"`));
 	// The browser counts the active seconds on the item; two and a half minutes of a ten-minute session record three.

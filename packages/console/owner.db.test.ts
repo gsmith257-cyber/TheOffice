@@ -74,6 +74,10 @@ test("Every console command's event carries the owner's session: its id, the own
 	const policy = await c.post("/policy/preview", { document: JSON.stringify((await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document) });
 	const body = field(policy.html, "body");
 	assert.match((await c.post("/policy/publish", { body, signature: w.signBody(body) })).html, /Published\./);
+	const draft = await c.post("/standing/draft", { business: w.businesses[0] as string, kind: "purchase", counterparty: "example-unused", per_action: "10", period: "20", period_days: "30", days: "30", plan_unit: "", plan_term: "" });
+	const terms = field(draft.html, "body");
+	assert.match((await c.post("/standing/sign", { body: terms, signature: w.signBody(terms) })).html, /Signed\./);
+	const sta = (await rows("select id from standing_authorization where entity = $1 and counterparty = 'example-unused'", [w.entity]))[0].id;
 	// Each command's own event, found by what it names. Events sit on two chains, so seq alone does not order them.
 	const version = String((await rows("select max(version) as v from policy_version where entity = $1", [w.entity]))[0].v);
 	const named: [string, string, string][] = [
@@ -82,6 +86,7 @@ test("Every console command's event carries the owner's session: its id, the own
 		["owner.resume", "hold", hold],
 		["owner.exception_cleared", "owner_exception", ox],
 		["policy.published", "version", version],
+		["standing_authorization.signed", "standing_authorization", sta],
 	];
 	const events = [];
 	for (const [type, key, value] of named) events.push(...(await rows("select type, payload -> 'session' as session from event where type = $1 and payload ->> $2 = $3", [type, key, value])));
@@ -117,6 +122,12 @@ test("G-31: the owner signs the owner decision record from the console with the 
 	const e = await rows("select payload from event where type = 'owner.decisions_signed'");
 	assert.equal(e[0].payload.session.oid, OWNER.oid);
 	assert.match((await c.get("/decisions")).html, /Version 1/);
+	// A new version is what the page shows, not the first.
+	const next = field((await c.post("/decisions/preview", { document: JSON.stringify({ ...decisions, "O-1": { ...decisions["O-1"], answer: "changed at the review" } }) })).html, "body");
+	assert.match((await c.post("/decisions/sign", { body: next, signature: w.signBody(next) })).html, /Signed\. The owner decision record is version 2\./);
+	const page2 = (await c.get("/decisions")).html;
+	assert.match(page2, /Version 2 is in force\./);
+	assert.match(page2, /<td>O-1<\/td><td>changed at the review<\/td>/);
 });
 
 test("The policy preview flags each open reservation the proposed policy would not approve", async () => {

@@ -23,6 +23,8 @@ for (const alg of ["ES256", "Ed25519"] as const) {
 			["a create, not a get", a.sign(body, { type: "webauthn.create" })],
 			["another challenge", a.sign(body, { challenge: "AAAA" })],
 			["another origin", a.sign(body, { origin: "https://evil.example" })],
+			["an origin that only starts with the passkey's", a.sign(body, { origin: `${ORIGIN}.evil.example` })],
+			["a cross-origin frame", a.sign(body, { crossOrigin: true })],
 			["another relying party", a.sign(body, { rpId: "evil.example" })],
 			["user not verified", a.sign(body, { flags: 0x01 })],
 			["user not present", a.sign(body, { flags: 0x04 })],
