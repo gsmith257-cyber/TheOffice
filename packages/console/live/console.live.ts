@@ -26,10 +26,11 @@ type Page = {
 	waitForURL(url: RegExp): Promise<void>;
 	inputValue(selector: string): Promise<string>;
 	on(event: "pageerror", f: (e: Error) => void): void;
+	evaluate(expression: string): Promise<unknown>;
 	clock: { install(o?: object): Promise<void>; runFor(ms: number): Promise<void> };
 	mouse: { move(x: number, y: number): Promise<void> };
 };
-type Context = { newPage(): Promise<Page>; newCDPSession(p: Page): Promise<Cdp> };
+type Context = { newPage(): Promise<Page>; newCDPSession(p: Page): Promise<Cdp>; addInitScript(script: string): Promise<void> };
 type Browser = { newContext(o: object): Promise<Context>; close(): Promise<void>; version(): string };
 const require = createRequire(import.meta.url);
 function playwright(): { chromium: { launch(): Promise<Browser> } } {
@@ -74,6 +75,12 @@ try {
 		]);
 
 	const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+	// Each page notes the user verification it asks of the authenticator, so the run can check what the browser asked.
+	await ctx.addInitScript(`{
+		const get = navigator.credentials.get.bind(navigator.credentials);
+		window.asked = [];
+		navigator.credentials.get = (o) => (window.asked.push(o?.publicKey?.userVerification), get(o));
+	}`);
 	const page = await ctx.newPage();
 	// Chromium's virtual authenticator stands in for the owner's device: it holds the passkey and verifies the user.
 	const cdp = await ctx.newCDPSession(page);
@@ -214,6 +221,7 @@ try {
 	await page.getByRole("button", { name: "Preview" }).click();
 	await page.getByRole("button", { name: "Sign with passkey" }).click();
 	await page.getByText(/The passkey did not sign: NotAllowedError/).waitFor();
+	assert.deepEqual(await page.evaluate("window.asked"), ["required"], "the page asks the authenticator to verify the owner");
 	await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
 	await page.goto(`${w.base}/policy`);
 	assert.equal(await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]), before, "an unverified owner submits nothing");
