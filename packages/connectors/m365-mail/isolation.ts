@@ -1,5 +1,5 @@
-// The mailbox isolation test and the tenant-wide Mail.* scan (docs/runbooks/m365-bootstrap.md, gate G-27). The
-// operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
+// The mailbox isolation test and the scan for tenant-wide grants that read mail (docs/runbooks/m365-bootstrap.md,
+// gate G-27). The operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
 //
 //   M365_TOKEN_APP=<business A's app token> M365_TOKEN_SCAN=<a token of an app with only Application.Read.All> \
 //   node packages/connectors/m365-mail/isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> \

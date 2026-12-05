@@ -126,8 +126,9 @@ export const dueForRenewal = (s: Subscription, at: Instant): boolean => Date.par
 const instant = (v: unknown): Instant | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? (new Date(Date.parse(v)).toISOString() as Instant) : null);
 
 // Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a message without an id. A
-// sender or Reply-To that is not one mail address is dropped, so `from` may be null. A message without a usable receivedDateTime takes its sentDateTime, or else `at`, the time of the round, so
-// one odd message never stops the round.
+// sender or Reply-To that is not one mail address is dropped, so `from` may be null. A message without a usable
+// receivedDateTime takes its sentDateTime, or else `at`, the time of the round. So one odd message never stops the
+// round.
 export function parseMessage(raw: unknown, mailbox: string, folder: string, at: Instant): InboundMessage | null {
 	const m = raw as Record<string, unknown> & { from?: { emailAddress?: { address?: unknown } }; body?: { content?: unknown }; replyTo?: { emailAddress?: { address?: unknown } }[] };
 	if (typeof m !== "object" || m === null || "@removed" in m) return null;

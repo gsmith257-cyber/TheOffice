@@ -3,7 +3,7 @@
 // `mail_suppression` row, as office_control, and the executor refuses any later send to that address before the
 // provider call. A GET writes nothing, so a mail gateway that fetches every link to scan it unsubscribes nobody.
 //
-// The link names the business and the address, with an HMAC-SHA256 over both under control's unsubscribe key, so only
+// The link names the business and the address, with an HMAC-SHA256 over both under the unsubscribe key, so only
 // a link the business sent to that address can unsubscribe it: changing either part, or guessing a link, fails the MAC.
 // The address is the recipient as the database stored it (its own lower(), whatever the locale), and nothing here
 // changes its case, so the row matches the executor's exact comparison.
