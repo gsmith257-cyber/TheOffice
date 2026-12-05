@@ -141,10 +141,13 @@ export class FakeStripe implements Transport {
 			const id = this.id("cs_test");
 			return { id, object: "checkout.session", url: `https://checkout.stripe.com/c/pay/${id}`, payment_method_types: b.payment_method_types };
 		}
-		// Stripe lists a subscription whose collection is paused as active, with its pause_collection.
+		// Stripe lists a subscription whose collection is paused under its own status, with its pause_collection. With no
+		// status it lists every subscription that is not canceled.
 		if (route === "GET /v1/subscriptions")
 			return this.list(
-				[...this.subscriptions].filter(([, s]) => s.status === q.status).map(([id, s]) => ({ id, object: "subscription", pause_collection: s.paused ? { behavior: s.paused } : null })),
+				[...this.subscriptions]
+					.filter(([, s]) => (q.status ? s.status === q.status : s.status !== "canceled"))
+					.map(([id, s]) => ({ id, object: "subscription", status: s.status, pause_collection: s.paused ? { behavior: s.paused } : null })),
 				q,
 			);
 		if (route === "GET /v1/invoices") return this.list([...this.invoices].filter(([, s]) => s === q.status).map(([id]) => ({ id })), q);

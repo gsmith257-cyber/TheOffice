@@ -270,6 +270,21 @@ test("Change: the stop runbook's billing pause pauses every active subscription 
 	assert.equal(reason(await w.ex.execute(r.cap)), "already_claimed");
 });
 
+// Stripe's subscription statuses (its List subscriptions reference, read 4 December 2026). Every one that can still
+// charge a customer is paused; a canceled one and one whose first payment expired cannot.
+const CHARGING = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
+const ENDED = ["canceled", "incomplete_expired"];
+
+test("Blocker 3: the billing pause pauses every subscription that can still charge, whatever its status", async () => {
+	const w = await world();
+	for (const status of [...CHARGING, ...ENDED]) w.fake.subscriptions.set(`sub_${status.replace("_", "")}`, { status, paused: null });
+	const r = ok(await w.pauseRequest(true));
+	assert.equal(ok(await w.ex.execute(r.cap)).state, "applied");
+	const paused = subscriptionsOf(w);
+	for (const status of CHARGING) assert.equal(paused[`sub_${status.replace("_", "")}`], "void", status);
+	for (const status of ENDED) assert.equal(paused[`sub_${status.replace("_", "")}`], null, status);
+});
+
 test("Change: a billing pause that keeps invoices as drafts voids none, one on another business's connector is refused, a provider that stops answering leaves it ambiguous, and recover() finishes a crashed one without resending", async () => {
 	class Crash extends Error {}
 	const crash = { on: null as RegExp | null };

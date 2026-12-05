@@ -17,6 +17,9 @@ const REFUND_FIELDS = ["kind", "entity", "business", "charge", "amount_cents", "
 export const CHARGE = /^(ch|py)_[A-Za-z0-9]{1,64}$/;
 export const PROVIDER_ID = /^[a-z]{2,4}_[A-Za-z0-9]{1,64}$/;
 
+// The subscription statuses that can no longer charge: canceled, and incomplete_expired, whose first payment expired.
+const ENDED = new Set(["canceled", "incomplete_expired"]);
+
 // The metadata key that carries the capability's idempotency key, so a lookup finds the refund it made.
 export const KEY_FIELD = "office_key";
 
@@ -72,15 +75,16 @@ export class Stripe implements Adapter {
 		throw new Disallowed(`stripe: ${action.kind} is not one write of this connector`);
 	}
 
-	// The stop runbook's billing pause: every active subscription whose collection is not yet paused the way the owner
-	// chose, and each open invoice when the owner chose to void them. Stripe lists a paused subscription as active, with
-	// its pause_collection, so a plan made again after the pause landed is empty.
+	// The stop runbook's billing pause: every subscription that can still charge whose collection is not yet paused the
+	// way the owner chose, and each open invoice when the owner chose to void them. Stripe lists every subscription that
+	// is not canceled when the list names no status, trialing and past_due included, and a paused one keeps its status
+	// and shows its pause_collection, so a plan made again after the pause landed is empty.
 	async runbook(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Call[]> {
 		if (action.kind !== "billing.pause") throw new Disallowed(`stripe: ${action.kind} is not a runbook of this connector`);
 		const behavior = action.void_open_invoices ? "void" : "keep_as_draft";
-		const active = await pages(PARSED, listCall("subscriptions"), read);
+		const listed = await pages(PARSED, listCall("subscriptions"), read);
 		const open = action.void_open_invoices ? await pages(PARSED, listCall("open_invoices"), read) : [];
-		const unpaused = active.filter((s) => (s.pause_collection as { behavior?: unknown } | null | undefined)?.behavior !== behavior);
+		const unpaused = listed.filter((s) => !ENDED.has(String(s.status)) && (s.pause_collection as { behavior?: unknown } | null | undefined)?.behavior !== behavior);
 		return pauseCalls(idsOf({ object: "list", data: unpaused }), idsOf({ object: "list", data: open }), action.void_open_invoices, key);
 	}
 
@@ -122,8 +126,8 @@ export function checkoutCall(o: Offer, key: string): Call {
 	};
 }
 
-// The stop runbook's billing pause (docs/spec/07-security.md#the-owner-stop): pause collection on every active
-// subscription, voiding the invoices the pause creates or keeping them as drafts, and void each open invoice when the
+// The stop runbook's billing pause (docs/spec/07-security.md#the-owner-stop): pause collection on every subscription
+// that can still charge, voiding the invoices the pause creates or keeping them as drafts, and void each open invoice when the
 // owner chose to, because a paused subscription still retries an open invoice.
 export const listCall = (operation: "subscriptions" | "open_invoices"): Call => ({ operation, params: {}, query: {}, body: null, key: null });
 export function pauseCalls(subscriptions: readonly string[], invoices: readonly string[], voidOpen: boolean, key: string): Call[] {

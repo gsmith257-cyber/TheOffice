@@ -12,7 +12,7 @@
 		"refund_of": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/refunds/{refund}" },
 		"checkout": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/checkout/sessions" },
 		"pause": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/subscriptions/{subscription}" },
-		"subscriptions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/subscriptions", "query": { "status": "active", "limit": "100", "starting_after": null } },
+		"subscriptions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/subscriptions", "query": { "limit": "100", "starting_after": null } },
 		"void_invoice": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/invoices/{invoice}/void" },
 		"open_invoices": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/invoices", "query": { "status": "open", "limit": "100", "starting_after": null } },
 		"balance_transactions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/balance_transactions", "query": { "limit": "100", "payout": null, "starting_after": null } },
