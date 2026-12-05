@@ -177,6 +177,12 @@ test("G-16: a reply whose send answer was lost is found by its key in Sent Items
 	await assert.rejects(drive(d, reply(), "key-9"), NoResponse);
 	const l = d.adapter.lookup("key-9", reply());
 	assert.equal(d.adapter.read(l, await d.send(l)), null);
+	// The draft update stamps the key again, so a sent reply is found by it even where createReply dropped the stamp.
+	const u = world();
+	u.fake.dropCreateProps = true;
+	await drive(u, reply(), "key-10");
+	const found = u.adapter.lookup("key-10", reply());
+	assert.deepEqual(u.adapter.read(found, await u.send(found)), { provider_ref: "sent:key-10", amount_cents: 0 });
 });
 
 test("delta rounds page by nextLink, end at a deltaLink, and resume from the stored $deltatoken", async () => {
