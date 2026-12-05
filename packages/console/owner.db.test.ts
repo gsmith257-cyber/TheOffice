@@ -233,6 +233,11 @@ test("A malformed form is refused, not answered with a server error", async () =
 	const r = await c.post("/standing/draft", { ...fields, days: "abc" });
 	assert.equal(r.status, 200);
 	assert.match(r.html, /Control refused: lasts must be a whole number of days\./);
+	for (const path of ["/policy/preview", "/decisions/preview"]) {
+		const draft = await c.post(path, { document: "{ not json" });
+		assert.equal(draft.status, 422, path);
+		assert.match(draft.html, /the document is not JSON/, path);
+	}
 	c.forgetCsrf("é".repeat(32));
 	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
 });

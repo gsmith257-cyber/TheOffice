@@ -192,9 +192,14 @@ export function client(base: string) {
 		}
 	};
 	const headers = () => ({ cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") });
-	async function go(url: string, init: RequestInit = {}): Promise<{ status: number; url: string; html: string }> {
-		let r = await fetch(url, { ...init, headers: { ...headers(), ...(init.headers ?? {}) }, redirect: "manual" });
+	// One request as it is, with the jar's cookies and no redirect followed.
+	async function raw(url: string, init: RequestInit = {}) {
+		const r = await fetch(new URL(url, base), { ...init, headers: { ...headers(), ...(init.headers ?? {}) }, redirect: "manual" });
 		keep(r);
+		return r;
+	}
+	async function go(url: string, init: RequestInit = {}): Promise<{ status: number; url: string; html: string }> {
+		let r = await raw(url, init);
 		let at = url;
 		for (let hops = 0; r.status >= 300 && r.status < 400 && hops < 5; hops++) {
 			at = new URL(r.headers.get("location") ?? "", at).toString();
@@ -216,11 +221,6 @@ export function client(base: string) {
 		forgetCsrf(value = "stale") {
 			csrf = value;
 		},
-		// One request as it is, with the jar's cookies and no redirect followed.
-		async raw(path: string, init: RequestInit = {}) {
-			const r = await fetch(new URL(path, base), { ...init, headers: { ...headers(), ...(init.headers ?? {}) }, redirect: "manual" });
-			keep(r);
-			return r;
-		},
+		raw,
 	};
 }

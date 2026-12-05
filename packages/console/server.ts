@@ -60,6 +60,15 @@ function same(a: string, b: string): boolean {
 	return x.length === y.length && timingSafeEqual(x, y);
 }
 const dollars = (s: string | null) => (s && /^\d+(\.\d{1,2})?$/.test(s.trim()) ? Math.round(Number(s.trim()) * 100) : NaN);
+// A draft document from a form, or NOT_JSON.
+const NOT_JSON = Symbol("not JSON");
+const json = (s: string): unknown => {
+	try {
+		return JSON.parse(s);
+	} catch {
+		return NOT_JSON;
+	}
+};
 const refusedText = (reason: string) => `Control refused: ${reason.replaceAll("_", " ")}.`;
 
 async function form(req: IncomingMessage): Promise<URLSearchParams> {
@@ -134,8 +143,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			session.notice = r.ok ? { kind: "done", text: done } : { kind: "refused", text: refusedText(r.reason) };
 			return redirect(to);
 		};
-		const passkey = cfg.passkey;
-		const signer = { rpId: cfg.rpId, credentialId: passkey?.credentialId ?? null };
+		const signer = { rpId: cfg.rpId, credentialId: cfg.passkey?.credentialId ?? null };
 
 		if (req.method === "GET") {
 			const at = now();
@@ -160,7 +168,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", decisionsPage(d, session.csrf, null, null));
 				}
 				case "/passkey":
-					return show("Passkey", passkeyPage(cfg.rpId, passkey?.credentialId ?? null, session.owner.name));
+					return show("Passkey", passkeyPage(cfg.rpId, signer.credentialId, session.owner.name));
 			}
 			return send(404, "text/plain", "not found");
 		}
@@ -215,12 +223,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			case "/policy/preview": {
 				const p = await cfg.reads.policy();
 				const draft = f.get("document") ?? "";
-				let doc: unknown;
-				try {
-					doc = JSON.parse(draft);
-				} catch {
-					return show("Policy", policyPage(p.document, p.version, session.csrf, ["the document is not JSON"], draft), 422);
-				}
+				const doc = json(draft);
+				if (doc === NOT_JSON) return show("Policy", policyPage(p.document, p.version, session.csrf, ["the document is not JSON"], draft), 422);
 				const { state, policy } = await cfg.reads.state(at);
 				const preview = previewPolicy(state, policy, doc, at);
 				if (!preview.ok) return show("Policy", policyPage(p.document, p.version, session.csrf, preview.errors, draft), 422);
@@ -233,12 +237,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			}
 			case "/decisions/preview": {
 				const draft = f.get("document") ?? "";
-				let doc: unknown;
-				try {
-					doc = JSON.parse(draft);
-				} catch {
-					return show("Owner decisions", decisionsPage(await cfg.reads.decisions(), session.csrf, ["the document is not JSON"], draft), 422);
-				}
+				const doc = json(draft);
+				if (doc === NOT_JSON) return show("Owner decisions", decisionsPage(await cfg.reads.decisions(), session.csrf, ["the document is not JSON"], draft), 422);
 				const d = parseOwnerDecisions(doc);
 				if (!d.ok) return show("Owner decisions", decisionsPage(await cfg.reads.decisions(), session.csrf, d.errors, draft), 422);
 				const body = canonical({ decisions: d.value, editor: "owner", effective_at: at });
@@ -270,7 +270,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			}
 			case "/standing/sign": {
 				const r = await cfg.control.signStanding(signed(f), by);
-				return back("/standing", r.ok ? { ok: true } : r, "Signed. Covered requests are approved under it until it lapses.");
+				return back("/standing", r, "Signed. Covered requests are approved under it until it lapses.");
 			}
 		}
 		return send(404, "text/plain", "not found");

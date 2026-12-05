@@ -32,7 +32,6 @@ export type StandingRow = { id: StandingAuthorizationId; kind: string; businessN
 export type PolicyRow = { id: string; version: number; document: unknown };
 
 const at = (d: Date | string) => new Date(d).toISOString() as Instant;
-const WEEK_MS = 7 * 24 * 3_600_000;
 
 export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	const t = treasury(pool, entity);
@@ -97,7 +96,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	// (docs/spec/14-operating-loop.md#watchdog), then by the value each blocks.
 	async function batch(now: Instant): Promise<BatchItem[]> {
 		const r = await rows(
-			`select x.id, x.act, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked,
+			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked,
 				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type
 			from owner_exception x
 			left join business b on b.id = x.business
@@ -106,7 +105,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			left join task t on t.id = r.task
 			left join task_type tt on tt.id = t.task_type
 			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', $1) = $1
-			order by x.opened_at < $2::timestamptz - interval '7 days' desc, blocked desc, x.opened_at, x.id collate "C"`,
+			order by overdue desc, blocked desc, x.opened_at, x.id collate "C"`,
 			[entity, now],
 		);
 		return r.map((x) => ({
@@ -117,7 +116,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			blockedCents: Number(x.blocked),
 			openedAt: at(x.opened_at),
 			deadline: at(x.deadline),
-			overdue: Date.parse(now) - (x.opened_at as Date).getTime() > WEEK_MS,
+			overdue: x.overdue,
 			link: x.action_request && x.state === "pending_approval" ? `/approvals#${x.action_request}` : null,
 			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : null,
 		}));

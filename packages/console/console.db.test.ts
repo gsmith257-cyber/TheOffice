@@ -149,8 +149,15 @@ test("The weekly batch lists open owner exceptions by the value each blocks, and
 	// The smaller one is older, so only the blocked value puts the larger one first.
 	const oxSmall = await ox(small.request, "Decide the $26 plan renewal", new Date(Date.now() - 2 * 86_400_000).toISOString());
 	const oxLarge = await ox(large.request, "Decide the $31 plan renewal", new Date().toISOString());
+	// One older than 7 days goes on top, whatever it blocks (14-operating-loop's watchdog).
+	const stale = await w.submit("example-storage");
+	const oxStale = await ox(stale.request, "Decide the stale $26 plan renewal", new Date(Date.now() - 8 * 86_400_000).toISOString());
 	const batch = await c.get("/batch");
 	assert.ok(batch.html.indexOf(oxLarge) < batch.html.indexOf(oxSmall), "the larger blocked value comes first");
+	assert.ok(batch.html.indexOf(oxStale) < batch.html.indexOf(oxLarge), "an item older than 7 days comes before every other");
+	assert.match(batch.html, new RegExp(`<li class="overdue" data-exception="${oxStale}">`));
+	assert.equal((batch.html.match(/<li class="overdue"/g) ?? []).length, 1, "only the stale item is marked");
+	await c.post("/batch/clear", { exception: oxStale });
 	// Each item shows the exact act, its deep link and what resumes when it is done (14-operating-loop).
 	assert.match(batch.html, new RegExp(`<a href="/approvals#${large.request}">`));
 	assert.match(batch.html, /Resumes: the worker&#39;s task .*purchase request from Example Analytics waits on this/);
