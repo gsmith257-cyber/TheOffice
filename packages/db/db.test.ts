@@ -2,7 +2,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/db/db.test.ts
 // The URL's user must be a superuser. Each run creates a scratch database and drops it.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
@@ -121,6 +121,67 @@ test("migrate runs started together on one cluster, on two databases and on one,
 		blocker.kill();
 		await Promise.all(runs);
 		psql(admin, dbs.map((d) => `drop database if exists ${d} with (force);`).join("\n"));
+	}
+});
+
+// The run's lock session sits idle in its transaction while psql applies the migrations, longer than this timeout.
+test("a migrate run succeeds on a database whose sessions time out when idle in a transaction", () => {
+	const db = `${name}_idle`;
+	const at = Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
+	ok(psql(admin, `create database ${db};\nalter database ${db} set idle_in_transaction_session_timeout = '300ms';`));
+	try {
+		const r = spawnSync(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at }, encoding: "utf8" });
+		assert.equal(r.status, 0, r.stderr);
+		assert.doesNotMatch(r.stderr, /session ended/, "the lock is held for the whole run");
+		assert.equal(psql(at, "select count(*) from schema_migration;").stdout.trim(), String(migrations));
+	} finally {
+		psql(admin, `drop database if exists ${db} with (force);`);
+	}
+});
+
+// Ending the lock's session only ends the lock early. The run waits in 0001 on a table a test transaction holds while
+// the server ends that session, and goes on once the table is free.
+test("a migrate run whose lock session the server ends still applies every migration and succeeds", async () => {
+	const db = `${name}_ended`;
+	const at = Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
+	ok(psql(admin, `create database ${db};`));
+	const blocker = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", at]);
+	try {
+		blocker.stdin.write("begin;\ncreate table public.entity (id int);\n\\echo held\n");
+		await new Promise((resolve) => blocker.stdout.once("data", resolve));
+		const run = new Promise<Result>((resolve) => {
+			const p = spawn(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at } });
+			let stderr = "";
+			p.stderr.on("data", (d) => (stderr += d));
+			p.on("close", (status) => resolve({ status: status ?? 1, stdout: "", stderr }));
+		});
+		const lockHolder = `select pid from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'pg_catalog.pg_authid'::regclass and l.mode = 'ShareUpdateExclusiveLock' and l.granted and a.datname = '${db}'`;
+		for (let i = 0; i < 300 && psql(admin, `select count(*) from pg_stat_activity where datname = '${db}' and wait_event_type = 'Lock';`).stdout.trim() === "0"; i++) await wait(50);
+		assert.equal(psql(admin, `select count(pg_terminate_backend(pid)) from (${lockHolder}) l;`).stdout.trim(), "1");
+		blocker.stdin.end("rollback;\n");
+		const r = await run;
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stderr, /the lock's session ended/);
+		assert.equal(psql(at, "select count(*) from schema_migration;").stdout.trim(), String(migrations));
+	} finally {
+		blocker.kill();
+		psql(admin, `drop database if exists ${db} with (force);`);
+	}
+});
+
+// In the process that called it: a failed run must give its lock back, or every later run on the cluster waits.
+test("a migrate run that fails releases the cluster lock, and the next run succeeds", async () => {
+	const [bad, good] = [`${name}_bad`, `${name}_good`];
+	const at = (db: string) => Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
+	ok(psql(admin, `create database ${bad};\ncreate database ${good};`));
+	try {
+		ok(psql(at(bad), "create table public.entity (id int);"));
+		await assert.rejects(migrate(at(bad)), /relation "entity" already exists/);
+		const held = psql(admin, `select count(*) from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'pg_catalog.pg_authid'::regclass and l.mode = 'ShareUpdateExclusiveLock' and a.datname = '${bad}';`);
+		assert.equal(held.stdout.trim(), "0", "the failed run still holds its lock");
+		assert.equal((await migrate(at(good))).length, migrations);
+	} finally {
+		psql(admin, `drop database if exists ${bad} with (force);\ndrop database if exists ${good} with (force);`);
 	}
 });
 
