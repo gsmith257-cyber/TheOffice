@@ -330,11 +330,44 @@ test("a token Graph no longer holds starts a full sync in the same round; any ot
 		const s = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: "2" }, AT);
 		assert.deepEqual([s.messages.length, s.cursor.deltatoken], [3, "3"], `a stored $skiptoken: ${gone.message}`);
 	}
-	for (const other of [new GraphError(503, "serviceUnavailable"), new GraphError(429, "TooManyRequests"), new GraphError(400, "BadRequest"), new NoResponse("lost")]) {
+	// Graph's codes in any case, and a code nested in innererror, as graph/errors tells apps to read them.
+	for (const gone of [new GraphError(400, "SyncStateNotFound"), new GraphError(400, "badRequest", { code: "syncStateInvalid" }), new GraphError(404, "badRequest", { code: "other", innerError: { code: "RESYNCREQUIRED" } })]) {
+		const w = world();
+		w.fake.tokenGone = gone;
+		const r = await deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT);
+		assert.deepEqual([r.messages.length, r.cursor.deltatoken], [1, "1"], JSON.stringify(gone));
+	}
+	for (const other of [new GraphError(503, "serviceUnavailable"), new GraphError(429, "TooManyRequests"), new GraphError(400, "BadRequest"), new GraphError(503, "x", { code: "syncStateNotFound" }), new NoResponse("lost")]) {
 		const w = world();
 		w.fake.tokenGone = other;
 		await assert.rejects(deltaRound(w.adapter.parsed, w.send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT), (e) => e === other);
 	}
+});
+
+test("a gone token never stops a folder: the failed call spends no page, and a restart on the last page keeps its progress", async () => {
+	const w = world();
+	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: AT });
+	// One page a round, and the stored token is gone: the round still saves a cursor, and later rounds finish the sync.
+	w.fake.tokenGone = new GraphError(410, "syncStateNotFound");
+	let cursor = { mailbox: A, folder: "inbox", deltatoken: "3" as string | null, skiptoken: null as string | null };
+	const ids: string[] = [];
+	for (let round = 0; round < 3; round++) {
+		const r = await deltaRound(w.adapter.parsed, w.send, cursor, AT, 1);
+		ids.push(...r.messages.map((m) => m.graph_id));
+		cursor = r.cursor;
+	}
+	assert.deepEqual([ids, cursor.deltatoken, cursor.skiptoken], [["msg-1", "msg-2", "msg-3", "msg-4", "msg-5"], "5", null]);
+	// Two pages a round, and the token is gone on the last page: the first page's messages and the full sync's first
+	// page come back with the full sync's $skiptoken.
+	const v = world();
+	for (let i = 2; i <= 5; i++) v.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: AT });
+	let n = 0;
+	const send = (c: Call) => {
+		if (++n === 2) v.fake.tokenGone = new GraphError(400, "syncStateNotFound");
+		return v.send(c);
+	};
+	const r = await deltaRound(v.adapter.parsed, send, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT, 2);
+	assert.deepEqual([r.messages.map((m) => m.graph_id), r.cursor.skiptoken], [["msg-2", "msg-3", "msg-1", "msg-2"], "2"]);
 });
 
 test("a sender that is not one mail address is recorded with no sender, and never stops the round", async () => {
