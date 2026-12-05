@@ -84,9 +84,9 @@ export class Stripe implements Adapter {
 	// list names no status, and a paused one keeps its status and shows its pause_collection, so a plan made again after
 	// the pause landed is empty.
 	async runbook(action: Action, key: string, read: (call: Call) => Promise<unknown>, now: number): Promise<Step[]> {
-		if (action.kind === "billing.resume") return resumeCalls(await pages(PARSED, listCall("subscriptions"), read), action.restores, action.void_open_invoices, key, now);
-		if (action.kind !== "billing.pause") throw new Disallowed(`stripe: ${action.kind} is not a runbook of this connector`);
+		if (action.kind !== "billing.pause" && action.kind !== "billing.resume") throw new Disallowed(`stripe: ${action.kind} is not a runbook of this connector`);
 		const listed = await pages(PARSED, listCall("subscriptions"), read);
+		if (action.kind === "billing.resume") return resumeCalls(listed, action.restores, action.void_open_invoices, key, now);
 		const open = action.void_open_invoices ? await pages(PARSED, listCall("open_invoices"), read) : [];
 		return pauseCalls(listed, idsOf({ object: "list", data: open }), action.void_open_invoices, key);
 	}
@@ -151,7 +151,7 @@ const collectionSetBy = (call: Call): PauseCollection => {
 };
 const sameCollection = (a: PauseCollection, b: PauseCollection): boolean => (a ?? null) === (b ?? null) || (!!a && !!b && a.behavior === b.behavior && (a.resumes_at ?? null) === (b.resumes_at ?? null));
 export function pauseCalls(subscriptions: readonly Record<string, unknown>[], invoices: readonly string[], voidOpen: boolean, key: string): Step[] {
-	const pause =(subscription: string, body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription }, query: {}, body, key: k });
+	const pause = (subscription: string, body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription }, query: {}, body, key: k });
 	const pauses = subscriptions.flatMap((s): Step[] => {
 		const id = s.id;
 		if (typeof id !== "string" || !PROVIDER_ID.test(id) || !CHARGES.has(String(s.status))) return [];

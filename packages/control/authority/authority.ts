@@ -107,6 +107,8 @@ const plusHours = (at: Instant, h: number) => new Date(Date.parse(at) + h * 3_60
 const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 // How long the owner has to approve the billing.resume that owner.resume opens.
 const RESUME_HOURS = 7 * 24;
+// A receipt `r` of a pause write whose restore a resume sends: the write landed, or its answer was lost.
+const RESTORABLE = "r.result ? 'restore' and r.result ->> 'answer' in ('effect', 'no_response')";
 
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
@@ -213,14 +215,14 @@ export function authority(cfg: Config) {
 		if (await one(c, "select from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state not in ('rejected', 'returned', 'expired', 'failed')", [d.pause])) return refuse("resume_open");
 		const rows = (
 			await c.query(
-				`select distinct on (result -> 'restore' -> 'operation', result -> 'restore' -> 'params') result -> 'restore' as restore from receipt
-				where action_request = $1 and result ? 'restore' and result ->> 'answer' in ('effect', 'no_response')
-				order by result -> 'restore' -> 'operation', result -> 'restore' -> 'params', recorded_at, id`,
+				`select distinct on (result -> 'restore' -> 'operation', result -> 'restore' -> 'params') result -> 'restore' as restore from receipt r
+				where action_request = $1 and ${RESTORABLE} order by result -> 'restore' -> 'operation', result -> 'restore' -> 'params', recorded_at, id`,
 				[d.pause],
 			)
 		).rows.map((r) => r.restore as Restore);
 		if (!rows.length) return refuse("nothing_to_resume");
-		const restores = rows.map((x) => [canonical({ operation: x.operation, params: x.params }), x] as const).sort(([a], [b]) => (a < b ? -1 : 1)).map(([, x]) => x);
+		const target = (x: Restore) => canonical({ operation: x.operation, params: x.params });
+		const restores = rows.sort((x, y) => (target(x) < target(y) ? -1 : 1));
 		return { ...d, provider, void_open_invoices: (pause.action as ActionOf<"billing.pause">).void_open_invoices, restores };
 	}
 
@@ -755,11 +757,11 @@ export function authority(cfg: Config) {
 		const pauses = (
 			await c.query(
 				`select q.id, q.requester, q.task, q.action from action_request q where q.action ->> 'kind' = 'billing.pause' and q.action ->> 'entity' = $1
-				and exists (select from receipt r where r.action_request = q.id and r.result ? 'restore' and r.result ->> 'answer' in ('effect', 'no_response'))
-				order by q.id`,
+				and exists (select from receipt r where r.action_request = q.id and ${RESTORABLE}) order by q.id`,
 				[entity],
 			)
 		).rows;
+		const active = await activeTitles(c);
 		for (const p of pauses) {
 			const a = p.action as ActionOf<"billing.pause">;
 			const draft: DraftOf<"billing.resume"> = { kind: "billing.resume", entity, business: a.business, connector: a.connector, pause: p.id, expires_at: plusHours(at, RESUME_HOURS) };
@@ -771,7 +773,7 @@ export function authority(cfg: Config) {
 				if (e instanceof Refused) continue;
 				throw e;
 			}
-			const routed = route({ kind: draft.kind, requester: (await titleOf(c, p.requester)).title, active: await activeTitles(c), spend: null, inPattern: false });
+			const routed = route({ kind: draft.kind, requester: (await titleOf(c, p.requester)).title, active, spend: null, inPattern: false });
 			if (routed.route !== "refused") await record(c, { requester: p.requester, task: p.task, action, routed, at });
 		}
 	}
