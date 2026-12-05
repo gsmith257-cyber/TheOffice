@@ -10,7 +10,7 @@
 | `link.ts` | a re-export of the executor's `callFromLink`, the one parser of `@odata.nextLink` and `@odata.deltaLink` |
 | `store.ts` | `recordRound`, as `office_executor`: a delta round's messages and its new cursor in one transaction, with any message Postgres refuses set aside. `openTasks`, as `office_control`: one `mail.inbound` task per new message, owned by the business's GM. This is the smallest seam for PR-12a's task system. `approvedBody`, as `office_executor`: the approved body from `mail_body`, which is `Config.body`. |
 | `unsubscribe.ts` | the signed unsubscribe link the adapter puts in each reply's footer, and the endpoint: a GET shows a confirmation form, and only a POST writes `mail_suppression`, as `office_control` (G-50) |
-| `isolation.ts` | the isolation test and the tenant-wide scan for grants that read mail, which the operator runs per [the runbook](../../../docs/runbooks/m365-bootstrap.md) |
+| `isolation.ts` | the isolation test, the tenant-wide scan for grants that read mail or can grant it, and the check of every app's Exchange RBAC for Applications grants, which the operator runs per [the runbook](../../../docs/runbooks/m365-bootstrap.md) |
 | `live-reply.ts` | the runbook's live reply test: a reply to a mail with a Reply-To, its Sent Items copy found by key, and the time it took to land |
 | `mail.db.test.ts` | the build plan's Result, the Unit item through control, and the gate tests of G-16, G-23, G-27 and G-50 |
 | `fake.ts` | a fake Graph tenant that replies as Microsoft Learn describes: per-app mailbox scopes that answer 403 outside them, two-message delta pages, reply drafts, lost answers, hostile links |
