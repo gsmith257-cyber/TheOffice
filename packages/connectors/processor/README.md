@@ -30,4 +30,4 @@ Pay the printed checkout page with card 4242 4242 4242 4242 and a US address. Th
 ## Not yet
 
 - The offer registry (G-49, PR-14) supplies each sale's refund window and delivery date. Until then `postProcessorEvents` takes them from its caller.
-- The compliance case for a sale outside the checkout countries opens on its own; the refund goes through an ordinary refund request.
+- The compliance case for a sale outside the checkout countries opens on its own. Its refund is an ordinary refund request, which the case files itself from build plan PR-14 on (G-51); until then compliance submits it.

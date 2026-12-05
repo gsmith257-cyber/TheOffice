@@ -217,11 +217,15 @@ export function authority(cfg: Config) {
 
 	// The charge registry is the processor's own record of its sales, as the executor stored them from verified
 	// webhooks. A refund names a charge of its own business, for no more than the charge has left to refund, and its
-	// destination is that charge (docs/spec/05-treasury.md#payment-rails).
+	// destination is that charge (docs/spec/05-treasury.md#payment-rails). What is left counts the refunds Stripe
+	// reported, or, if more, the refund requests still open or done, so two requests before a webhook cannot both pass.
 	async function resolveRefund(d: DraftOf<"refund">): Promise<ActionOf<"refund">> {
 		const c = await one(
 			pool,
-			`select s.charge, s.amount_cents, coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0) as refunded
+			`select s.charge, s.amount_cents, greatest(
+				coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0),
+				coalesce((select sum((q.action ->> 'amount_cents')::bigint) from action_request q where q.action ->> 'kind' = 'refund' and q.action ->> 'original_charge' = s.charge
+					and q.state in ('pending_approval', 'approved', 'ready', 'executing', 'succeeded', 'ambiguous')), 0)) as refunded
 			from processor_event s where s.entity = $1 and s.business = $2 and s.charge = $3 and s.type = 'charge.succeeded'`,
 			[entity, d.business, d.charge],
 		);

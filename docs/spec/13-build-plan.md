@@ -376,7 +376,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/control/compliance/`, `playbooks/`.
 - [ ] Change: cases, playbooks with tests, and the launch gate from [legal and compliance](11-legal-compliance.md). Each legal document is a template with named variables, which counsel confirms once. PR-13a publishes the templates as library items.
 - [ ] Result: checkout stays blocked until every launch gate check passes.
-- [ ] Unit: each gate check fails on a fixture that breaks it, such as a checkout without renewal consent or an email without a postal address.
+- [ ] Unit: each gate check fails on a fixture that breaks it, such as a checkout without renewal consent or an email without a postal address. The case PR-10 opens for a sale billed outside the checkout countries submits, with no person filing it, a refund of what the charge has left through the ordinary approval path (G-51).
 - [ ] Live: counsel confirms each cited source and its current text. Record who confirmed it and when.
 - [ ] Perf: none.
 

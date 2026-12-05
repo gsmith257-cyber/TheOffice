@@ -2,16 +2,16 @@
 // the holdback amounts (build plan PR-10, gates G-14, G-51 and G-57).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import type { Action } from "@theoffice/core/authority/action.ts";
 import { disputeWindowProblem, liveProblems, type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { parsePolicy, type Policy } from "@theoffice/core/treasury/policy.ts";
-import { type Call, Disallowed, guard, requestFor, urlOf } from "@theoffice/executor/connector.ts";
+import { type Call, Disallowed, guard, NoResponse, requestFor, urlOf } from "@theoffice/executor/connector.ts";
 import { FakeStripe } from "./fake.ts";
-import { disputeHoldback, refundHoldback } from "./holdback.ts";
+import { daysAfter, disputeHoldback, refundHoldback } from "./holdback.ts";
 import { list } from "./receive.ts";
 import { checkoutCall, idsOf, KEY_FIELD, MANIFEST, nextPage, pauseCalls, Stripe } from "./stripe.ts";
-import { form } from "./transport.ts";
+import { form, STRIPE_VERSION, stripeTransport } from "./transport.ts";
 import { signature, verify } from "./webhook.ts";
 
 const parsed = (raw: unknown): Manifest => {
@@ -123,7 +123,7 @@ test("a webhook is verified before anything is read from it, and only typed fiel
 	assert.deepEqual(verify(SECRET, paid.header, paid.body, NOW / 1000, "production"), { ok: false, reason: "live_mode" });
 	const other = fake.delivery("customer.created", { id: "cus_1" });
 	assert.deepEqual(verify(SECRET, other.header, other.body, NOW / 1000, "development"), { ok: false, reason: "ignored" });
-	const broken = JSON.stringify({ ...JSON.parse(paid.body), data: { object: { id: "ch_1", amount: 4900, currency: "eur" } } });
+	const broken = JSON.stringify({ ...JSON.parse(paid.body), data: { object: { id: "ch_1", amount: -1, currency: "usd" } } });
 	assert.deepEqual(verify(SECRET, sign(broken), broken, NOW / 1000, "development"), { ok: false, reason: "malformed" });
 	const p = fake.payout(2);
 	assert.deepEqual(verify(SECRET, p.header, p.body, NOW / 1000, "development"), { ok: true, event: { id: JSON.parse(p.body).id, type: "payout.paid", at: "2026-12-01T12:00:00.000Z", payout: p.payout, amount_cents: p.amount, arrival_on: "2026-12-03", reconciled: true } });
@@ -147,4 +147,83 @@ test("G-14: the policy may not release a dispute holdback before the processor's
 	assert.equal(disputeWindowProblem(policy.holdbacks.dispute_days, m), null);
 	assert.equal(disputeWindowProblem(policyOf({ ...launch, holdbacks: { ...launch.holdbacks, dispute_days: 119 } }).holdbacks.dispute_days, m), "holdbacks.dispute_days is 119, shorter than stripe's 120-day dispute window");
 	assert.equal(disputeWindowProblem(120, { provider: "x", disputes: null }), "x records no dispute window");
+});
+
+test("Should-fix 9: a v0 signature, a signature from the future and any v1 but a good one are refused, and every v1 is tried", () => {
+	const fake = new FakeStripe(SECRET, () => NOW);
+	const { body } = fake.pay(4900, "US", "ord_1");
+	const t = NOW / 1000;
+	const good = signature(SECRET, t, body);
+	const bad = signature("whsec_other", t, body);
+	const check = (header: string, now = t) => {
+		const v = verify(SECRET, header, body, now, "development");
+		return v.ok ? "ok" : v.reason;
+	};
+	assert.equal(check(`t=${t},v0=${good}`), "bad_signature", "only the v1 scheme counts");
+	assert.equal(check(`t=${t},v1=${bad},v1=${good}`), "ok", "a rolled secret's second signature is checked");
+	assert.equal(check(`t=${t},v1=${bad},v0=${good}`), "bad_signature");
+	assert.equal(check(`t=${t + 301},v1=${signature(SECRET, t + 301, body)}`), "stale", "a timestamp more than five minutes ahead is stale too");
+	assert.equal(check(`t=${t + 300},v1=${signature(SECRET, t + 300, body)}`), "ok");
+});
+
+test("Should-fix 9: the signature comparison is constant-time", async () => {
+	const crypto = (await import("node:crypto")).default;
+	const { syncBuiltinESMExports } = await import("node:module");
+	const fake = new FakeStripe(SECRET, () => NOW);
+	const { header, body } = fake.pay(4900);
+	const spy = mock.method(crypto, "timingSafeEqual");
+	syncBuiltinESMExports();
+	try {
+		assert.equal(verify(SECRET, header, body, NOW / 1000, "development").ok, true);
+		assert.ok(spy.mock.callCount() >= 1, "verify compares through timingSafeEqual");
+	} finally {
+		spy.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+test("Nits: an event from a connected account is refused, and a sale in another currency is acknowledged and not stored", () => {
+	const fake = new FakeStripe(SECRET, () => NOW);
+	const paid = JSON.parse(fake.pay(4900).body);
+	const connect = JSON.stringify({ ...paid, account: "acct_1" });
+	assert.deepEqual(verify(SECRET, sign(connect), connect, NOW / 1000, "development"), { ok: false, reason: "malformed" });
+	const euro = JSON.stringify({ ...paid, data: { object: { ...paid.data.object, currency: "eur" } } });
+	assert.deepEqual(verify(SECRET, sign(euro), euro, NOW / 1000, "development"), { ok: false, reason: "not_usd" });
+});
+
+test("Should-fix 9: the transport sends the key, the pinned version and a POST's idempotency key, form-encodes the body, and reads a 5xx as no answer", async () => {
+	const sent: { url: string; init: RequestInit }[] = [];
+	let status = 200;
+	const fetchFn = (async (url: string, init: RequestInit) => {
+		sent.push({ url, init });
+		return new Response(JSON.stringify({ object: "refund" }), { status });
+	}) as unknown as typeof fetch;
+	const t = stripeTransport(fetchFn);
+	const post = requestFor(m, stripe.write(refund(), "req_1"), "rk_test_x");
+	assert.deepEqual(await t.send(post), { object: "refund" });
+	const headers = sent[0]?.init.headers as Record<string, string>;
+	assert.deepEqual(headers, { authorization: "Bearer rk_test_x", "stripe-version": STRIPE_VERSION, "content-type": "application/x-www-form-urlencoded", "idempotency-key": "req_1" });
+	assert.equal(sent[0]?.init.body, "charge=ch_1&amount=4900&metadata%5Boffice_key%5D=req_1");
+	assert.equal(sent[0]?.url, "https://api.stripe.com/v1/refunds");
+	await t.send(requestFor(m, stripe.lookup("req_1"), "rk_test_x"));
+	assert.deepEqual(sent[1]?.init.headers, { authorization: "Bearer rk_test_x", "stripe-version": STRIPE_VERSION }, "a GET carries no idempotency key");
+	status = 400;
+	assert.deepEqual(await t.send(post), { object: "refund" }, "a 4xx is an answer the adapter reads");
+	for (status of [500, 503]) await assert.rejects(t.send(post), NoResponse);
+	const lost = stripeTransport((async () => {
+		throw new TypeError("fetch failed");
+	}) as unknown as typeof fetch);
+	await assert.rejects(lost.send(post), NoResponse);
+});
+
+test("Should-fix 9: a canceled or failed refund is no effect", () => {
+	const call = stripe.write(refund(), "req_1");
+	for (const status of ["canceled", "failed"]) assert.equal(stripe.read(call, { object: "refund", id: "re_1", amount: 4900, status }), null, status);
+	assert.deepEqual(stripe.read(call, { object: "refund", id: "re_1", amount: 4900, status: "succeeded" }), { provider_ref: "re_1", amount_cents: 4900 });
+});
+
+test("Nits: a delivery time with a UTC offset starts the dispute window at its real instant", () => {
+	const paid = "2026-03-01T01:00:00.000Z";
+	assert.equal(disputeHoldback(4900, paid, "2026-03-01T04:00:00+03:00", 1500, policy).releases_at, daysAfter(paid, 120), "04:00+03:00 is before the payment");
+	assert.equal(disputeHoldback(4900, paid, "2026-03-01T00:00:00-04:00", 1500, policy).releases_at, daysAfter("2026-03-01T04:00:00.000Z", 120));
 });

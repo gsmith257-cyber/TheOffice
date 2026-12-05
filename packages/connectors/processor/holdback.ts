@@ -24,5 +24,5 @@ export const refundHoldback = (amount: number, paidAt: string, refundWindowDays:
 export const disputeHoldback = (amount: number, paidAt: string, deliveredAt: string | null, fee: number, p: Policy): Holdback => ({
 	kind: "dispute",
 	amount_cents: share(amount, p.holdbacks.dispute_share_bps) + fee,
-	releases_at: daysAfter(deliveredAt && deliveredAt > paidAt ? deliveredAt : paidAt, p.holdbacks.dispute_days),
+	releases_at: daysAfter(deliveredAt && Date.parse(deliveredAt) > Date.parse(paidAt) ? deliveredAt : paidAt, p.holdbacks.dispute_days),
 });

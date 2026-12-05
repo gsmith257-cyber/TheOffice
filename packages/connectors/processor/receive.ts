@@ -74,7 +74,7 @@ export type Received = { status: 200 | 400 | 503; stored: boolean; reason?: stri
 // answers 503. The row's entity and business come from the connector's own row, never from the delivery.
 export async function receive(r: Receiver, header: string, body: string): Promise<Received> {
 	const v = verify(r.webhookSecret, header, body, r.now(), r.environment);
-	if (!v.ok) return v.reason === "ignored" ? { status: 200, stored: false, reason: v.reason } : { status: 400, stored: false, reason: v.reason };
+	if (!v.ok) return v.reason === "ignored" || v.reason === "not_usd" ? { status: 200, stored: false, reason: v.reason } : { status: 400, stored: false, reason: v.reason };
 	const e: ProcessorEvent = v.event;
 	const payout = "payout" in e ? e : null;
 	if (payout && !payout.reconciled) return { status: 200, stored: false, reason: "not_reconciled" };

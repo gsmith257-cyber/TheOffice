@@ -15,12 +15,15 @@ export type Refunded = { id: string; type: "charge.refunded"; at: string; charge
 export type Payout = { id: string; type: "payout.paid" | "payout.reconciliation_completed"; at: string; payout: string; amount_cents: number; arrival_on: string; reconciled: boolean };
 export type ProcessorEvent = Sale | Refunded | Payout;
 
-export type Verified = { ok: true; event: ProcessorEvent } | { ok: false; reason: "bad_signature" | "stale" | "live_mode" | "malformed" | "ignored" };
+// `not_usd`: an event in another currency, which a USD-only account should never send. It is acknowledged so Stripe
+// stops retrying, and stores nothing, so a payout that carries it goes to suspense for the Controller.
+export type Verified = { ok: true; event: ProcessorEvent } | { ok: false; reason: "bad_signature" | "stale" | "live_mode" | "malformed" | "ignored" | "not_usd" };
 
 const ID = (prefix: string) => new RegExp(`^${prefix}_[A-Za-z0-9]{1,64}$`);
 const EVENT = ID("evt");
 const PAYOUT = ID("po");
 const ORDER = /^[A-Za-z0-9_-]{1,64}$/;
+const TYPES = new Set(["charge.succeeded", "charge.refunded", "payout.paid", "payout.reconciliation_completed"]);
 const COUNTRY = /^[A-Z]{2}$/;
 
 // The signed payload is `${t}.${body}`, signed with HMAC-SHA256 under the endpoint's secret. Any v1 signature in the
@@ -54,11 +57,14 @@ export function verify(secret: string, header: string, body: string, nowSeconds:
 		return { ok: false, reason: "malformed" };
 	}
 	if (e.livemode !== (environment === "production")) return { ok: false, reason: "live_mode" };
+	// An event from a connected account names it. This endpoint takes the account's own events only.
+	if (e.account !== undefined) return { ok: false, reason: "malformed" };
 	const o = ((e.data as Record<string, unknown> | undefined)?.object ?? {}) as Record<string, unknown>;
 	const id = typeof e.id === "string" && EVENT.test(e.id) ? e.id : null;
 	const at = instant(e.created);
 	if (!id || !at) return { ok: false, reason: "malformed" };
 	const usd = o.currency === "usd";
+	if (TYPES.has(String(e.type)) && o.currency !== undefined && !usd) return { ok: false, reason: "not_usd" };
 	switch (e.type) {
 		case "charge.succeeded": {
 			const amount = cents(o.amount);

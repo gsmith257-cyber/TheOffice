@@ -464,3 +464,92 @@ test("Blocker 2, G-14: a policy whose dispute_days is shorter than the processor
 		assert.deepEqual(await w.obligations(), [], "no holdback opens under the short policy");
 	}
 });
+
+test("Should-fix 9: a payout whose sales never reached the ledger, or that carries an item nobody explains, goes to suspense", async () => {
+	const arrival = new Date(SALE_AT + 3 * DAY).toISOString().slice(0, 10);
+	const bank = (v: Awaited<ReturnType<typeof world>>, amount: number) => importStatement(v.db, v.ctx, [line(amount, arrival)], new Date().toISOString() as Instant, { owner: v.role.controller, deadline: WEEK });
+	// The sale's webhook never arrives, so the payout pays out a sale the ledger never posted.
+	const w = await world();
+	w.fake.pay(4900);
+	w.salesClock.t += DAY;
+	const p = w.fake.payout(2);
+	await w.deliver(p);
+	await postProcessorEvents(w.db, w.ctx, offerOf);
+	assert.deepEqual(await bank(w, p.amount), { matched: 0, suspense: 1, duplicates: 0 });
+	// Two adjustments that cancel out: the amount adds up, and the items still explain nothing.
+	const v = await world();
+	await v.deliver(v.fake.pay(4900));
+	for (const [id, amount] of [["txn_adjust2", 50], ["txn_adjust3", -50]] as const) v.fake.txns.push({ id, object: "balance_transaction", type: "adjustment", amount, fee: 0, net: amount, source: `adj_${id.slice(-1)}`, payout: null });
+	v.salesClock.t += DAY;
+	const q = v.fake.payout(2);
+	assert.equal(q.amount, 4900 - fee(4900));
+	await v.deliver(q);
+	await postProcessorEvents(v.db, v.ctx, offerOf);
+	assert.deepEqual(await bank(v, q.amount), { matched: 0, suspense: 1, duplicates: 0 });
+	// A refund-typed item that adds money is no refund.
+	const u = await world();
+	const sale = u.fake.pay(4900);
+	await u.deliver(sale);
+	ok(await u.ex.execute(ok(await u.refundRequest(sale.charge, 1000)).cap));
+	const re = u.fake.refunds[0]?.id ?? "";
+	u.fake.txns.push({ id: "txn_odd1", object: "balance_transaction", type: "refund", amount: 1000, fee: 0, net: 1000, source: re, payout: null });
+	u.salesClock.t += DAY;
+	const r = u.fake.payout(2);
+	await u.deliver(r);
+	const items = (await s.admin.query("select items from processor_event where payout = $1", [r.payout])).rows[0].items;
+	assert.deepEqual(items.filter((i: { source: string }) => i.source === re).map((i: { type: string }) => i.type).sort(), ["other", "refund"]);
+});
+
+test("Should-fix 9: a refund routes on the approval ladder by its amount, and resolves only against a sale", async () => {
+	const w = await world();
+	const sale = w.fake.pay(20_000);
+	await w.deliver(sale);
+	const approvers = async (amount: number) => {
+		const r = await w.a.submit({ requester: w.role.compliance, task: (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id, draft: { kind: "refund", entity: w.entity, business: w.business, charge: sale.charge, amount_cents: amount, expires_at: WEEK }, at: T1 });
+		return ok(r).approvers;
+	};
+	assert.deepEqual(await approvers(1000), ["gm"]);
+	assert.deepEqual(await approvers(10_000), ["director"]);
+	// A charge the ledger knows only from its refund webhook, its sale's never stored, is no charge to refund.
+	const v = await world();
+	const lost = v.fake.pay(4900);
+	await v.deliver(v.fake.refundedDelivery(lost.charge));
+	assert.equal(reason(await v.refundRequest(lost.charge, 100)), "unknown_charge");
+});
+
+test("Nits: two refunds approved on one charge before its webhook arrives may not refund more than the charge", async () => {
+	const w = await world();
+	const sale = w.fake.pay(4900);
+	await w.deliver(sale);
+	ok(await w.refundRequest(sale.charge, 4900));
+	assert.equal(reason(await w.refundRequest(sale.charge, 4900)), "refund_above_charge");
+	assert.equal(reason(await w.refundRequest(sale.charge, 1)), "refund_above_charge");
+});
+
+test("Should-fix 9: two posters of the same events post each once, and a sale with no billing country opens a case", async () => {
+	const w = await world();
+	await w.deliver(w.fake.pay(4900, ""));
+	await w.deliver(w.fake.pay(2000, "US"));
+	const second = await s.control.connect();
+	clients.push(second);
+	await Promise.all([postProcessorEvents(w.db, w.ctx, offerOf), postProcessorEvents(second, w.ctx, offerOf)]);
+	assert.deepEqual(await w.balances(), { "1100": 6900, "4000": -6900 });
+	const cases = (await s.admin.query("select payload from event where entity = $1 and type = 'case.opened'", [w.entity])).rows;
+	assert.deepEqual(cases.map((c) => c.payload.country), [null]);
+});
+
+test("Should-fix 9: a refund runs on its own business's processor connector, never a sibling's", async () => {
+	const w = await world();
+	const sale = w.fake.pay(4900);
+	await w.deliver(sale);
+	// A sibling business in the same entity whose live Stripe connector the executor loads first.
+	const sibling = newId("business");
+	const theirs = "con_00000000000000000000000001" as ConnectorId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Sibling')", [sibling, w.entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [theirs, sibling]);
+	assert.deepEqual((await w.ex.load()).loaded, [theirs, w.connector]);
+	const r = ok(await w.refundRequest(sale.charge, 1000));
+	assert.equal(ok(await w.ex.execute(r.cap)).state, "succeeded");
+	const on = (await s.admin.query("select distinct payload ->> 'connector' as c from event where type = 'provider.called' and payload ->> 'action_request' = $1", [r.request])).rows.map((x) => x.c);
+	assert.deepEqual(on, [w.connector]);
+});
