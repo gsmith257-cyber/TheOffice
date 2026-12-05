@@ -43,7 +43,8 @@ const mutations: Mutation[] = [
 	["recordFinancing takes a reference too short to identify a deposit", `${LEDGER}/ledger.ts`, ["if (!identifies(reference)) throw", "if (false) throw"]],
 	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],
 	["the import holds a settled reservation before the chain heads", `${LEDGER}/ledger.ts`, ['} else await db.query("select lock_chain_heads()");', "}"]],
-	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["if (!held.rowCount) throw new Stale(", "if (false) throw new Stale("]],
+	["a match is not confirmed under the lock", `${LEDGER}/ledger.ts`, ["if (settled === null || (settled !== amount && !named)) throw new Stale(", "if (false) throw new Stale("]],
+	["a reservation another bank line took takes this one too", `${LEDGER}/ledger.ts`, ["if (h?.taken) throw new Stale(", "if (false) throw new Stale("]],
 	[
 		"the import locks the entity's treasury row before the chain heads",
 		`${LEDGER}/ledger.ts`,
@@ -57,7 +58,11 @@ const mutations: Mutation[] = [
 	["an open reservation settles under a key other than the line's", `${LEDGER}/ledger.ts`, ["await t.settle({ key: id, reservation, amount, at })", 'await t.settle({ key: newId("event"), reservation, amount, at })']],
 	["a subscription's month settles as a one-off", `${LEDGER}/ledger.ts`, ["r.subscription ? await t.charge(", "false ? await t.charge("]],
 	["a reservation the Controller named takes a later line", `${LEDGER}/ledger.ts`, ["{ cause: cleared as EventId, ...(reservation ? { reservation } : {}) }", "{ cause: cleared as EventId }"]],
-	["a clearing that names a reservation records an unmatched debit", `${LEDGER}/ledger.ts`, ["if (reservation) await settleCharge(db, ctx, reservation, line);", 'if (reservation) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });']],
+	["a named reservation's different bank line records no difference", `${LEDGER}/ledger.ts`, ["\tif (settled !== amount) await record(db, ctx, {", "\tif (false) await record(db, ctx, {"]],
+	["a bank line above its settlement raises cleared cash", `${LEDGER}/ledger.ts`, ['type: amount > settled ? "debit.unmatched" : "deposit.cleared"', 'type: amount < settled ? "debit.unmatched" : "deposit.cleared"']],
+	["a named reservation's different bank line is a cash input in full", `${LEDGER}/ledger.ts`, ["amount: Math.abs(amount - settled), at });", "amount, at });"]],
+	["a match takes a settled reservation for another amount", `${LEDGER}/ledger.ts`, ["(settled !== amount && !named)", "(false)"]],
+	["a clearing that names a reservation records an unmatched debit", `${LEDGER}/ledger.ts`, ["if (reservation) await settleCharge(db, ctx, reservation, line, true);", 'if (reservation) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });']],
 	["a debit cleared to an account records no cash input", `${LEDGER}/ledger.ts`, ['else if (line.amount < 0) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });', ""]],
 	["a credit cleared to a liability is a deposit", `${LEDGER}/ledger.ts`, ["else if (!LIABILITIES.includes(account))", "else if (true)"]],
 	["a credit cleared to revenue records no cash input", `${LEDGER}/ledger.ts`, ["else if (!LIABILITIES.includes(account))", "else if (false)"]],
@@ -68,6 +73,7 @@ const mutations: Mutation[] = [
 	["a re-import syncs the feed again", `${LEDGER}/ledger.ts`, ["const synced = `feed.synced/${asOf}` as EventKey;", 'const synced = `feed.synced/${asOf}/${newId("event")}` as EventKey;']],
 	["a charge's rejected forward month records nothing", `${TREASURY}/treasury.ts`, ['if (ro.kind === "rejected") tx.then.push([rejection(', 'if (false) tx.then.push([rejection(']],
 	["the import's feed sync reserves no missing month", `${LEDGER}/ledger.ts`, ["await t.renew(synced, asOf);", ""]],
+	["an older export still retries renewals", `${LEDGER}/ledger.ts`, ["if (!later.rowCount) return;", "if (!later.rowCount) return await t.renew(synced, asOf);"]],
 	["a clearing reserves no missing month", `${LEDGER}/ledger.ts`, ["await t.renew(clearing, dayOf(on));", ""]],
 	["a renewal reserves one month past the horizon", `${TREASURY}/treasury.ts`, ["filter (where r.state = 'settled'), 0) + $2, s.min_term_months)", "filter (where r.state = 'settled'), 0) + $2 + 1, s.min_term_months)"]],
 	["a renewal reserves a month for a subscription whose months were released", `${TREASURY}/treasury.ts`, [" and l.state <> 'released'", ""]],
@@ -95,7 +101,9 @@ const mutations: Mutation[] = [
 	["a suspense item clears twice", `${LEDGER}/ledger.ts`, ['if (outcome.kind !== "applied" || !cleared) throw', "if (false) throw"]],
 	["a correction reverses another entity's entry", `${LEDGER}/ledger.ts`, ["where p.entry = $1 and j.entity = $2 order by p.line", "where p.entry = $1 and $2::text is not null order by p.line"]],
 	["a correction needs no approving decision", `${LEDGER}/ledger.ts`, ["if (!reviewer) throw new Refused(", "if (false) throw new Refused("]],
-	["a rejected decision approves a correction", `${LEDGER}/ledger.ts`, ["d.outcome = 'approved' and ", ""]],
+	// Not the outcome alone: decision's check constraint ties expires_at to an approval, so a rejected decision never
+	// passes the expiry test, and dropping only the outcome test is an equivalent mutant.
+	["a decision that is not an unexpired approval approves a correction", `${LEDGER}/ledger.ts`, ["d.outcome = 'approved' and d.expires_at > now()", "true"]],
 	["an approval of another role's request approves the correction", `${LEDGER}/ledger.ts`, ["and d.requester = $2", "and $2::text is not null"]],
 	["an approval of another replacement approves the correction", `${LEDGER}/ledger.ts`, ["q.action -> 'replacement' = $4::jsonb", "$4::jsonb is not null"]],
 	[
@@ -164,10 +172,13 @@ if (broken) {
 	process.exit(1);
 }
 // One mutant at a time: migrations alter cluster-wide roles, and two at once collide.
+// Names on the command line run only the mutations whose names contain one of them.
+const names = process.argv.slice(2);
+const chosen = names.length ? mutations.filter(([name]) => names.some((n) => name.includes(n))) : mutations;
 const lines: string[] = [];
-for (const m of mutations) lines.push(await mutant(m));
+for (const m of chosen) lines.push(await mutant(m));
 console.log(lines.join("\n"));
 const failed = lines.filter((l) => l.startsWith("FAIL")).length;
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
-console.log(failed ? `${failed} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught in ${seconds}s`);
+console.log(failed ? `${failed} of ${chosen.length} mutations survived` : `all ${chosen.length} mutations caught in ${seconds}s`);
 process.exit(failed ? 1 : 0);

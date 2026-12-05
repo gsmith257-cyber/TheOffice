@@ -59,6 +59,7 @@ export type Refusal =
 	| "blocked_requester"
 	| "owner_signature_required"
 	| "owner_must_answer"
+	| "fixed_approver"
 	| "delegation_version_exists"
 	| StandingRefusal;
 
@@ -385,7 +386,7 @@ export function authority(cfg: Config) {
 	// answers instead.
 	async function escalateIn(c: Db, q: Request, from: RoleTitle, reason: "returned_again" | "escalated", at: Instant) {
 		const { hop } = await latestHop(c, q);
-		const next = escalate(hop, from, (await titleOf(c, q.requester)).title, await activeTitles(c));
+		const next = escalate(q.action.kind, hop, from, (await titleOf(c, q.requester)).title, await activeTitles(c));
 		if (next.route === "approvers") {
 			await addHop(c, q, hop + 1, next.titles, reason);
 			return { escalated: next.titles, owner_exception: null };
@@ -400,20 +401,22 @@ export function authority(cfg: Config) {
 	type Decided = { decision: DecisionId | null; state: string; escalated: readonly RoleTitle[] | null; owner_exception: OwnerExceptionId | null };
 
 	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
-	// second return for the same field escalates instead.
+	// second return for the same field escalates instead, or, for a kind with fixed approvers, rejects the request.
 	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant }): Promise<Result<Decided>> {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
 			const title = await routedTitle(c, q, r.approver);
 			if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
-			if (r.outcome.outcome === "returned") {
+			let o = r.outcome;
+			if (o.outcome === "returned") {
 				const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
-				if (!r.outcome.fields.every((f) => allowed.includes(f))) return refuse("free_text_return");
-				const next = returnOrEscalate(await earlierReturns(c, q), r.outcome.fields);
+				if (!o.fields.every((f) => allowed.includes(f))) return refuse("free_text_return");
+				const next = returnOrEscalate(q.action.kind, await earlierReturns(c, q), o.fields);
 				if (next.kind === "escalate") return { decision: null, state: q.state, ...(await escalateIn(c, q, title, "returned_again", r.at)) };
+				if (next.kind === "reject") o = { outcome: "rejected", reason: next.reason };
 			}
-			if (r.outcome.outcome === "approved") {
+			if (o.outcome === "approved") {
 				const { state } = await t.snapshot(r.at);
 				if (requiresChallenge({ kind: q.action.kind, amount_cents: spendOf(q.action), limit_basis_cents: state.limitBasis }, cfg.operating.challenge)) {
 					const ch = r.challenger ? await one(c, "select * from challenge where action_request = $1 and challenger = $2", [q.id, r.challenger]) : undefined;
@@ -424,7 +427,6 @@ export function authority(cfg: Config) {
 				await checkCitations(r.citations ?? [], r.at);
 			}
 			const id = newId("decision");
-			const o = r.outcome;
 			await c.query(
 				`insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, fields, reason, policy_version, challenger)
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,

@@ -39,7 +39,7 @@ A line matches only its own entity's records. A reservation belongs to the entit
 | anything else, or a line with two candidates | nothing | Dr or Cr 1900 Suspense against 1000, and `suspense.opened` with the item, amount, owner and deadline |
 | any line dated in a closed period | nothing | the suspense entry, dated the first day of the next open period |
 
-The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names. It refuses 1000 and 1900, which say nothing about the line, with the reason `cash_or_suspense_account`. For a debit that pays a reservation, the owner names the reservation too.
+The owner of a suspense item clears it with `clearSuspense`, which records `suspense.cleared` and moves the line from 1900 to the account the owner names. It refuses 1000 and 1900, which say nothing about the line, with the reason `cash_or_suspense_account`. For a debit that pays a reservation, the owner names the reservation too, and a reservation another bank line already took is refused with the reason `reservation_already_matched`.
 
 ## What a line tells treasury
 
@@ -50,12 +50,12 @@ The owner of a suspense item clears it with `clearSuspense`, which records `susp
 | a credit that matches its chain | `deposit.cleared`, keyed by the line | |
 | a debit that matches an open reservation | `reservation.settled`, keyed by the line, or for a subscription's month, `subscription.renewed` keyed by the line, which settles the month | |
 | a debit that matches a settled reservation | nothing: its `reservation.settled` already lowered cleared cash | |
-| a debit in suspense | `suspense.opened` | for a named open reservation, its settlement keyed by the line; for a named settled one, nothing; otherwise `debit.unmatched`, keyed by the line |
+| a debit in suspense | `suspense.opened` | for a named open reservation, its settlement keyed by the line; for a named settled one, nothing when the line equals its settlement, and otherwise only the difference, keyed by the line: `debit.unmatched` when the line is larger, `deposit.cleared` when it is smaller; otherwise `debit.unmatched`, keyed by the line |
 | a credit in suspense | `suspense.opened` | nothing when cleared to a liability, 2000 to 2300; otherwise `deposit.cleared`, keyed by the line |
 
-After the last line, the import records `feed.synced` as of the export time, unless the feed is already synced as of that time or later, so a backfill of an older export never moves the feed time back. `clearSuspense` records `suspense.cleared` through treasury, which refuses an item that is not open, and the clearing's `journal.posted` names the reservation it took.
+After the last line, the import records `feed.synced` as of the export time, unless the feed is already synced as of that time or later, so a backfill of an older export never moves the feed time back, and then reserves nothing either. `clearSuspense` records `suspense.cleared` through treasury, which refuses an item that is not open, and the clearing's `journal.posted` names the reservation it took.
 
-A subscription's charge reserves the month past the horizon. While the feed is stale or an item is open, treasury rejects that month and records `treasury.rejected` for it. So after its `feed.synced`, and after a clearing's cash input, the ledger calls treasury's `renew`, which reserves each subscription's missing months, keyed by that event, the subscription and the month. A month still blocked records `treasury.rejected` again. `renew` skips a subscription whose latest month was released, because releasing its open months is the only way to stop one today. Cancellation, in [subscriptions and licenses](../../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses), is the real owner of that rule.
+A subscription's charge reserves the month past the horizon. While the feed is stale or an item is open, treasury rejects that month and records `treasury.rejected` for it. So after a `feed.synced` the import records, and after a clearing's cash input, the ledger calls treasury's `renew`, which reserves each subscription's missing months, keyed by that event, the subscription and the month. A month still blocked records `treasury.rejected` again. `renew` skips a subscription whose latest month was released, because releasing its open months is the only way to stop one today. Cancellation, in [subscriptions and licenses](../../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses), is the real owner of that rule.
 
 ## Corrections
 

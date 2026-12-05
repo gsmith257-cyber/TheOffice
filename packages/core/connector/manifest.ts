@@ -10,8 +10,10 @@ export type Environment = (typeof ENVIRONMENTS)[number];
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 
-// One allowed call. `host` is one of the manifest's endpoints, and `path` may hold `{name}` placeholders.
-export type Operation = { effect: "read" | "write"; method: Method; host: string; path: string };
+// One allowed call. `host` is one of the manifest's endpoints, and `path` may hold `{name}` placeholders. `query` holds
+// the query keys the operation allows: a string is a fixed value that every request carries and no call sets (Azure
+// Resource Manager's `api-version`), and null a value the adapter sets per call (`$top`, `$skiptoken`).
+export type Operation = { effect: "read" | "write"; method: Method; host: string; path: string; query: Readonly<Record<string, string | null>> };
 
 // A feed operation, or the reason the provider has none.
 export type Feed = { operation: string } | { none: string };
@@ -54,8 +56,9 @@ export type Manifest = {
 // acts (docs/spec/05-treasury.md#payment-rails).
 const SEND_MONEY_WORDS = /^(transactions?|transfers?|recipients?|ach|wires?|money|outbound|checks?|withdrawals?|disbursements?|payments?|payouts?)$/;
 
-// A path's segments as a server may read them: without its query or fragment, percent-decoded until nothing is left
-// to decode, lowercased, and split at a slash or a backslash. Null when it does not decode.
+// A path's segments as a server may read them: percent-decoded until nothing is left to decode, lowercased, and split
+// at a slash or a backslash. Null when it does not decode, or when it then holds a `?` or `#`, which could hide a dot
+// segment behind what a server reads as a query or a fragment. A query travels in `Request.query`, never in the path.
 function segments(path: string): string[] | null {
 	let p = path;
 	try {
@@ -67,7 +70,7 @@ function segments(path: string): string[] | null {
 	} catch {
 		return null;
 	}
-	return (p.split(/[?#]/)[0] ?? "").toLowerCase().split(/[/\\]/);
+	return /[?#]/.test(p) ? null : p.toLowerCase().split(/[/\\]/);
 }
 
 // The route a server reaches from a path: its segments with `.` and `..` resolved, as URL normalization resolves them.
@@ -103,6 +106,9 @@ export const bankAllows = (method: string, path: string): boolean => method === 
 // An operation's path: plain segments and {placeholders}. No query, fragment or percent-encoding, so one route has
 // one spelling.
 const OPERATION_PATH = /^(\/([A-Za-z0-9_-][A-Za-z0-9_.-]*|\{\w+\}))+\/?$/;
+// A query key, and a fixed value: unreserved characters only, so each has one spelling.
+const QUERY_KEY = /^[A-Za-z$][A-Za-z0-9_.$-]{0,63}$/;
+const QUERY_VALUE = /^[A-Za-z0-9._~-]{1,128}$/;
 
 const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
 const fail = (path: string, what: string): Parsed<never> => ({ ok: false, errors: [`${path} must be ${what}`] });
@@ -144,6 +150,18 @@ const record =
 		return errors.length ? { ok: false, errors } : ok(out);
 	};
 
+// An operation's query keys. A manifest may leave `query` out, and it parses to {}.
+const query: Parser<Record<string, string | null>> = (raw, path) => {
+	if (raw === undefined) return ok({});
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fail(path, "an object of query keys");
+	const errors: string[] = [];
+	for (const [k, v] of Object.entries(raw)) {
+		if (!QUERY_KEY.test(k)) errors.push(`${path} key ${JSON.stringify(k)} must be a letter or $, then up to 63 letters, digits, _ . $ or -`);
+		if (v !== null && !(typeof v === "string" && QUERY_VALUE.test(v))) errors.push(`${path}.${k} must be null or a fixed value of 1 to 128 unreserved characters`);
+	}
+	return errors.length ? { ok: false, errors } : ok({ ...(raw as Record<string, string | null>) });
+};
+
 const feed: Parser<Feed> = (raw, path) => {
 	const r = raw as Record<string, unknown> | null;
 	if (typeof r === "object" && r !== null && "operation" in r) return object<{ operation: string }>({ operation: text })(raw, path);
@@ -158,7 +176,7 @@ const MANIFEST = object<Manifest>({
 	endpoints: listOf(host),
 	sdk_version: text,
 	environment: oneOf(ENVIRONMENTS),
-	operations: record(object<Operation>({ effect: oneOf(["read", "write"] as const), method: oneOf(METHODS), host, path: (raw, path) => (typeof raw === "string" && OPERATION_PATH.test(raw) ? ok(raw) : fail(path, "a path of plain segments and {placeholders}, with no ?, # or %")) })),
+	operations: record(object<Operation>({ effect: oneOf(["read", "write"] as const), method: oneOf(METHODS), host, path: (raw, path) => (typeof raw === "string" && OPERATION_PATH.test(raw) ? ok(raw) : fail(path, "a path of plain segments and {placeholders}, with no ?, # or %")), query })),
 	data_classes: listOf(oneOf(DATA_CLASSES)),
 	auth: object({ method: text, secrets: listOf(text), scopes: listOf(text) }),
 	automated_access: object({ allowed: bool, clause: text, checked_on: text }),

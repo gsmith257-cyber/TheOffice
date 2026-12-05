@@ -26,7 +26,7 @@ export type SuspenseItem = { item: SuspenseKey; amount: Cents; owner: RoleId; de
 type Assignee = Pick<SuspenseItem, "owner" | "deadline">;
 
 // A refusal a caller can act on names its reason. The message says the rest.
-export type RefusedReason = "cash_or_suspense_account";
+export type RefusedReason = "cash_or_suspense_account" | "reservation_already_matched";
 export class Refused extends Error {
 	readonly reason: RefusedReason | undefined;
 	constructor(message: string, reason?: RefusedReason) {
@@ -192,8 +192,12 @@ async function record(db: Db, ctx: Ctx, input: Input): Promise<EventId> {
 // The cash input of a debit that one of the entity's reservations explains, keyed by the line. An open
 // reservation settles for the line's amount, a subscription's month through its monthly charge, and a
 // settled one records nothing, because its settlement already lowered B. Then, under the chain heads,
-// the reservation must be settled for the line's amount and taken by no other line, until commit.
-async function settleCharge(db: Db, ctx: Ctx, reservation: ReservationId, line: Pick<StatementLine, "key" | "amount" | "postedOn">): Promise<void> {
+// the reservation must be settled and taken by no other line, until commit. A match settles it for the
+// line's amount. A reservation the Controller names may have settled for another amount, such as a
+// receipt before a bank fee or an exchange rate: only the difference is a cash input, so B falls by
+// what left the bank. A line above the settlement records debit.unmatched for the difference, and one
+// below it deposit.cleared.
+async function settleCharge(db: Db, ctx: Ctx, reservation: ReservationId, line: Pick<StatementLine, "key" | "amount" | "postedOn">, named = false): Promise<void> {
 	const { rows } = await db.query<{ state: string; subscription: SubscriptionId | null }>(
 		"select r.state, r.subscription from reservation r join business b on b.id = r.business where r.id = $1 and b.entity = $2",
 		[reservation, ctx.entity],
@@ -206,8 +210,12 @@ async function settleCharge(db: Db, ctx: Ctx, reservation: ReservationId, line: 
 		const { outcome } = r.subscription ? await t.charge({ key: id, subscription: r.subscription, amount, at }) : await t.settle({ key: id, reservation, amount, at });
 		if (outcome.kind !== "applied") throw new Stale(`reservation ${reservation} did not settle for ${line.key}: ${JSON.stringify(outcome)}`);
 	} else await db.query("select lock_chain_heads()");
-	const held = await db.query(`select from reservation r where r.id = $2 and r.state = 'settled' and r.settled_cents = $3 and not ${TAKEN} for share`, [ctx.entity, reservation, amount]);
-	if (!held.rowCount) throw new Stale(`reservation ${reservation} is not settled for ${amount} cents with no other bank line`);
+	const held = await db.query<{ settled: string; taken: boolean }>(`select r.settled_cents::text as settled, ${TAKEN} as taken from reservation r where r.id = $2 and r.state = 'settled' for share`, [ctx.entity, reservation]);
+	const h = held.rows[0];
+	if (h?.taken) throw new Stale(`reservation ${reservation} is already matched to another bank line`, "reservation_already_matched");
+	const settled = h ? Number(h.settled) : null;
+	if (settled === null || (settled !== amount && !named)) throw new Stale(`reservation ${reservation} is not settled for ${amount} cents`);
+	if (settled !== amount) await record(db, ctx, { type: amount > settled ? "debit.unmatched" : "deposit.cleared", id, amount: Math.abs(amount - settled), at });
 }
 
 // A line dated in a closed period posts on the first day of the next open period.
@@ -224,8 +232,9 @@ export type ImportResult = { matched: number; suspense: number; duplicates: numb
 // Each line posts once, in a transaction of its own, so a line that cannot post leaves the rest alone.
 // asOf is the time the bank exported the statement, so it is no earlier than the statement's last line
 // and no later than the database clock. Once every line has posted, the feed is synced as of then, unless
-// it is synced as of then or later already, and the subscription months a charge could not reserve while
-// the feed was stale are reserved. A second import of the statement syncs and reserves nothing.
+// it is synced as of then or later already, and then the subscription months a charge could not reserve
+// while the feed was stale are reserved. An import that syncs nothing, such as a second import of the
+// statement or an older export, reserves nothing, so no month is dated at an old export time.
 export async function importStatement(db: Db, ctx: Ctx, lines: readonly StatementLine[], asOf: Instant, suspense: Assignee): Promise<ImportResult> {
 	const at = Date.parse(asOf);
 	const now = (await db.query<{ now: Date }>("select now()")).rows[0]?.now.getTime() ?? 0;
@@ -237,7 +246,8 @@ export async function importStatement(db: Db, ctx: Ctx, lines: readonly Statemen
 		const t = within(db, ctx.entity, ctx.role);
 		const synced = `feed.synced/${asOf}` as EventKey;
 		const later = await db.query("select from treasury where entity = $1 and (feed_as_of is null or feed_as_of < $2)", [ctx.entity, asOf]);
-		if (later.rowCount) await t.post({ type: "feed.synced", id: synced, at: asOf });
+		if (!later.rowCount) return;
+		await t.post({ type: "feed.synced", id: synced, at: asOf });
 		await t.renew(synced, asOf);
 	});
 	return result;
@@ -310,7 +320,8 @@ export async function openSuspense(db: Db, entity: LegalEntityId): Promise<Suspe
 // suspense into the account the owner found. The executor's database role cannot append
 // suspense.cleared at all, so the payment executor never clears its own exception. The clearing
 // records the cash input the Controller's classification implies, keyed by the line: a debit that
-// pays a reservation the Controller names settles it, or records nothing when it settled already, and
+// pays a reservation the Controller names settles it, or, when it settled already, records only the
+// difference between the line and the settlement, and
 // any other debit is unmatched; a credit is a deposit, unless the Controller clears it to a liability,
 // money cleared cash excludes. Then the subscription months a charge could not reserve while the item
 // was open are reserved.
@@ -331,7 +342,7 @@ export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account
 		const opened = await db.query<{ owner: RoleId }>("select payload ->> 'owner' as owner from event where entity = $1 and type = 'suspense.opened' and payload ->> 'item' = $2", [ctx.entity, item]);
 		const owner = opened.rows[0]?.owner;
 		if (owner !== ctx.role) throw new Refused(`suspense item ${item} belongs to ${owner}, and ${ctx.role} cannot clear it`);
-		if (reservation) await settleCharge(db, ctx, reservation, line);
+		if (reservation) await settleCharge(db, ctx, reservation, line, true);
 		else if (line.amount < 0) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });
 		else if (!LIABILITIES.includes(account)) await record(db, ctx, { type: "deposit.cleared", ...cashOf(line) });
 		await t.renew(clearing, dayOf(on));

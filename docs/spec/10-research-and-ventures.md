@@ -130,7 +130,7 @@ Until the `runner` exists, the owner runs this pipeline in sessions the owner st
 
 ## Capital review
 
-The CEO runs the capital review weekly. It starts with the treasury review event, so the reserve and the limit basis are current. See [treasury](05-treasury.md).
+The CEO runs the capital review weekly. It starts from the latest treasury review event, which sets the reserve and the limit basis. A review waits until suspense is empty, so while an item is open treasury rejects it, the reserve and the limit basis stay where the last review left them, and the memo says how old that review is. See [treasury review](05-treasury.md#treasury-review).
 
 For each proposed tranche, the memo shows:
 

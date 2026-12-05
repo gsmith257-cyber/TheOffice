@@ -5,11 +5,11 @@
 | File | Holds |
 |---|---|
 | `executor.ts` | `executor(config)`: `load`, `execute`, `recover` |
-| `connector.ts` | the `Adapter` a connector implements, and `requestFor`, the one way a request is built: only the manifest's operations, on its endpoints, with no query or fragment, never a money-movement route in any spelling, and on the bank only reads and card operations (G-57) |
+| `connector.ts` | the `Adapter` a connector implements, and `requestFor`, the one way a request is built: only the manifest's operations, on its endpoints, with no query or fragment in the path, never a money-movement route in any spelling, and on the bank only reads and card operations (G-57). A request's query holds only the keys its operation declares: each fixed key at its value, and the others as the call sets them. `urlOf` is the one place a URL is built, with the query's keys sorted and every key and value encoded. A placeholder or query value that is not well-formed Unicode is refused before `provider.called`. `callFromLink` turns a provider's next-page link into a call to the operation the adapter names, reading only the link's scheme, host and query. |
 | `credential.ts`, `start.ts` | G-26: a credential tagged for another environment, or a live-mode key in development, is refused, and `start.ts` exits 1 naming its reference |
 | `fake.ts` | the fake vendor, which loses requests and answers and charges late on purpose, the fake bank, and a virtual clock |
 | `executor.db.test.ts` | the build plan's Result, Unit and Live tests, and the gate tests of G-16, G-20, G-24, G-25, G-26 and G-70 |
-| `executor.unit.test.ts` | the manifest schema (G-24, G-16), the bank allowlist (G-57) and the start check (G-26) |
+| `executor.unit.test.ts` | the manifest schema (G-24, G-16), the bank allowlist (G-57), query keys, next-page links, and the start check (G-26) |
 
 The manifest schema is in [`packages/core/connector/manifest.ts`](../core/connector/manifest.ts), so `control` checks the same rules when a connector moves from `tested` to `live`.
 
