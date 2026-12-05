@@ -320,22 +320,27 @@ test("G-50: the footer's unsubscribe link writes a suppression row, and the next
 });
 
 test("G-50: a recipient stored as the database's own lower() matches its suppression row in either locale", async () => {
-	const w = await world();
-	// In a C-locale database lower() leaves Ü alone, so the stored address keeps it; in en_US it becomes ü. Either way
-	// the executor compares the address as stored.
-	const id = `msg-u-${w.business}`;
-	const from = (
-		await s.admin.query(
-			`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
-			values ($1, $2, $3, 'inbox', $4, '<u@sender.example.net>', lower('Ünsub@sender.example.net'), '{}', 's', 'b', $5, $6) returning from_address`,
-			[w.connector, w.business, A, id, sha256("b"), T0],
-		)
-	).rows[0].from_address;
-	w.fake.deliver(A, { id, internetMessageId: "<u@sender.example.net>", from, subject: "s", body: "b", receivedDateTime: T0 });
-	assert.equal(ok(await (await w.start()).execute((await w.approved({ to: { lead: id } })).cap)).state, "succeeded");
-	assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "POST", url: linkIn(w.fake.sent[0]?.content) }, T1)).status, 200);
-	assert.deepEqual(await suppressed(w.business), [from]);
-	assert.equal(reason(await (await w.start()).execute((await w.approved({ to: { lead: id } })).cap)), "suppressed");
+	// The executor and the endpoint compare the address as the database stored it, never through JavaScript's
+	// toLowerCase. Each address here is one the database's lower() leaves with a letter toLowerCase would change: in a
+	// C-locale database lower() leaves Ü alone, and en_US's lower() does not know U+16EA0, a capital letter of Unicode
+	// 17, which the Node CI runs lowercases to U+16EBB. So a JavaScript lowercase anywhere on the path misses the row.
+	for (const raw of ["Ünsub@sender.example.net", "\u{16EA0}nsub@sender.example.net"]) {
+		const w = await world();
+		const id = `msg-u-${w.business}`;
+		const from = (
+			await s.admin.query(
+				`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+				values ($1, $2, $3, 'inbox', $4, '<u@sender.example.net>', lower($7), '{}', 's', 'b', $5, $6) returning from_address`,
+				[w.connector, w.business, A, id, sha256("b"), T0, raw],
+			)
+		).rows[0].from_address;
+		if (raw.startsWith("\u{16EA0}")) assert.notEqual(from.toLowerCase(), from, "lower() and toLowerCase() must disagree on this address; pick another letter if this locale learned it");
+		w.fake.deliver(A, { id, internetMessageId: "<u@sender.example.net>", from, subject: "s", body: "b", receivedDateTime: T0 });
+		assert.equal(ok(await (await w.start()).execute((await w.approved({ to: { lead: id } })).cap)).state, "succeeded");
+		assert.equal((await unsubscribeEndpoint(s.control, UNSUBSCRIBE_KEY, { method: "POST", url: linkIn(w.fake.sent[0]?.content) }, T1)).status, 200);
+		assert.deepEqual(await suppressed(w.business), [from], raw);
+		assert.equal(reason(await (await w.start()).execute((await w.approved({ to: { lead: id } })).cap)), "suppressed", raw);
+	}
 });
 
 test("G-23: mail with customer data to a pending contact is refused; the latest contact decides; customer mail waits for a sender", async () => {
