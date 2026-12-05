@@ -30,7 +30,7 @@ STRIPE_TEST_KEY=rk_test_... STRIPE_WEBHOOK_SECRET=whsec_... \
 DATABASE_URL=postgresql://postgres@localhost:5432/postgres node packages/connectors/processor/live.ts
 ```
 
-Pay the printed checkout page with card 4242 4242 4242 4242 and a US address. The script refunds 1,000 cents, waits for the account's automatic payout and its reconciliation (`WAIT_HOURS`, 120 by default; when a test-mode payout goes out was not checked, so start early in the week), imports the bank line the payout implies, and ends with `live: PASS: the sale, the refund and the payout reconcile, and processor clearing is zero`. Any failure prints `live: FAIL` and exits 1. A run that failed can run again on the same sandbox once its payout has gone out, or at once on a new sandbox. Record the output, the Stripe API version that answered, the permission names, and the price and terms checks the manifest lists as open.
+Pay the printed checkout page with card 4242 4242 4242 4242 and a US address. The script refunds 1,000 cents, waits for the account's automatic payout and its reconciliation (`WAIT_HOURS`, 120 by default; when a test-mode payout goes out was not checked, so start early in the week), imports the bank line the payout implies, and ends with `live: PASS: the sale, the refund and the payout reconcile, and processor clearing is zero`. Any failure prints `live: FAIL`, drops the scratch database and exits 1. A run that failed can run again on the same sandbox once its payout has gone out, or at once on a new sandbox. Record the output, the Stripe API version that answered, the permission names, and the price and terms checks the manifest lists as open.
 
 ## Billing pause
 

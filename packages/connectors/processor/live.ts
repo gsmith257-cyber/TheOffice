@@ -37,15 +37,22 @@ const fake = process.argv.includes("--fake");
 const DAY = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString() as Instant;
 const say = (line: string) => console.log(`live: ${line}`);
+// A failure once the scratch database exists unwinds through the run's finally, which drops it.
+class Fail extends Error {}
 function fail(why: string): never {
-	console.error(`live: FAIL ${why}`);
-	process.exit(1);
+	throw new Fail(why);
 }
 
 const key = fake ? ["rk", "test", "fake"].join("_") : (process.env.STRIPE_TEST_KEY ?? "");
 const secret = fake ? "whsec_fake" : (process.env.STRIPE_WEBHOOK_SECRET ?? "");
-if (!/^(sk|rk)_test_/.test(key)) fail("STRIPE_TEST_KEY must be a test-mode key, rk_test_ or sk_test_");
-if (!secret.startsWith("whsec_")) fail("STRIPE_WEBHOOK_SECRET must be the whsec_ secret that `stripe listen` prints");
+for (const why of [
+	/^(sk|rk)_test_/.test(key) ? "" : "STRIPE_TEST_KEY must be a test-mode key, rk_test_ or sk_test_",
+	secret.startsWith("whsec_") ? "" : "STRIPE_WEBHOOK_SECRET must be the whsec_ secret that `stripe listen` prints",
+])
+	if (why) {
+		console.error(`live: FAIL ${why}`);
+		process.exit(1);
+	}
 const port = Number(process.env.PORT ?? 4242);
 const waitMs = Number(process.env.WAIT_HOURS ?? 120) * 3_600_000;
 
@@ -129,6 +136,10 @@ try {
 	if ((b["1100"] ?? 0) !== 0) fail(`processor clearing holds ${b["1100"]} cents after the payout`);
 	if (b["4000"] !== -Number(sale.amount_cents) || b["4900"] !== 1000) fail("revenue or refunds do not match the sale and the refund");
 	say("PASS: the sale, the refund and the payout reconcile, and processor clearing is zero");
+} catch (e) {
+	if (!(e instanceof Fail)) throw e;
+	console.error(`live: FAIL ${e.message}`);
+	process.exitCode = 1;
 } finally {
 	server.close();
 	w.db.release();
