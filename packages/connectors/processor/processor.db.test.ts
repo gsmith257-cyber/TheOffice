@@ -161,7 +161,7 @@ test("Unit: a sale opens a refund holdback at refund_window_share_bps, then a di
 	// Expected amounts from the launch policy and the manifest's fee: 100% of 4,900, then 10% of 4,900 plus 1,500.
 	const refundHold = (4900 * launch.holdbacks.refund_window_share_bps) / 10_000;
 	const disputeHold = (4900 * launch.holdbacks.dispute_share_bps) / 10_000 + (MANIFEST.disputes as { fee_cents: number }).fee_cents;
-	assert.deepEqual([refundHold, disputeHold], [4900, 1990]);
+	assert.deepEqual([refundHold, disputeHold], [4900, 3490]);
 	const held = async () => [...(await w.t.snapshot(T0)).state.obligations.values()].reduce((x, y) => x + y, 0);
 	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.amount, o.releases_at.toISOString(), o.closed_at]), [["refund", refundHold, refundCloses, null]]);
 	assert.equal(await held(), refundHold);
@@ -414,6 +414,28 @@ test("Blocker 4: a payout whose refund the ledger never posted goes to suspense,
 	}
 });
 
+test("Blocker 4: a later payout's refund counts with the charge's earlier ones, so a lost second refund still goes to suspense", async () => {
+	const w = await world();
+	const sale = w.fake.pay(4900);
+	await w.deliver(sale);
+	ok(await w.ex.execute(ok(await w.refundRequest(sale.charge, 1000)).cap));
+	await w.deliver(w.fake.refundedDelivery(sale.charge));
+	w.salesClock.t += DAY;
+	const first = w.fake.payout(2);
+	await w.deliver(first);
+	// A second refund on the same charge, whose webhook never arrives, paid out in the next payout.
+	ok(await w.ex.execute(ok(await w.refundRequest(sale.charge, 500)).cap));
+	await w.deliver(w.fake.pay(2000));
+	w.salesClock.t += DAY;
+	const second = w.fake.payout(2);
+	await w.deliver(second);
+	await postProcessorEvents(w.db, w.ctx, offerOf);
+	const on = (days: number) => new Date(SALE_AT + days * DAY).toISOString().slice(0, 10);
+	const bank = (amount: number, day: string) => importStatement(w.db, w.ctx, [line(amount, day)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK });
+	assert.deepEqual(await bank(first.amount, on(3)), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await bank(second.amount, on(4)), { matched: 0, suspense: 1, duplicates: 0 });
+});
+
 test("Should-fix 7: a refund shrinks the sale's refund holdback, and the dispute holdback holds only what is left", async () => {
 	const w = await world();
 	const held = async (v: Awaited<ReturnType<typeof world>>) => [...(await v.t.snapshot(T0)).state.obligations.values()].reduce((x, y) => x + y, 0);
@@ -493,11 +515,14 @@ test("Should-fix 9: a payout whose sales never reached the ledger, or that carri
 	ok(await u.ex.execute(ok(await u.refundRequest(sale.charge, 1000)).cap));
 	const re = u.fake.refunds[0]?.id ?? "";
 	u.fake.txns.push({ id: "txn_odd1", object: "balance_transaction", type: "refund", amount: 1000, fee: 0, net: 1000, source: re, payout: null });
+	// And a refund Stripe has no record of is no refund either.
+	u.fake.txns.push({ id: "txn_odd2", object: "balance_transaction", type: "refund", amount: -300, fee: 0, net: -300, source: "re_unknown1", payout: null });
 	u.salesClock.t += DAY;
 	const r = u.fake.payout(2);
 	await u.deliver(r);
-	const items = (await s.admin.query("select items from processor_event where payout = $1", [r.payout])).rows[0].items;
-	assert.deepEqual(items.filter((i: { source: string }) => i.source === re).map((i: { type: string }) => i.type).sort(), ["other", "refund"]);
+	const items = (await s.admin.query("select items from processor_event where payout = $1", [r.payout])).rows[0].items as { source: string; type: string }[];
+	assert.deepEqual(items.filter((i) => i.source === re).map((i) => i.type).sort(), ["other", "refund"]);
+	assert.deepEqual(items.filter((i) => i.source === "re_unknown1").map((i) => i.type), ["other"]);
 });
 
 test("Should-fix 9: a refund routes on the approval ladder by its amount, and resolves only against a sale", async () => {

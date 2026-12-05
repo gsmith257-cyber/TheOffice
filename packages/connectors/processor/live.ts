@@ -10,10 +10,15 @@
 //   STRIPE_WEBHOOK_SECRET  the whsec_ secret `stripe listen --forward-to localhost:$PORT/webhook` prints
 //   DATABASE_URL           a Postgres 16 superuser on a throwaway cluster; the script makes and drops its own database
 //   PORT                   the webhook port, 4242 by default
-//   WAIT_HOURS             how long to wait for each provider event, 72 by default, since test payouts follow the
+//   WAIT_HOURS             how long to wait for each provider event, 120 by default, since test payouts follow the
 //                          account's payout schedule
 // The sandbox has no bank, so the bank line is the one the payout's amount and arrival date imply, and the script says
 // so when it imports it.
+//
+// The payout carries every balance transaction no earlier payout carried, and this run's database knows only its own
+// sale and refund, so the script first checks that every earlier balance transaction of the sandbox was paid out. If
+// one was not, it stops at once and says how many: wait for the sandbox's next automatic payout, or use a new sandbox,
+// then run it again. --fake-earlier proves that check against the fake.
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { Instant } from "@theoffice/core/treasury/keys.ts";
@@ -23,8 +28,10 @@ import { importStatement } from "../../control/ledger/ledger.ts";
 import { postProcessorEvents } from "../../control/ledger/processor.ts";
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { scratch } from "../../control/treasury/fixture.ts";
+import type { Call } from "@theoffice/executor/connector.ts";
 import { FakeStripe } from "./fake.ts";
 import { openCheckout } from "./receive.ts";
+import { PARSED, pages } from "./stripe.ts";
 import { stripeTransport } from "./transport.ts";
 import { processorWorld } from "./world.ts";
 
@@ -42,7 +49,7 @@ const secret = fake ? "whsec_fake" : (process.env.STRIPE_WEBHOOK_SECRET ?? "");
 if (!/^(sk|rk)_test_/.test(key)) fail("STRIPE_TEST_KEY must be a test-mode key, rk_test_ or sk_test_");
 if (!secret.startsWith("whsec_")) fail("STRIPE_WEBHOOK_SECRET must be the whsec_ secret that `stripe listen` prints");
 const port = Number(process.env.PORT ?? 4242);
-const waitMs = Number(process.env.WAIT_HOURS ?? 72) * 3_600_000;
+const waitMs = Number(process.env.WAIT_HOURS ?? 120) * 3_600_000;
 
 const stripe = fake ? new FakeStripe(secret, () => Date.now()) : null;
 const transport: Transport = stripe ?? stripeTransport();
@@ -70,14 +77,29 @@ if (!fake) await new Promise<void>((r) => server.listen(port, "127.0.0.1", r));
 async function waitFor(what: string, where: string): Promise<Record<string, unknown>> {
 	const until = Date.now() + waitMs;
 	for (;;) {
-		const r = await s.admin.query(`select * from processor_event where connector = $1 and ${where} order by received_at desc limit 1`, [w.connector]);
+		const r = await s.admin.query(`select *, to_char(arrival_on, 'YYYY-MM-DD') as arrival_day from processor_event where connector = $1 and ${where} order by received_at desc limit 1`, [w.connector]);
 		if (r.rows[0]) return r.rows[0];
 		if (Date.now() > until) fail(`no ${what} within ${waitMs / 3_600_000} hours`);
 		await clock.sleep(2000);
 	}
 }
 
+// The balance transactions of the sandbox that no payout has carried yet, each read through the executor.
+async function unpaid(): Promise<number> {
+	const read = async (c: Call) => {
+		const a = await w.ex.call(w.connector, c);
+		return a.ok ? a.answer : fail(`the executor refused ${c.operation}: ${a.reason}`);
+	};
+	const list = (operation: string, query: Record<string, string> = {}) => pages(PARSED, { operation, params: {}, query, body: null, key: null }, read);
+	const carried = new Set<string>();
+	for (const p of await list("payouts")) for (const t of await list("balance_transactions", { payout: String(p.id) })) carried.add(String(t.id));
+	return (await list("balance_transactions")).filter((t) => t.type !== "payout" && !carried.has(String(t.id))).length;
+}
+
 try {
+	if (stripe && process.argv.includes("--fake-earlier")) stripe.pay(100);
+	const earlier = await unpaid();
+	if (earlier) fail(`the sandbox holds ${earlier} balance transactions no payout has carried yet, and this run's payout would carry them: wait for its next automatic payout, or use a new sandbox, then run again`);
 	const url = await openCheckout(w.receiver, { order: `ord_live${randomBytes(4).toString("hex")}`, name: "PR-10 sandbox sale", amount_cents: 4900, success_url: "https://example.com/paid", cancel_url: "https://example.com/cancelled" });
 	say(`checkout ${url}`);
 	if (stripe) await w.deliver(stripe.pay(4900, "US"));
@@ -98,10 +120,11 @@ try {
 	else say("waiting for the test account's automatic payout");
 	const payout = await waitFor("a reconciled payout", "payout is not null");
 	await postProcessorEvents(w.db, w.ctx, offerOf);
-	const arrival = new Date(payout.arrival_on as Date).getTime();
+	// The arrival date as Stripe gave it, read as text, so the machine's time zone never moves it.
+	const day = String(payout.arrival_day) as IsoDate;
+	const arrival = Date.parse(`${day}T00:00:00Z`);
 	if (arrival > Date.now()) await clock.sleep(arrival - Date.now() + 60_000);
 	const amount = Number(payout.amount_cents);
-	const day = new Date(arrival).toISOString().slice(0, 10) as IsoDate;
 	say(`payout ${payout.payout} ${amount} cents arriving ${day}; the sandbox has no bank, so the line is the one the payout implies`);
 	const line = { key: randomBytes(32).toString("hex") as LineKey, postedOn: day, amount: amount as never, description: "STRIPE TRANSFER" };
 	const imported = await importStatement(w.db, w.ctx, [line], iso(Date.now()), { owner: w.role.controller, deadline: iso(Date.now() + 7 * DAY) });

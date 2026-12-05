@@ -25,7 +25,7 @@
 		"scopes": ["checkout_sessions:write", "refunds:write", "subscriptions:write", "invoices:write", "balance:read", "payouts:read"]
 	},
 	"automated_access": { "allowed": true, "clause": "https://stripe.com/legal/ssa", "checked_on": "not yet: the operator reads the clause on the sandbox run, build plan PR-10 Live" },
-	"price": "Stripe's standard US card pricing and its 15-dollar dispute fee, not read in this session. The operator confirms both on stripe.com/pricing on the sandbox run.",
+	"price": "Stripe's standard US card pricing, its 15-dollar dispute fee, and the 15-dollar fee for countering a dispute, not read in this session. fee_cents holds both fees, the most one dispute costs. The operator confirms all three on stripe.com/pricing on the sandbox run.",
 	"rate_limits": "Stripe's documented test-mode limits, confirmed on the sandbox run",
 	"retry": { "idempotency": true, "lookup": "refunds", "max_landing_seconds": 120, "key_lifetime_seconds": 86400 },
 	"approvals": ["refund", "billing.pause"],
@@ -41,5 +41,5 @@
 	"expiry": "a restricted key does not expire, and the owner rolls it yearly",
 	"revocation": "the owner deletes the restricted key and the webhook endpoint in the Stripe dashboard",
 	"recovery": "the owner's Stripe login with its two-factor recovery codes",
-	"disputes": { "window_days": 120, "fee_cents": 1500 }
+	"disputes": { "window_days": 120, "fee_cents": 3000 }
 }

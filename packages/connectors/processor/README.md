@@ -4,11 +4,11 @@
 
 | File | Holds |
 |---|---|
-| `manifest.json` | the operations: refunds, hosted checkout, billing pause, and read-only payouts and balance transactions. No route moves money (G-57). `disputes` records the 120-day card dispute window and the fee (G-14). |
+| `manifest.json` | the operations: refunds, hosted checkout, billing pause, and read-only refunds, payouts and balance transactions. No route moves money (G-57). `disputes` records the 120-day card dispute window and the dispute fees (G-14). |
 | `stripe.ts` | the adapter: a refund to its original charge only, refused before a request exists otherwise; the lookup of a lost refund by its key; checkout; the stop runbook's billing pause, which reads every subscription that can still charge (Stripe's list without a status: every one not canceled) and the open invoices and pauses or voids only what is not yet done; `nextPage`, the one place a list continues, through `callFromLink` |
-| `webhook.ts` | signature verification within five minutes, and typed fields for `charge.succeeded`, `charge.refunded` and `payout.paid`. The raw body never leaves it. |
-| `receive.ts` | the executor's side: verify, read a payout's items, store one `processor_event` row per event id |
-| `holdback.ts` | holdback amounts and release dates from the policy, and the G-14 dispute window check |
+| `webhook.ts` | signature verification within five minutes, either way, against every `v1` signature, and typed fields for `charge.succeeded`, `charge.refunded`, `payout.paid` and `payout.reconciliation_completed`. The raw body never leaves it. |
+| `receive.ts` | the executor's side: verify; once Stripe has reconciled a payout, read its items and each refund's charge; store one `processor_event` row per event id and one per payout. Every call, checkout's included, goes through the executor's `call`, which records `provider.called` and checks the owner stop first (G-70). |
+| `holdback.ts` | holdback amounts and release dates from the policy. The G-14 check is `disputeWindowProblem` in the manifest module, which the executor and the ledger run. |
 | `transport.ts` | HTTPS to Stripe through `urlOf`, form-encoded, with the pinned API version |
 | `fake.ts`, `world.ts` | the fake Stripe, and one business with a live connector on a scratch database |
 | `live.ts` | the Live item: the full test-mode flow against the sandbox, or `--fake` |
@@ -17,15 +17,20 @@
 
 ## Run the sandbox flow (operator)
 
-Builders never hold the sandbox key. The operator, on a machine with the Stripe CLI and a throwaway Postgres 16:
+Builders never hold the sandbox key. The operator needs a machine with the Stripe CLI and a throwaway Postgres 16, and a Stripe sandbox in this state:
+
+- a US account in test mode, settling in USD, on automatic daily payouts;
+- no balance transaction that a payout has not yet carried. The script checks this first and stops at once if one exists, because the run's payout would carry it. A new sandbox has none; an old one has none once its next automatic payout has gone out;
+- a restricted key with write access to Checkout Sessions, Refunds, Subscriptions and Invoices, and read access to Balance and Payouts. These permission names come from the manifest's `scopes` and were not checked against Stripe's dashboard: record the names the dashboard shows.
 
 ```sh
-stripe listen --forward-to localhost:4242/webhook          # prints the whsec_ secret
+stripe listen --events charge.succeeded,charge.refunded,payout.paid,payout.reconciliation_completed \
+  --forward-to localhost:4242/webhook                      # prints the whsec_ secret
 STRIPE_TEST_KEY=rk_test_... STRIPE_WEBHOOK_SECRET=whsec_... \
 DATABASE_URL=postgresql://postgres@localhost:5432/postgres node packages/connectors/processor/live.ts
 ```
 
-Pay the printed checkout page with card 4242 4242 4242 4242 and a US address. The script refunds 1,000 cents, waits for the account's automatic payout (`WAIT_HOURS`, 72 by default), imports the bank line the payout implies, and ends with `live: PASS: the sale, the refund and the payout reconcile, and processor clearing is zero`. Any failure prints `live: FAIL` and exits 1. Record the output, the Stripe API version that answered, and the price and terms checks the manifest lists as open.
+Pay the printed checkout page with card 4242 4242 4242 4242 and a US address. The script refunds 1,000 cents, waits for the account's automatic payout and its reconciliation (`WAIT_HOURS`, 120 by default; when a test-mode payout goes out was not checked, so start early in the week), imports the bank line the payout implies, and ends with `live: PASS: the sale, the refund and the payout reconcile, and processor clearing is zero`. Any failure prints `live: FAIL` and exits 1. A run that failed can run again on the same sandbox once its payout has gone out, or at once on a new sandbox. Record the output, the Stripe API version that answered, the permission names, and the price and terms checks the manifest lists as open.
 
 ## Not yet
 
