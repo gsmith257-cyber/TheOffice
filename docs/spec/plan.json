@@ -190,6 +190,7 @@
 				"packages/control/authority/passkey.ts",
 				"packages/control/authority/README.md",
 				"packages/control/treasury/treasury.ts",
+				"packages/executor/executor.db.test.ts",
 				"packages/core/authority/owner-key.ts",
 				"packages/core/authority/owner-key.test.ts",
 				"packages/core/authority/soft-passkey.ts",

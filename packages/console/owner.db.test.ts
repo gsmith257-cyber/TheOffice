@@ -143,12 +143,50 @@ test("The policy preview flags each open reservation the proposed policy would n
 	assert.match(same.html, /No open reservation needs a higher approver under this policy\./);
 	const lower = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
 	const flagged = await c.post("/policy/preview", { document: JSON.stringify(lower) });
-	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td><td><form method="post" action="/reservations/release">`));
-	// 05-treasury: the owner can release a flagged reservation by hand, through control and treasury's release.
-	assert.match((await c.post("/reservations/release", { reservation: reserved.value.reservation })).html, /Released\. Its money is free again\./);
-	assert.equal((await rows("select state from reservation where id = $1", [reserved.value.reservation]))[0].state, "released");
-	assert.equal((await rows("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reserved.value.reservation]))[0].payload.session.oid, OWNER.oid);
-	assert.match((await c.post("/reservations/release", { reservation: "res_00000000000000000000000000" })).html, /Control refused: treasury rejected\./);
+	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td>`));
+});
+
+test("The owner releases by hand a one-off reservation the policy in force would not approve, and the console shows a subscription's months without a Release (05-treasury)", async () => {
+	const h = await harness("release");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const q = async (sql: string, values: unknown[] = []) => (await h.s.admin.query(sql, values)).rows;
+		const at = new Date().toISOString() as never;
+		const once = await h.submitOnce();
+		assert.ok((await h.a.decide({ request: once.request, approver: h.role.gm, outcome: { outcome: "approved", expires_at: h.purchase().expires_at as never }, at })).ok);
+		const reserved = await h.a.reserve({ request: once.request, at });
+		assert.ok(reserved.ok && reserved.value.reservation);
+		const one = reserved.value.reservation;
+		const plan = await h.submit("example-hosting");
+		assert.ok((await h.a.decide({ request: plan.request, approver: h.role.owner, outcome: { outcome: "approved", expires_at: h.purchase().expires_at as never }, at })).ok);
+		assert.ok((await h.a.reserve({ request: plan.request, at })).ok);
+		const months = (await q("select id from reservation where action_request = $1 order by month", [plan.request])).map((r) => r.id as string);
+		const row = (html: string, id: string) => new RegExp(`<tr data-reservation="${id}">.*?</tr>`).exec(html)?.[0] ?? "";
+		const policy = (await q("select document from policy_version where entity = $1 order by version desc limit 1", [h.entity]))[0].document;
+		// A GM limit below the one-off and a reserve floor that leaves almost nothing free: neither is approved now.
+		const high = { ...policy, reserve: { ...policy.reserve, floor_cents: 1_990_000 }, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
+		const preview = await c.post("/policy/preview", { document: JSON.stringify(high) });
+		assert.ok(row(preview.html, one), "the preview flags the one-off");
+		for (const m of months) assert.match(row(preview.html, m), /Cancel the subscription to end it/, m);
+		assert.doesNotMatch(preview.html, /action="\/reservations\/release"/, "nothing is released before the policy is in force");
+		assert.match((await c.post("/reservations/release", { reservation: one })).html, /Control refused: not flagged\./, "the policy in force still approves it");
+		const body = field(preview.html, "body");
+		assert.match((await c.post("/policy/publish", { body, signature: h.signBody(body) })).html, /Published\./);
+		const page = (await c.get("/policy")).html;
+		assert.match(row(page, one), /<form method="post" action="\/reservations\/release">/);
+		for (const m of months) {
+			assert.match(row(page, m), /Cancel the subscription to end it/, m);
+			assert.doesNotMatch(row(page, m), /<form/, m);
+		}
+		assert.match((await c.post("/reservations/release", { reservation: months[0] as string })).html, /Control refused: subscription month\./);
+		assert.match((await c.post("/reservations/release", { reservation: one })).html, /Released\. Its money is free again\./);
+		assert.deepEqual((await q("select state, count(*)::int as n from reservation where action_request in ($1, $2) group by state order by state", [once.request, plan.request])), [{ state: "open", n: 12 }, { state: "released", n: 1 }]);
+		assert.equal((await q("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [one]))[0].payload.session.oid, OWNER.oid);
+		assert.match((await c.post("/reservations/release", { reservation: "res_00000000000000000000000000" })).html, /Control refused: treasury rejected\./);
+	} finally {
+		await h.close();
+	}
 });
 
 test("The passkey page enrolls the owner's passkey in the browser, and no page takes a private key", async () => {

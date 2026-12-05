@@ -585,24 +585,35 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	for (const sql of ["update owner_passkey set document = '{}'", "delete from owner_passkey"]) await assert.rejects(s.control.query(`${sql} where entity is not null`), { code: "42501" }, sql);
 });
 
-test("The owner releases an open reservation by hand through treasury's release, unless its capability was claimed (05-treasury)", async () => {
+test("The owner releases by hand only an open one-off reservation the policy in force would not approve: never one it approves, a subscription's month or a claimed one (05-treasury)", async () => {
 	const w = await world();
 	const session = { id: "sess-r", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };
+	const held = async (request: ActionRequestId) => (await s.admin.query("select id, state from reservation where action_request = $1 order by month nulls first", [request])).rows;
 	const request = await readyPurchase(w);
-	const reservation = (await s.admin.query("select id from reservation where action_request = $1", [request])).rows[0].id;
+	const [{ id: reservation }] = await held(request);
+	assert.equal(reason(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session })), "not_flagged", "the policy in force still approves it");
+	const claimed = await readyPurchase(w);
+	await executorClaims(w, claimed, ok(await w.a.issue({ request: claimed, at: T1 })).capability);
+	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "billing page" }));
+	const plan = ok(await w.submit("gm", w.purchase({ terms: { period: "month", unit_cents: 2800, min_term_months: 12, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } })));
+	ok(await w.a.decide({ request: plan.request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: plan.request, at: T1 }));
+	const months = await held(plan.request);
+	// A GM limit below the one-off and a reserve floor that leaves almost nothing free: no limit covers the purchases or a month of the plan any more.
+	const policy = vectors.policy as { reserve: object; single_action_limits: { gm: object } };
+	ok(await w.a.publishPolicy(signDocument({ editor: "owner", effective_at: T1, policy: { ...policy, reserve: { ...policy.reserve, floor_cents: 1_990_000 }, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } } }, owner.privateKey)));
 	assert.equal(reason(await w.a.releaseReservation({ reservation, owner: w.role.ceo, at: T1, session })), "not_owner");
+	for (const m of months) assert.equal(reason(await w.a.releaseReservation({ reservation: m.id, owner: w.role.owner, at: T1, session })), "subscription_month", m.id);
+	assert.deepEqual(await held(plan.request), months, "every month stays reserved: the plan's capability names no reservation to recheck");
+	const [{ id: claimedReservation }] = await held(claimed);
+	assert.equal(reason(await w.a.releaseReservation({ reservation: claimedReservation, owner: w.role.owner, at: T1, session })), "capability_claimed", "the provider call may land");
+	assert.deepEqual(await held(claimed), [{ id: claimedReservation, state: "open" }]);
 	ok(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }));
-	assert.equal((await s.admin.query("select state from reservation where id = $1", [reservation])).rows[0].state, "released");
+	assert.deepEqual(await held(request), [{ id: reservation, state: "released" }]);
 	const e = (await s.admin.query("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reservation])).rows;
 	assert.deepEqual(e.map((x) => x.payload.session), [session], "the owner's session is on treasury's event");
 	ok(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }));
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reservation])).rows[0].n, 1, "a replay releases nothing twice");
-	const claimed = await readyPurchase(w);
-	const cap = ok(await w.a.issue({ request: claimed, at: T1 }));
-	await executorClaims(w, claimed, cap.capability);
-	const held = (await s.admin.query("select id from reservation where action_request = $1", [claimed])).rows[0].id;
-	assert.equal(reason(await w.a.releaseReservation({ reservation: held, owner: w.role.owner, at: T1, session })), "capability_claimed", "the provider call may land");
-	assert.equal((await s.admin.query("select state from reservation where id = $1", [held])).rows[0].state, "open");
 });
 
 test("G-19: the action_kind table holds the registry's rows", async () => {

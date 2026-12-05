@@ -37,6 +37,7 @@
 /packages/control/authority/passkey.ts @gsmith257-cyber
 /packages/control/authority/README.md @gsmith257-cyber
 /packages/control/treasury/treasury.ts @gsmith257-cyber
+/packages/executor/executor.db.test.ts @gsmith257-cyber
 /packages/core/authority/owner-key.ts @gsmith257-cyber
 /packages/core/authority/owner-key.test.ts @gsmith257-cyber
 /packages/core/authority/soft-passkey.ts @gsmith257-cyber

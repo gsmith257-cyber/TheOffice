@@ -722,3 +722,27 @@ test("G-25: a canary the provider echoes never reaches the database, and neither
 	const dump = (await s.admin.query("select (select json_agg(r) from receipt r where r.action_request = $1)::text || (select json_agg(e) from event e where e.payload ->> 'action_request' = $1)::text || (select coalesce(json_agg(t), '[]') from external_transaction t where t.entity = $2)::text as text", [request, w.entity])).rows[0].text;
 	for (const c of [...canaries, TEST_KEY]) assert.equal(dump.includes(c), false, `found ${c.slice(0, 6)}...`);
 });
+
+test("The owner's release by hand: after a release control allows, no purchase reaches the provider, and a refused release of a subscription's month leaves every month reserved (05-treasury)", async () => {
+	const w = await world();
+	const { reservation, cap } = await w.ready();
+	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "price API" }));
+	const terms = { period: "month", unit_cents: 2800, min_term_months: 12, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: w.vendor, account: "5400", category: "tools", ceilings: [], experiment: null, terms, expires_at: WEEK };
+	const plan = ok(await w.a.submit({ requester: w.role.worker, task: w.task, draft, at: T1 }));
+	ok(await w.a.decide({ request: plan.request, approver: w.role[plan.approvers[0] as RoleTitle], outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
+	ok(await w.a.reserve({ request: plan.request, at: T1 }));
+	const months = async () => (await s.admin.query("select id, state from reservation where action_request = $1 order by month", [plan.request])).rows;
+	const reserved = await months();
+	assert.equal(reserved.length, 12);
+	// A GM limit below the one-off and a reserve floor that leaves almost nothing free, so the policy in force approves neither any more.
+	const policy = vectors.policy as { reserve: object; single_action_limits: { gm: object } };
+	ok(await w.a.publishPolicy(signDocument({ editor: "owner", effective_at: T1, policy: { ...policy, reserve: { ...policy.reserve, floor_cents: 1_990_000 }, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } } }, owner.privateKey)));
+	for (const m of reserved) assert.equal(reason(await w.a.releaseReservation({ reservation: m.id, owner: w.role.owner, at: T1 })), "subscription_month");
+	assert.deepEqual(await months(), reserved, "every month stays reserved");
+	ok(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1 }));
+	const { ex, fake } = await w.start();
+	const r = await ex.execute(cap);
+	assert.deepEqual([reason(r), !r.ok && r.recheck], ["recheck_failed", "unknown_reservation"]);
+	assert.equal(w.purchases(fake), 0, "no purchase reaches the provider after the release");
+});
