@@ -66,8 +66,8 @@ const MAY_RECEIVE: Record<"lead" | "customer", readonly DataClass[]> = {
 	customer: ["public", "business_internal", "customer_personal"],
 };
 // One address: no space, angle bracket, quote, comma or semicolon, which a mail client reads as a list or a display
-// name.
-export const ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.[a-z]{2,}$/i;
+// name. The top-level domain is letters, or an internationalized one as its xn-- label.
+export const ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i;
 
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";

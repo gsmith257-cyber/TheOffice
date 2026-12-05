@@ -505,7 +505,7 @@
 		},
 		{
 			"id": "PR-17",
-			"change": "Nightly rehearsal in test systems, with stop and restore drills, a deploy gate, and the executor's vault binding and HTTPS transports",
+			"change": "Nightly rehearsal in test systems, with stop and restore drills, a deploy gate, and the executor's vault binding and HTTPS transports, which throw a provider's error answer as `{status, code}`",
 			"depends_on": [
 				"PR-00",
 				"PR-01",

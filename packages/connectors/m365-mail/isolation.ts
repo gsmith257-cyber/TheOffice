@@ -20,6 +20,10 @@
 //     (https://learn.microsoft.com/exchange/client-developer/exchange-web-services/how-to-authenticate-an-ews-application-by-using-oauth,
 //     https://learn.microsoft.com/exchange/permissions-exo/application-access-policies, read 5 December 2026). EWS in
 //     Exchange Online retires completely in April 2027, after which that grant reads nothing.
+//   - Exchange.ManageAsApp is an application role of Office 365 Exchange Online that manages Exchange as the app
+//     (https://learn.microsoft.com/powershell/exchange/app-only-auth-powershell-v2), and AppRoleAssignment.ReadWrite.All
+//     lets an app grant itself any app role (https://learn.microsoft.com/graph/permissions-reference, both read
+//     5 December 2026), so either can give its app a role that reads mail
 //   - a service principal's appRoleAssignedTo lists every app granted its application permissions
 //     (https://learn.microsoft.com/graph/api/serviceprincipal-list-approleassignedto?view=graph-rest-1.0)
 import { readFileSync } from "node:fs";
@@ -39,6 +43,10 @@ export type ExchangeRows = Record<string, Row[] | { error: string }>;
 const READS_MAIL = /^((Mail|Mail-Advanced|MailboxItem)\..+|EWS\.AccessAsApp|full_access_as_app)$/;
 // Whether a permission, or a comma-separated list of them as Exchange reports GrantedPermissions, reads mail.
 export const readsMail = (p: unknown): boolean => typeof p === "string" && p.split(",").some((x) => READS_MAIL.test(x.trim()));
+// Application roles that let an app give itself one that reads mail: Exchange.ManageAsApp, with which an app holding
+// an Exchange admin role runs Exchange's admin cmdlets, RBAC for Applications included, and
+// AppRoleAssignment.ReadWrite.All, which grants any app role.
+const GRANTS_MAIL = new Set(["Exchange.ManageAsApp", "AppRoleAssignment.ReadWrite.All"]);
 
 // One mailbox read with the business app's token: 2xx is access, 401, 403 and 404 are denial, and anything else
 // (429, 5xx) leaves the result unknown.
@@ -68,9 +76,10 @@ export async function tenantWideMail(get: Get, base: string, token: string): Pro
 	return { ok: true, apps: [...new Set(apps)].sort() };
 }
 
-// Adds to `apps` each app assigned one of the resource's roles that reads mail. Null, or why the listing failed.
+// Adds to `apps` each app assigned one of the resource's roles that reads mail or can grant it. Null, or why the
+// listing failed.
 async function assignedMail(get: Get, base: string, token: string, resource: { id: string; appRoles?: { id: string; value?: string }[] }, apps: string[]): Promise<number | string | null> {
-	const mailRoles = new Set((resource.appRoles ?? []).filter((r) => readsMail(r.value)).map((r) => r.id));
+	const mailRoles = new Set((resource.appRoles ?? []).filter((r) => readsMail(r.value) || GRANTS_MAIL.has(r.value ?? "")).map((r) => r.id));
 	let url: string | undefined = `${base}/v1.0/servicePrincipals/${resource.id}/appRoleAssignedTo`;
 	while (url) {
 		const page = await get(url, token);
@@ -124,7 +133,7 @@ export async function isolationReport(get: Get, i: Inputs): Promise<{ code: 0 | 
 		checks.push({ check: `graph: app is denied ${box}`, pass: r === "unknown" ? null : r === "denied", detail: r });
 	}
 	const scan = await tenantWideMail(get, i.base, i.scanToken);
-	const SCAN = "graph: no app holds a tenant-wide grant that reads mail";
+	const SCAN = "graph: no app holds a tenant-wide grant that reads mail, or one that can grant it";
 	checks.push(scan.ok ? { check: SCAN, pass: scan.apps.length === 0, detail: scan.apps.join(", ") || "none" } : { check: SCAN, pass: null, detail: typeof scan.status === "number" ? `HTTP ${scan.status}` : scan.status });
 	if (i.exchange) checks.push(...exchangeChecks(i.exchange, i.mailbox, i.deny, i.outside));
 	const code = checks.some((c) => c.pass === false) ? 1 : checks.some((c) => c.pass === null) ? 3 : 0;
