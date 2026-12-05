@@ -28,10 +28,8 @@ import { importStatement } from "../../control/ledger/ledger.ts";
 import { postProcessorEvents } from "../../control/ledger/processor.ts";
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { scratch } from "../../control/treasury/fixture.ts";
-import type { Call } from "@theoffice/executor/connector.ts";
 import { FakeStripe } from "./fake.ts";
-import { openCheckout } from "./receive.ts";
-import { PARSED, pages } from "./stripe.ts";
+import { list, openCheckout } from "./receive.ts";
 import { stripeTransport } from "./transport.ts";
 import { processorWorld } from "./world.ts";
 
@@ -86,14 +84,11 @@ async function waitFor(what: string, where: string): Promise<Record<string, unkn
 
 // The balance transactions of the sandbox that no payout has carried yet, each read through the executor.
 async function unpaid(): Promise<number> {
-	const read = async (c: Call) => {
-		const a = await w.ex.call(w.connector, c);
-		return a.ok ? a.answer : fail(`the executor refused ${c.operation}: ${a.reason}`);
-	};
-	const list = (operation: string, query: Record<string, string> = {}) => pages(PARSED, { operation, params: {}, query, body: null, key: null }, read);
+	const rows = (operation: string, query: Record<string, string> = {}) =>
+		list(w.receiver, { operation, params: {}, query, body: null, key: null }).catch((e: Error) => fail(`the executor refused ${operation}: ${e.message}`));
 	const carried = new Set<string>();
-	for (const p of await list("payouts")) for (const t of await list("balance_transactions", { payout: String(p.id) })) carried.add(String(t.id));
-	return (await list("balance_transactions")).filter((t) => t.type !== "payout" && !carried.has(String(t.id))).length;
+	for (const p of await rows("payouts")) for (const t of await rows("balance_transactions", { payout: String(p.id) })) carried.add(String(t.id));
+	return (await rows("balance_transactions")).filter((t) => t.type !== "payout" && !carried.has(String(t.id))).length;
 }
 
 try {

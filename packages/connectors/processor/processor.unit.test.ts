@@ -9,7 +9,7 @@ import { parsePolicy, type Policy } from "@theoffice/core/treasury/policy.ts";
 import { type Call, Disallowed, guard, NoResponse, requestFor, urlOf } from "@theoffice/executor/connector.ts";
 import { FakeStripe } from "./fake.ts";
 import { daysAfter, disputeHoldback, refundHoldback } from "./holdback.ts";
-import { list } from "./receive.ts";
+import { list, type Receiver, receive } from "./receive.ts";
 import { checkoutCall, idsOf, KEY_FIELD, MANIFEST, nextPage, pauseCalls, Stripe } from "./stripe.ts";
 import { form, STRIPE_VERSION, stripeTransport } from "./transport.ts";
 import { signature, verify } from "./webhook.ts";
@@ -182,13 +182,17 @@ test("Should-fix 9: the signature comparison is constant-time", async () => {
 	}
 });
 
-test("Nits: an event from a connected account is refused, and a sale in another currency is acknowledged and not stored", () => {
+test("Nits: an event from a connected account is refused, and a sale in another currency is acknowledged and not stored", async () => {
 	const fake = new FakeStripe(SECRET, () => NOW);
 	const paid = JSON.parse(fake.pay(4900).body);
 	const connect = JSON.stringify({ ...paid, account: "acct_1" });
 	assert.deepEqual(verify(SECRET, sign(connect), connect, NOW / 1000, "development"), { ok: false, reason: "malformed" });
 	const euro = JSON.stringify({ ...paid, data: { object: { ...paid.data.object, currency: "eur" } } });
 	assert.deepEqual(verify(SECRET, sign(euro), euro, NOW / 1000, "development"), { ok: false, reason: "not_usd" });
+	// Answered 200, so Stripe stops retrying it, before anything reaches the database or the provider.
+	const r = { pool: null, connector: "con_x", webhookSecret: SECRET, call: () => assert.fail("no call"), environment: "development", now: () => NOW / 1000 } as unknown as Receiver;
+	assert.deepEqual(await receive(r, sign(euro), euro), { status: 200, stored: false, reason: "not_usd" });
+	assert.deepEqual(await receive(r, sign(connect), connect), { status: 400, stored: false, reason: "malformed" });
 });
 
 test("Should-fix 9: the transport sends the key, the pinned version and a POST's idempotency key, form-encodes the body, and reads a 5xx as no answer", async () => {

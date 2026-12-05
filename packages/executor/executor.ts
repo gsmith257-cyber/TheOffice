@@ -122,7 +122,8 @@ export function executor(cfg: Config) {
 			const parsed = adapter ? parseManifest(adapter.manifest) : { ok: false as const, errors: [`no signed adapter for ${r.provider}`] };
 			const problems = parsed.ok ? liveProblems(parsed.value, cfg.environment) : parsed.errors;
 			if (parsed.ok && parsed.value.provider !== r.provider) problems.push(`the manifest is for ${parsed.value.provider}, not ${r.provider}`);
-			if (parsed.ok && parsed.value.rail === "processor_refund") problems.push(...[disputeWindowProblem(await disputeDays(), parsed.value)].filter((x) => x !== null));
+			const dispute = parsed.ok && parsed.value.rail === "processor_refund" ? disputeWindowProblem(await disputeDays(), parsed.value) : null;
+			if (dispute) problems.push(dispute);
 			const secrets = new Map<string, string>();
 			if (parsed.ok && !problems.length)
 				for (const ref of parsed.value.auth.secrets) {

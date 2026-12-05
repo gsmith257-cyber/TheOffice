@@ -538,7 +538,9 @@ test("Should-fix 9: a refund routes on the approval ladder by its amount, and re
 	// A charge the ledger knows only from its refund webhook, its sale's never stored, is no charge to refund.
 	const v = await world();
 	const lost = v.fake.pay(4900);
+	(v.fake.charges.find((c) => c.id === lost.charge) as { refunded: number }).refunded = 1000;
 	await v.deliver(v.fake.refundedDelivery(lost.charge));
+	assert.equal((await s.admin.query("select from processor_event where charge = $1 and type = 'charge.refunded'", [lost.charge])).rowCount, 1);
 	assert.equal(reason(await v.refundRequest(lost.charge, 100)), "unknown_charge");
 });
 

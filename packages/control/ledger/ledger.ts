@@ -45,7 +45,7 @@ const firstOfNextMonth = (date: IsoDate) => {
 };
 const cents = (n: number) => n as Cents;
 const dayOf = (date: IsoDate) => `${date}T00:00:00.000Z` as Instant;
-const pair = (debit: AccountCode, credit: AccountCode, amount: number, business: BusinessId | null = null): Leg[] => [
+export const pair = (debit: AccountCode, credit: AccountCode, amount: number, business: BusinessId | null = null): Leg[] => [
 	{ account: debit, business, amount: cents(amount) },
 	{ account: credit, business, amount: cents(-amount) },
 ];

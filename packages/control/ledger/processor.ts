@@ -12,7 +12,7 @@
 // Lock order: each transaction calls lock_chain_heads() first, as ledger.ts does, then reads under the heads what it
 // decided from, so a second poster of the same event finds it posted.
 import { disputeHoldback, refundHoldback } from "@theoffice/connector-processor/holdback.ts";
-import { MANIFEST, PARSED } from "@theoffice/connector-processor/stripe.ts";
+import { PARSED } from "@theoffice/connector-processor/stripe.ts";
 import type { Item } from "@theoffice/connector-processor/receive.ts";
 import type { Cents } from "@theoffice/core/cents.ts";
 import { disputeWindowProblem } from "@theoffice/core/connector/manifest.ts";
@@ -21,7 +21,7 @@ import type { EventKey, Instant, ObligationKey } from "@theoffice/core/treasury/
 import { parsePolicy, type Policy } from "@theoffice/core/treasury/policy.ts";
 import { within } from "../treasury/treasury.ts";
 import type { AccountCode } from "./chart.ts";
-import { type Ctx, type Db, transaction, writeEntry } from "./ledger.ts";
+import { type Ctx, type Db, pair, transaction, writeEntry } from "./ledger.ts";
 import type { Link } from "./match.ts";
 import type { IsoDate } from "./statement.ts";
 
@@ -30,7 +30,7 @@ const CLEARING: AccountCode = "1100";
 export const CHECKOUT_COUNTRIES: readonly string[] = ["US"];
 // The text a processor's payout carries in the bank's description.
 export const PAYOUT_REFERENCE = "STRIPE";
-const DISPUTE_FEE_CENTS = Number((MANIFEST.disputes as { fee_cents: number }).fee_cents);
+const DISPUTE_FEE_CENTS = PARSED.disputes?.fee_cents ?? 0;
 
 // What the offer registry (G-49, PR-14) will say about a sale. Until then the caller supplies it: the refund window
 // of the offer the order bought, and when it was delivered, if later than payment.
@@ -48,10 +48,6 @@ async function policyOf(db: Db, entity: string): Promise<Policy> {
 	return p.value;
 }
 
-const legs = (debit: AccountCode, credit: AccountCode, amount: number, business: BusinessId) => [
-	{ account: debit, business, amount: amount as Cents },
-	{ account: credit, business, amount: -amount as Cents },
-];
 const dayOf = (d: Date) => d.toISOString().slice(0, 10) as IsoDate;
 
 // `step` names a holdback a refund re-sized, so its event key differs from the one it replaced.
@@ -118,7 +114,7 @@ async function postOne(db: Db, ctx: Ctx, e: Row, offerOf: OfferOf, p: Policy): P
 		let entry: JournalEntryId | null = null;
 		let refunded: number | null = null;
 		if (e.type === "charge.succeeded") {
-			entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("sale"), legs: legs(CLEARING, "4000", amount, e.business) }, ref);
+			entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("sale"), legs: pair(CLEARING, "4000", amount, e.business) }, ref);
 			const offer = offerOf({ business: e.business, order: e.order_ref });
 			const h = refundHoldback(amount, at, offer.refund_window_days, p);
 			const left = Math.min(h.amount_cents, amount - (await refundedOf(db, e.connector, e.charge)));
@@ -128,13 +124,13 @@ async function postOne(db: Db, ctx: Ctx, e: Row, offerOf: OfferOf, p: Policy): P
 			// Stripe reports the charge's refund total, so only what it adds over the largest total posted posts.
 			const added = amount - (await refundedOf(db, e.connector, e.charge));
 			if (added > 0) {
-				entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("refund"), legs: legs("4900", CLEARING, added, e.business) }, ref);
+				entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("refund"), legs: pair("4900", CLEARING, added, e.business) }, ref);
 				refunded = amount;
 				await shrinkRefundHoldback(db, ctx, e, amount, at);
 			}
 		} else {
 			const fees = (e.items ?? []).reduce((s, i) => s + (i.type === "other" ? 0 : i.fee_cents), 0);
-			if (fees > 0) entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("payout fees"), legs: legs("5100", CLEARING, fees, e.business) }, ref);
+			if (fees > 0) entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("payout fees"), legs: pair("5100", CLEARING, fees, e.business) }, ref);
 		}
 		await db.query("insert into processor_posting (connector, event, entry, refunded_cents) values ($1, $2, $3, $4)", [e.connector, e.id, entry, refunded]);
 		return true;
@@ -216,8 +212,9 @@ export async function payoutLinks(db: Db, entity: string): Promise<Link[]> {
 		let ok = true;
 		for (const i of p.items.filter((x) => x.type === "refund")) {
 			const k = `${p.connector}/${i.charge}`;
-			paidOut.set(k, (paidOut.get(k) ?? 0) + i.amount_cents);
-			if ((paidOut.get(k) ?? 0) > (posted.get(k) ?? 0)) ok = false;
+			const total = (paidOut.get(k) ?? 0) + i.amount_cents;
+			paidOut.set(k, total);
+			if (total > (posted.get(k) ?? 0)) ok = false;
 		}
 		if (ok) refundsPosted.add(`${p.connector}/${p.payout}`);
 	}
