@@ -28,11 +28,15 @@ export interface Adapter {
 	// found with reads that `read` sends as the executor sends every call. The plan leaves out what the reads show is
 	// already done, and each write sets a state rather than adding one, so a plan made again from fresh reads sends
 	// nothing that already landed, and an empty plan confirms the effect.
-	runbook?(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Call[]>;
+	runbook?(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Step[]>;
 	// The write operations no capability covers, which the executor's `call` may send: a hosted checkout session, which
 	// moves no money. Every other write runs only under a capability.
 	readonly writesWithoutCapability?: readonly string[];
 }
+
+// One write of a stop runbook's plan. `restore` is the call that puts back what it changes, as the adapter read it
+// before the write, which the write's receipt records for the owner's resume.
+export type Step = Call & { restore?: Call };
 
 // Milliseconds since the epoch. Tests pass a virtual clock, so waiting out a landing bound takes no real time.
 export type Clock = { now(): number; sleep(ms: number): Promise<void> };

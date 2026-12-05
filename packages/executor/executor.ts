@@ -27,7 +27,7 @@ import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
-import { type Adapter, type Call, type Clock, Disallowed, type Effect, NoResponse, type Request, requestFor, requestDigest, type Transport } from "./connector.ts";
+import { type Adapter, type Call, type Clock, Disallowed, type Effect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
 export type Config = {
@@ -58,7 +58,7 @@ export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" 
 // provider's effects feed then settles it (docs/spec/17-audit-and-transcripts.md).
 export type Outcome =
 	| { state: "succeeded"; receipt: ReceiptId; transaction: ExternalTransactionId }
-	| { state: "applied"; receipt: ReceiptId; writes: number }
+	| { state: "applied"; receipt: ReceiptId; writes: number; left?: readonly Call[] }
 	| { state: "failed"; receipt: ReceiptId }
 	| { state: "ambiguous"; why: "owner_stop" | "no_answer" };
 
@@ -75,6 +75,10 @@ export type ReceiptResult = {
 	answer: "effect" | "no_effect" | "no_response" | "not_sent" | "answered";
 	effect: Effect | null;
 	trigger: ActionRequestEvent | null;
+	// A stop runbook write's undo, which the owner's resume sends to put back what the write changed.
+	restore?: Call;
+	// The writes a stop runbook's last plan still held when it ended applied: what would not land.
+	left?: readonly Call[];
 };
 
 type Live = { id: ConnectorId; business: BusinessId; provider: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
@@ -405,8 +409,10 @@ export function executor(cfg: Config) {
 	// read or write, has its provider.called row first and a receipt after. A round whose plan is empty confirms the
 	// effect. A lost answer makes the action ambiguous, and the next round starts only once that call can no longer
 	// land, so its fresh reads see it if it did and nothing is sent twice (G-16). The owner stop does not halt it, since
-	// it is the stop's own runbook. It fails when its plan still has writes after `lookupsAfterBound` answered rounds,
-	// and stays ambiguous after `lookupsAfterBound` rounds with a lost answer. Its receipts show which calls landed.
+	// it is the stop's own runbook. When its plan still has writes after `lookupsAfterBound` answered rounds, it ends
+	// applied if a write it sent has landed, which the plan no longer holds, with the writes left in its outcome and
+	// receipt, and fails if none has. It stays ambiguous after `lookupsAfterBound` rounds with a lost answer. Its receipts
+	// show which calls landed, and each write's receipt carries the write's restore.
 	// recover() starts it claimed and ambiguous, after the capability's expiry plus the landing bound.
 	async function runbook(run: Running, from: { claimed: boolean; ambiguous: boolean; deadline: number }): Promise<Outcome> {
 		const { a, p, conn } = run;
@@ -419,14 +425,16 @@ export function executor(cfg: Config) {
 		let unanswered = 0;
 		let writes = 0;
 		let last: Omit<ReceiptResult, "answer" | "effect" | "trigger"> | null = null;
-		const end = async (trigger: ActionRequestEvent, answer: ReceiptResult["answer"]) => (await receipt(run, { ...(last as NonNullable<typeof last>), answer, effect: null, trigger })).receipt;
-		const one = async (call: Call): Promise<unknown> => {
+		const sent = new Set<string | null>();
+		const end = async (trigger: ActionRequestEvent, answer: ReceiptResult["answer"], left: readonly Call[] = []) =>
+			(await receipt(run, { ...(last as NonNullable<typeof last>), answer, effect: null, trigger, ...(left.length ? { left } : {}) })).receipt;
+		const one = async (call: Step): Promise<unknown> => {
 			const req = request(conn, call);
 			const first = !claimed;
 			const id = await called(run, call, req, first);
 			claimed = true;
 			const sentAt = clock.now();
-			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
+			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt), ...(call.restore ? { restore: call.restore } : {}) };
 			if (first && sentAt >= Date.parse(p.expires_at)) throw new Expired();
 			const got = await send(req);
 			if (got) {
@@ -442,8 +450,13 @@ export function executor(cfg: Config) {
 			try {
 				const plan = await adapter.runbook(a, p.idempotency_key, one);
 				if (!plan.length) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect"), writes };
-				if (++full > limit) return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect") };
+				if (++full > limit) {
+					const left = plan.map(({ restore, ...c }) => c);
+					if ([...sent].some((k) => !plan.some((c) => c.key === k))) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", left), writes, left };
+					return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect", left) };
+				}
 				for (const call of plan) {
+					sent.add(call.key);
 					await one(call);
 					writes++;
 				}

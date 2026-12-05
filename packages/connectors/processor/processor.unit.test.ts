@@ -96,10 +96,19 @@ test("checkout is hosted, card-only and collects the billing address; billing pa
 	assert.equal(urlOf(r), "https://api.stripe.com/v1/checkout/sessions");
 	assert.ok(form(r.body).includes("payment_method_types%5B0%5D=card"));
 	assert.ok(form(r.body).includes("billing_address_collection=required"));
-	const calls = pauseCalls(["sub_1", "sub_2"], ["in_1"], true, "req_9");
+	const subs = [
+		{ id: "sub_1", status: "active", pause_collection: null },
+		{ id: "sub_2", status: "past_due", pause_collection: { behavior: "void", resumes_at: 1_800_000_000 } },
+		{ id: "sub_3", status: "unpaid", pause_collection: null },
+	];
+	const calls = pauseCalls(subs, ["in_1"], true, "req_9");
 	assert.deepEqual(calls.map((x) => urlOf(requestFor(m, x, "k"))), ["https://api.stripe.com/v1/subscriptions/sub_1", "https://api.stripe.com/v1/subscriptions/sub_2", "https://api.stripe.com/v1/invoices/in_1/void"]);
 	assert.deepEqual(calls[0]?.body, { pause_collection: { behavior: "void" } });
-	assert.deepEqual(pauseCalls(["sub_1"], ["in_1"], false, "req_9").map((x) => x.body), [{ pause_collection: { behavior: "keep_as_draft" } }]);
+	assert.deepEqual(calls.map((x) => x.restore?.body), [{ pause_collection: "" }, { pause_collection: { behavior: "void", resumes_at: 1_800_000_000 } }, undefined]);
+	// Stripe unsets a key sent with an empty value: resumes_at here, and pause_collection itself on a restore.
+	assert.deepEqual(form(calls[1]?.body), ["pause_collection%5Bbehavior%5D=void", "pause_collection%5Bresumes_at%5D="]);
+	assert.deepEqual(form(calls[0]?.restore?.body), ["pause_collection="]);
+	assert.deepEqual(pauseCalls(subs.slice(0, 1), ["in_1"], false, "req_9").map((x) => x.body), [{ pause_collection: { behavior: "keep_as_draft" } }]);
 	assert.deepEqual(idsOf({ object: "list", data: [{ id: "sub_1" }, { id: "../x" }] }), ["sub_1"]);
 	assert.throws(() => requestFor(m, { operation: "pause", params: { subscription: "sub_1/../../payouts" }, query: {}, body: null, key: null }, "k"), Disallowed);
 });

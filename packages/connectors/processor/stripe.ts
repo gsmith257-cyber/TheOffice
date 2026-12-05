@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import type { Action } from "@theoffice/core/authority/action.ts";
 import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
-import { type Adapter, type Call, callFromLink, Disallowed, type Effect } from "@theoffice/executor/connector.ts";
+import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type Step } from "@theoffice/executor/connector.ts";
 
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
 export const HOST = "api.stripe.com";
@@ -17,8 +17,12 @@ const REFUND_FIELDS = ["kind", "entity", "business", "charge", "amount_cents", "
 export const CHARGE = /^(ch|py)_[A-Za-z0-9]{1,64}$/;
 export const PROVIDER_ID = /^[a-z]{2,4}_[A-Za-z0-9]{1,64}$/;
 
-// The subscription statuses that can no longer charge: canceled, and incomplete_expired, whose first payment expired.
-const ENDED = new Set(["canceled", "incomplete_expired"]);
+// The subscription statuses that still charge a customer and take a pause (Stripe's Subscription object reference and
+// its Pause payment collection page, read 5 December 2026). An incomplete subscription takes no update but metadata
+// and default_source, and its one charge, its open first invoice, is voided with the open invoices when the owner
+// chose to. An unpaid one closes each new invoice at once, a paused one generates none, and canceled and
+// incomplete_expired have ended: none of them charges.
+const CHARGES = new Set(["trialing", "active", "past_due"]);
 
 // The metadata key that carries the capability's idempotency key, so a lookup finds the refund it made.
 export const KEY_FIELD = "office_key";
@@ -75,17 +79,15 @@ export class Stripe implements Adapter {
 		throw new Disallowed(`stripe: ${action.kind} is not one write of this connector`);
 	}
 
-	// The stop runbook's billing pause: every subscription that can still charge whose collection is not yet paused the
-	// way the owner chose, and each open invoice when the owner chose to void them. Stripe lists every subscription that
-	// is not canceled when the list names no status, trialing and past_due included, and a paused one keeps its status
-	// and shows its pause_collection, so a plan made again after the pause landed is empty.
-	async runbook(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Call[]> {
+	// The stop runbook's billing pause: every subscription that still charges and is not yet paused for good, and each
+	// open invoice when the owner chose to void them. Stripe lists every subscription that is not canceled when the
+	// list names no status, and a paused one keeps its status and shows its pause_collection, so a plan made again after
+	// the pause landed is empty.
+	async runbook(action: Action, key: string, read: (call: Call) => Promise<unknown>): Promise<Step[]> {
 		if (action.kind !== "billing.pause") throw new Disallowed(`stripe: ${action.kind} is not a runbook of this connector`);
-		const behavior = action.void_open_invoices ? "void" : "keep_as_draft";
 		const listed = await pages(PARSED, listCall("subscriptions"), read);
 		const open = action.void_open_invoices ? await pages(PARSED, listCall("open_invoices"), read) : [];
-		const unpaused = listed.filter((s) => !ENDED.has(String(s.status)) && (s.pause_collection as { behavior?: unknown } | null | undefined)?.behavior !== behavior);
-		return pauseCalls(idsOf({ object: "list", data: unpaused }), idsOf({ object: "list", data: open }), action.void_open_invoices, key);
+		return pauseCalls(listed, idsOf({ object: "list", data: open }), action.void_open_invoices, key);
 	}
 
 	// A lost refund is found by the key its metadata carries, among the most recent refunds. The call carries the key so
@@ -127,15 +129,28 @@ export function checkoutCall(o: Offer, key: string): Call {
 }
 
 // The stop runbook's billing pause (docs/spec/07-security.md#the-owner-stop): pause collection on every subscription
-// that can still charge, voiding the invoices the pause creates or keeping them as drafts, and void each open invoice when the
-// owner chose to, because a paused subscription still retries an open invoice.
+// that still charges, voiding the invoices the pause creates or keeping them as drafts, and void each open invoice
+// when the owner chose to, because a paused subscription still retries an open invoice.
+//   - A pause that would resume on its own during the stop is made indefinite: an empty resumes_at unsets it.
+//   - A pause that marks invoices uncollectible collects nothing either, so it keeps that behavior.
+//   - Each pause carries its restore: the pause_collection the subscription had, or an empty one, which resumes
+//     collection. The owner's resume sends it to put back exactly what the stop changed.
 export const listCall = (operation: "subscriptions" | "open_invoices"): Call => ({ operation, params: {}, query: {}, body: null, key: null });
-export function pauseCalls(subscriptions: readonly string[], invoices: readonly string[], voidOpen: boolean, key: string): Call[] {
-	const behavior = voidOpen ? "void" : "keep_as_draft";
-	return [
-		...subscriptions.map((s): Call => ({ operation: "pause", params: { subscription: s }, query: {}, body: { pause_collection: { behavior } }, key: `${key}/pause/${s}` })),
-		...(voidOpen ? invoices.map((i): Call => ({ operation: "void_invoice", params: { invoice: i }, query: {}, body: null, key: `${key}/void/${i}` })) : []),
-	];
+type PauseCollection = { behavior?: unknown; resumes_at?: unknown } | null | undefined;
+export function pauseCalls(subscriptions: readonly Record<string, unknown>[], invoices: readonly string[], voidOpen: boolean, key: string): Step[] {
+	const chosen = voidOpen ? "void" : "keep_as_draft";
+	const pause = (subscription: string, body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription }, query: {}, body, key: k });
+	const pauses = subscriptions.flatMap((s): Step[] => {
+		const id = s.id;
+		if (typeof id !== "string" || !PROVIDER_ID.test(id) || !CHARGES.has(String(s.status))) return [];
+		const had = s.pause_collection as PauseCollection;
+		const resumes = had?.resumes_at ?? null;
+		const behavior = had?.behavior === "mark_uncollectible" ? "mark_uncollectible" : chosen;
+		if (had?.behavior === behavior && resumes === null) return [];
+		const restore = pause(id, { pause_collection: had ? { behavior: had.behavior, resumes_at: resumes ?? "" } : "" }, null);
+		return [{ ...pause(id, { pause_collection: resumes === null ? { behavior } : { behavior, resumes_at: "" } }, `${key}/pause/${id}`), restore }];
+	});
+	return [...pauses, ...(voidOpen ? invoices.map((i): Call => ({ operation: "void_invoice", params: { invoice: i }, query: {}, body: null, key: `${key}/void/${i}` })) : [])];
 }
 
 export const idsOf = (answer: unknown): string[] => rows(answer).flatMap((r) => (typeof r.id === "string" && PROVIDER_ID.test(r.id) ? [r.id] : []));
