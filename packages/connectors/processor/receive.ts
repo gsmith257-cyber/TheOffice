@@ -7,8 +7,8 @@ import type { ConnectorId } from "@theoffice/core/ids.ts";
 import type { Call } from "@theoffice/executor/connector.ts";
 import type { Answer } from "@theoffice/executor/executor.ts";
 import type pg from "pg";
-import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
-import { type ProcessorEvent, verify } from "./webhook.ts";
+import { CHARGE, checkoutCall, nextPage, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
+import { type ProcessorEvent, parseEvent, verify } from "./webhook.ts";
 
 // One balance transaction a payout paid out: a sale with its fee, a refund with the charge it refunded, or anything
 // else, which leaves the payout unexplained until the Controller looks at it.
@@ -75,7 +75,47 @@ export type Received = { status: 200 | 400 | 503; stored: boolean; reason?: stri
 export async function receive(r: Receiver, header: string, body: string): Promise<Received> {
 	const v = verify(r.webhookSecret, header, body, r.now(), r.environment);
 	if (!v.ok) return v.reason === "ignored" || v.reason === "not_usd" ? { status: 200, stored: false, reason: v.reason } : { status: 400, stored: false, reason: v.reason };
-	const e: ProcessorEvent = v.event;
+	return store(r, v.event);
+}
+
+// The event types the ledger needs, which backfill reads from Stripe's events list.
+const BACKFILLED = ["charge.succeeded", "charge.refunded", "payout.paid", "payout.reconciliation_completed"] as const;
+// How far back Stripe's events list reaches (docs.stripe.com/api/events/list, read 5 December 2026).
+export const EVENTS_DAYS = 30;
+
+// The events of the types the ledger needs that Stripe created at or after `since`, in seconds, read from Stripe's
+// events list through the executor's `call`, each with its provider.called row, and stored as their webhooks would
+// have been. Stripe retries a webhook for up to three days, so after a longer stop nothing else brings these back. A
+// webhook that arrived already, or arrives late, stores nothing twice: both key on Stripe's event id, and a payout on
+// its own id. The list answers newest first, so each type is read until an event older than `since`. A call the
+// executor refuses stops the backfill, which a later run repeats.
+export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_400): Promise<{ stored: number; refused: string | null }> {
+	let stored = 0;
+	try {
+		for (const type of BACKFILLED) {
+			let call: Call | null = { operation: "events", params: {}, query: { type }, body: null, key: null };
+			for (let page = 0; call; page++) {
+				if (page === (r.maxPages ?? 50)) throw new Error(`stripe: events of ${type} have more than ${page} pages`);
+				const answer = await send(r, call);
+				const data = (answer as { data?: unknown } | null)?.data;
+				if (!Array.isArray(data)) throw new Error("stripe: events did not answer with a list");
+				const recent = (data as Record<string, unknown>[]).filter((e) => Number(e.created) >= since);
+				for (const e of recent) {
+					const v = parseEvent(e, r.environment);
+					if (v.ok && (await store(r, v.event)).stored) stored++;
+				}
+				call = recent.length < data.length ? null : nextPage(PARSED, call, answer);
+			}
+		}
+	} catch (err) {
+		if (err instanceof Unsent) return { stored, refused: err.message };
+		throw err;
+	}
+	return { stored, refused: null };
+}
+
+// One typed event, stored once.
+async function store(r: Receiver, e: ProcessorEvent): Promise<Received> {
 	const payout = "payout" in e ? e : null;
 	if (payout && !payout.reconciled) return { status: 200, stored: false, reason: "not_reconciled" };
 	if (payout && (await r.pool.query("select from processor_event where connector = $1 and payout = $2", [r.connector, payout.payout])).rowCount) return { status: 200, stored: false };

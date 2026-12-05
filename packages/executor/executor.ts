@@ -19,7 +19,7 @@ import type pg from "pg";
 import type { Action } from "../core/authority/action.ts";
 import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, verifyCapability } from "../core/authority/capability.ts";
 import { canonical, digestOf } from "../core/authority/digest.ts";
-import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
+import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
 import { disputeWindowProblem, type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
@@ -80,8 +80,6 @@ export type ReceiptResult = {
 	answer: "effect" | "no_effect" | "prepared" | "accepted" | "no_response" | "not_sent" | "answered";
 	effect: Effect | null;
 	trigger: ActionRequestEvent | null;
-	// A stop runbook write's undo, which the owner's resume sends to put back what the write changed.
-	restore?: Call;
 	// The writes a stop runbook's last plan still held when it ended applied: what would not land.
 	left?: readonly Call[];
 };
@@ -233,18 +231,24 @@ export function executor(cfg: Config) {
 			if (!g || g.revoked !== false) revoked.add(d.approver as RoleId);
 		}
 		const subject: Subject = {
-			entity,
-			business: a.business,
-			kind: a.kind,
-			connector: conn.id,
+			...callSubject(a, conn),
 			expires_at: a.expires_at,
 			approvals: rows.map((d) => ({ decision: d.id as DecisionId, role: d.approver as RoleId, expires_at: iso(Date.parse(String(d.expires_at))) })),
 		};
 		return { subject, revoked };
 	}
 
-	const stopsOn = (all: readonly (Hold | OwnerStop)[], s: Pick<Subject, "entity" | "business" | "connector"> & { kind: ActionKind }): Blocker[] =>
-		ACTION_KINDS[s.kind].stopRunbook ? [] : all.filter((h): h is OwnerStop => h.class === "stop" && covers(h, s)).map((h) => ({ blocker: "owner_stop", hold: h.id }));
+	// What blockedBy() checks before a later call of a claimed action: the stops, the stop a stop runbook action acts for
+	// included.
+	const callSubject = (a: Action, conn: Live): Subject => ({
+		entity,
+		business: a.business,
+		kind: a.kind,
+		connector: conn.id,
+		expires_at: null,
+		approvals: [],
+		...(a.kind === "billing.pause" ? { stop: a.stop } : {}),
+	});
 
 	// The request a call sends, with the credential from memory.
 	function request(conn: Live, call: Call): Request {
@@ -254,9 +258,9 @@ export function executor(cfg: Config) {
 
 	type Running = { p: CapabilityPayload; a: Action; conn: Live };
 
-	// provider.called for one call, committed before it is sent. The write's transaction also checks blockedBy() and
-	// claims the capability's nonce, so a capability runs once.
-	async function called(run: Running, call: Call, req: Request, claim: boolean): Promise<string> {
+	// provider.called for one call, committed before it is sent, with a runbook write's restore. The write's transaction
+	// also checks blockedBy() and claims the capability's nonce, so a capability runs once.
+	async function called(run: Running, call: Step, req: Request, claim: boolean): Promise<string> {
 		return tx(async (c) => {
 			const { p, a, conn } = run;
 			const id = await append(c, "provider.called", a, {
@@ -266,6 +270,7 @@ export function executor(cfg: Config) {
 				connector: conn.id,
 				operation: call.operation,
 				request_sha256: requestDigest(req),
+				...(call.restore ? { restore: call.restore } : {}),
 			});
 			const all = await holds(c);
 			const now = iso(clock.now());
@@ -303,7 +308,7 @@ export function executor(cfg: Config) {
 					refuse("unknown_capability");
 				}
 			} else {
-				const stops = stopsOn(all, { entity, business: a.business, kind: a.kind, connector: conn.id });
+				const stops = blockedBy(callSubject(a, conn), guardsOf(all.filter((h) => h.class === "stop"), new Set()), now);
 				if (stops.length) refuse("blocked", stops);
 			}
 			return id;
@@ -480,12 +485,13 @@ export function executor(cfg: Config) {
 	// read or write, has its provider.called row first and a receipt after. A round whose plan has nothing to send
 	// confirms the effect, with the writes the adapter marked `left`. A lost answer makes the action ambiguous, and the
 	// next round starts only once that call can no longer land, so its fresh reads see it if it did and nothing is sent
-	// twice (G-16). The owner stop does not halt a stop runbook kind. When its plan still has writes after
-	// `lookupsAfterBound` answered rounds, it ends applied if a write it sent has landed, with the writes left in its
-	// outcome and receipt, and fails with them in its receipt if none has. A write landed when the adapter reads its
+	// twice (G-16). The owner stop does not halt a stop runbook kind, but the lift of the stop it acts for does, and a
+	// stop placed since the claim halts any other runbook kind: either ends it with what it has not sent left. When its
+	// plan still has writes after `lookupsAfterBound` answered rounds, it ends applied if a write it sent has landed,
+	// with the writes left in its outcome and receipt, and fails with them in its receipt if none has. A write landed when the adapter reads its
 	// answer as landed, or, for one whose answer was lost, when a later plan no longer holds it; a write the provider
 	// refused has not landed, whatever the plan holds. It stays ambiguous after `lookupsAfterBound` rounds with a lost
-	// answer. Its receipts show which calls landed, and each write's receipt carries the write's restore.
+	// answer. Its receipts show which calls landed, and each write's provider.called row carries the write's restore.
 	// recover() starts it claimed and ambiguous, after the capability's expiry plus the landing bound.
 	async function runbook(run: Running, from: { claimed: boolean; ambiguous: boolean; deadline: number }): Promise<Outcome> {
 		const { a, p, conn } = run;
@@ -502,14 +508,17 @@ export function executor(cfg: Config) {
 		const landed = new Set<string | null>();
 		const lost = new Set<string | null>();
 		const end = async (trigger: ActionRequestEvent, answer: ReceiptResult["answer"], left: readonly Call[] = []) =>
-			(await receipt(run, { ...(last as NonNullable<typeof last>), answer, effect: null, trigger, ...(left.length ? { left } : {}) })).receipt;
+			(await receipt(run, { ...(last ?? { call: null, connector: conn.id, operation: a.kind, sent_at: iso(clock.now()) }), answer, effect: null, trigger, ...(left.length ? { left } : {}) })).receipt;
+		const unsent = (steps: readonly Step[]): Call[] => steps.map(({ restore, left, ...c }) => c);
+		// The writes of the current plan not yet sent.
+		let rest: readonly Step[] = [];
 		const one = async (call: Step): Promise<unknown> => {
 			const req = request(conn, call);
 			const first = !claimed;
 			const id = await called(run, call, req, first);
 			claimed = true;
 			const sentAt = clock.now();
-			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt), ...(call.restore ? { restore: call.restore } : {}) };
+			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
 			if (first && sentAt >= Date.parse(p.expires_at)) throw new Expired();
 			const got = await send(req);
 			const write = conn.manifest.operations[call.operation]?.effect === "write";
@@ -529,22 +538,31 @@ export function executor(cfg: Config) {
 			try {
 				const steps = await adapter.runbook(a, p.idempotency_key, one, clock.now());
 				const plan = steps.filter((s) => !s.left);
-				const skipped = steps.filter((s) => s.left).map(({ restore, left, ...c }) => c);
+				const skipped = unsent(steps.filter((s) => s.left));
 				if (!plan.length) {
 					const done = { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", skipped), writes } as const;
 					return skipped.length ? { ...done, left: skipped } : done;
 				}
 				if (++full > limit) {
-					const left = [...plan.map(({ restore, left, ...c }) => c), ...skipped];
+					const left = [...unsent(plan), ...skipped];
 					if (landed.size || [...lost].some((k) => !plan.some((c) => c.key === k))) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", left), writes, left };
 					return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect", left) };
 				}
-				for (const call of plan) {
+				for (const [i, call] of plan.entries()) {
+					rest = plan.slice(i);
 					await one(call);
 					writes++;
 				}
+				rest = [];
 			} catch (e) {
 				if (e instanceof Expired) return { state: "failed", receipt: await end("no_effect_confirmed", "not_sent") };
+				// A stop placed since the claim, or the lift of the stop a stop runbook action acts for, ends it with what it
+				// has not sent left. A write whose answer was lost may have landed.
+				if (e instanceof Refused && e.result.reason === "blocked" && claimed) {
+					const left = unsent(rest);
+					if (landed.size || lost.size) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", left), writes, ...(left.length ? { left } : {}) };
+					return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect", left) };
+				}
 				if (!(e instanceof Lost)) throw e;
 				if (++unanswered >= limit) return { state: "ambiguous", why: "no_answer" };
 				await clock.sleep(Math.max(1, deadline - clock.now()));

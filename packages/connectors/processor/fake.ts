@@ -17,13 +17,16 @@ export class FakeStripe implements Transport {
 	readonly charges: Charge[] = [];
 	readonly refunds: Refund[] = [];
 	readonly txns: Txn[] = [];
-	// Each subscription's status and pause_collection: its behavior, and when collection resumes on its own.
-	readonly subscriptions = new Map<string, { status: string; paused: string | null; resumes_at?: number | null }>();
+	// Each subscription's status, pause_collection (its behavior, and when collection resumes on its own), items, and
+	// when it cancels.
+	readonly subscriptions = new Map<string, { status: string; paused: string | null; resumes_at?: number | null; items?: { price: string; quantity: number }[]; cancel_at?: number | null }>();
 	// Answers the fake loses: each POST or GET whose path matches is dropped once, after it took effect.
 	readonly lose: RegExp[] = [];
 	// Subscriptions whose pause Stripe refuses with an error.
 	readonly refusing = new Set<string>();
 	readonly invoices = new Map<string, string>();
+	// Every event Stripe created, newest first, as its events list answers them.
+	readonly events: { id: string; type: string; created: number }[] = [];
 	// Payouts Stripe has not yet reconciled: their balance transactions list answers only part of what they paid out.
 	readonly reconciling = new Set<string>();
 	private readonly payouts = new Map<string, Record<string, unknown>>();
@@ -51,7 +54,9 @@ export class FakeStripe implements Transport {
 	// A webhook delivery as Stripe sends it: the raw body and its Stripe-Signature header.
 	delivery(type: string, object: Record<string, unknown>, id = this.id("evt")): { header: string; body: string } {
 		const t = this.seconds();
-		const body = JSON.stringify({ id, object: "event", type, created: t, livemode: false, data: { object } });
+		const event = { id, object: "event", type, created: t, livemode: false, data: { object } };
+		if (!this.events.some((e) => e.id === id)) this.events.unshift(event);
+		const body = JSON.stringify(event);
 		return { header: `t=${t},v1=${signature(this.secret, t, body)}`, body };
 	}
 
@@ -137,6 +142,7 @@ export class FakeStripe implements Transport {
 		}
 		const one = /^GET \/v1\/refunds\/([^/]+)$/.exec(route);
 		if (one) return this.refunds.find((x) => x.id === one[1]) ?? { error: { type: "invalid_request_error", code: "resource_missing" } };
+		if (route === "GET /v1/events") return this.list(this.events.filter((e) => !q.type || e.type === q.type), q);
 		if (route === "GET /v1/payouts") return this.list([...this.payouts.values()] as { id: string }[], q);
 		if (route === "POST /v1/checkout/sessions") {
 			const id = this.id("cs_test");
@@ -148,7 +154,14 @@ export class FakeStripe implements Transport {
 			return this.list(
 				[...this.subscriptions]
 					.filter(([, s]) => (q.status ? s.status === q.status : s.status !== "canceled"))
-					.map(([id, s]) => ({ id, object: "subscription", status: s.status, pause_collection: s.paused ? { behavior: s.paused, resumes_at: s.resumes_at ?? null } : null })),
+					.map(([id, s]) => ({
+						id,
+						object: "subscription",
+						status: s.status,
+						items: { object: "list", data: (s.items ?? []).map((i) => ({ id: `si_${i.price}`, object: "subscription_item", price: { id: i.price }, quantity: i.quantity })), has_more: false },
+						cancel_at: s.cancel_at ?? null,
+						pause_collection: s.paused ? { behavior: s.paused, resumes_at: s.resumes_at ?? null } : null,
+					})),
 				q,
 			);
 		if (route === "GET /v1/invoices") return this.list([...this.invoices].filter(([, s]) => s === q.status).map(([id]) => ({ id })), q);

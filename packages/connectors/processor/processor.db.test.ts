@@ -20,7 +20,7 @@ import { type OfferOf, postProcessorEvents, releaseHoldbacks } from "../../contr
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe, fee } from "./fake.ts";
-import { openCheckout } from "./receive.ts";
+import { backfill, openCheckout } from "./receive.ts";
 import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
 import { fileURLToPath } from "node:url";
 import { processorWorld } from "./world.ts";
@@ -301,11 +301,13 @@ test("Billing pause: it pauses each subscription that can still charge and takes
 	assert.deepEqual((await pauseTrail(w, r.request)).triggers, ["effect_confirmed"]);
 });
 
-// The restore each pause recorded, from the receipts of the request's calls.
+// The restore each pause write recorded, from the provider.called rows of the request's calls.
 const restoresOf = async (request: ActionRequestId) =>
-	(await s.admin.query("select result -> 'restore' as r from receipt where action_request = $1 and result ? 'restore' order by recorded_at, id", [request])).rows.map((x) => x.r as Call);
+	(await s.admin.query("select payload -> 'restore' as r from event where type = 'provider.called' and payload ->> 'action_request' = $1 and payload ? 'restore' order by seq", [request])).rows.map(
+		(x) => x.r as Call,
+	);
 
-test("Billing pause: a pause that resumes on its own is made indefinite, an uncollectible one is kept, and each pause records the pause_collection a resume restores", async () => {
+test("Billing pause: a pause that resumes on its own is made indefinite with its behavior, one the merchant made for good is left, and each pause records the pause_collection a resume restores", async () => {
 	const w = await world();
 	const soon = Math.floor(Date.now() / 1000) + 86_400;
 	const before = {
@@ -325,12 +327,12 @@ test("Billing pause: a pause that resumes on its own is made indefinite, an unco
 		sub_soon1: { paused: "void", resumes_at: null },
 		sub_unc1: { paused: "mark_uncollectible", resumes_at: null },
 		sub_unc2: { paused: "mark_uncollectible", resumes_at: null },
-		sub_draft1: { paused: "void", resumes_at: null },
+		sub_draft1: { paused: "keep_as_draft", resumes_at: null },
 	});
-	assert.ok(!w.fake.received.slice(sent).some((x) => x.path === "/v1/subscriptions/sub_unc1" && x.method === "POST"), "an indefinite uncollectible pause is not written");
+	for (const id of ["sub_unc1", "sub_draft1"]) assert.ok(!w.fake.received.slice(sent).some((x) => x.path === `/v1/subscriptions/${id}` && x.method === "POST"), `${id}: an indefinite pause is not written`);
 	// What a resume sends: each recorded restore, which puts back exactly the pause_collection the stop found.
 	const restores = await restoresOf(r.request);
-	assert.deepEqual(restores.map((x) => x.params.subscription).sort(), ["sub_draft1", "sub_none1", "sub_soon1", "sub_unc2"]);
+	assert.deepEqual(restores.map((x) => x.params.subscription).sort(), ["sub_none1", "sub_soon1", "sub_unc2"]);
 	for (const x of restores) await w.fake.send(requestFor(PARSED, { ...x, key: `restore/${x.params.subscription}` }, TEST_KEY));
 	assert.deepEqual(state(), Object.fromEntries(Object.entries(before).map(([id, x]) => [id, { paused: x.paused, resumes_at: "resumes_at" in x ? x.resumes_at : null }])));
 });
@@ -351,9 +353,13 @@ test("Billing pause: once a pause has landed, a subscription that cannot be paus
 
 // Each write's receipt, in order: its operation, its target and whether the provider answered that it landed.
 const writesOf = async (request: ActionRequestId) =>
-	(await s.admin.query("select result from receipt where action_request = $1 and result ->> 'trigger' is null and result ->> 'answer' <> 'answered' order by recorded_at, id", [request])).rows.map(
-		({ result: r }) => `${r.operation} ${Object.values((r.restore ?? {}).params ?? {}).join() || "-"} ${r.answer}`,
-	);
+	(
+		await s.admin.query(
+			`select r.result, e.payload -> 'restore' as restore from receipt r left join event e on e.id = r.result ->> 'call'
+			where r.action_request = $1 and r.result ->> 'trigger' is null and r.result ->> 'answer' <> 'answered' order by r.recorded_at, r.id`,
+			[request],
+		)
+	).rows.map(({ result: r, restore }) => `${r.operation} ${Object.values(restore?.params ?? {}).join() || "-"} ${r.answer}`);
 
 test("Billing pause: a write the provider refused is not landed when its target drops out of the plan, and a failed run's receipt names what is left", async () => {
 	// The invoice is paid between the read and its void: Stripe refuses the void, and the next read no longer lists it.
@@ -458,6 +464,7 @@ test("Change: a billing pause that keeps invoices as drafts voids none, one on a
 	// answers are lost, then ambiguous. recover() waits out the landing bound from each capability's expiry and finishes
 	// both from fresh reads, sending nothing twice.
 	w.fake.invoices.set("in_open3", "open");
+	for (const id of ["sub_b1", "sub_b2"]) Object.assign(w.fake.subscriptions.get(id) as object, { paused: null });
 	const crashed = ok(await w.pauseRequest(true));
 	const silent = ok(await w.pauseRequest(true));
 	const before = w.fake.received.length;
@@ -542,6 +549,24 @@ test("Billing resume: a subscription changed or canceled during the stop is left
 	assert.deepEqual(collections(w), { sub_keep1: [null, null], sub_chg1: ["keep_as_draft", null], sub_can1: ["void", null] });
 	const last = (await s.admin.query("select result from receipt where action_request = $1 and result ->> 'trigger' = 'effect_confirmed'", [resume?.id])).rows[0]?.result;
 	assert.deepEqual(last?.left?.map((c: Call) => c.params.subscription).sort(), ["sub_can1", "sub_chg1"]);
+});
+
+test("Billing resume: a subscription re-priced, unpaid or with its items changed during the stop stays paused, and the receipt names it", async () => {
+	const w = await world();
+	const items = [{ price: "price_a", quantity: 1 }];
+	for (const id of ["sub_same1", "sub_price1", "sub_qty1", "sub_unpaid1"]) w.fake.subscriptions.set(id, { status: "active", paused: null, items });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	Object.assign(w.fake.subscriptions.get("sub_price1") as object, { items: [{ price: "price_b", quantity: 1 }] });
+	Object.assign(w.fake.subscriptions.get("sub_qty1") as object, { items: [{ price: "price_a", quantity: 4 }] });
+	Object.assign(w.fake.subscriptions.get("sub_unpaid1") as object, { status: "unpaid" });
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	const sent = w.fake.received.length;
+	const out = ok(await w.ex.execute(ok(await w.approveResume(String(resume?.id), T1))));
+	assert.deepEqual(out.state === "applied" ? out.left?.map((c) => c.params.subscription).sort() : null, ["sub_price1", "sub_qty1", "sub_unpaid1"]);
+	assert.deepEqual(postsSince(w, sent), ["/v1/subscriptions/sub_same1"]);
 });
 
 test("Billing resume: a stop still in force blocks the restore, and a second resume opens no second request", async () => {
@@ -764,6 +789,36 @@ test("G-70: every Stripe call, a payout's item reads and checkout included, has 
 	assert.equal(w.fake.received.length, sent, "no call after owner.stop");
 	assert.equal(await calledRows(w), sent);
 	assert.equal((await s.admin.query("select from processor_event where payout = $1", [p.payout])).rowCount, 0);
+});
+
+test("Backfill: after a stop longer than Stripe's webhook retries, the sales and payouts no webhook brought are read from Stripe's events and stored once", async () => {
+	const w = await world();
+	const first = w.fake.pay(4900);
+	await w.deliver(first);
+	w.salesClock.t += DAY;
+	const since = Math.floor(w.salesClock.t / 1000);
+	const stop = ok(await businessStop(w));
+	const sale = w.fake.pay(2500);
+	w.salesClock.t += DAY;
+	const payout = w.fake.payout(2);
+	assert.deepEqual(await w.deliver(payout), { status: 503, stored: false, reason: "blocked" });
+	const sent = w.fake.received.length;
+	assert.deepEqual(await backfill(w.receiver, since), { stored: 0, refused: "blocked" }, "nothing is read under the stop");
+	assert.equal(w.fake.received.length, sent);
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	// Stripe gave up on both webhooks during the stop. The backfill finds them.
+	assert.deepEqual(await backfill(w.receiver, since), { stored: 2, refused: null });
+	const rows = async () => (await s.admin.query("select type, charge, payout from processor_event where connector = $1 order by type", [w.connector])).rows.map((x) => `${x.type} ${x.charge ?? x.payout}`);
+	assert.deepEqual(await rows(), [`charge.succeeded ${first.charge}`, `charge.succeeded ${sale.charge}`, `payout.paid ${payout.payout}`].sort());
+	// A late webhook, which Stripe signs anew, and a second backfill, store nothing more.
+	const late = (d: { body: string }) => {
+		const e = JSON.parse(d.body);
+		return w.fake.delivery(e.type, e.data.object, e.id);
+	};
+	assert.deepEqual(await w.deliver(late(sale)), { status: 200, stored: false });
+	assert.deepEqual(await w.deliver(late(payout)), { status: 200, stored: false });
+	assert.deepEqual(await backfill(w.receiver, since), { stored: 0, refused: null });
+	assert.equal(await calledRows(w), w.fake.received.length, "every read has its provider.called row");
 });
 
 // Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout, at 4fca6c3 and now.

@@ -100,6 +100,7 @@ action request 1 ── 0..1 reservation, or 1..n for a subscription, one per mo
 | `approved` | the reservation is rejected | `rejected` |
 | `ready` | `control` issues a capability and the executor claims it | `executing` |
 | `ready` | the capability's expiry passes before the executor claims it | `expired`. The reservation is released. |
+| `ready` | a `billing.resume`'s window or approval passes before it runs | `expired`. `control` opens a fresh one for the same pause ([the owner stop](07-security.md#the-owner-stop)). |
 | `executing` | the provider confirms the effect | `succeeded` |
 | `executing` | the provider confirms no effect | `failed`. The reservation is released. |
 | `executing` | the result is unknown: a timeout, a crash or a lost response | `ambiguous` |
