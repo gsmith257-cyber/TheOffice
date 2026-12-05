@@ -16,6 +16,7 @@
 | `stops()` | `StopRow[]`: unreleased holds of class `stop` | `hold` |
 | `standing(now)` | `StandingRow[]`: every standing authorization, live or lapsed | `standing_authorization` |
 | `policy()`, `state(now)` | the latest policy version, and the treasury state with its policy | `policy_version`, treasury's loader |
+| `kept()` | the open reservations the owner cannot release by hand, and why: an executor claimed its capability, `capability_claimed`, or it is a subscription's month, `subscription_month`. The Policy page shows neither with a Release | `reservation`, `capability`, `business` |
 | `decisions()` | the latest owner decision record's version and decisions. Whether it is in force is control's own `startCheck`, which the page shows: a signature that no longer verifies, or a decision missing or past its review date, with the version to sign again | `owner_decision_record` |
 | control's `passkeys()` | the credential ids of the passkeys whose enrollment the owner key or an enrolled passkey signed and that no signed removal withdrew, oldest first: the passkey page's list, its Create and Remove, and the browser's allowed credentials. A row nobody signed adds or hides nothing | control's `passkeysOf` over `owner_passkey` |
 
