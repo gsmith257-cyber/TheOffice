@@ -75,4 +75,11 @@ create table mail_body (
 	recorded_at timestamptz not null
 );
 
+-- Every mail write needs its action request in provider.called (migration 0013): the reply's three calls and the
+-- draft deletions run under a mail.send capability, and the adapter lists no write that runs without one, so the
+-- executor's call() refuses the subscription writes until their wiring declares them.
+insert into capability_operation values
+	('m365-mail', 'message.createReply'), ('m365-mail', 'draft.update'), ('m365-mail', 'draft.send'), ('m365-mail', 'draft.delete'),
+	('m365-mail', 'subscription.create'), ('m365-mail', 'subscription.renew');
+
 reset role;

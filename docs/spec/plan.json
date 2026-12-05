@@ -302,7 +302,8 @@
 				"packages/control/authority/",
 				"packages/db/",
 				"pnpm-workspace.yaml",
-				"pnpm-lock.yaml"
+				"pnpm-lock.yaml",
+				"packages/control/ledger/mutations.ts"
 			],
 			"review_gated": true
 		},

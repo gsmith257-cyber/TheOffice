@@ -2,7 +2,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node packages/control/ledger/mutations.ts
 // The URL's user must be a superuser. Each mutant's database tests create and drop their own database.
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -178,7 +178,10 @@ function packageOf(file: string): string | null {
 	return null;
 }
 
-const COPIED = [...new Set(reached([...LEDGER_TESTS, ...POSTINGS_TESTS]).map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
+// The processor suite checks capability_operation against every connector's manifest.json, which it lists with
+// readdirSync, so reached() cannot see them: the copy holds each connector package that has one.
+const MANIFESTS = readdirSync(join(repo, "packages/connectors")).map((d) => join(repo, "packages/connectors", d, "manifest.json")).filter((f) => existsSync(f));
+const COPIED = [...new Set([...reached([...LEDGER_TESTS, ...POSTINGS_TESTS]), ...MANIFESTS].map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
 
 function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));
