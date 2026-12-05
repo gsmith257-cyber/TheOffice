@@ -316,7 +316,7 @@ test("the rail-dependent types are the ones chainFor can move, and each needs an
 		refused(called(payload), "22023", /provider\.called needs an action_request in its payload/);
 	// A row the rule cannot classify needs one too: another spelling of an operation, one that is not a string, and a
 	// connector that is missing or unknown.
-	for (const payload of [{ operation: "Refund" }, { operation: "refund " }, { operation: ["refund"] }, { operation: "balance_transactions", connector: undefined }, { operation: "balance_transactions", connector: id("con", 9) }])
+	for (const payload of [{ operation: "Refund" }, { operation: "refund " }, { operation: ["refund"] }, { operation: undefined }, { operation: "balance_transactions", connector: undefined }, { operation: "balance_transactions", connector: id("con", 9) }])
 		refused(called(payload), "22023", /provider\.called needs an action_request in its payload/);
 	assert.equal(called({ operation: "balance_transactions" }).stdout.trim(), "general");
 	assert.equal(called({ operation: "checkout" }).stdout.trim(), "general");
