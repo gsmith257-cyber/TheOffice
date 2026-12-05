@@ -103,11 +103,21 @@ export async function processorWorld(o: Options) {
 		return { ok: true as const, value: { request: sub.value.request, approvers: sub.value.approvers, cap: ok(await a.issue({ request: sub.value.request, at: o.at })) } };
 	}
 
+	// The billing.resume that owner.resume opened for a pause, if any, and its capability once the owner approves it at
+	// `at`.
+	const resumeOf = async (pause: string) =>
+		(await s.admin.query("select id, state, action from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 order by id", [pause])).rows as { id: string; state: string; action: Record<string, unknown> }[];
+	async function approveResume(request: string, at: Instant) {
+		ok(await a.decide({ request: request as never, approver: role.owner, outcome: { outcome: "approved", expires_at: o.expires }, at }));
+		ok(await a.reserve({ request: request as never, at }));
+		return a.issue({ request: request as never, at });
+	}
+
 	// The business's ledger balance by account.
 	const balances = async (): Promise<Record<string, number>> =>
 		Object.fromEntries(
 			(await s.admin.query("select p.account, sum(p.amount_cents)::int as total from posting p join journal_entry j on j.id = p.entry where j.entity = $1 and p.business = $2 group by p.account order by p.account", [entity, business])).rows.map((r) => [r.account, r.total]),
 		);
 	const obligations = async () => (await s.admin.query("select h.kind, o.amount_cents::int as amount, h.releases_at, o.closed_at from holdback h join obligation o on o.id = h.obligation where o.entity = $1 order by h.releases_at", [entity])).rows;
-	return { entity, business, role, a, t, ex, ctx, db, receiver, deliver, refundRequest, pauseRequest, balances, obligations, connector };
+	return { entity, business, role, a, t, ex, ctx, db, receiver, deliver, refundRequest, pauseRequest, resumeOf, approveResume, balances, obligations, connector };
 }
