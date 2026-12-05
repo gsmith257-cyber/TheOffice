@@ -533,6 +533,19 @@ test("A policy version takes effect after the latest one: a replayed earlier ver
 	assert.deepEqual(await floor(), { version: 4, floor: "50000" });
 });
 
+test("A policy version recorded before migration 0012 has no effective time, and its replay is refused from the first publish after it", async () => {
+	const w = await world();
+	const policy = vectors.policy as { reserve: object };
+	const at = (floor_cents: number, effective_at: Instant) => signDocument({ editor: "owner", effective_at, policy: { ...policy, reserve: { ...policy.reserve, floor_cents } } }, owner.privateKey);
+	const earlier = at(30_000, hoursAfter(T0, 24));
+	// What 0012 leaves of a version published before it: the policy and its signature, and no effective time.
+	await s.admin.query("insert into policy_version (id, entity, version, document, signature) values ($1, $2, 2, $3, $4)", [newId("policy_version"), w.entity, JSON.parse(earlier).policy, JSON.parse(earlier).signature]);
+	assert.equal(reason(await w.a.publishPolicy(earlier)), "stale_policy");
+	assert.equal(await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]), 2, "a refused version writes nothing");
+	ok(await w.a.publishPolicy(at(40_000, hoursAfter(T0, 23))));
+	assert.equal(reason(await w.a.publishPolicy(earlier)), "stale_policy", "and after a version with an effective time");
+});
+
 test("An owner decision record takes effect after the latest one: a replayed earlier record is refused", async () => {
 	const w = await world();
 	const today = "2026-12-01" as IsoDay;
@@ -540,8 +553,11 @@ test("An owner decision record takes effect after the latest one: a replayed ear
 	const { "O-7": _, ...partial } = decided;
 	const old = signDocument({ editor: "owner", effective_at: T1, decisions: partial }, owner.privateKey);
 	assert.equal(ok(await w.a.signOwnerDecisions(old)), 1);
-	assert.equal(ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }, owner.privateKey))), 2);
+	const second = signDocument({ editor: "owner", effective_at: hoursAfter(T1, 1), decisions: partial }, owner.privateKey);
+	assert.equal(ok(await w.a.signOwnerDecisions(second)), 2);
+	assert.equal(ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: hoursAfter(T1, 2), decisions: decided }, owner.privateKey))), 3);
 	assert.equal(reason(await w.a.signOwnerDecisions(old)), "stale_record");
+	assert.equal(reason(await w.a.signOwnerDecisions(second)), "stale_record", "a replay of a later record than the first");
 	assert.deepEqual(await w.a.startRefusals("production", today), [], "the latest record stays in force");
 });
 
@@ -571,6 +587,8 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	const removeA = { credential_id: a.passkey.credentialId, removed_at: T1 };
 	assert.equal(reason(await w.a.removePasskey(by(stranger, removeA), session)), "owner_signature_required");
 	ok(await w.a.removePasskey(by(b, removeA), session));
+	assert.equal(reason(await w.a.removePasskey(by(b, removeA), session)), "wrong_state", "a second removal of the same passkey is refused, not an error");
+	assert.equal(reason(await w.a.removePasskey(signDocument(removeA, owner.privateKey), session)), "wrong_state", "the same with the owner key");
 	assert.deepEqual(await w.a.startRefusals("production", today), OWNER_DECISION_IDS.map((id) => `owner_decision_missing:${id}`), "a removed passkey verifies nothing it signed");
 	assert.equal(reason(await w.a.signOwnerDecisions(by(a, { editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }), session)), "owner_signature_required");
 	ok(await w.a.signOwnerDecisions(by(b, { editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }), session));
