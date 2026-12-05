@@ -154,7 +154,7 @@ export const PREVIEW_ROWS = ROWS.map(([label]) => label);
 
 // The open reservations a policy would not approve (05-treasury, recheck before execution), and what ends each. With
 // csrf, the policy is in force and a one-off has its Release; a subscription's month never has one.
-export type Flagged = { rows: Unapproved[]; months: ReadonlySet<string>; businesses: { id: string; name: string }[] };
+type Flagged = { rows: Unapproved[]; months: ReadonlySet<string>; businesses: { id: string; name: string }[] };
 function flaggedTable(f: Flagged, csrf: string | null): Html {
 	const name = (id: string) => f.businesses.find((b) => b.id === id)?.name ?? id;
 	const end = (u: Unapproved) =>

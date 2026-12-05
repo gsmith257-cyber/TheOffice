@@ -142,8 +142,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			return redirect(to);
 		};
 		// The record in force and control's own start check of it, for the decisions page.
-		const decisions = async (errors: string[] | null, draft: string | null) =>
-			decisionsPage(await cfg.reads.decisions(), await cfg.control.startCheck(now().slice(0, 10) as IsoDay), session.csrf, errors, draft);
+		const decisions = async (errors: string[] | null, draft: string | null) => {
+			const [d, check] = await Promise.all([cfg.reads.decisions(), cfg.control.startCheck(now().slice(0, 10) as IsoDay)]);
+			return decisionsPage(d, check, session.csrf, errors, draft);
+		};
 		// Read only by the pages that ask a passkey to sign.
 		const signer = async () => ({ rpId: cfg.rpId, credentials: await cfg.reads.passkeys() });
 
