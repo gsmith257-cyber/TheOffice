@@ -71,7 +71,8 @@ export type ReceiptResult = {
 	connector: ConnectorId;
 	operation: string;
 	sent_at: Instant;
-	// `answered`: a stop runbook call's answer, which the next round's plan judges from fresh reads.
+	// `answered`: a runbook read's answer, which the next round's plan judges. A runbook write's receipt says `effect` when
+	// the adapter reads its answer as landed and `no_effect` when not, with no effect stored: it moved no money.
 	answer: "effect" | "no_effect" | "no_response" | "not_sent" | "answered";
 	effect: Effect | null;
 	trigger: ActionRequestEvent | null;
@@ -410,8 +411,9 @@ export function executor(cfg: Config) {
 	// effect. A lost answer makes the action ambiguous, and the next round starts only once that call can no longer
 	// land, so its fresh reads see it if it did and nothing is sent twice (G-16). The owner stop does not halt it, since
 	// it is the stop's own runbook. When its plan still has writes after `lookupsAfterBound` answered rounds, it ends
-	// applied if a write it sent has landed, which the plan no longer holds, with the writes left in its outcome and
-	// receipt, and fails if none has. It stays ambiguous after `lookupsAfterBound` rounds with a lost answer. Its receipts
+	// applied if a write it sent has landed, with the writes left in its outcome and receipt, and fails with them in its
+	// receipt if none has. A write landed when the adapter reads its answer as landed, or, for one whose answer was lost,
+	// when a later plan no longer holds it; a write the provider refused has not landed, whatever the plan holds. It stays ambiguous after `lookupsAfterBound` rounds with a lost answer. Its receipts
 	// show which calls landed, and each write's receipt carries the write's restore.
 	// recover() starts it claimed and ambiguous, after the capability's expiry plus the landing bound.
 	async function runbook(run: Running, from: { claimed: boolean; ambiguous: boolean; deadline: number }): Promise<Outcome> {
@@ -425,7 +427,9 @@ export function executor(cfg: Config) {
 		let unanswered = 0;
 		let writes = 0;
 		let last: Omit<ReceiptResult, "answer" | "effect" | "trigger"> | null = null;
-		const sent = new Set<string | null>();
+		// The writes the provider answered as landed, and those whose answer was lost.
+		const landed = new Set<string | null>();
+		const lost = new Set<string | null>();
 		const end = async (trigger: ActionRequestEvent, answer: ReceiptResult["answer"], left: readonly Call[] = []) =>
 			(await receipt(run, { ...(last as NonNullable<typeof last>), answer, effect: null, trigger, ...(left.length ? { left } : {}) })).receipt;
 		const one = async (call: Step): Promise<unknown> => {
@@ -437,10 +441,14 @@ export function executor(cfg: Config) {
 			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt), ...(call.restore ? { restore: call.restore } : {}) };
 			if (first && sentAt >= Date.parse(p.expires_at)) throw new Expired();
 			const got = await send(req);
+			const write = conn.manifest.operations[call.operation]?.effect === "write";
 			if (got) {
-				await receipt(run, { ...last, answer: "answered", effect: null, trigger: null });
+				const effect = write && adapter.read(call, got.answer) !== null;
+				if (effect) landed.add(call.key);
+				await receipt(run, { ...last, answer: !write ? "answered" : effect ? "effect" : "no_effect", effect: null, trigger: null });
 				return got.answer;
 			}
+			if (write) lost.add(call.key);
 			await receipt(run, { ...last, answer: "no_response", effect: null, trigger: ambiguous ? null : "result_unknown" });
 			ambiguous = true;
 			deadline = sentAt + conn.manifest.retry.max_landing_seconds * 1000;
@@ -452,11 +460,10 @@ export function executor(cfg: Config) {
 				if (!plan.length) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect"), writes };
 				if (++full > limit) {
 					const left = plan.map(({ restore, ...c }) => c);
-					if ([...sent].some((k) => !plan.some((c) => c.key === k))) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", left), writes, left };
+					if (landed.size || [...lost].some((k) => !plan.some((c) => c.key === k))) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", left), writes, left };
 					return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect", left) };
 				}
 				for (const call of plan) {
-					sent.add(call.key);
 					await one(call);
 					writes++;
 				}

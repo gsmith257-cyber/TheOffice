@@ -96,12 +96,17 @@ export class Stripe implements Adapter {
 		return { operation: "refunds", params: {}, query: {}, body: null, key };
 	}
 
-	// A refund Stripe made, pending or done, is an effect. An error answer, or a refund that failed, is none.
+	// A refund Stripe made, pending or done, is an effect. An error answer, or a refund that failed, is none. A runbook
+	// write landed when Stripe answers with the object it names in the state the write set, and moved no money.
 	read(call: Call, answer: unknown): Effect | null {
 		const effect = (r: Record<string, unknown> | undefined): Effect | null =>
 			r?.object === "refund" && typeof r.id === "string" && Number.isSafeInteger(r.amount) && r.status !== "failed" && r.status !== "canceled" ? { provider_ref: r.id, amount_cents: r.amount as number } : null;
-		if (call.operation === "refund") return effect(answer as Record<string, unknown>);
+		const o = answer as Record<string, unknown> | null;
+		const landed = (object: string, id: string | undefined, set: boolean): Effect | null => (id !== undefined && o?.object === object && o.id === id && set ? { provider_ref: id, amount_cents: 0 } : null);
+		if (call.operation === "refund") return effect(o ?? undefined);
 		if (call.operation === "refunds") return effect(rows(answer).find((r) => (r.metadata as Record<string, unknown> | undefined)?.[KEY_FIELD] === call.key));
+		if (call.operation === "pause") return landed("subscription", call.params.subscription, sameCollection(o?.pause_collection as PauseCollection, collectionSetBy(call)));
+		if (call.operation === "void_invoice") return landed("invoice", call.params.invoice, o?.status === "void");
 		throw new Error(`stripe: unexpected answer to ${call.operation}`);
 	}
 }
@@ -137,6 +142,13 @@ export function checkoutCall(o: Offer, key: string): Call {
 //     collection. The owner's resume sends it to put back exactly what the stop changed.
 export const listCall = (operation: "subscriptions" | "open_invoices"): Call => ({ operation, params: {}, query: {}, body: null, key: null });
 type PauseCollection = { behavior?: unknown; resumes_at?: unknown } | null | undefined;
+// The pause_collection a pause write leaves on its subscription: an empty one resumes collection, and a write that
+// names no resumes_at is only sent where the subscription had none.
+const collectionSetBy = (call: Call): PauseCollection => {
+	const pc = call.body?.pause_collection as PauseCollection | "";
+	return pc === "" || !pc ? null : { behavior: pc.behavior, resumes_at: pc.resumes_at === undefined || pc.resumes_at === "" ? null : pc.resumes_at };
+};
+const sameCollection = (a: PauseCollection, b: PauseCollection): boolean => (a ?? null) === (b ?? null) || (!!a && !!b && a.behavior === b.behavior && (a.resumes_at ?? null) === (b.resumes_at ?? null));
 export function pauseCalls(subscriptions: readonly Record<string, unknown>[], invoices: readonly string[], voidOpen: boolean, key: string): Step[] {
 	const chosen = voidOpen ? "void" : "keep_as_draft";
 	const pause = (subscription: string, body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription }, query: {}, body, key: k });

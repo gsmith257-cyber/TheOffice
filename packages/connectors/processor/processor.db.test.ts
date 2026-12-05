@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import { promisify } from "node:util";
 import type { Action } from "@theoffice/core/authority/action.ts";
 import { digestOf } from "@theoffice/core/authority/digest.ts";
@@ -39,10 +39,13 @@ before(async () => {
 	u.username = "office_executor";
 	execPool = new pg.Pool({ connectionString: u.toString(), max: 4 });
 });
-// The ledger runs its transactions on one connection, as control does.
+// The ledger runs its transactions on one connection, as control does. Each test's worlds give theirs back when it
+// ends, so the control pool never runs out however many tests there are.
 const clients: pg.PoolClient[] = [];
+afterEach(() => {
+	for (const c of clients.splice(0)) c.release();
+});
 after(async () => {
-	for (const c of clients) c.release();
 	await execPool.end();
 	await s.drop();
 });
