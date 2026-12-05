@@ -54,7 +54,8 @@ export type Resolved = {
 	// action.merchant and action.account are what the ledger matches a bank line on (docs/spec/05-treasury.md).
 	purchase: { merchant: string; checkout_domain: string; payment_details: string; quoted_at: Instant; amount_cents: Cents; currency: "USD" };
 	refund: { original_charge: string; currency: "USD" };
-	"mail.send": { recipients: readonly string[]; in_pattern: boolean };
+	// A reply names the inbound message it answers and the connector it came in through. Null for a new message.
+	"mail.send": { recipients: readonly string[]; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null };
 	"connector.grant_scope": { provider: string; in_pattern: boolean };
 	"connector.set_data_classes": { provider: string; in_pattern: boolean };
 	"vendor.update_payment_details": { merchant: string; usable_after_hours: 72 };

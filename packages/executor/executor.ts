@@ -51,7 +51,8 @@ export type Config = {
 
 // `disallowed`: the adapter or the manifest's allowlist refused the request before it existed, so nothing was claimed
 // or sent, such as a refund that names anything but its original charge (G-57).
-export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "disallowed";
+// `suppressed`: a mail recipient unsubscribed after the approval (G-50).
+export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "disallowed" | "suppressed";
 
 // The outcome the executor reports. `applied` is a stop runbook action whose last plan was empty. A call stays ambiguous when the owner stop halts its lookups, which makes it
 // residual exposure, or when the provider stops answering them after the landing bound. Reconciliation against the
@@ -66,14 +67,17 @@ export type Result = { ok: true; value: Outcome } | { ok: false; reason: Refusal
 
 // A receipt's result: which call, what was sent, and what came back. Typed fields only (G-25).
 export type ReceiptResult = {
-	// The call's provider.called event. Null on the receipt recover() writes for a write whose process died with it.
+	// The call's provider.called event. Null on the receipt recover() writes for a write whose process died with it, and
+	// for a later call of a write that an owner stop or the capability's expiry kept from being sent.
 	call: string | null;
 	connector: ConnectorId;
 	operation: string;
 	sent_at: Instant;
 	// `answered`: a runbook read's answer, which the next round's plan judges. A runbook write's receipt says `effect` when
 	// the adapter reads its answer as landed and `no_effect` when not, with no effect stored: it moved no money.
-	answer: "effect" | "no_effect" | "no_response" | "not_sent" | "answered";
+	// "prepared": an earlier call of a write that takes several, answered. "accepted": the provider took the call and
+	// said nothing of its effect, so a lookup decides it.
+	answer: "effect" | "no_effect" | "prepared" | "accepted" | "no_response" | "not_sent" | "answered";
 	effect: Effect | null;
 	trigger: ActionRequestEvent | null;
 	// A stop runbook write's undo, which the owner's resume sends to put back what the write changed.
@@ -148,6 +152,11 @@ export function executor(cfg: Config) {
 	// destination: the adapter sends the action's own fields.
 	function connectorFor(a: Action): Live | undefined {
 		if ("connector" in a) return live.get(a.connector);
+		// A reply goes out through the connector its thread came in through, which must be the business's own.
+		if (a.kind === "mail.send") {
+			const c = a.thread ? live.get(a.thread.connector) : undefined;
+			return c?.business === a.business ? c : undefined;
+		}
 		if (a.kind === "purchase") return [...live.values()].find((c) => c.business === a.business && c.provider === a.vendor);
 		if (a.kind === "refund") return [...live.values()].find((c) => c.business === a.business && c.manifest.rail === "processor_refund");
 		return undefined;
@@ -264,6 +273,10 @@ export function executor(cfg: Config) {
 				const { subject, revoked } = await subjectOf(c, p, a, conn);
 				const blockers = blockedBy(subject, guardsOf(all, revoked), now);
 				if (blockers.length) refuse("blocked", blockers);
+				// G-50: a recipient who unsubscribed after the approval is refused here, before the provider call. Every
+				// recipient and every suppression row is an address as the database stored it, its own lower() in any locale,
+				// so the comparison is exact.
+				if (a.kind === "mail.send" && (await c.query("select from mail_suppression where business = $1 and address = any($2)", [a.business, a.recipients])).rowCount) refuse("suppressed");
 				if (p.reservation) {
 					const r = await treasury(within(c), entity).recheck(p.reservation, now);
 					if (r !== "ok") throw new Refused({ ok: false, reason: "recheck_failed", recheck: r });
@@ -389,21 +402,78 @@ export function executor(cfg: Config) {
 		if (row.state !== "ready") return refuse("not_ready");
 		const running = { p, a, conn };
 		if (ACTION_KINDS[a.kind].runbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
-		const call = conn.adapter.write(a, p.idempotency_key);
-		const req = request(conn, call);
-		const callId = await called(running, call, req, true);
-		const sentAt = clock.now();
-		const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
-		// A capability that expired while it was claimed is never sent, so a later lookup can bound the landing time by
-		// the capability's expiry.
-		if (sentAt >= Date.parse(p.expires_at)) return finished(await receipt(running, { ...base, answer: "not_sent", effect: null, trigger: "no_effect_confirmed" }), false);
-		const got = await send(req);
-		if (got) {
-			const effect = conn.adapter.read(call, got.answer);
-			return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
+		const bound = conn.manifest.retry.max_landing_seconds * 1000;
+		let call = await conn.adapter.write(a, p.idempotency_key);
+		let req = request(conn, call);
+		let callId: string | null = await called(running, call, req, true);
+		// Each call of the write in turn. Only the last can have its effect, so a write stopped before its last call has
+		// none.
+		for (;;) {
+			const sentAt = clock.now();
+			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
+			const none = async (answer: ReceiptResult["answer"]) => {
+				await discard(running);
+				return finished(await receipt(running, { ...base, answer, effect: null, trigger: "no_effect_confirmed" }), false);
+			};
+			// A capability that expired while it was claimed sends nothing more, so a later lookup can bound the landing time
+			// by the capability's expiry.
+			if (callId === null || sentAt >= Date.parse(p.expires_at)) return none("not_sent");
+			const got = await send(req);
+			if (!got) {
+				await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
+				return resolve(running, sentAt + bound);
+			}
+			let next: Call | null;
+			try {
+				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
+				if (next) req = request(conn, next);
+			} catch (e) {
+				if (e instanceof Disallowed) return none("prepared");
+				throw e;
+			}
+			if (!next) {
+				const effect = conn.adapter.read(call, got.answer);
+				if (effect === "unknown") {
+					await receipt(running, { ...base, answer: "accepted", effect: null, trigger: "result_unknown" });
+					return resolve(running, sentAt + bound);
+				}
+				return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
+			}
+			await receipt(running, { ...base, answer: "prepared", effect: null, trigger: null });
+			call = next;
+			// The next call has its own provider.called, and an owner stop placed since the claim keeps it from leaving.
+			try {
+				callId = await called(running, call, req, false);
+			} catch (e) {
+				if (!(e instanceof Refused && e.result.reason === "blocked")) throw e;
+				callId = null;
+			}
 		}
-		await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
-		return resolve(running, sentAt + conn.manifest.retry.max_landing_seconds * 1000);
+	}
+
+	// Before a write's end without effect is recorded, what it left at the provider under its key, such as a reply draft,
+	// is listed and removed: each call with its provider.called row first and a receipt that decides nothing. So a crash
+	// here repeats the cleanup on recovery. An owner stop keeps these calls too, and a call that fails or gets no answer
+	// ends the cleanup.
+	async function discard(run: Running): Promise<void> {
+		const d = run.conn.adapter.discard;
+		if (!d) return;
+		const once = async (call: Call): Promise<{ answer: unknown } | null> => {
+			const req = request(run.conn, call);
+			let callId: string;
+			try {
+				callId = await called(run, call, req, false);
+			} catch (e) {
+				if (e instanceof Refused && e.result.reason === "blocked") return null;
+				throw e;
+			}
+			const base = { call: callId, connector: run.conn.id, operation: call.operation, sent_at: iso(clock.now()), effect: null, trigger: null };
+			const got = await send(req).catch(() => null);
+			await receipt(run, { ...base, answer: got ? "no_effect" : "no_response" });
+			return got;
+		};
+		const listed = await once(d.list(run.p.idempotency_key, run.a));
+		for (const call of listed ? d.remove(listed.answer, run.a) : []) if (!(await once(call))) return;
 	}
 
 	// A runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,
@@ -489,7 +559,7 @@ export function executor(cfg: Config) {
 		const every = cfg.lookupEveryMs ?? 15_000;
 		let unanswered = 0;
 		for (;;) {
-			const call = conn.adapter.lookup(p.idempotency_key);
+			const call = conn.adapter.lookup(p.idempotency_key, run.a);
 			const req = request(conn, call);
 			let callId: string;
 			try {
@@ -502,9 +572,13 @@ export function executor(cfg: Config) {
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
 			const got = await send(req);
 			if (got) {
-				const effect = conn.adapter.read(call, got.answer);
+				const read = conn.adapter.read(call, got.answer);
+				const effect = read === "unknown" ? null : read;
 				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
-				if (sentAt >= deadline) return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
+				if (sentAt >= deadline) {
+					await discard(run);
+					return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
+				}
 				await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: null });
 			} else {
 				await receipt(run, { ...base, answer: "no_response", effect: null, trigger: null });
@@ -534,15 +608,15 @@ export function executor(cfg: Config) {
 			const conn = connectorFor(a);
 			if (!conn) continue;
 			const run = { p, a, conn };
+			// The process died with the write in flight: its result is unknown until a lookup finds it. The receipt names
+			// the action's kind, since the write's call may no longer build, such as a reply whose approved body has gone.
+			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
+			const deadline = Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000;
 			if (ACTION_KINDS[a.kind].runbook) {
-				const sent_at = iso(Date.parse(String(r.claimed_at)));
-				if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at, answer: "no_response", effect: null, trigger: "result_unknown" });
-				out.push({ capability: p.capability, outcome: await runbook(run, { claimed: true, ambiguous: true, deadline: Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000 }) });
+				out.push({ capability: p.capability, outcome: await runbook(run, { claimed: true, ambiguous: true, deadline }) });
 				continue;
 			}
-			// The process died with the write in flight: its result is unknown until a lookup finds it.
-			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: conn.adapter.write(a, p.idempotency_key).operation, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
-			out.push({ capability: p.capability, outcome: await resolve(run, Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000) });
+			out.push({ capability: p.capability, outcome: await resolve(run, deadline) });
 		}
 		return out;
 	}

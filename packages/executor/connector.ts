@@ -18,12 +18,22 @@ export type Effect = { provider_ref: string; amount_cents: number };
 export interface Adapter {
 	// The manifest as its manifest.json holds it. The executor parses it when it loads the connector.
 	readonly manifest: unknown;
-	// The write an action asks for. It uses only the action's fields and resolves nothing.
-	write(action: Action, key: string): Call;
-	// The read that finds the write's effect by its idempotency key.
-	lookup(key: string): Call;
-	// What an answer to `call` says happened: the effect, or null when the provider confirms there is none.
-	read(call: Call, answer: unknown): Effect | null;
+	// The write an action asks for, or its first call. It uses only the action's fields and resolves nothing.
+	write(action: Action, key: string): Call | Promise<Call>;
+	// For a write that takes several calls, such as a Graph reply (createReply, PATCH, send): the call after `call`,
+	// built from its answer, or null when `call` was the last. Only the last call can have the write's effect. It throws
+	// Disallowed when the answer shows the write must not go on, and the executor then records no effect.
+	next?(call: Call, answer: unknown, action: Action): Call | null | Promise<Call | null>;
+	// For a write that can leave something at the provider when it ends without its effect, such as a reply draft: the
+	// read that lists what carries the write's key, and the calls that remove each item that answer names.
+	discard?: { list(key: string, action: Action): Call; remove(answer: unknown, action: Action): Call[] };
+	// The read that finds the write's effect by its idempotency key, with the action for the route it names (a mail
+	// reply's mailbox).
+	lookup(key: string, action: Action): Call;
+	// What an answer to `call` says happened: the effect; null when the provider confirms there is none; or "unknown"
+	// when the provider accepted the call and said nothing of its effect (Graph answers a send with 202 and no body), so
+	// the executor looks the effect up by its key, as after a lost answer.
+	read(call: Call, answer: unknown): Effect | null | "unknown";
 	// A runbook action, which is several calls, such as the stop runbook's (docs/spec/07-security.md#the-owner-stop):
 	// the writes still needed, found with reads that `read` sends as the executor sends every call, judged at the
 	// executor's `now`. The plan leaves out what the reads show is already done, and each write sets a state rather

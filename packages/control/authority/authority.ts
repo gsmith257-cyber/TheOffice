@@ -13,14 +13,14 @@ import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
 import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrEscalate, route, treasuryApprover } from "../../core/authority/decision.ts";
 import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
-import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
 import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
-import { type ActionRequestId, type BusinessId, type CapabilityId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
@@ -40,6 +40,11 @@ export type Refusal =
 	| "unknown_charge"
 	| "refund_above_charge"
 	| "unknown_connector"
+	| "unknown_lead"
+	| "unknown_customer"
+	| "data_flow"
+	| "contact_pending"
+	| "no_sender"
 	| "card_limit_above_envelopes"
 	| "requester_is_fixed_approver"
 	| "wrong_state"
@@ -217,8 +222,11 @@ export function authority(cfg: Config) {
 				return { ...d, provider: await liveProvider(pool, d) };
 			case "billing.resume":
 				return resolveResume(pool, d);
+			case "mail.send":
+				return resolveMail(d);
 			default:
-				// The customer and connector registries arrive with PR-11.
+				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
+				// registries no merged pull request builds yet.
 				return refuse("registry_unavailable");
 		}
 	}
@@ -248,6 +256,25 @@ export function authority(cfg: Config) {
 		const target = (x: Restore) => canonical({ operation: x.operation, params: x.params });
 		const restores = rows.sort((x, y) => (target(x) < target(y) ? -1 : 1));
 		return { ...d, provider, void_open_invoices: (pause.action as ActionOf<"billing.pause">).void_open_invoices, restores };
+	}
+
+	// A lead is an inbound message of this business, and its one free-text recipient is the sender, never a Reply-To
+	// the sender chose. It may receive public and business-internal data only (docs/spec/07-security.md). A customer
+	// resolves to the latest contact on file, and a contact still pending gets no customer data (G-23). No connector
+	// sends a new message to a customer yet, so one that passes those checks is refused rather than approved and stranded.
+	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
+		const open: readonly DataClass[] = ["public", "business_internal"];
+		if ("lead" in d.to) {
+			const m = await one(pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.to.lead]);
+			if (!m) return refuse("unknown_lead");
+			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
+			return { ...d, recipients: [String(m.from_address)], in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) } };
+		}
+		const c = await one(pool, "select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at desc limit 1", [d.business, d.to.customer]);
+		if (!c) return refuse("unknown_customer");
+		if (!d.data.every((x) => x === "customer_personal" || open.includes(x))) return refuse("data_flow");
+		if (c.state !== "confirmed" && !d.data.every((x) => open.includes(x))) return refuse("contact_pending");
+		return refuse("no_sender");
 	}
 
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details
