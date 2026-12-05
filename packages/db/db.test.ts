@@ -2,7 +2,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/db/db.test.ts
 // The URL's user must be a superuser. Each run creates a scratch database and drops it.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
@@ -11,7 +11,8 @@ import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
 const name = `office_test_${process.pid}`;
-const url = Object.assign(new URL(admin), { pathname: `/${name}` }).toString();
+const at = (db: string) => Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
+const url = at(name);
 
 const OWNER = "set role office_owner;";
 const as = (role: string) => `set session authorization ${role};`;
@@ -34,6 +35,16 @@ const sqlAsync = (body: string, prefix = "") =>
 	});
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const json = <T>(r: Result): T => (ok(r), JSON.parse(r.stdout));
+// A migrate run in its own process, as `node migrate.ts` runs it.
+const migrateProcess = (db: string) =>
+	new Promise<Result>((resolve) => {
+		const p = spawn(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at(db) } });
+		let stdout = "";
+		let stderr = "";
+		p.stdout.on("data", (d) => (stdout += d));
+		p.stderr.on("data", (d) => (stderr += d));
+		p.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
+	});
 
 const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(26, "0")}`;
 const E = id("ent", 1), B = id("biz", 1), P = id("pol", 1), REQUESTER = id("role", 1), APPROVER = id("role", 2), REQ = id("req", 1);
@@ -82,7 +93,6 @@ test("the migration gives an empty schema, and a rerun applies nothing", async (
 // with "tuple concurrently updated", and C applies 0001 a second time.
 test("migrate runs started together on one cluster, on two databases and on one, all succeed", async () => {
 	const dbs = [`${name}_a`, `${name}_b`];
-	const at = (db: string) => Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
 	ok(psql(admin, dbs.map((d) => `create database ${d};`).join("\n")));
 	const waiting = async (db: string, n: number) => {
 		for (let i = 0; i < 300; i++) {
@@ -93,17 +103,7 @@ test("migrate runs started together on one cluster, on two databases and on one,
 	};
 	const blocker = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", at(dbs[0] as string)]);
 	const runs: Promise<Result>[] = [];
-	const start = (db: string) =>
-		runs.push(
-			new Promise<Result>((resolve) => {
-				const p = spawn(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at(db) } });
-				let stdout = "";
-				let stderr = "";
-				p.stdout.on("data", (d) => (stdout += d));
-				p.stderr.on("data", (d) => (stderr += d));
-				p.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
-			}),
-		);
+	const start = (db: string) => runs.push(migrateProcess(db));
 	try {
 		blocker.stdin.write("begin;\ncreate table public.entity (id int);\n\\echo held\n");
 		await new Promise((resolve) => blocker.stdout.once("data", resolve));
@@ -125,15 +125,14 @@ test("migrate runs started together on one cluster, on two databases and on one,
 });
 
 // The run's lock session sits idle in its transaction while psql applies the migrations, longer than this timeout.
-test("a migrate run succeeds on a database whose sessions time out when idle in a transaction", () => {
+test("a migrate run succeeds on a database whose sessions time out when idle in a transaction", async () => {
 	const db = `${name}_idle`;
-	const at = Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
 	ok(psql(admin, `create database ${db};\nalter database ${db} set idle_in_transaction_session_timeout = '300ms';`));
 	try {
-		const r = spawnSync(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at }, encoding: "utf8" });
+		const r = await migrateProcess(db);
 		assert.equal(r.status, 0, r.stderr);
 		assert.doesNotMatch(r.stderr, /session ended/, "the lock is held for the whole run");
-		assert.equal(psql(at, "select count(*) from schema_migration;").stdout.trim(), String(migrations));
+		assert.equal(psql(at(db), "select count(*) from schema_migration;").stdout.trim(), String(migrations));
 	} finally {
 		psql(admin, `drop database if exists ${db} with (force);`);
 	}
@@ -143,18 +142,12 @@ test("a migrate run succeeds on a database whose sessions time out when idle in 
 // the server ends that session, and goes on once the table is free.
 test("a migrate run whose lock session the server ends still applies every migration and succeeds", async () => {
 	const db = `${name}_ended`;
-	const at = Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
 	ok(psql(admin, `create database ${db};`));
-	const blocker = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", at]);
+	const blocker = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", at(db)]);
 	try {
 		blocker.stdin.write("begin;\ncreate table public.entity (id int);\n\\echo held\n");
 		await new Promise((resolve) => blocker.stdout.once("data", resolve));
-		const run = new Promise<Result>((resolve) => {
-			const p = spawn(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at } });
-			let stderr = "";
-			p.stderr.on("data", (d) => (stderr += d));
-			p.on("close", (status) => resolve({ status: status ?? 1, stdout: "", stderr }));
-		});
+		const run = migrateProcess(db);
 		const lockHolder = `select pid from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'pg_catalog.pg_authid'::regclass and l.mode = 'ShareUpdateExclusiveLock' and l.granted and a.datname = '${db}'`;
 		for (let i = 0; i < 300 && psql(admin, `select count(*) from pg_stat_activity where datname = '${db}' and wait_event_type = 'Lock';`).stdout.trim() === "0"; i++) await wait(50);
 		assert.equal(psql(admin, `select count(pg_terminate_backend(pid)) from (${lockHolder}) l;`).stdout.trim(), "1");
@@ -162,7 +155,7 @@ test("a migrate run whose lock session the server ends still applies every migra
 		const r = await run;
 		assert.equal(r.status, 0, r.stderr);
 		assert.match(r.stderr, /the lock's session ended/);
-		assert.equal(psql(at, "select count(*) from schema_migration;").stdout.trim(), String(migrations));
+		assert.equal(psql(at(db), "select count(*) from schema_migration;").stdout.trim(), String(migrations));
 	} finally {
 		blocker.kill();
 		psql(admin, `drop database if exists ${db} with (force);`);
@@ -172,7 +165,6 @@ test("a migrate run whose lock session the server ends still applies every migra
 // In the process that called it: a failed run must give its lock back, or every later run on the cluster waits.
 test("a migrate run that fails releases the cluster lock, and the next run succeeds", async () => {
 	const [bad, good] = [`${name}_bad`, `${name}_good`];
-	const at = (db: string) => Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
 	ok(psql(admin, `create database ${bad};\ncreate database ${good};`));
 	try {
 		ok(psql(at(bad), "create table public.entity (id int);"));
@@ -187,7 +179,7 @@ test("a migrate run that fails releases the cluster lock, and the next run succe
 
 test("migrating a cluster where a process role could reach the owner leaves no login role that can", async () => {
 	const other = `${name}_roles`;
-	const otherUrl = Object.assign(new URL(admin), { pathname: `/${other}` }).toString();
+	const otherUrl = at(other);
 	ok(psql(admin, `
 		grant office_owner to office_runner with admin option;
 		grant office_control to office_runner;

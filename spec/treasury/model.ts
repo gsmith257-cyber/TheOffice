@@ -395,7 +395,6 @@ export function apply(s0: State, p: Policy, e: Event): { state: State; outcome: 
 	return { state: rebalance(s, p), outcome: { kind: "applied" } };
 }
 
-// Parse an owner-signed policy at the boundary. Every rule here protects an invariant the vectors rely on.
 // Every key a policy defines. parsePolicy refuses any other, as control refuses a new version that holds one, so the
 // owner never signs a rule that nothing enforces (docs/spec/05-treasury.md#owner-settings).
 const limitKeys = { share_of_free_cash_bps: true, max_cents: true };
@@ -419,6 +418,7 @@ const unknownKeys = (r: unknown, known: unknown, at: string): string[] =>
 			)
 		: [];
 
+// Parse an owner-signed policy at the boundary. Every rule here protects an invariant the vectors rely on.
 export function parsePolicy(raw: unknown): { ok: true; policy: Policy } | { ok: false; errors: string[] } {
 	const p = raw as Policy;
 	const errors: string[] = unknownKeys(raw, POLICY_KEYS, "").map((k) => `${k} is not a policy key`);
