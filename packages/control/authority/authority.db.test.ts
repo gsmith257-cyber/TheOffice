@@ -15,7 +15,8 @@ import type { Scope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, fixedApprovers, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { softPasskey } from "../../core/authority/soft-passkey.ts";
+import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { canonical } from "../../core/treasury/signed-policy.ts";
@@ -47,6 +48,7 @@ const WEEK = hoursAfter(T0, 24 * 7);
 const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller", "compliance", "independent_reviewer"];
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+const count = async (sql: string, values: unknown[] = []) => (await s.admin.query(sql, values)).rows[0].n as number;
 const approve = (expires_at: Instant = WEEK): DecisionOutcome => ({ outcome: "approved", expires_at });
 
 // One entity with a funded treasury, one business, a role per title, an owner-signed delegation for every agent
@@ -547,12 +549,129 @@ test("G-31: starting production with O-7 unset exits with owner_decision_missing
 	});
 	assert.deepEqual([start.status, start.stdout.trim()], [1, "owner_decision_missing:O-7"], start.stderr);
 	assert.deepEqual(await w.a.startRefusals("development", today), []);
-	ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: T1, decisions: decided }, owner.privateKey)));
+	ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }, owner.privateKey)));
 	assert.deepEqual(await w.a.startRefusals("production", today), []);
 });
 
+test("A policy version takes effect after the latest one: a replayed earlier version is refused and rolls nothing back", async () => {
+	const w = await world();
+	const floor = async () => (await s.admin.query("select version, document -> 'reserve' ->> 'floor_cents' as floor from policy_version where entity = $1 order by version desc limit 1", [w.entity])).rows[0];
+	const policy = vectors.policy as { reserve: object };
+	const at = (floor_cents: number, effective_at: Instant) => signDocument({ editor: "owner", effective_at, policy: { ...policy, reserve: { ...policy.reserve, floor_cents } } }, owner.privateKey);
+	const a = at(30_000, hoursAfter(T0, 24));
+	ok(await w.a.publishPolicy(a));
+	ok(await w.a.publishPolicy(at(40_000, hoursAfter(T0, 48))));
+	assert.deepEqual(await floor(), { version: 3, floor: "40000" });
+	assert.equal(reason(await w.a.publishPolicy(a)), "stale_policy", "a replay of an earlier signed version");
+	assert.equal(reason(await w.a.publishPolicy(at(50_000, hoursAfter(T0, 48)))), "stale_policy", "the same effective time as the latest");
+	assert.deepEqual(await floor(), { version: 3, floor: "40000" }, "a refused version writes nothing");
+	ok(await w.a.publishPolicy(at(50_000, hoursAfter(T0, 49))));
+	assert.deepEqual(await floor(), { version: 4, floor: "50000" });
+});
+
+test("A policy version recorded before migration 0012 has no effective time, and its replay is refused from the first publish after it", async () => {
+	const w = await world();
+	const policy = vectors.policy as { reserve: object };
+	const at = (floor_cents: number, effective_at: Instant) => signDocument({ editor: "owner", effective_at, policy: { ...policy, reserve: { ...policy.reserve, floor_cents } } }, owner.privateKey);
+	const earlier = at(30_000, hoursAfter(T0, 24));
+	// What 0012 leaves of a version published before it: the policy and its signature, and no effective time.
+	await s.admin.query("insert into policy_version (id, entity, version, document, signature) values ($1, $2, 2, $3, $4)", [newId("policy_version"), w.entity, JSON.parse(earlier).policy, JSON.parse(earlier).signature]);
+	assert.equal(reason(await w.a.publishPolicy(earlier)), "stale_policy");
+	assert.equal(await count("select max(version)::int as n from policy_version where entity = $1", [w.entity]), 2, "a refused version writes nothing");
+	ok(await w.a.publishPolicy(at(40_000, hoursAfter(T0, 23))));
+	assert.equal(reason(await w.a.publishPolicy(earlier)), "stale_policy", "and after a version with an effective time");
+});
+
+test("An owner decision record takes effect after the latest one: a replayed earlier record is refused", async () => {
+	const w = await world();
+	const today = "2026-12-01" as IsoDay;
+	const decided = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+	const { "O-7": _, ...partial } = decided;
+	const old = signDocument({ editor: "owner", effective_at: T1, decisions: partial }, owner.privateKey);
+	assert.equal(ok(await w.a.signOwnerDecisions(old)), 1);
+	const second = signDocument({ editor: "owner", effective_at: hoursAfter(T1, 1), decisions: partial }, owner.privateKey);
+	assert.equal(ok(await w.a.signOwnerDecisions(second)), 2);
+	assert.equal(ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: hoursAfter(T1, 2), decisions: decided }, owner.privateKey))), 3);
+	assert.equal(reason(await w.a.signOwnerDecisions(old)), "stale_record");
+	assert.equal(reason(await w.a.signOwnerDecisions(second)), "stale_record", "a replay of a later record than the first");
+	assert.deepEqual(await w.a.startRefusals("production", today), [], "the latest record stays in force");
+});
+
+test("The owner replaces a passkey: the new one takes effect once the owner key or an enrolled passkey signs it, and records the old one signed keep verifying until the owner removes it", async () => {
+	const w = await world();
+	const today = "2026-12-01" as IsoDay;
+	const [a, b, stranger] = [softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173")];
+	const session = { id: "sess-1", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };
+	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
+	assert.equal(reason(await w.a.enrollPasskey(by(a, a.record), session)), "owner_signature_required", "a passkey cannot enroll itself");
+	assert.equal(reason(await w.a.enrollPasskey(signDocument(a.record, ceoKey.privateKey), session)), "owner_signature_required");
+	// The operator's step: passkey.ts signs the record with the owner key, offline.
+	const dir = mkdtempSync(join(tmpdir(), "passkey-"));
+	writeFileSync(join(dir, "record.json"), JSON.stringify(a.record));
+	writeFileSync(join(dir, "owner.pem"), owner.privateKey.export({ type: "pkcs8", format: "pem" }));
+	const step = spawnSync(process.execPath, [new URL("passkey.ts", import.meta.url).pathname, join(dir, "record.json"), join(dir, "owner.pem")], { encoding: "utf8" });
+	assert.equal(step.status, 0, step.stderr);
+	assert.equal(ok(await w.a.enrollPasskey(step.stdout.trim(), session)), a.passkey.credentialId, "the operator's step binds the first passkey to the owner key");
+	const decided = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+	ok(await w.a.signOwnerDecisions(by(a, { editor: "owner", effective_at: T1, decisions: decided }), session));
+	assert.deepEqual(await w.a.startRefusals("production", today), []);
+	assert.equal(reason(await w.a.enrollPasskey(by(stranger, b.record), session)), "owner_signature_required", "a passkey nobody enrolled cannot bind another");
+	assert.equal(ok(await w.a.enrollPasskey(by(a, b.record), session)), b.passkey.credentialId);
+	assert.equal(ok(await w.a.enrollPasskey(by(a, b.record), session)), b.passkey.credentialId, "a replay changes nothing");
+	assert.deepEqual(await w.a.startRefusals("production", today), [], "the record A signed still verifies after B is enrolled");
+	ok(await w.a.publishPolicy(by(b, { editor: "owner", effective_at: T1, policy: vectors.policy }), session));
+	const removeA = { credential_id: a.passkey.credentialId, removed_at: T1 };
+	assert.equal(reason(await w.a.removePasskey(by(stranger, removeA), session)), "owner_signature_required");
+	ok(await w.a.removePasskey(by(b, removeA), session));
+	assert.equal(reason(await w.a.removePasskey(by(b, removeA), session)), "wrong_state", "a second removal of the same passkey is refused, not an error");
+	assert.equal(reason(await w.a.removePasskey(signDocument(removeA, owner.privateKey), session)), "wrong_state", "the same with the owner key");
+	assert.deepEqual(await w.a.startRefusals("production", today), OWNER_DECISION_IDS.map((id) => `owner_decision_missing:${id}`), "a removed passkey verifies nothing it signed");
+	assert.equal(reason(await w.a.signOwnerDecisions(by(a, { editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }), session)), "owner_signature_required");
+	ok(await w.a.signOwnerDecisions(by(b, { editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }), session));
+	assert.deepEqual(await w.a.startRefusals("production", today), []);
+	assert.equal(reason(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey), session)), "passkey_removed", "a removed passkey never returns");
+	const events = (await s.admin.query("select type, payload from event where entity = $1 and type like 'owner.passkey_%' order by chain, seq", [w.entity])).rows;
+	assert.deepEqual(events.map((e) => [e.type, e.payload.credential_id, e.payload.session.id]), [
+		["owner.passkey_enrolled", a.passkey.credentialId, "sess-1"],
+		["owner.passkey_enrolled", b.passkey.credentialId, "sess-1"],
+		["owner.passkey_removed", a.passkey.credentialId, "sess-1"],
+	]);
+	for (const sql of ["update owner_passkey set document = '{}'", "delete from owner_passkey"]) await assert.rejects(s.control.query(`${sql} where entity is not null`), { code: "42501" }, sql);
+});
+
+test("The owner releases by hand only an open one-off reservation the policy in force would not approve: never one it approves, a subscription's month or a claimed one (05-treasury)", async () => {
+	const w = await world();
+	const session = { id: "sess-r", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };
+	const held = async (request: ActionRequestId) => (await s.admin.query("select id, state from reservation where action_request = $1 order by month nulls first", [request])).rows;
+	const request = await readyPurchase(w);
+	const [{ id: reservation }] = await held(request);
+	assert.equal(reason(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session })), "not_flagged", "the policy in force still approves it");
+	const claimed = await readyPurchase(w);
+	await executorClaims(w, claimed, ok(await w.a.issue({ request: claimed, at: T1 })).capability);
+	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "month", unit_cents: 2800, min_term_months: 12, source: "billing page" }));
+	const plan = ok(await w.submit("gm", w.purchase({ terms: { period: "month", unit_cents: 2800, min_term_months: 12, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } })));
+	ok(await w.a.decide({ request: plan.request, approver: w.role.owner, outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: plan.request, at: T1 }));
+	const months = await held(plan.request);
+	// A GM limit below the one-off and a reserve floor that leaves almost nothing free: no limit covers the purchases or a month of the plan any more.
+	const policy = vectors.policy as { reserve: object; single_action_limits: { gm: object } };
+	ok(await w.a.publishPolicy(signDocument({ editor: "owner", effective_at: T1, policy: { ...policy, reserve: { ...policy.reserve, floor_cents: 1_990_000 }, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } } }, owner.privateKey)));
+	assert.equal(reason(await w.a.releaseReservation({ reservation, owner: w.role.ceo, at: T1, session })), "not_owner");
+	for (const m of months) assert.equal(reason(await w.a.releaseReservation({ reservation: m.id, owner: w.role.owner, at: T1, session })), "subscription_month", m.id);
+	assert.deepEqual(await held(plan.request), months, "every month stays reserved: the plan's capability names no reservation to recheck");
+	const [{ id: claimedReservation }] = await held(claimed);
+	assert.equal(reason(await w.a.releaseReservation({ reservation: claimedReservation, owner: w.role.owner, at: T1, session })), "capability_claimed", "the provider call may land");
+	assert.deepEqual(await held(claimed), [{ id: claimedReservation, state: "open" }]);
+	ok(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }));
+	assert.deepEqual(await held(request), [{ id: reservation, state: "released" }]);
+	const e = (await s.admin.query("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reservation])).rows;
+	assert.deepEqual(e.map((x) => x.payload.session), [session], "the owner's session is on treasury's event");
+	ok(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }));
+	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reservation])).rows[0].n, 1, "a replay releases nothing twice");
+});
+
 test("G-19: the action_kind table holds the registry's rows", async () => {
-	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail from action_kind order by kind collate "C"`)).rows;
+	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail, runbook from action_kind order by kind collate "C"`)).rows;
 	const want = Object.entries(ACTION_KINDS)
 		.sort(([a], [b]) => (a < b ? -1 : 1))
 		.map(([kind, k]) => ({
@@ -565,6 +684,77 @@ test("G-19: the action_kind table holds the registry's rows", async () => {
 			approvers: k.approval.mode === "routed" ? null : [...k.approval.titles],
 			stop_runbook: k.stopRunbook,
 			rail: k.rail,
+			runbook: k.runbook,
 		}));
 	assert.deepEqual(rows, want);
+});
+
+test("The owner stops and resumes one action class, one business, the entity or the portfolio; a stop that names no real target, or a kind a stop cannot block, is refused", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	const elsewhere = newId("legal_entity") as LegalEntityId;
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [elsewhere]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, elsewhere]);
+	const missing = [
+		{ scope: "business", business: newId("business"), except: [] },
+		{ scope: "business", business: "", except: [] },
+		{ scope: "business", business: other, except: [] },
+		{ scope: "action_class", business: newId("business"), kind: "purchase" },
+		{ scope: "action_class", business: w.business, kind: "teleport" },
+		{ scope: "entity", entity: elsewhere },
+		{ scope: "entity", entity: newId("legal_entity") },
+	] as unknown as Scope[];
+	const stops = await count("select count(*)::int as n from hold where class = 'stop'");
+	for (const scope of missing) assert.equal(reason(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 })), "unknown_target", JSON.stringify(scope));
+	// A stop-runbook kind is how an owner stop acts, so a stop never blocks it (07-security): a stop of one would block nothing.
+	for (const kind of Object.keys(ACTION_KINDS).filter((k) => ACTION_KINDS[k as keyof typeof ACTION_KINDS].stopRunbook))
+		assert.equal(reason(await w.a.stop({ scope: { scope: "action_class", business: w.business, kind } as never, owner: w.role.owner, at: T1 })), "not_stoppable", kind);
+	assert.equal(await count("select count(*)::int as n from hold where class = 'stop'"), stops, "a refused stop places no hold");
+	const real: Scope[] = [{ scope: "action_class", business: w.business, kind: "purchase" }, { scope: "business", business: w.business, except: [] }, { scope: "entity", entity: w.entity }, { scope: "portfolio" }];
+	for (const scope of real) {
+		const hold = ok(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 }));
+		ok(await w.a.releaseHold({ hold, by: w.role.owner, at: T1 }));
+	}
+});
+
+test("Only the owner clears an owner exception, once, with a whole number of minutes of at least one", async () => {
+	const w = await world();
+	const open = async () => {
+		const { request } = ok(await w.submit("worker", w.purchase()));
+		for (const by of [w.role.gm, w.role.director]) ok(await w.a.escalate({ request, by, at: T1 }));
+		return ok(await w.a.escalate({ request, by: w.role.ceo, at: T1 })).owner_exception as OwnerExceptionId;
+	};
+	const ox = await open();
+	assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.ceo, minutes: 3, at: T1 })), "not_owner");
+	for (const minutes of [0, -1, 1.5, Number.NaN]) assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes, at: T1 })), "invalid_minutes", String(minutes));
+	assert.equal(await count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [ox]), 1, "nothing refused cleared it");
+	ok(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 3, at: T1 }));
+	assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 2, at: T1 })), "wrong_state", "a cleared exception stays cleared");
+	const e = await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [ox]);
+	assert.deepEqual(e.rows.map((r) => r.payload.minutes), [3]);
+});
+
+test("A control transaction reads on its own connection: a resume and an approval finish on a pool of one, and beside other commands", async () => {
+	const w = await world();
+	const u = new URL(s.url);
+	u.username = "office_control";
+	u.searchParams.set("application_name", "own_connection");
+	for (const max of [1, 2, 4, 10]) {
+		const pool = new pg.Pool({ connectionString: u.toString(), max });
+		pool.on("error", () => {});
+		const a = authority({ pool, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+		const pending = ok(await w.submit("worker", w.purchase()));
+		const stop = ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: T1 }));
+		const work = Promise.all([
+			a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }),
+			a.decide({ request: pending.request, approver: w.role.gm, outcome: approve(), at: T1 }),
+			...Array.from({ length: max - 1 }, () => a.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.owner, at: T1 })),
+		]);
+		const done = await Promise.race([work, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))]);
+		if (!done) await s.admin.query("select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'own_connection'");
+		assert.ok(done, `pool of ${max}: a command waited for a second connection while it held the chain heads`);
+		assert.deepEqual(done.map(reason), done.map(() => "ok"), `pool of ${max}`);
+		for (const r of done.slice(2)) ok(await w.a.releaseHold({ hold: (r as { ok: true; value: never }).value, by: w.role.owner, at: T1 }));
+		await pool.end();
+	}
 });

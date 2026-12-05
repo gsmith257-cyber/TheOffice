@@ -1,4 +1,4 @@
-import { verify, type KeyObject } from "node:crypto";
+import { type OwnerKeys, PASSKEY_SIGNATURE, verifyOwnerSignature } from "../authority/owner-key.ts";
 import type { Parsed } from "../parse.ts";
 import { parseInstant, parseKey, type EditorKey, type Instant } from "./keys.ts";
 import { parsePolicy, type Policy } from "./policy.ts";
@@ -13,7 +13,7 @@ export const SIGNED_POLICY_REFUSALS = {
 	not_json: "the signed policy is not JSON",
 	not_canonical: "the signed policy is not canonical JSON",
 	bad_shape: "the signed policy must hold exactly editor, effective_at, policy and signature",
-	bad_signature_encoding: "signature must be 64 bytes of base64",
+	bad_signature_encoding: "signature must be 64 bytes of base64 or a passkey assertion",
 	not_ed25519: "the owner key must be an Ed25519 public key",
 	bad_signature: "signature does not verify under the owner key",
 } as const;
@@ -41,8 +41,8 @@ export function canonical(v: unknown): string {
 
 const refuse = (reason: keyof typeof SIGNED_POLICY_REFUSALS): Parsed<never> => ({ ok: false, errors: [SIGNED_POLICY_REFUSALS[reason]] });
 
-export function verifySignedPolicy(text: string, ownerKey: KeyObject): Parsed<SignedPolicy> {
-	if (ownerKey.type !== "public" || ownerKey.asymmetricKeyType !== "ed25519") return refuse("not_ed25519");
+export function verifySignedPolicy(text: string, owner: OwnerKeys): Parsed<SignedPolicy> {
+	if (owner.key.type !== "public" || owner.key.asymmetricKeyType !== "ed25519") return refuse("not_ed25519");
 	let doc: unknown;
 	try {
 		doc = JSON.parse(text);
@@ -57,9 +57,10 @@ export function verifySignedPolicy(text: string, ownerKey: KeyObject): Parsed<Si
 	if (typeof doc !== "object" || doc === null || Array.isArray(doc) || Object.keys(doc).join() !== DOCUMENT_KEYS.join())
 		return refuse("bad_shape");
 	const { signature, ...body } = doc as Record<string, unknown>;
-	const sig = typeof signature === "string" ? Buffer.from(signature, "base64") : Buffer.alloc(0);
-	if (sig.length !== 64 || sig.toString("base64") !== signature) return refuse("bad_signature_encoding");
-	if (!verify(null, Buffer.from(canonical(body)), ownerKey, sig)) return refuse("bad_signature");
+	// A raw signature is in its one canonical base64 spelling, so a policy version has exactly one signed form.
+	if (typeof signature === "string" && !signature.startsWith(PASSKEY_SIGNATURE) && Buffer.from(signature, "base64").toString("base64") !== signature) return refuse("bad_signature_encoding");
+	const why = verifyOwnerSignature(canonical(body), signature, owner);
+	if (why) return refuse(why);
 
 	const editor = parseKey<"editor">(body.editor, "editor");
 	const effectiveAt = parseInstant(body.effective_at, "effective_at");

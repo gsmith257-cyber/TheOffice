@@ -21,6 +21,7 @@ Every connector has a `manifest.json` that `control` validates on load. A connec
 | `audit_fields` | the fields each receipt records |
 | `usage_feed` | the provider operation that reports usage, used to find idle subscriptions, or the reason there is none. See [venture infrastructure](18-venture-infrastructure.md). |
 | `effects_feed` | the provider operation that lists the provider's own record of effects, for daily reconciliation against the trail, or the reason there is none. See [audit](17-audit-and-transcripts.md). |
+| `disputes` | for a connector on the `processor_refund` rail, which must have it: the dispute window in days for the payment methods its checkout accepts, and the fee per dispute. The treasury policy's `holdbacks.dispute_days` may not be shorter (G-14), and the dispute holdback adds the fee. |
 | `account` | the account directory entry. It needs `owner_recoverable_verified_at`. |
 | `bootstrap_steps` | the manual steps the owner did, and the interventions expected later |
 | `expiry`, `revocation`, `recovery` | when the grant ends, how to revoke it, how the owner recovers the account |
@@ -38,7 +39,7 @@ Agents look for missing capabilities. A GM proposes a connector with the hours o
 | Model providers | `runner` | inference on the registered routes | create the Console organizations, link plan credits if O-7 allows, issue API keys |
 | Bank read feed | `executor` | import cleared transactions. A CSV the owner uploads is acceptable. | open the account, designate the operating account |
 | Card on vendor accounts | `executor` | buy or change plans through the vendor's API or billing page | create each vendor account with the owner's login, attach the capped card |
-| Merchant processor: Stripe, under O-3 | `executor` | hosted checkout, webhooks, refunds to the original charge, payouts, billing pause | create the account and pass KYC, connect the payout account |
+| Merchant processor: Stripe, under O-3 | `executor` | hosted checkout, card only, with a required billing address; signed webhooks for sales, refunds and payouts; refunds to the original charge; payouts read for reconciliation and never written, since Stripe pays out on its own schedule and a payout route is a send-money route (G-57); billing pause | create the account and pass KYC, connect the payout account |
 | Shopify, for a venture that chooses it | `executor` | the store's products, orders, refunds, payouts and webhooks, through Shopify's Admin API. Before it goes live, its manifest must show what the Stripe connector shows: refunds only to the original payment, payouts readable for reconciliation, an `effects_feed`, and terms that allow automated access. | create the store account and complete Shopify's payment onboarding, through an onboarding packet |
 | Microsoft Graph mail | `executor` | read approved folders, draft and reply for one business mailbox, for inbound and support mail | create the shared mailbox in Outlook, register the app, assign the RBAC scope |
 | SendGrid | `executor` | send transactional and marketing email, and manage suppressions and unsubscribe groups | create the account with the owner's login, authenticate the sending domain, and issue a key with only the sending and suppression permissions, never Full Access or Billing Access |
@@ -58,10 +59,10 @@ Deferred until a venture needs them: a storefront platform, fulfillment partners
 [Security](07-security.md) holds the isolation rules. The connector-specific parts:
 
 - Change notifications are verified with the subscription secret and renewed before expiry. The connector consumes lifecycle events.
-- Missed notifications are recovered with delta queries, from cursors stored per mailbox and folder.
-- Inbound mail enters as untrusted evidence. It can open a task or a case. It cannot change a registry.
-- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out.
-- Outbound mail goes through SendGrid. SendGrid's Mail Send API can bypass every suppression list, per its documentation, so the connector never sets a bypass flag, and gate G-50 tests it. See [legal and compliance](11-legal-compliance.md).
+- Missed notifications are recovered with delta queries, from cursors stored per mailbox and folder. When Graph no longer holds a cursor's token, the round starts a full sync, and messages stored by Graph id absorb the repeat.
+- Inbound mail enters as untrusted evidence. It can open a task or a case. It cannot change a registry. A sender that is not one mail address is stored as none, so the message still opens a task and no reply can name it.
+- Outbound mail from a business carries the AI disclosure and, for commercial mail, the postal address and a working opt-out. A reply carries all three, since the connector cannot tell support mail from commercial mail. The adapter signs its unsubscribe link for the business and the recipient. Opening the link shows a confirmation form, so a mail gateway that fetches links writes nothing; posting the form, or a one-click `List-Unsubscribe-Post`, writes the `mail_suppression` row that the executor checks before every send (G-50). [PR-09a](13-build-plan.md#pr-09a-loop-cycles-watchdog-and-dead-mans-switch) serves the endpoint with the change-notification webhook.
+- A reply to inbound mail goes out through Microsoft Graph, from the business's shared mailbox: a reply draft, an update that sets every recipient field to the resolved recipient, then a send. Graph's one-call reply would also reach a `Reply-To` the sender chose. New messages, transactional and marketing, go through SendGrid, which has no connector yet, so control refuses a new message to a customer with `no_sender`. SendGrid's Mail Send API can bypass every suppression list, per its documentation, so that connector will never set a bypass flag, and gate G-50 tests it. See [legal and compliance](11-legal-compliance.md).
 
 ## SMS is deferred
 

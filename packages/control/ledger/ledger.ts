@@ -13,6 +13,7 @@ import type pg from "pg";
 import { type Input, within } from "../treasury/treasury.ts";
 import { type AccountCode, CASH, isAccountCode, LIABILITIES, SUSPENSE } from "./chart.ts";
 import { identifies, type Link, type Match, matchLine } from "./match.ts";
+import { payoutLinks } from "./processor.ts";
 import type { IsoDate, StatementLine } from "./statement.ts";
 
 export type Db = pg.ClientBase;
@@ -44,12 +45,12 @@ const firstOfNextMonth = (date: IsoDate) => {
 };
 const cents = (n: number) => n as Cents;
 const dayOf = (date: IsoDate) => `${date}T00:00:00.000Z` as Instant;
-const pair = (debit: AccountCode, credit: AccountCode, amount: number, business: BusinessId | null = null): Leg[] => [
+export const pair = (debit: AccountCode, credit: AccountCode, amount: number, business: BusinessId | null = null): Leg[] => [
 	{ account: debit, business, amount: cents(amount) },
 	{ account: credit, business, amount: cents(-amount) },
 ];
 
-async function transaction<T>(db: Db, body: () => Promise<T>): Promise<T> {
+export async function transaction<T>(db: Db, body: () => Promise<T>): Promise<T> {
 	await db.query("begin");
 	try {
 		const result = await body();
@@ -68,7 +69,7 @@ async function appendEvent(db: Db, ctx: Ctx, type: string, payload: object, caus
 }
 
 // journal.posted first, so the entry's event takes the chain heads before the entry row exists.
-async function writeEntry(db: Db, ctx: Ctx, draft: Draft, extra: { cause?: EventId; reverses?: JournalEntryId; reviewer?: RoleId; decision?: DecisionId; reservation?: ReservationId } = {}): Promise<JournalEntryId> {
+export async function writeEntry(db: Db, ctx: Ctx, draft: Draft, extra: { cause?: EventId; reverses?: JournalEntryId; reviewer?: RoleId; decision?: DecisionId; reservation?: ReservationId; processor_event?: string } = {}): Promise<JournalEntryId> {
 	const entry = newId("journal_entry");
 	const postings = draft.legs;
 	const { cause = null, ...links } = extra;
@@ -175,6 +176,7 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 			];
 		}),
 		...financing.rows.map((r): Link => ({ ...record, step: "financing", key: r.id, amount: cents(Number(r.amount)), prev: null, business: null, on: r.day, reference: r.reference })),
+		...(await payoutLinks(db, entity)),
 	];
 }
 
@@ -294,7 +296,7 @@ async function postLine(db: Db, ctx: Ctx, line: StatementLine, m: Match, on: Iso
 		const memo = on === line.postedOn ? `suspense: ${line.description}` : `suspense, posted on ${line.postedOn} in a closed period: ${line.description}`;
 		entry = await writeEntry(db, ctx, { effectiveOn: on, memo, legs }, { cause });
 	}
-	await db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry, reservation, financing) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
+	await db.query("insert into statement_line (entity, key, posted_on, amount_cents, description, entry, reservation, financing, payout) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
 		ctx.entity,
 		line.key,
 		line.postedOn,
@@ -303,6 +305,7 @@ async function postLine(db: Db, ctx: Ctx, line: StatementLine, m: Match, on: Iso
 		entry,
 		payment,
 		linked("financing"),
+		linked("payout"),
 	]);
 	return posted ? "matched" : "suspense";
 }

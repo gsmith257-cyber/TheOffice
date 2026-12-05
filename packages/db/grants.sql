@@ -51,6 +51,8 @@ grant select on table capability to office_audit;
 grant select on table capability to office_console;
 grant select, insert on table capability to office_control;
 grant select, update (claimed_at) on table capability to office_executor;
+grant select on table capability_operation to office_audit;
+grant select on table capability_operation to office_console;
 grant select on table ceiling to office_console;
 grant select, insert, update (used_cents, limit_cents) on table ceiling to office_control;
 grant select on table ceiling to office_executor;
@@ -68,6 +70,9 @@ grant select on table compliance_case to office_runner;
 grant select on table connector to office_console;
 grant select, insert, update (state) on table connector to office_control;
 grant select on table connector to office_executor;
+grant select on table customer_contact to office_console;
+grant select, insert, update (state, confirmed_at) on table customer_contact to office_control;
+grant select on table customer_contact to office_runner;
 grant select on table cycle_run to office_console;
 grant select, insert on table cycle_run to office_control;
 grant select on table decision to office_audit;
@@ -119,6 +124,9 @@ grant select on table hold to office_console;
 grant select, insert, update (released_at, released_by) on table hold to office_control;
 grant select on table hold to office_executor;
 grant select on table hold to office_runner;
+grant select on table holdback to office_audit;
+grant select on table holdback to office_console;
+grant select, insert on table holdback to office_control;
 grant select on table improvement_item to office_console;
 grant select, insert on table improvement_item to office_control;
 grant select on table improvement_item to office_runner;
@@ -131,6 +139,19 @@ grant select on table key_result to office_runner;
 grant select on table library_item to office_console;
 grant select, insert on table library_item to office_control;
 grant select on table library_item to office_runner;
+grant select on table mail_body to office_console;
+grant select, insert on table mail_body to office_control;
+grant select on table mail_body to office_executor;
+grant select on table mail_cursor to office_console;
+grant select, insert, update (deltatoken, skiptoken, updated_at) on table mail_cursor to office_executor;
+grant select on table mail_message to office_console;
+grant select, update (task) on table mail_message to office_control;
+grant select, insert on table mail_message to office_executor;
+grant select on table mail_subscription to office_console;
+grant select, insert, update (expires_at) on table mail_subscription to office_executor;
+grant select on table mail_suppression to office_console;
+grant select, insert on table mail_suppression to office_control;
+grant select on table mail_suppression to office_executor;
 grant select on table objective to office_console;
 grant select, insert on table objective to office_control;
 grant select on table objective to office_runner;
@@ -142,6 +163,9 @@ grant select on table owner_decision_record to office_console;
 grant select, insert on table owner_decision_record to office_control;
 grant select on table owner_exception to office_console;
 grant select, insert, update (cleared_at) on table owner_exception to office_control;
+grant select on table owner_passkey to office_audit;
+grant select on table owner_passkey to office_console;
+grant select, insert on table owner_passkey to office_control;
 grant select on table payment_details to office_audit;
 grant select on table payment_details to office_console;
 grant select, insert on table payment_details to office_control;
@@ -153,6 +177,13 @@ grant select on table policy_version to office_runner;
 grant select on table posting to office_audit;
 grant select on table posting to office_console;
 grant select, insert on table posting to office_control;
+grant select on table processor_event to office_audit;
+grant select on table processor_event to office_console;
+grant select on table processor_event to office_control;
+grant select, insert on table processor_event to office_executor;
+grant select on table processor_posting to office_audit;
+grant select on table processor_posting to office_console;
+grant select, insert on table processor_posting to office_control;
 grant select on table provisioning_plan to office_console;
 grant select, insert on table provisioning_plan to office_control;
 grant select on table receipt to office_audit;
@@ -262,12 +293,14 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('owner.decisions_signed', 'office_control', false, false),
 	('owner.exception_cleared', 'office_control', false, false),
 	('owner.exception_opened', 'office_control', false, false),
+	('owner.passkey_enrolled', 'office_control', false, false),
+	('owner.passkey_removed', 'office_control', false, false),
 	('owner.resume', 'office_control', false, false),
 	('owner.stop', 'office_control', false, false),
 	('period.closed', 'office_control', true, false),
 	('platform.deployed', 'office_control', false, false),
 	('policy.published', 'office_control', false, false),
-	('provider.called', 'office_executor', false, true),
+	('provider.called', 'office_executor', false, false),
 	('provisioning.planned', 'office_control', false, false),
 	('provisioning.step_done', 'office_control', false, false),
 	('provisioning.step_failed', 'office_control', false, false),

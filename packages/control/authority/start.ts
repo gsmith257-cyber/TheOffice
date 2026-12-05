@@ -1,6 +1,7 @@
 // Gate G-31: control's start check. In production it exits nonzero, naming each owner decision that is missing or
 // past its review date, before control serves anything.
 //   DATABASE_URL=... OFFICE_ENV=production OFFICE_ENTITY=ent_... OWNER_PUBLIC_KEY=<path to PEM> node start.ts
+// The owner's passkeys come from owner_passkey, each bound to the owner key (owner-key.ts).
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";

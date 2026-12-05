@@ -2,7 +2,7 @@
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
 // covers the Action. The executor uses only the Action's fields.
 import { type Cents, parseCents } from "../cents.ts";
-import { type BusinessId, type CeilingId, type ConnectorId, type ExperimentId, type JournalEntryId, type LegalEntityId, parseId } from "../ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ConnectorId, type ExperimentId, type JournalEntryId, type LegalEntityId, parseId } from "../ids.ts";
 import type { Parsed } from "../parse.ts";
 import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey, type VendorKey } from "../treasury/keys.ts";
 import { CATEGORIES, type Category } from "../treasury/policy.ts";
@@ -43,14 +43,19 @@ export type Drafts = {
 	"mail.cancel_scheduled": InBusiness<"mail.cancel_scheduled"> & { connector: ConnectorId };
 	"ledger.correction": Base<"ledger.correction"> & { business: BusinessId | null; entry: JournalEntryId; replacement: { effectiveOn: string; memo: string; legs: readonly LedgerDraftLeg[] } };
 	"venture.wind_down": InBusiness<"venture.wind_down"> & { reason: string };
+	"billing.resume": InBusiness<"billing.resume"> & { connector: ConnectorId; pause: ActionRequestId };
 };
+
+// A call that puts back what a stop runbook write changed, as the write's receipt recorded it.
+export type Restore = { operation: string; params: Readonly<Record<string, string>>; query: Readonly<Record<string, string>>; body: Readonly<Record<string, unknown>> | null; key: null };
 
 // What control adds when it resolves a draft. Every value comes from a registry no agent can write.
 export type Resolved = {
 	// action.merchant and action.account are what the ledger matches a bank line on (docs/spec/05-treasury.md).
 	purchase: { merchant: string; checkout_domain: string; payment_details: string; quoted_at: Instant; amount_cents: Cents; currency: "USD" };
 	refund: { original_charge: string; currency: "USD" };
-	"mail.send": { recipients: readonly string[]; in_pattern: boolean };
+	// A reply names the inbound message it answers and the connector it came in through. Null for a new message.
+	"mail.send": { recipients: readonly string[]; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null };
 	"connector.grant_scope": { provider: string; in_pattern: boolean };
 	"connector.set_data_classes": { provider: string; in_pattern: boolean };
 	"vendor.update_payment_details": { merchant: string; usable_after_hours: 72 };
@@ -62,6 +67,9 @@ export type Resolved = {
 	"mail.cancel_scheduled": { provider: string };
 	"ledger.correction": Record<never, never>;
 	"venture.wind_down": Record<never, never>;
+	// The restores of the pause's writes that landed or whose answer was lost, one per target, and whether the pause
+	// voided invoices: what the owner approves restarting.
+	"billing.resume": { provider: string; void_open_invoices: boolean; restores: readonly Restore[] };
 };
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
@@ -89,6 +97,7 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"mail.cancel_scheduled": ["connector", "expires_at"],
 	"ledger.correction": ["entry", "replacement", "expires_at"],
 	"venture.wind_down": ["reason", "expires_at"],
+	"billing.resume": ["connector", "pause", "expires_at"],
 };
 export type ReturnableField = (typeof RETURNABLE_FIELDS)[ActionKind][number];
 
@@ -146,6 +155,7 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"mail.cancel_scheduled": { ...business, connector: id("connector") },
 	"ledger.correction": { business: nullable(id("business")), entry: id("journal_entry"), replacement: object({ effectiveOn: text, memo: text, legs: listOf(leg) }) },
 	"venture.wind_down": { ...business, reason: text },
+	"billing.resume": { ...business, connector: id("connector"), pause: id("action_request") },
 };
 
 export function parseDraft(raw: unknown): Parsed<Draft> {

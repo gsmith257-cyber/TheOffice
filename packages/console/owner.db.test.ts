@@ -1,0 +1,399 @@
+// The owner's commands and the console's own guards on Postgres: every stop scope 07-security names, the owner's
+// session on each command's event (17-audit), the owner decision record (G-31), the policy editor's flag on open
+// reservations (05-treasury), the passkey pages, and the session, cookie, sign-in and banner rules.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/owner.db.test.ts
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { canonical } from "../core/authority/digest.ts";
+import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
+import { signDocument } from "../core/authority/signed.ts";
+import { softPasskey } from "../core/authority/soft-passkey.ts";
+import { client, type Harness, harness, OWNER } from "./harness.ts";
+
+let w: Harness;
+before(async () => {
+	w = await harness("owner");
+});
+after(() => w.close());
+
+const rows = async (sql: string, values: unknown[] = []) => (await w.s.admin.query(sql, values)).rows;
+const signedIn = async () => {
+	const c = client(w.base);
+	assert.equal((await c.signIn()).status, 200);
+	return c;
+};
+const field = (html: string, name: string) =>
+	(new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "").replace(/&(quot|#39|lt|gt|amp);/g, (_, e: string) => ({ quot: '"', "#39": "'", lt: "<", gt: ">", amp: "&" })[e] as string);
+
+test("The owner stops and resumes one action class, one business, the entity and the whole portfolio from the console", async () => {
+	const c = await signedIn();
+	const home = await c.get("/");
+	for (const scope of ["action_class", "business", "entity", "portfolio"]) assert.match(home.html, new RegExp(`name="scope" value="${scope}"`), scope);
+	const [biz, other] = w.businesses as unknown as [string, string];
+	const stops: [Record<string, string>, string][] = [
+		[{ scope: "action_class", business: biz, kind: "purchase" }, "purchase at Ledgerline Templates"],
+		[{ scope: "business", business: other }, "Quiet Hours Audio"],
+		[{ scope: "entity" }, "the entity"],
+		[{ scope: "portfolio" }, "the whole portfolio"],
+	];
+	for (const [fields, label] of stops) {
+		const r = await c.post("/stop", fields);
+		assert.match(r.html, /Stopped\. No new capability/, label);
+		assert.match(r.html, new RegExp(`Stopped: ${label}, since`), label);
+	}
+	const held = await rows("select id, scope, scope_ref, kind from hold where class = 'stop' and released_at is null order by placed_at, id");
+	assert.deepEqual(
+		held.map((h) => [h.scope, h.scope_ref, h.kind]),
+		[
+			["action_class", biz, "purchase"],
+			["business", other, null],
+			["entity", w.entity, null],
+			["portfolio", null, null],
+		],
+	);
+	for (const h of held) assert.match((await c.post("/resume", { hold: h.id })).html, /Resumed\./);
+	assert.equal((await rows("select count(*)::int as n from hold where class = 'stop' and released_at is null"))[0].n, 0);
+	// A stop that names nothing real is refused, and nothing is placed.
+	for (const fields of [{ scope: "business", business: "biz_00000000000000000000000000" }, { scope: "business", business: "" }, { scope: "action_class", business: biz, kind: "teleport" }]) {
+		const r = await c.post("/stop", fields);
+		assert.match(r.html, /Control refused: unknown target\./, JSON.stringify(fields));
+	}
+	assert.equal((await c.post("/stop", { scope: "connector" })).status, 400);
+	assert.equal((await rows("select count(*)::int as n from hold where class = 'stop' and released_at is null"))[0].n, 0);
+});
+
+test("Every console command's event carries the owner's session: its id, the owner's object id and the sign-in time", async () => {
+	const c = await signedIn();
+	const req = await w.submit("example-storage");
+	assert.match((await c.post("/approvals/decide", { request: req.request, outcome: "rejected" })).html, /Rejected purchase for Ledgerline Templates\./);
+	await c.post("/stop", { scope: "portfolio" });
+	const hold = (await rows("select id from hold where scope = 'portfolio' and released_at is null"))[0].id;
+	await c.post("/resume", { hold });
+	const ox = (await rows("insert into owner_exception (id, business, deadline, act) values ('ox_' || lpad('1', 26, '0'), $1, now() + interval '7 days', 'Sign the packet') returning id", [w.businesses[0]]))[0].id;
+	await c.post("/batch/clear", { exception: ox, active_seconds: "30" });
+	const policy = await c.post("/policy/preview", { document: JSON.stringify((await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document) });
+	const body = field(policy.html, "body");
+	assert.match((await c.post("/policy/publish", { body, signature: w.signBody(body) })).html, /Published\./);
+	const draft = await c.post("/standing/draft", { business: w.businesses[0] as string, kind: "purchase", counterparty: "example-unused", per_action: "10", period: "20", period_days: "30", days: "30", plan_unit: "", plan_term: "" });
+	const terms = field(draft.html, "body");
+	assert.match((await c.post("/standing/sign", { body: terms, signature: w.signBody(terms) })).html, /Signed\./);
+	const sta = (await rows("select id from standing_authorization where entity = $1 and counterparty = 'example-unused'", [w.entity]))[0].id;
+	// Each command's own event, found by what it names. Events sit on two chains, so seq alone does not order them.
+	const version = String((await rows("select max(version) as v from policy_version where entity = $1", [w.entity]))[0].v);
+	const named: [string, string, string][] = [
+		["approval.decided", "action_request", req.request],
+		["owner.stop", "hold", hold],
+		["owner.resume", "hold", hold],
+		["owner.exception_cleared", "owner_exception", ox],
+		["policy.published", "version", version],
+		["standing_authorization.signed", "standing_authorization", sta],
+	];
+	const events = [];
+	for (const [type, key, value] of named) events.push(...(await rows("select type, payload -> 'session' as session from event where type = $1 and payload ->> $2 = $3", [type, key, value])));
+	assert.deepEqual(events.map((e) => e.type), named.map(([type]) => type));
+	const first = events[0].session;
+	assert.equal(first.oid, OWNER.oid);
+	assert.match(first.id, /^[A-Za-z0-9_-]{22}$/);
+	assert.ok(Date.parse(first.signed_in_at) <= Date.now());
+	for (const e of events) assert.deepEqual(e.session, first, e.type);
+	// Another sign-in is another session.
+	const c2 = await signedIn();
+	await c2.post("/stop", { scope: "portfolio" });
+	const again = await rows("select payload -> 'session' as session, payload ->> 'hold' as hold from event where type = 'owner.stop' order by seq desc limit 1");
+	assert.notEqual(again[0].session.id, first.id);
+	await c2.post("/resume", { hold: again[0].hold });
+});
+
+test("G-31: the owner signs the owner decision record from the console with the passkey, and control's start check reads it", async () => {
+	const c = await signedIn();
+	const page = await c.get("/decisions");
+	assert.equal(page.status, 200);
+	assert.match(page.html, /O-7/);
+	const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+	const bad = await c.post("/decisions/preview", { document: JSON.stringify({ ...decisions, "O-99": decisions["O-1"] }) });
+	assert.equal(bad.status, 422);
+	assert.match(bad.html, /O-99 is not an owner decision id/);
+	const preview = await c.post("/decisions/preview", { document: JSON.stringify(decisions) });
+	const body = field(preview.html, "body");
+	assert.deepEqual(JSON.parse(body).decisions, decisions);
+	assert.match((await c.post("/decisions/sign", { body, signature: w.signBody(body, { flags: 0x01 }) })).html, /Control refused: owner signature required\./, "an assertion without user verification");
+	assert.match((await c.post("/decisions/sign", { body, signature: w.signBody(body) })).html, /Signed\. The owner decision record is version 1\./);
+	assert.deepEqual(await w.a.startRefusals("production", "2026-12-04" as never), []);
+	const e = await rows("select payload from event where type = 'owner.decisions_signed'");
+	assert.equal(e[0].payload.session.oid, OWNER.oid);
+	assert.match((await c.get("/decisions")).html, /Version 1/);
+	// A new version is what the page shows, not the first.
+	const next = field((await c.post("/decisions/preview", { document: JSON.stringify({ ...decisions, "O-1": { ...decisions["O-1"], answer: "changed at the review" } }) })).html, "body");
+	assert.match((await c.post("/decisions/sign", { body: next, signature: w.signBody(next) })).html, /Signed\. The owner decision record is version 2\./);
+	const page2 = (await c.get("/decisions")).html;
+	assert.match(page2, /Version 2 is in force\./);
+	assert.match(page2, /<td>O-1<\/td><td>changed at the review<\/td>/);
+});
+
+test("The policy preview flags each open reservation the proposed policy would not approve", async () => {
+	const c = await signedIn();
+	// A $20 one-off approved by the GM, then reserved: open, approved under the GM's limit.
+	const small = await w.submitOnce();
+	const at = new Date().toISOString() as never;
+	assert.ok((await w.a.decide({ request: small.request, approver: w.role.gm, outcome: { outcome: "approved", expires_at: w.purchase().expires_at as never }, at })).ok);
+	const reserved = await w.a.reserve({ request: small.request, at });
+	assert.ok(reserved.ok && reserved.value.reservation);
+	const policy = (await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document;
+	const same = await c.post("/policy/preview", { document: JSON.stringify(policy) });
+	assert.match(same.html, /No open reservation needs a higher approver under this policy\./);
+	const lower = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
+	const flagged = await c.post("/policy/preview", { document: JSON.stringify(lower) });
+	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td>`));
+});
+
+test("The owner releases by hand a one-off reservation the policy in force would not approve, and the console shows a subscription's months without a Release (05-treasury)", async () => {
+	const h = await harness("release");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const q = async (sql: string, values: unknown[] = []) => (await h.s.admin.query(sql, values)).rows;
+		const at = new Date().toISOString() as never;
+		const once = await h.submitOnce();
+		assert.ok((await h.a.decide({ request: once.request, approver: h.role.gm, outcome: { outcome: "approved", expires_at: h.purchase().expires_at as never }, at })).ok);
+		const reserved = await h.a.reserve({ request: once.request, at });
+		assert.ok(reserved.ok && reserved.value.reservation);
+		const one = reserved.value.reservation;
+		const plan = await h.submit("example-hosting");
+		assert.ok((await h.a.decide({ request: plan.request, approver: h.role.owner, outcome: { outcome: "approved", expires_at: h.purchase().expires_at as never }, at })).ok);
+		assert.ok((await h.a.reserve({ request: plan.request, at })).ok);
+		const months = (await q("select id from reservation where action_request = $1 order by month", [plan.request])).map((r) => r.id as string);
+		const row = (html: string, id: string) => new RegExp(`<tr data-reservation="${id}">.*?</tr>`).exec(html)?.[0] ?? "";
+		const policy = (await q("select document from policy_version where entity = $1 order by version desc limit 1", [h.entity]))[0].document;
+		// A GM limit below the one-off and a reserve floor that leaves almost nothing free: neither is approved now.
+		const high = { ...policy, reserve: { ...policy.reserve, floor_cents: 1_990_000 }, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
+		const preview = await c.post("/policy/preview", { document: JSON.stringify(high) });
+		assert.ok(row(preview.html, one), "the preview flags the one-off");
+		for (const m of months) assert.match(row(preview.html, m), /Cancel the subscription to end it/, m);
+		assert.doesNotMatch(preview.html, /action="\/reservations\/release"/, "nothing is released before the policy is in force");
+		assert.match((await c.post("/reservations/release", { reservation: one })).html, /Control refused: not flagged\./, "the policy in force still approves it");
+		const body = field(preview.html, "body");
+		assert.match((await c.post("/policy/publish", { body, signature: h.signBody(body) })).html, /Published\./);
+		const page = (await c.get("/policy")).html;
+		assert.match(row(page, one), /<form method="post" action="\/reservations\/release">/);
+		for (const m of months) {
+			assert.match(row(page, m), /Cancel the subscription to end it/, m);
+			assert.doesNotMatch(row(page, m), /<form/, m);
+		}
+		assert.match((await c.post("/reservations/release", { reservation: months[0] as string })).html, /Control refused: subscription month\./);
+		assert.match((await c.post("/reservations/release", { reservation: one })).html, /Released\. Its money is free again\./);
+		assert.deepEqual((await q("select state, count(*)::int as n from reservation where action_request in ($1, $2) group by state order by state", [once.request, plan.request])), [{ state: "open", n: 12 }, { state: "released", n: 1 }]);
+		assert.equal((await q("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [one]))[0].payload.session.oid, OWNER.oid);
+		assert.match((await c.post("/reservations/release", { reservation: "res_00000000000000000000000000" })).html, /Control refused: treasury rejected\./);
+	} finally {
+		await h.close();
+	}
+});
+
+test("The passkey page enrolls the owner's passkey in the browser, and no page takes a private key", async () => {
+	const c = await signedIn();
+	const page = await c.get("/passkey");
+	assert.equal(page.status, 200);
+	assert.match(page.html, /data-enroll data-rp-id="localhost"/);
+	assert.match(page.html, new RegExp(`<li><code>${w.authenticator.passkey.credentialId}</code>`));
+	assert.equal((await c.get("/key")).status, 404);
+	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js"]) {
+		const html = (await c.get(path)).html;
+		assert.doesNotMatch(html, /pkcs8|importKey|name="(private|key)"/i, path);
+	}
+});
+
+test("The owner enrolls a first passkey through the operator's step, adds a second that the first signs, and removes the first; a record the first signed stays in force until then", async () => {
+	const h = await harness("passkeys", { enrolled: false });
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator;
+		const empty = await c.get("/passkey");
+		assert.match(empty.html, /No passkey is enrolled yet/);
+		assert.match(empty.html, /<form method="post" action="\/passkey\/enroll"/, "the operator's signed record is pasted here");
+		assert.match((await c.post("/passkey/enroll", { document: canonical({ ...a.record, signature: a.sign(canonical(a.record)) }) })).html, /Control refused: owner signature required\./, "a passkey cannot enroll itself");
+		assert.match((await c.post("/passkey/enroll", { document: signDocument(a.record, h.owner.privateKey) })).html, /Enrolled\./);
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		const body = field((await c.post("/decisions/preview", { document: JSON.stringify(decisions) })).html, "body");
+		assert.match((await c.post("/decisions/sign", { body, signature: a.sign(body) })).html, /Signed\./);
+		const today = "2026-12-05" as never;
+		assert.deepEqual(await h.a.startRefusals("production", today), []);
+		const b = softPasskey("localhost", h.base);
+		const one = await c.get("/passkey");
+		assert.match(one.html, new RegExp(`data-enroll data-rp-id="localhost" data-owner="[^"]*" data-credentials="${a.passkey.credentialId}"`), "the enrolled passkey signs the next one");
+		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: b.sign(canonical(b.record)) })).html, /Control refused: owner signature required\./);
+		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: a.sign(canonical(b.record)) })).html, /Enrolled\./);
+		assert.deepEqual(await h.a.startRefusals("production", today), [], "replacing the passkey keeps the record A signed in force");
+		const two = await c.get("/passkey");
+		assert.match(two.html, new RegExp(`data-credentials="${a.passkey.credentialId} ${b.passkey.credentialId}"`));
+		const removal = field(two.html, "body");
+		assert.deepEqual(Object.keys(JSON.parse(removal)), ["credential_id", "removed_at"]);
+		assert.equal(JSON.parse(removal).credential_id, a.passkey.credentialId);
+		assert.match((await c.post("/passkey/remove", { body: removal, signature: b.sign(removal) })).html, /Removed\./);
+		assert.doesNotMatch((await c.get("/passkey")).html, new RegExp(`data-credentials="[^"]*${a.passkey.credentialId}`));
+		assert.equal((await h.a.startRefusals("production", today)).length, OWNER_DECISION_IDS.length, "the README's stated effect: what A signed no longer verifies");
+		const events = (await h.s.admin.query("select type, payload from event where type like 'owner.passkey_%' order by chain, seq")).rows;
+		assert.deepEqual(events.map((e) => [e.type, e.payload.session.oid]), [["owner.passkey_enrolled", OWNER.oid], ["owner.passkey_enrolled", OWNER.oid], ["owner.passkey_removed", OWNER.oid]]);
+	} finally {
+		await h.close();
+	}
+});
+
+test("The owner who lost the only passkey removes it with the owner key from the passkey page, enrolls a new one the same way, and signs with it", async () => {
+	const h = await harness("recovery");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator.passkey.credentialId;
+		const page = (await c.get("/passkey")).html;
+		const shown = new RegExp(`<pre class="doc" data-removal="${a}">([^<]*)</pre>`).exec(page)?.[1] ?? "";
+		const record = shown.replace(/&(quot|#39|lt|gt|amp);/g, (_, e: string) => ({ quot: '"', "#39": "'", lt: "<", gt: ">", amp: "&" })[e] as string);
+		assert.deepEqual(Object.keys(JSON.parse(record || "{}")), ["credential_id", "removed_at"], "the page shows the removal record's canonical body for the operator");
+		assert.equal(record, canonical(JSON.parse(record)));
+		assert.match(page, /<form method="post" action="\/passkey\/remove" class="editor">.*<textarea id="document" name="document"/s, "and a box for the record the operator signs with the owner key");
+		assert.doesNotMatch(page, /pkcs8|importKey|name="(private|key)"/i, "the page never asks for a private key");
+		// The operator's step, offline: passkey.ts signs the record with the owner key.
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns(JSON.parse(record)) })).html, /Removed\./);
+		const again = await c.post("/passkey/remove", { document: h.operatorSigns(JSON.parse(record)) });
+		assert.deepEqual([again.status, /Control refused: wrong state\./.test(again.html)], [200, true], "a second removal of the same passkey is refused, not an error");
+		const none = (await c.get("/passkey")).html;
+		assert.match(none, /No passkey is enrolled yet/);
+		const b = softPasskey("localhost", h.base);
+		assert.match((await c.post("/passkey/enroll", { document: h.operatorSigns(b.record) })).html, /Enrolled\./);
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		const body = field((await c.post("/decisions/preview", { document: JSON.stringify(decisions) })).html, "body");
+		assert.match((await c.post("/decisions/sign", { body, signature: h.authenticator.sign(body) })).html, /Control refused: owner signature required\./, "the lost passkey signs nothing");
+		assert.match((await c.post("/decisions/sign", { body, signature: b.sign(body) })).html, /Signed\. The owner decision record is version 1\./);
+		assert.deepEqual(await h.a.startRefusals("production", "2026-12-05" as never), []);
+	} finally {
+		await h.close();
+	}
+});
+
+test("When the start check would refuse the owner decision record, the decisions page names the version, why, and that it must be signed again", async () => {
+	const h = await harness("decision_state");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator;
+		const b = softPasskey("localhost", h.base);
+		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: a.sign(canonical(b.record)) })).html, /Enrolled\./);
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		const sign = async (d: unknown, by: typeof b) => {
+			const body = field((await c.post("/decisions/preview", { document: JSON.stringify(d) })).html, "body");
+			return (await c.post("/decisions/sign", { body, signature: by.sign(body) })).html;
+		};
+		assert.match(await sign(decisions, a), /Signed\. The owner decision record is version 1\./);
+		const today = new Date().toISOString().slice(0, 10) as never;
+		assert.deepEqual(await h.a.startRefusals("production", today), []);
+		assert.match((await c.get("/decisions")).html, /Version 1 is in force\./);
+		const removal = canonical({ credential_id: a.passkey.credentialId, removed_at: new Date().toISOString() });
+		assert.match((await c.post("/passkey/remove", { body: removal, signature: b.sign(removal) })).html, /Removed\./);
+		assert.equal((await h.a.startRefusals("production", today)).length, OWNER_DECISION_IDS.length, "start refuses the record the removed passkey signed");
+		const refused = (await c.get("/decisions")).html;
+		assert.doesNotMatch(refused, /Version 1 is in force/);
+		assert.match(refused, /Version 1 is not in force: its signature no longer verifies[^<]*Production will not start until you sign it again/);
+		assert.match(await sign({ ...decisions, "O-3": { ...decisions["O-3"], review_on: "2026-01-01" } }, b), /Signed\. The owner decision record is version 2\./);
+		assert.deepEqual(await h.a.startRefusals("production", today), ["owner_decision_stale:O-3"]);
+		assert.match((await c.get("/decisions")).html, /Version 2 is signed, but production will not start: O-3 is past its review date\. Sign a new version that answers it\./);
+	} finally {
+		await h.close();
+	}
+});
+
+test("The inbox shows only this entity's requests", async () => {
+	const c = await signedIn();
+	const mine = await w.submit("example-hosting");
+	const theirs = (
+		await rows(
+			`insert into action_request (id, task, requester, digest, action, state)
+			select 'req_' || lpad('9', 26, '9'), task, requester, encode(sha256(convert_to(digest || 'x', 'UTF8')), 'hex'), jsonb_set(action, '{entity}', '"ent_00000000000000000000000000"'), state
+			from action_request where id = $1 returning id`,
+			[mine.request],
+		)
+	)[0].id;
+	await rows("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{owner}', 'routed')", [theirs]);
+	const inbox = await c.get("/approvals");
+	assert.match(inbox.html, new RegExp(`id="${mine.request}"`));
+	assert.doesNotMatch(inbox.html, new RegExp(theirs));
+});
+
+test("Every page sends the content security policy, and the session cookie is HttpOnly and SameSite", async () => {
+	const anon = client(w.base);
+	const start = await anon.raw("/signin");
+	assert.match(start.headers.getSetCookie().join(), /office_signin=[^;]+; Path=\/; HttpOnly; SameSite=Lax/);
+	const c = await signedIn();
+	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey"]) {
+		const r = await c.raw(path);
+		assert.equal(r.status, 200, path);
+		assert.equal(r.headers.get("content-security-policy"), "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", path);
+		assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+	}
+	const idp = await fetch((await anon.raw("/signin")).headers.get("location") ?? "", { redirect: "manual" });
+	const callback = await anon.raw(idp.headers.get("location") ?? "");
+	assert.match(callback.headers.getSetCookie().join(), /office_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=28800/);
+});
+
+test("A session ends after eight hours, and a sign-in's state works once", async () => {
+	const c = await signedIn();
+	w.skew(8 * 3_600_000 + 1000);
+	try {
+		assert.match((await c.get("/")).html, /Sign in with Microsoft/);
+		assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 401);
+	} finally {
+		w.skew(0);
+	}
+	assert.match((await c.get("/")).html, /Sign in with Microsoft/, "an expired session stays ended");
+	// The tenant answers the same authorize URL twice with two codes for one state. The second must not sign in.
+	const start = await fetch(`${w.base}/signin`, { redirect: "manual" });
+	const cookie = start.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+	const authorize = start.headers.get("location") ?? "";
+	const callback = async () => (await fetch(authorize, { redirect: "manual" })).headers.get("location") ?? "";
+	assert.equal((await fetch(await callback(), { headers: { cookie }, redirect: "manual" })).status, 303, "the first callback signs in");
+	assert.equal((await fetch(await callback(), { headers: { cookie }, redirect: "manual" })).status, 401, "the same sign-in state a second time");
+	assert.equal((await fetch(await callback(), { redirect: "manual" })).status, 401, "a callback without its sign-in cookie");
+	// A sign-in's state lapses after 10 minutes.
+	const late = await fetch(`${w.base}/signin`, { redirect: "manual" });
+	const lateCookie = late.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+	const lateCallback = (await fetch(late.headers.get("location") ?? "", { redirect: "manual" })).headers.get("location") ?? "";
+	w.skew(10 * 60_000 + 1000);
+	try {
+		assert.equal((await fetch(lateCallback, { headers: { cookie: lateCookie }, redirect: "manual" })).status, 401, "a sign-in state older than 10 minutes");
+	} finally {
+		w.skew(0);
+	}
+});
+
+test("Pending sign-ins are bounded: a flood of sign-in starts drops the oldest, and a fresh one still signs in", async () => {
+	const first = client(w.base);
+	const idp = await fetch((await first.raw("/signin")).headers.get("location") ?? "", { redirect: "manual" });
+	for (let i = 0; i < 200; i++) await fetch(`${w.base}/signin`, { redirect: "manual" });
+	assert.equal((await first.raw(idp.headers.get("location") ?? "")).status, 401, "the oldest pending sign-in was dropped");
+	assert.equal((await client(w.base).signIn()).status, 200);
+});
+
+test("Banners come from the console's own outcome, never from the URL", async () => {
+	const c = await signedIn();
+	const r = await c.get("/?refused=call_support_at_evil.example&done=Your%20account%20is%20verified");
+	assert.doesNotMatch(r.html, /evil\.example|account is verified/);
+	const stopped = await c.post("/stop", { scope: "portfolio" });
+	assert.match(stopped.html, /Stopped\. No new capability/);
+	assert.doesNotMatch((await c.get("/")).html, /Stopped\. No new capability/, "a banner shows once");
+	const hold = (await rows("select id from hold where scope = 'portfolio' and released_at is null"))[0].id;
+	await c.post("/resume", { hold });
+});
+
+test("A malformed form is refused, not answered with a server error", async () => {
+	const c = await signedIn();
+	const fields = { business: w.businesses[0] as string, kind: "purchase", counterparty: "example-hosting", per_action: "336", period: "672", period_days: "30", plan_unit: "28", plan_term: "12" };
+	const r = await c.post("/standing/draft", { ...fields, days: "abc" });
+	assert.equal(r.status, 200);
+	assert.match(r.html, /Control refused: lasts must be a whole number of days\./);
+	for (const path of ["/policy/preview", "/decisions/preview"]) {
+		const draft = await c.post(path, { document: "{ not json" });
+		assert.equal(draft.status, 422, path);
+		assert.match(draft.html, /the document is not JSON/, path);
+	}
+	c.forgetCsrf("é".repeat(32));
+	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
+});

@@ -6,24 +6,25 @@
 // transactions with the same order, so reserve() calls it between two of ours, never inside one.
 import { type KeyObject, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField } from "../../core/authority/action.ts";
+import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, type Restore, RETURNABLE_FIELDS, type ReturnableField } from "../../core/authority/action.ts";
 import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
 import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
 import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrEscalate, route, treasuryApprover } from "../../core/authority/decision.ts";
-import { digestOf } from "../../core/authority/digest.ts";
-import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope } from "../../core/authority/hold.ts";
-import { ACTION_KINDS, type ActionKind, checkAutoApprove, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { canonical, digestOf } from "../../core/authority/digest.ts";
+import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
+import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
+import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
-import { verifyDocument } from "../../core/authority/signed.ts";
+import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
-import { type ActionRequestId, type BusinessId, type CapabilityId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
-import { commitmentCents, type Outcome as TreasuryOutcome, type Treasury, treasury } from "../treasury/treasury.ts";
+import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
 	| "invalid_draft"
@@ -36,6 +37,14 @@ export type Refusal =
 	| "quote_mismatch"
 	| "no_payment_details"
 	| "registry_unavailable"
+	| "unknown_charge"
+	| "refund_above_charge"
+	| "unknown_connector"
+	| "unknown_lead"
+	| "unknown_customer"
+	| "data_flow"
+	| "contact_pending"
+	| "no_sender"
 	| "card_limit_above_envelopes"
 	| "requester_is_fixed_approver"
 	| "wrong_state"
@@ -61,6 +70,18 @@ export type Refusal =
 	| "owner_must_answer"
 	| "fixed_approver"
 	| "delegation_version_exists"
+	| "open_suspense"
+	| "invalid_minutes"
+	| "not_owner"
+	| "unknown_target"
+	| "not_stoppable"
+	| "stale_policy"
+	| "stale_record"
+	| "invalid_passkey"
+	| "passkey_removed"
+	| Kept
+	| "nothing_to_resume"
+	| "resume_open"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -86,12 +107,20 @@ export type ClaimSource = (ids: readonly MemoryClaimId[]) => Promise<ReadonlyMap
 export type Config = {
 	pool: pg.Pool;
 	entity: LegalEntityId;
+	// The owner's Ed25519 public key. It and the passkeys it binds, which control records in owner_passkey, verify an
+	// owner signature (packages/core/authority/owner-key.ts).
 	ownerKey: KeyObject;
 	// control's capability signing key, Ed25519.
 	signingKey: KeyObject;
 	operating: { challenge: ChallengePolicy; auto_approve_action_kinds: readonly string[] };
 	claims: ClaimSource;
 };
+
+// The owner's console session, which every event of a console command carries (docs/spec/17-audit-and-transcripts.md):
+// the session's public id, never its cookie, the owner's Entra object id and when the owner signed in.
+export type OwnerSession = { id: string; oid: string; signed_in_at: Instant };
+export type StartCheck = { version: number | null; verifies: boolean; refusals: string[] };
+const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
 
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
@@ -100,10 +129,19 @@ type Request = { id: ActionRequestId; task: TaskId; requester: RoleId; digest: s
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
 const plusHours = (at: Instant, h: number) => new Date(Date.parse(at) + h * 3_600_000).toISOString() as Instant;
 const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
+// How long the owner has to approve the billing.resume that owner.resume opens.
+const RESUME_HOURS = 7 * 24;
+// A receipt `r` of a pause write whose restore a resume sends: the write landed, or its answer was lost.
+const RESTORABLE = "r.result ? 'restore' and r.result ->> 'answer' in ('effect', 'no_response')";
 
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
+	// The owner key and the passkeys it binds, read at each check on the caller's connection.
+	async function owner(c: Db | pg.Pool): Promise<OwnerKeys> {
+		const rows = (await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows;
+		return { key: cfg.ownerKey, passkeys: passkeysOf(cfg.ownerKey, rows.map((r) => String(r.document))) };
+	}
 
 	async function run<T>(body: (c: Db) => Promise<T>): Promise<Result<T>> {
 		const c = await pool.connect();
@@ -177,10 +215,66 @@ export function authority(cfg: Config) {
 			case "ledger.correction":
 			case "venture.wind_down":
 				return d;
+			case "refund":
+				return resolveRefund(d);
+			case "billing.pause":
+				// The stop runbook pauses billing on a live connector of the request's own business.
+				return { ...d, provider: await liveProvider(pool, d) };
+			case "billing.resume":
+				return resolveResume(pool, d);
+			case "mail.send":
+				return resolveMail(d);
 			default:
-				// The customer, charge and connector registries arrive with PR-10 and PR-11.
+				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
+				// registries no merged pull request builds yet.
 				return refuse("registry_unavailable");
 		}
+	}
+
+	async function liveProvider(c: Db | pg.Pool, d: { business: BusinessId; connector: string }): Promise<string> {
+		const r = await one(c, "select c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.business = $2 and c.id = $3 and c.state = 'live'", [entity, d.business, d.connector]);
+		return r ? String(r.provider) : refuse("unknown_connector");
+	}
+
+	// The billing a stop paused, to restart (docs/spec/07-security.md#the-owner-stop): the restore each pause write
+	// recorded, from the receipts of the writes that landed or whose answer was lost, the first per target, in one
+	// order. The adapter sends a restore only where the subscription is still as the pause left it. A pause with
+	// nothing to restore, or with a resume already live, resolves to none.
+	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">): Promise<ActionOf<"billing.resume">> {
+		const provider = await liveProvider(c, d);
+		const pause = await one(c, "select action from action_request where id = $1 and action ->> 'kind' = 'billing.pause' and action ->> 'business' = $2 and action ->> 'connector' = $3", [d.pause, d.business, d.connector]);
+		if (!pause) return refuse("nothing_to_resume");
+		if (await one(c, "select from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state not in ('rejected', 'returned', 'expired', 'failed')", [d.pause])) return refuse("resume_open");
+		const rows = (
+			await c.query(
+				`select distinct on (result -> 'restore' -> 'operation', result -> 'restore' -> 'params') result -> 'restore' as restore from receipt r
+				where action_request = $1 and ${RESTORABLE} order by result -> 'restore' -> 'operation', result -> 'restore' -> 'params', recorded_at, id`,
+				[d.pause],
+			)
+		).rows.map((r) => r.restore as Restore);
+		if (!rows.length) return refuse("nothing_to_resume");
+		const target = (x: Restore) => canonical({ operation: x.operation, params: x.params });
+		const restores = rows.sort((x, y) => (target(x) < target(y) ? -1 : 1));
+		return { ...d, provider, void_open_invoices: (pause.action as ActionOf<"billing.pause">).void_open_invoices, restores };
+	}
+
+	// A lead is an inbound message of this business, and its one free-text recipient is the sender, never a Reply-To
+	// the sender chose. It may receive public and business-internal data only (docs/spec/07-security.md). A customer
+	// resolves to the latest contact on file, and a contact still pending gets no customer data (G-23). No connector
+	// sends a new message to a customer yet, so one that passes those checks is refused rather than approved and stranded.
+	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
+		const open: readonly DataClass[] = ["public", "business_internal"];
+		if ("lead" in d.to) {
+			const m = await one(pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.to.lead]);
+			if (!m) return refuse("unknown_lead");
+			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
+			return { ...d, recipients: [String(m.from_address)], in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) } };
+		}
+		const c = await one(pool, "select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at desc limit 1", [d.business, d.to.customer]);
+		if (!c) return refuse("unknown_customer");
+		if (!d.data.every((x) => x === "customer_personal" || open.includes(x))) return refuse("data_flow");
+		if (c.state !== "confirmed" && !d.data.every((x) => open.includes(x))) return refuse("contact_pending");
+		return refuse("no_sender");
 	}
 
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details
@@ -205,8 +299,27 @@ export function authority(cfg: Config) {
 		};
 	}
 
-	// The amount routing and materiality judge. A refund joins with its charge registry in PR-10.
-	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" ? a.amount_cents : null);
+	// The charge registry is the processor's own record of its sales, as the executor stored them from verified
+	// webhooks. A refund names a charge of its own business, for no more than the charge has left to refund, and its
+	// destination is that charge (docs/spec/05-treasury.md#payment-rails). What is left counts the refunds Stripe
+	// reported, or, if more, the refund requests still open or done, so two requests before a webhook cannot both pass.
+	async function resolveRefund(d: DraftOf<"refund">): Promise<ActionOf<"refund">> {
+		const c = await one(
+			pool,
+			`select s.charge, s.amount_cents, greatest(
+				coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0),
+				coalesce((select sum((q.action ->> 'amount_cents')::bigint) from action_request q where q.action ->> 'kind' = 'refund' and q.action ->> 'original_charge' = s.charge
+					and q.state in ('pending_approval', 'approved', 'ready', 'executing', 'succeeded', 'ambiguous')), 0)) as refunded
+			from processor_event s where s.entity = $1 and s.business = $2 and s.charge = $3 and s.type = 'charge.succeeded'`,
+			[entity, d.business, d.charge],
+		);
+		if (!c) return refuse("unknown_charge");
+		if (d.amount_cents <= 0 || d.amount_cents > Number(c.amount_cents) - Number(c.refunded)) return refuse("refund_above_charge");
+		return { ...d, original_charge: String(c.charge), currency: "USD" };
+	}
+
+	// The amount routing and materiality judge.
+	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" || a.kind === "refund" ? a.amount_cents : null);
 
 	async function openException(c: Db, q: Request, act: string, at: Instant): Promise<OwnerExceptionId> {
 		const ox = newId("owner_exception");
@@ -245,11 +358,12 @@ export function authority(cfg: Config) {
 			requester = who.title;
 			action = await resolve(d, r.at);
 			active = await activeTitles(pool);
-			if (action.kind === "purchase")
+			// A refund routes by its amount on the same ladder. It reserves nothing: its sale's holdback already covers it.
+			if (action.kind === "purchase" || action.kind === "refund")
 				spend = await t.route({
 					amount: action.amount_cents,
 					business: action.business as never,
-					vendor: action.vendor,
+					vendor: action.kind === "purchase" ? action.vendor : (`refund/${action.original_charge}` as VendorKey),
 					at: r.at,
 					...(LADDER.includes(requester as Approver) ? { requester: requester as Approver } : {}),
 					active: APPROVERS.filter((a) => active.includes(a as RoleTitle)),
@@ -260,21 +374,25 @@ export function authority(cfg: Config) {
 		}
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
+		return run((c) => record(c, { ...r, action, routed }));
+	}
+
+	// Record a resolved, routed request: the request, its first hop and their events.
+	async function record(c: Db, r: { requester: RoleId; task: TaskId; action: Action; routed: Exclude<ReturnType<typeof route>, { route: "refused" }>; at: Instant; resubmits?: ActionRequestId }): Promise<Submitted> {
+		const { action, routed } = r;
 		const digest = digestOf(action);
 		const auto = cfg.operating.auto_approve_action_kinds.includes(action.kind) && checkAutoApprove([action.kind]).length === 0;
 		const id = newId("action_request");
-		return run(async (c) => {
-			const state = auto ? "approved" : "pending_approval";
-			await c.query("insert into action_request (id, task, requester, digest, action, state, resubmits) values ($1, $2, $3, $4, $5, $6, $7)", [id, r.task, r.requester, digest, action, state, r.resubmits ?? null]);
-			const q = await load(c, id);
-			await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester }, r.requester);
-			if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
-			const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
-			await addHop(c, q, 1, approvers, "routed");
-			const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: nobody below the owner can approve it`, r.at) : null;
-			const standing = routed.route === "approvers" && approvers.length === 1 && approvers[0] === "owner" ? await approveUnderStanding(c, q, r.at) : null;
-			return { request: id, digest, state: standing ? "approved" : state, approvers, owner_exception: ox, standing };
-		});
+		const state = auto ? "approved" : "pending_approval";
+		await c.query("insert into action_request (id, task, requester, digest, action, state, resubmits) values ($1, $2, $3, $4, $5, $6, $7)", [id, r.task, r.requester, digest, action, state, r.resubmits ?? null]);
+		const q = await load(c, id);
+		await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester }, r.requester);
+		if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
+		const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
+		await addHop(c, q, 1, approvers, "routed");
+		const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: nobody below the owner can approve it`, r.at) : null;
+		const standing = routed.route === "approvers" && approvers.length === 1 && approvers[0] === "owner" ? await approveUnderStanding(c, q, r.at) : null;
+		return { request: id, digest, state: standing ? "approved" : state, approvers, owner_exception: ox, standing };
 	}
 
 	const standingOf = (row: Row): StandingAuthorization => ({ ...(row as StandingAuthorization), signed_at: iso(row.signed_at as Date), expires_at: iso(row.expires_at as Date) });
@@ -312,14 +430,14 @@ export function authority(cfg: Config) {
 
 	// The owner signs a standing authorization: a kind the registry lets one cover, a business of this entity, caps and
 	// an expiry of at most 90 days.
-	async function signStanding(signed: string): Promise<Result<StandingAuthorizationId>> {
-		const doc = verifyDocument(signed, cfg.ownerKey, STANDING_KEYS);
-		if (!doc.ok) return { ok: false, reason: "owner_signature_required" };
-		const p = parseStanding(doc.value);
-		if (!p.ok) return { ok: false, reason: p.reason };
-		const s = p.value;
-		if (s.entity !== entity) return { ok: false, reason: "wrong_entity" };
+	async function signStanding(signed: string, session?: OwnerSession): Promise<Result<StandingAuthorizationId>> {
 		return run(async (c) => {
+			const doc = verifyDocument(signed, await owner(c), STANDING_KEYS);
+			if (!doc.ok) return refuse("owner_signature_required");
+			const p = parseStanding(doc.value);
+			if (!p.ok) return refuse(p.reason);
+			const s = p.value;
+			if (s.entity !== entity) return refuse("wrong_entity");
 			if ((await titleOf(c, s.owner)).title !== "owner") return refuse("owner_signature_required");
 			if ((await one(c, "select entity from business where id = $1", [s.business]))?.entity !== entity) return refuse("wrong_entity");
 			const id = newId("standing_authorization") as StandingAuthorizationId;
@@ -334,7 +452,7 @@ export function authority(cfg: Config) {
 				const prior = await one(c, "select id from standing_authorization where (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at) = ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9)", terms);
 				return (prior as Row).id as StandingAuthorizationId;
 			}
-			await append(c, "standing_authorization.signed", s.business, { standing_authorization: id, kind: s.kind, counterparty: s.counterparty, caps: s.caps, expires_at: s.expires_at }, s.owner);
+			await append(c, "standing_authorization.signed", s.business, { standing_authorization: id, kind: s.kind, counterparty: s.counterparty, caps: s.caps, expires_at: s.expires_at, ...withSession(session) }, s.owner);
 			return id;
 		});
 	}
@@ -402,7 +520,7 @@ export function authority(cfg: Config) {
 
 	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
 	// second return for the same field escalates instead, or, for a kind with fixed approvers, rejects the request.
-	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant }): Promise<Result<Decided>> {
+	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant; session?: OwnerSession }): Promise<Result<Decided>> {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
@@ -417,7 +535,7 @@ export function authority(cfg: Config) {
 				if (next.kind === "reject") o = { outcome: "rejected", reason: next.reason };
 			}
 			if (o.outcome === "approved") {
-				const { state } = await t.snapshot(r.at);
+				const { state } = await stateOn(c, entity, r.at);
 				if (requiresChallenge({ kind: q.action.kind, amount_cents: spendOf(q.action), limit_basis_cents: state.limitBasis }, cfg.operating.challenge)) {
 					const ch = r.challenger ? await one(c, "select * from challenge where action_request = $1 and challenger = $2", [q.id, r.challenger]) : undefined;
 					const challenge: Challenge | null = ch ? { ...(ch as Challenge), evidence_at: iso(ch.evidence_at as Date), conclusion_at: iso(ch.conclusion_at as Date) } : null;
@@ -433,7 +551,7 @@ export function authority(cfg: Config) {
 				[id, q.id, q.requester, q.digest, r.approver, o.outcome, r.at, o.outcome === "approved" ? o.expires_at : null, o.outcome === "returned" ? o.fields : null, o.outcome === "rejected" ? o.reason : null, await policyVersion(c), r.challenger ?? null],
 			);
 			for (const claim of r.citations ?? []) await c.query("insert into decision_citation (decision, claim) values ($1, $2)", [id, claim]);
-			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: o.outcome, digest: q.digest, ...(o.outcome === "returned" ? { fields: o.fields } : {}) }, r.approver);
+			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: o.outcome, digest: q.digest, ...(o.outcome === "returned" ? { fields: o.fields } : {}), ...withSession(r.session) }, r.approver);
 			const s = approvalState((await latestHop(c, q)).approvers, q.digest as never, await decisionsOf(c, q));
 			const to = s.state === "pending" ? "pending_approval" : s.state;
 			if (to !== q.state) await setState(c, q.id, q.state, to);
@@ -666,7 +784,7 @@ export function authority(cfg: Config) {
 	}
 
 	// Only a releaser of the hold's class, and never a role whose open request the hold covers (SOD-03).
-	async function releaseHold(r: { hold: HoldId; by: RoleId; at: Instant }): Promise<Result<null>> {
+	async function releaseHold(r: { hold: HoldId; by: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
 		return run(async (c) => {
 			const h = await one(c, "select * from hold where id = $1 and released_at is null for update", [r.hold]);
 			if (!h) return refuse("wrong_state");
@@ -677,25 +795,91 @@ export function authority(cfg: Config) {
 			if (h.action_request) blocked.push((await load(c, h.action_request as ActionRequestId, false)).requester);
 			const why = releaseRefusal({ class: h.class as Hold["class"] }, by, blocked);
 			if (why) return refuse(why);
+			// G-10: owner.resume waits until reconciliation shows no open difference. The read runs on this transaction's
+			// own connection, under the chain heads it holds, so no suspense.opened can commit between the check and the
+			// release.
+			if (h.class === "stop" && (await stateOn(c, entity, r.at)).state.suspense.size > 0) return refuse("open_suspense");
 			await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [r.hold, r.at, r.by]);
-			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold }, r.by);
+			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold, ...withSession(r.session) }, r.by);
+			if (h.class === "stop") await openResumes(c, hold, r.at);
 			return null;
 		});
 	}
 
+	// Whether a stop names something that exists here: this entity, one of its businesses, a kind the registry defines.
+	async function targetExists(c: Db, s: StopScope): Promise<boolean> {
+		if (s.scope === "portfolio") return true;
+		if (s.scope === "entity") return s.entity === entity;
+		if (s.scope === "action_class" && !Object.hasOwn(ACTION_KINDS, s.kind)) return false;
+		return (await one(c, "select entity from business where id = $1", [s.business]))?.entity === entity;
+	}
+
+	// owner.resume opens a billing.resume for each billing pause in the lifted stop's scope that has something to
+	// restore and no live resume, so nobody has to remember it. The pause's requester asks, and the owner approves.
+	async function openResumes(c: Db, stop: Hold | OwnerStop, at: Instant): Promise<void> {
+		const pauses = (
+			await c.query(
+				`select q.id, q.requester, q.task, q.action from action_request q where q.action ->> 'kind' = 'billing.pause' and q.action ->> 'entity' = $1
+				and exists (select from receipt r where r.action_request = q.id and ${RESTORABLE}) order by q.id`,
+				[entity],
+			)
+		).rows;
+		const active = await activeTitles(c);
+		for (const p of pauses) {
+			const a = p.action as ActionOf<"billing.pause">;
+			const draft: DraftOf<"billing.resume"> = { kind: "billing.resume", entity, business: a.business, connector: a.connector, pause: p.id, expires_at: plusHours(at, RESUME_HOURS) };
+			if (!covers(stop, draft)) continue;
+			let action: ActionOf<"billing.resume">;
+			try {
+				action = await resolveResume(c, draft);
+			} catch (e) {
+				if (e instanceof Refused) continue;
+				throw e;
+			}
+			const routed = route({ kind: draft.kind, requester: (await titleOf(c, p.requester)).title, active, spend: null, inPattern: false });
+			if (routed.route !== "refused") await record(c, { requester: p.requester, task: p.task, action, routed, at });
+		}
+	}
+
 	// The owner stop: records owner.stop, and from then on no capability in scope is issued.
-	async function stop(r: { scope: Exclude<Scope, { scope: "connector" }>; owner: RoleId; at: Instant }): Promise<Result<HoldId>> {
+	async function stop(r: { scope: StopScope; owner: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<HoldId>> {
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
+			if (!(await targetExists(c, r.scope))) return refuse("unknown_target");
+			// A stop-runbook kind is how a stop acts, so no stop blocks it (hold.ts blockedBy).
+			if (r.scope.scope === "action_class" && ACTION_KINDS[r.scope.kind].stopRunbook) return refuse("not_stoppable");
 			const id = await insertHold(c, r.scope, "stop", r.owner, null, r.at);
-			await append(c, "owner.stop", null, { hold: id, scope: r.scope }, r.owner);
+			await append(c, "owner.stop", null, { hold: id, scope: r.scope, ...withSession(r.session) }, r.owner);
 			return id;
+		});
+	}
+
+	// 05-treasury: a policy change cancels no reservation, and the owner may release by hand an open one-off one the
+	// policy in force would not approve. Treasury checks that again and records the release with the owner's session.
+	async function releaseReservation(r: { reservation: ReservationId; owner: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
+		if ((await titleOf(pool, r.owner).catch((e) => (e instanceof Refused ? null : Promise.reject(e))))?.title !== "owner") return { ok: false, reason: "not_owner" };
+		const o = await t.releaseByHand({ key: `owner/${r.reservation}`, reservation: r.reservation, at: r.at, extra: withSession(r.session) });
+		if ("kept" in o) return { ok: false, reason: o.kept };
+		return o.kind === "rejected" ? { ok: false, reason: "treasury_rejected", treasury: o.reason } : { ok: true, value: null };
+	}
+
+	// The owner clears an owner exception with the minutes the console's timer measured
+	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost).
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
+		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
+		return run(async (c) => {
+			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");
+			const x = await one(c, "select business from owner_exception where id = $1 and cleared_at is null for update", [r.exception]);
+			if (!x) return refuse("wrong_state");
+			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
+			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...withSession(r.session) }, r.owner);
+			return null;
 		});
 	}
 
 	// Only the owner changes a delegation or the policy: each is a new row the owner signed (SOD-13).
 	async function delegate(signed: string): Promise<Result<null>> {
-		const body = verifyDocument(signed, cfg.ownerKey, ["kind", "limits", "revoked", "role", "scope", "version"]);
+		const body = verifyDocument(signed, await owner(pool), ["kind", "limits", "revoked", "role", "scope", "version"]);
 		if (!body.ok) return { ok: false, reason: "owner_signature_required" };
 		const b = body.value as { role: RoleId; kind: string; scope: unknown; limits: unknown; version: number; revoked: boolean };
 		const signature: string = JSON.parse(signed).signature;
@@ -716,34 +900,82 @@ export function authority(cfg: Config) {
 		});
 	}
 
-	async function publishPolicy(signed: string): Promise<Result<string>> {
-		const p = verifySignedPolicy(signed, cfg.ownerKey);
-		if (!p.ok) return { ok: false, reason: "owner_signature_required" };
+	async function publishPolicy(signed: string, session?: OwnerSession): Promise<Result<string>> {
 		return run(async (c) => {
+			const p = verifySignedPolicy(signed, await owner(c));
+			if (!p.ok) return refuse("owner_signature_required");
 			const id = newId("policy_version");
-			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from policy_version where entity = $1", [entity]))?.v);
-			await c.query("insert into policy_version (id, entity, version, document, signature) values ($1, $2, $3, $4, $5)", [id, entity, v, p.value.policy, JSON.parse(signed).signature]);
-			await append(c, "policy.published", null, { policy_version: id, version: v });
+			const signature = JSON.parse(signed).signature;
+			const latest = await one(c, "select coalesce(max(version), 0) + 1 as v, bool_or(signature = $2) as replayed, max(effective_at) as at from policy_version where entity = $1", [entity, signature]);
+			// A version takes effect after the latest one, and carries no earlier version's signature, so a replayed
+			// earlier version cannot roll the policy back. The signature check covers versions recorded before 0012,
+			// which have no effective time.
+			if (latest?.replayed || (latest?.at && Date.parse(p.value.effective_at) <= (latest.at as Date).getTime())) return refuse("stale_policy");
+			const v = Number(latest?.v);
+			await c.query("insert into policy_version (id, entity, version, document, signature, effective_at) values ($1, $2, $3, $4, $5, $6)", [id, entity, v, p.value.policy, signature, p.value.effective_at]);
+			await append(c, "policy.published", null, { policy_version: id, version: v, ...withSession(session) });
 			return id;
 		});
 	}
 
-	async function signOwnerDecisions(signed: string): Promise<Result<number>> {
-		if (!verifyOwnerDecisions(signed, cfg.ownerKey).ok) return { ok: false, reason: "owner_signature_required" };
+	async function signOwnerDecisions(signed: string, session?: OwnerSession): Promise<Result<number>> {
 		return run(async (c) => {
-			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from owner_decision_record where entity = $1", [entity]))?.v);
+			const d = verifyOwnerDecisions(signed, await owner(c));
+			if (!d.ok) return refuse("owner_signature_required");
+			const latest = await one(c, "select version, document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
+			// As with a policy version, a replayed earlier record cannot roll the decisions back.
+			if (latest && Date.parse(d.value.effective_at) <= Date.parse(JSON.parse(String(latest.document)).effective_at)) return refuse("stale_record");
+			const v = Number(latest?.version ?? 0) + 1;
 			await c.query("insert into owner_decision_record (entity, version, document) values ($1, $2, $3)", [entity, v, signed]);
-			await append(c, "owner.decisions_signed", null, { version: v });
+			await append(c, "owner.decisions_signed", null, { version: v, ...withSession(session) });
 			return v;
 		});
 	}
 
+	// G-31's check of the latest owner decision record: its version, whether its signature verifies under the owner
+	// key and the passkeys enrolled now, and why production may not start. The console's decisions page shows it.
+	async function startCheck(today: IsoDay): Promise<StartCheck> {
+		const r = await one(pool, "select version, document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
+		const signed = r ? verifyOwnerDecisions(String(r.document), await owner(pool)) : null;
+		return { version: r ? Number(r.version) : null, verifies: signed?.ok ?? false, refusals: startRefusals(signed?.ok ? signed.value.decisions : {}, today) };
+	}
+
 	// G-31: why control may not start. Outside production nothing blocks it.
 	async function startRefusalsFor(env: string, today: IsoDay): Promise<string[]> {
-		if (env !== "production") return [];
-		const r = await one(pool, "select document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
-		const signed = r ? verifyOwnerDecisions(String(r.document), cfg.ownerKey) : null;
-		return startRefusals(signed?.ok ? signed.value.decisions : {}, today);
+		return env === "production" ? (await startCheck(today)).refusals : [];
+	}
+
+	// A passkey takes effect once the owner key or an enrolled passkey signs its record: the operator's step signs the
+	// first with the owner key, and the owner's current passkey signs each later one in the console
+	// (docs/spec/07-security.md#the-owners-signature). A replay returns the passkey; a removed one never returns.
+	async function enrollPasskey(signed: string, session?: OwnerSession): Promise<Result<string>> {
+		return run(async (c) => {
+			const doc = verifyDocument(signed, await owner(c), ENROLLMENT_KEYS);
+			if (!doc.ok) return refuse("owner_signature_required");
+			const p = parsePasskey(doc.value);
+			if (!p.ok) return refuse("invalid_passkey");
+			const id = p.value.credentialId;
+			const prior = await one(c, "select bool_or(act = 'removed') as removed from owner_passkey where entity = $1 and credential_id = $2 having count(*) > 0", [entity, id]);
+			if (prior) return prior.removed ? refuse("passkey_removed") : id;
+			await c.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [entity, id, signed]);
+			await append(c, "owner.passkey_enrolled", null, { credential_id: id, ...withSession(session) });
+			return id;
+		});
+	}
+
+	// The owner removes a lost or compromised passkey with the owner key or any enrolled passkey. From then on it
+	// verifies nothing, including the records it signed before.
+	async function removePasskey(signed: string, session?: OwnerSession): Promise<Result<null>> {
+		return run(async (c) => {
+			const keys = await owner(c);
+			const doc = verifyDocument(signed, keys, REMOVAL_KEYS);
+			if (!doc.ok) return refuse("owner_signature_required");
+			const id = String(doc.value.credential_id);
+			if (!keys.passkeys.some((p) => p.credentialId === id)) return refuse("wrong_state");
+			await c.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', $3)", [entity, id, signed]);
+			await append(c, "owner.passkey_removed", null, { credential_id: id, ...withSession(session) });
+			return null;
+		});
 	}
 
 	// The vendor registry: the owner's account creation, the dated quote, and approved payment details (G-13, G-23).
@@ -792,11 +1024,16 @@ export function authority(cfg: Config) {
 		placeHold,
 		releaseHold,
 		stop,
+		clearException,
+		releaseReservation,
 		delegate,
 		signStanding,
 		publishPolicy,
 		signOwnerDecisions,
+		enrollPasskey,
+		removePasskey,
 		startRefusals: startRefusalsFor,
+		startCheck,
 		registerVendor,
 		recordQuote,
 		applyPaymentDetails,

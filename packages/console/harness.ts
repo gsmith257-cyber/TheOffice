@@ -1,0 +1,215 @@
+// A whole console on a throwaway database, for the database tests, the perf check and the live script: a funded
+// entity with two businesses, the roles, the owner key and the owner's passkey, control as office_control, the console
+// reading as office_console, and a fake Entra tenant. DATABASE_URL names a superuser, as in the other packages'
+// database tests. The console listens on localhost, the passkey's relying party.
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer as listener } from "node:net";
+import type { AddressInfo } from "node:net";
+import pg from "pg";
+import { authority } from "../control/authority/authority.ts";
+import { fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
+import { openTreasury, treasury } from "../control/treasury/treasury.ts";
+import { type RoleTitle } from "../core/authority/kinds.ts";
+import { signDocument } from "../core/authority/signed.ts";
+import { type Over, softPasskey } from "../core/authority/soft-passkey.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../core/ids.ts";
+import type { Instant, VendorKey } from "../core/treasury/keys.ts";
+import { entra } from "./entra.ts";
+import { fakeEntra } from "./fake-entra.ts";
+import { reads } from "./read.ts";
+import { consoleServer } from "./server.ts";
+
+const operating = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+export const OWNER = { oid: "00000000-0000-4000-8000-0000000000aa", name: "Fixture Owner" };
+const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller"];
+// A $28 a month plan with a 12-month term commits $336, above the CEO's $250 limit, so it routes to the owner.
+export const PLAN = { period: "month", unit_cents: 2800, min_term_months: 12, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } as const;
+// Monthly plans with 12-month terms, each above the CEO's limit: each vendor's price in cents.
+export const VENDORS = { "example-hosting": 2800, "example-storage": 2600, "example-analytics": 3100, "example-backup": 2700, "example-search": 2900 } as const;
+export type Vendor = keyof typeof VENDORS;
+
+// A port nothing listens on, so the passkey's origin is known before the console starts.
+const freePort = () =>
+	new Promise<number>((done) => {
+		const l = listener().listen(0, "127.0.0.1", () => {
+			const { port } = l.address() as AddressInfo;
+			l.close(() => done(port));
+		});
+	});
+
+export async function harness(tag: string, opts: { cents?: number; now?: () => Instant; enrolled?: boolean } = {}) {
+	const s = await scratch(`console_${tag}`);
+	const consoleUrl = new URL(s.url);
+	consoleUrl.username = "office_console";
+	const consolePool = new pg.Pool({ connectionString: consoleUrl.toString(), max: 8 });
+	const owner = generateKeyPairSync("ed25519");
+	const signing = generateKeyPairSync("ed25519");
+	const T0 = new Date(Date.now() - 3_600_000).toISOString() as Instant;
+	const port = await freePort();
+	const base = `http://localhost:${port}`;
+	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script. The operator's
+	// step enrolls it with the owner key unless `enrolled` is false.
+	const authenticator = softPasskey("localhost", base);
+	// The console's clock. A test moves it forward to expire a session.
+	let skewMs = 0;
+	const now = opts.now ?? (() => new Date(Date.now() + skewMs).toISOString() as Instant);
+
+	const entity = newId("legal_entity") as LegalEntityId;
+	const names = ["Ledgerline Templates", "Quiet Hours Audio"];
+	const businesses = names.map(() => newId("business") as BusinessId);
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
+	for (const [i, b] of businesses.entries()) await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, $3, 'operating')", [b, entity, names[i]]);
+	const biz = businesses[0] as BusinessId;
+	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
+	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" || t === "worker" ? biz : null, t]);
+	const tty = newId("task_type");
+	const task = newId("task") as TaskId;
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, biz, tty, role.worker]);
+	await openTreasury(s.control, entity);
+	const t = treasury(s.control, entity);
+	await fund({ entity, t } as World, opts.cents ?? 2_000_000, T0);
+	const a = authority({
+		pool: s.control,
+		entity,
+		ownerKey: owner.publicKey,
+		signingKey: signing.privateKey,
+		operating,
+		claims: async () => new Map(),
+	});
+	const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => {
+		if (!r.ok) throw new Error(`fixture refused: ${r.reason}`);
+		return r.value;
+	};
+	if (opts.enrolled !== false) ok(await a.enrollPasskey(signDocument(authenticator.record, owner.privateKey)));
+	for (const title of ["gm", "director", "ceo"] as const) ok(await a.delegate(signDocument({ role: role[title], kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	const hosting = "example-hosting" as VendorKey;
+	for (const [i, [vendor, unit]] of Object.entries(VENDORS).entries()) {
+		ok(await a.registerVendor({ vendor: vendor as VendorKey, merchant: `Example ${vendor.slice(8, 9).toUpperCase()}${vendor.slice(9)}`, checkout_domain: `billing${i}.example.com`, payment_ref: `card-on-file-${i}`, at: T0 }));
+		ok(await a.recordQuote({ vendor: vendor as VendorKey, quoted_at: T0, ...PLAN, unit_cents: unit, source: "billing page" }));
+	}
+
+	const idp = await fakeEntra(OWNER);
+	const server = consoleServer({
+		entity,
+		owner: role.owner,
+		reads: reads(consolePool, entity),
+		control: a,
+		entra: entra({ authority: idp.authority, tenantId: idp.tenantId, clientId: idp.clientId, clientSecret: idp.clientSecret, redirectUri: `${base}/auth/callback`, ownerObjectId: OWNER.oid }),
+		rpId: "localhost",
+		secureCookies: false,
+		now,
+	});
+	await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+
+	// A purchase the owner must approve: the hosting plan's renewal, $336 over its term.
+	const purchase = (over: Record<string, unknown> = {}) => ({ kind: "purchase", entity, business: biz, vendor: hosting, account: "5400", category: "tools", ceilings: [], experiment: null, terms: PLAN, expires_at: hoursAfter(new Date().toISOString() as Instant, 24 * 7), ...over });
+	// A $20 one-off purchase, which routes to an agent approver.
+	ok(await a.registerVendor({ vendor: "example-domains" as VendorKey, merchant: "Example Domains", checkout_domain: "pay.example.org", payment_ref: "card-on-file-d", at: T0 }));
+	ok(await a.recordQuote({ vendor: "example-domains" as VendorKey, quoted_at: T0, period: "once", unit_cents: 2000, min_term_months: 0, source: "price API" }));
+	const submitOnce = async () =>
+		ok(await a.submit({ requester: role.worker, task, draft: purchase({ vendor: "example-domains", terms: { ...PLAN, period: "once", unit_cents: 2000, min_term_months: 0 } }), at: new Date().toISOString() as Instant }));
+	const submit = async (vendor: Vendor = "example-hosting") =>
+		ok(await a.submit({ requester: role.worker, task, draft: purchase({ vendor, terms: { ...PLAN, unit_cents: VENDORS[vendor] } }), at: new Date().toISOString() as Instant }));
+
+	// Copies of one real owner-routed request, each with its own id, digest, expiry and first hop, until n wait on the
+	// owner. Returns how many wait.
+	async function fill(n: number): Promise<number> {
+		const waiting = async () =>
+			Number((await s.admin.query(`select count(*) as n from action_request r join approval_hop h on h.action_request = r.id where r.state = 'pending_approval' and 'owner' = any (h.approvers)`)).rows[0].n);
+		const seed = await submit("example-backup");
+		await s.admin.query(
+			`with src as (select * from action_request where id = $1), made as (
+				insert into action_request (id, task, requester, digest, action, state)
+				select 'req_' || lpad((i + (select count(*) from action_request))::text, 26, '0'), src.task, src.requester, encode(sha256(convert_to(src.digest || i, 'UTF8')), 'hex'),
+					jsonb_set(src.action, '{expires_at}', to_jsonb(to_char((now() + make_interval(mins => 60 * 24 + i)) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))), 'pending_approval'
+				from src, generate_series(1, $2::int) i returning id)
+			insert into approval_hop (action_request, hop, approvers, reason) select id, 1, '{owner}', 'routed' from made`,
+			[seed.request, n - (await waiting())],
+		);
+		return waiting();
+	}
+
+	return {
+		fill,
+		s,
+		consolePool,
+		entity,
+		businesses,
+		names,
+		role,
+		a,
+		t,
+		idp,
+		owner,
+		hosting,
+		task,
+		base,
+		authenticator,
+		// The operator's step: sign the record the passkey page shows with the owner key.
+		operatorSigns: (record: Record<string, unknown>) => signDocument(record, owner.privateKey),
+		skew(ms: number) {
+			skewMs = ms;
+		},
+		submit,
+		submitOnce,
+		purchase,
+		// What the console's browser code puts in the signature field: the passkey's assertion over the body.
+		signBody: (body: string, over?: Over) => authenticator.sign(body, over),
+		async close() {
+			await new Promise<void>((done) => server.close(() => done()));
+			server.closeAllConnections();
+			await idp.close();
+			await consolePool.end();
+			await s.drop();
+		},
+	};
+}
+export type Harness = Awaited<ReturnType<typeof harness>>;
+
+// A browser stand-in for the tests: it keeps cookies, follows the sign-in redirects and finds each form's CSRF field.
+export function client(base: string) {
+	const jar = new Map<string, string>();
+	const keep = (r: Response) => {
+		for (const c of r.headers.getSetCookie()) {
+			const [pair] = c.split(";");
+			const [k, v] = (pair as string).split("=") as [string, string];
+			if (/Max-Age=0/.test(c)) jar.delete(k);
+			else jar.set(k, v);
+		}
+	};
+	const headers = () => ({ cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") });
+	// One request as it is, with the jar's cookies and no redirect followed.
+	async function raw(url: string, init: RequestInit = {}) {
+		const r = await fetch(new URL(url, base), { ...init, headers: { ...headers(), ...(init.headers ?? {}) }, redirect: "manual" });
+		keep(r);
+		return r;
+	}
+	async function go(url: string, init: RequestInit = {}): Promise<{ status: number; url: string; html: string }> {
+		let r = await raw(url, init);
+		let at = url;
+		for (let hops = 0; r.status >= 300 && r.status < 400 && hops < 5; hops++) {
+			at = new URL(r.headers.get("location") ?? "", at).toString();
+			r = await fetch(at, { headers: at.startsWith(base) ? headers() : {}, redirect: "manual" });
+			keep(r);
+		}
+		return { status: r.status, url: at, html: await r.text() };
+	}
+	let csrf = "";
+	return {
+		async signIn() {
+			const r = await go(`${base}/signin`);
+			csrf = /name="csrf" value="([^"]+)"/.exec(r.html)?.[1] ?? "";
+			return r;
+		},
+		get: (path: string) => go(`${base}${path}`),
+		post: (path: string, fields: Record<string, string>) =>
+			go(`${base}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...fields }).toString() }),
+		forgetCsrf(value = "stale") {
+			csrf = value;
+		},
+		raw,
+	};
+}
