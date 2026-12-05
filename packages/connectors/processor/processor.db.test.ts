@@ -345,6 +345,37 @@ test("Billing pause: once a pause has landed, a subscription that cannot be paus
 	assert.deepEqual(last?.left?.map((c: Call) => c.params.subscription), ["sub_no1"], "the receipt names what is still unpaused");
 });
 
+// Each write's receipt, in order: its operation, its target and whether the provider answered that it landed.
+const writesOf = async (request: ActionRequestId) =>
+	(await s.admin.query("select result from receipt where action_request = $1 and result ->> 'trigger' is null and result ->> 'answer' <> 'answered' order by recorded_at, id", [request])).rows.map(
+		({ result: r }) => `${r.operation} ${Object.values((r.restore ?? {}).params ?? {}).join() || "-"} ${r.answer}`,
+	);
+
+test("Billing pause: a write the provider refused is not landed when its target drops out of the plan, and a failed run's receipt names what is left", async () => {
+	// The invoice is paid between the read and its void: Stripe refuses the void, and the next read no longer lists it.
+	const w = await world((fake) => ({
+		async send(req) {
+			if (req.method !== "POST" || req.path !== "/v1/invoices/in_paid1/void") return fake.send(req);
+			fake.received.push(req);
+			fake.invoices.set("in_paid1", "paid");
+			return { error: { type: "invalid_request_error", message: "the invoice is paid" } };
+		},
+	}));
+	w.fake.subscriptions.set("sub_ok1", { status: "active", paused: null });
+	w.fake.subscriptions.set("sub_no1", { status: "active", paused: null });
+	w.fake.refusing.add("sub_no1");
+	w.fake.invoices.set("in_paid1", "open");
+	const landed = ok(await w.pauseRequest(true));
+	assert.equal(ok(await w.ex.execute(landed.cap)).state, "applied");
+	assert.deepEqual((await writesOf(landed.request)).slice(0, 3), ["pause sub_ok1 effect", "pause sub_no1 no_effect", "void_invoice - no_effect"], "each write's receipt says whether it landed");
+	w.fake.subscriptions.delete("sub_ok1");
+	w.fake.invoices.set("in_paid1", "open");
+	const refused = ok(await w.pauseRequest(true));
+	assert.equal(ok(await w.ex.execute(refused.cap)).state, "failed", "the refused void is not a landed write");
+	const last = (await s.admin.query("select result from receipt where action_request = $1 and result ->> 'trigger' = 'no_effect_confirmed'", [refused.request])).rows[0]?.result;
+	assert.deepEqual(last?.left?.map((c: Call) => c.params.subscription), ["sub_no1"], "the failed run's receipt names what is still unpaused");
+});
+
 test("Change: a billing pause that keeps invoices as drafts voids none, one on another business's connector is refused, a provider that stops answering leaves it ambiguous, and recover() finishes a crashed one without resending", async () => {
 	class Crash extends Error {}
 	const crash = { on: null as RegExp | null };
