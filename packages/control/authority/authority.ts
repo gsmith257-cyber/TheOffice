@@ -23,7 +23,7 @@ import type { Cents } from "../../core/cents.ts";
 import { type ActionRequestId, type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
-import { verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
+import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
 import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
@@ -76,6 +76,7 @@ export type Refusal =
 	| "unknown_target"
 	| "not_stoppable"
 	| "stale_policy"
+	| "unknown_policy_key"
 	| "stale_record"
 	| "invalid_passkey"
 	| "passkey_removed"
@@ -903,7 +904,7 @@ export function authority(cfg: Config) {
 	async function publishPolicy(signed: string, session?: OwnerSession): Promise<Result<string>> {
 		return run(async (c) => {
 			const p = verifySignedPolicy(signed, await owner(c));
-			if (!p.ok) return refuse("owner_signature_required");
+			if (!p.ok) return refuse(p.errors[0] === SIGNED_POLICY_REFUSALS.unknown_key ? "unknown_policy_key" : "owner_signature_required");
 			const id = newId("policy_version");
 			const signature = JSON.parse(signed).signature;
 			const latest = await one(c, "select coalesce(max(version), 0) + 1 as v, bool_or(signature = $2) as replayed, max(effective_at) as at from policy_version where entity = $1", [entity, signature]);

@@ -1,7 +1,7 @@
 // The policy editor's side-by-side preview (build plan PR-09). Pure: it takes the treasury state the console read and
 // returns core's derive() for each policy, so every number the page shows is one derive() computed.
 import type { Parsed } from "../core/parse.ts";
-import { parsePolicy, type Policy } from "../core/treasury/policy.ts";
+import { parsePolicy, type Policy, unknownPolicyKeys } from "../core/treasury/policy.ts";
 import { apply, type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { type Unapproved, unapproved } from "../control/treasury/treasury.ts";
@@ -20,6 +20,8 @@ export type Preview = {
 export function previewPolicy(state: State, current: Policy, raw: unknown, at: Instant): Parsed<Preview> {
 	const p = parsePolicy(raw);
 	if (!p.ok) return p;
+	const unknown = unknownPolicyKeys(raw, p.value);
+	if (unknown.length) return { ok: false, errors: unknown.map((k) => `${k} is not a policy key`) };
 	const review = apply(state, p.value, { type: "treasury.reviewed", id: "console/preview" as never, at });
 	return {
 		ok: true,

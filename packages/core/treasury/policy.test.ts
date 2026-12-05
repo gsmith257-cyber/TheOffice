@@ -64,7 +64,8 @@ test("a policy signed by the owner verifies to the parsed policy", () => {
 });
 
 test("G-08: a signed new version with a key the policy does not define is refused, and a stored one reads without it", () => {
-	for (const extra of [{ ...launch, burst_cents: 1 }, changed(["velocity_cap", "burst_cents"], 1), { ...launch, __proto__: 1 }])
+	const proto = JSON.parse(JSON.stringify(launch).replace("{", `{"__proto__":1,`));
+	for (const extra of [{ ...launch, burst_cents: 1 }, changed(["velocity_cap", "burst_cents"], 1), proto])
 		assert.deepEqual(refusal(signed(body(extra))), [SIGNED_POLICY_REFUSALS.unknown_key], JSON.stringify(extra).slice(-60));
 	const stored = parsePolicy(changed(["velocity_cap", "burst_cents"], 1));
 	assert.ok(stored.ok);
