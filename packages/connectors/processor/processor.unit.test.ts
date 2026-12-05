@@ -136,6 +136,15 @@ test("a webhook is verified before anything is read from it, and only typed fiel
 	assert.deepEqual(verify(SECRET, sign(broken), broken, NOW / 1000, "development"), { ok: false, reason: "malformed" });
 	const p = fake.payout(2);
 	assert.deepEqual(verify(SECRET, p.header, p.body, NOW / 1000, "development"), { ok: true, event: { id: JSON.parse(p.body).id, type: "payout.paid", at: "2026-12-01T12:00:00.000Z", payout: p.payout, amount_cents: p.amount, arrival_on: "2026-12-03", reconciled: true } });
+	// Only `completed` says a payout's balance transactions are all there: a manual payout's `not_applicable` never does
+	// (Stripe's Payout object reference, read 5 December 2026).
+	for (const status of ["in_progress", "not_applicable"]) {
+		const q = JSON.parse(p.body);
+		q.data.object.reconciliation_status = status;
+		const b = JSON.stringify(q);
+		const got = verify(SECRET, sign(b), b, NOW / 1000, "development");
+		assert.equal(got.ok && "reconciled" in got.event ? got.event.reconciled : null, false, status);
+	}
 });
 
 // Expected amounts come from the launch policy and the build plan's G-14 example, not from holdback.ts.

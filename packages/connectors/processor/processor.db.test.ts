@@ -2,9 +2,11 @@
 // own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/processor/processor.db.test.ts
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
+import { promisify } from "node:util";
 import type { Action } from "@theoffice/core/authority/action.ts";
 import { digestOf } from "@theoffice/core/authority/digest.ts";
 import { type ActionRequestId, type ConnectorId, newId, type TaskId } from "@theoffice/core/ids.ts";
@@ -19,6 +21,7 @@ import { hoursAfter, type Scratch, scratch } from "../../control/treasury/fixtur
 import { FakeStripe, fee } from "./fake.ts";
 import { openCheckout } from "./receive.ts";
 import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
+import { fileURLToPath } from "node:url";
 import { processorWorld } from "./world.ts";
 
 const launch = JSON.parse(readFileSync(new URL("../../../spec/treasury/policy.launch.json", import.meta.url), "utf8"));
@@ -479,6 +482,28 @@ test("G-20: every hold and stop scope blocks a call no capability covers as bloc
 		ok(await w.a.releaseHold({ hold: hold as never, by: w.role.owner, at: T1 }));
 	}
 	assert.deepEqual(got, Object.fromEntries(GUARDS.map((g) => [g.name, { read: g.read[1], checkout: g.checkout[1] }])));
+});
+
+// The Live script against the fake Stripe, as the operator runs it against the sandbox, on this suite's cluster.
+async function live(...args: string[]): Promise<{ code: number; out: string; left: number }> {
+	const admin = Object.assign(new URL(s.url), { pathname: "/postgres" }).toString();
+	const r = await promisify(execFile)(process.execPath, [fileURLToPath(new URL("./live.ts", import.meta.url)), "--fake", ...args], { env: { ...process.env, DATABASE_URL: admin } }).then(
+		(x) => ({ code: 0, out: x.stdout + x.stderr }),
+		(e: { code: number; stdout: string; stderr: string }) => ({ code: e.code, out: e.stdout + e.stderr }),
+	);
+	const left = Number((await s.admin.query("select count(*) from pg_database where datname like 'office_treasury_live_%'")).rows[0].count);
+	return { ...r, left };
+}
+
+test("Live: the fake run passes, and with a balance transaction no payout carried it stops at once, leaving no scratch database", async () => {
+	const pass = await live();
+	assert.equal(pass.code, 0, pass.out);
+	assert.match(pass.out, /live: PASS/);
+	const early = await live("--fake-earlier");
+	assert.equal(early.code, 1);
+	assert.match(early.out, /live: FAIL the sandbox holds 1 balance transactions no payout has carried yet/);
+	assert.doesNotMatch(early.out, /checkout/, "it stops before the checkout opens");
+	assert.equal(early.left, 0, "a failed run drops its scratch database");
 });
 
 test("17-audit: the database's list of Stripe operations only a capability may call is the manifest's writes the adapter does not send without one", async () => {
