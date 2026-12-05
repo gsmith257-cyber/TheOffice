@@ -531,6 +531,18 @@ test("A policy version takes effect after the latest one: a replayed earlier ver
 	assert.deepEqual(await floor(), { version: 4, floor: "50000" });
 });
 
+test("An owner decision record takes effect after the latest one: a replayed earlier record is refused", async () => {
+	const w = await world();
+	const today = "2026-12-01" as IsoDay;
+	const decided = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+	const { "O-7": _, ...partial } = decided;
+	const old = signDocument({ editor: "owner", effective_at: T1, decisions: partial }, owner.privateKey);
+	assert.equal(ok(await w.a.signOwnerDecisions(old)), 1);
+	assert.equal(ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }, owner.privateKey))), 2);
+	assert.equal(reason(await w.a.signOwnerDecisions(old)), "stale_record");
+	assert.deepEqual(await w.a.startRefusals("production", today), [], "the latest record stays in force");
+});
+
 test("G-19: the action_kind table holds the registry's rows", async () => {
 	const rows = (await s.admin.query(`select kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail from action_kind order by kind collate "C"`)).rows;
 	const want = Object.entries(ACTION_KINDS)
