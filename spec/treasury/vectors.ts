@@ -612,6 +612,9 @@ const invalidPolicies: { name: string; change: (p: Policy) => void; error: strin
 	{ name: "a share above 10000", change: (p) => (p.reserve.share_bps = 12_000), error: "reserve.share_bps must be at most 10000 basis points" },
 	{ name: "a negative floor", change: (p) => (p.reserve.floor_cents = -1), error: "reserve.floor_cents must be a nonnegative integer" },
 	{ name: "a zero feed age", change: (p) => (p.bank_feed_max_age_hours = 0), error: "bank_feed_max_age_hours must be a positive integer" },
+	{ name: "a key the policy does not define", change: (p) => Object.assign(p, { burst_cents: 1 }), error: "burst_cents is not a policy key" },
+	{ name: "a nested key the policy does not define", change: (p) => Object.assign(p.velocity_cap, { burst_cents: 1 }), error: "velocity_cap.burst_cents is not a policy key" },
+	{ name: "an own __proto__ key", change: (p) => Object.defineProperty(p, "__proto__", { value: 1, enumerable: true }), error: "__proto__ is not a policy key" },
 ];
 for (const bad of invalidPolicies) {
 	const copy = structuredClone(policy);
