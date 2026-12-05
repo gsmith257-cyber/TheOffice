@@ -252,8 +252,9 @@ test("append_event picks the chain as chainFor does for every event type, and as
 		{ payload: `{"action_request": "${id("req", 2)}"}`, rail: false },
 		{ payload: `{"action_request": "${id("req", 9)}"}`, rail: "missing" },
 	];
+	// A provider.called row with no action request needs a connector and an operation the rule can classify.
 	const expected = (type: string, rail: (typeof payloads)[number]["rail"]) =>
-		rail === "missing" || (rail === "none" && matrix.action_request_types.includes(type)) ? "22023" : chainFor(type, rail === true, accountingTypes);
+		rail === "missing" || (rail === "none" && (matrix.action_request_types.includes(type) || type === "provider.called")) ? "22023" : chainFor(type, rail === true, accountingTypes);
 	for (const role of matrix.roles) {
 		const mine = types.filter((t) => t.inserter === role).map((t) => t.type).sort();
 		if (!mine.length) continue;

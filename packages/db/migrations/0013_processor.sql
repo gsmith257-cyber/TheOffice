@@ -56,10 +56,11 @@ alter table statement_line add constraint statement_line_payout unique (entity, 
 alter table statement_line add constraint statement_line_one_record check (num_nonnulls(reservation, financing, payout) <= 1);
 
 -- The provider operations only a capability may call: each moves money or changes what a customer is billed. A
--- provider.called row with no action request may name none of them, and no capability or nonce, so every provider
--- call a capability covers belongs to its action request, and a refund's lands in the accounting chain with it
--- (docs/spec/17-audit-and-transcripts.md). A read, or a hosted checkout, which moves no money, records without one.
--- The processor's tests check this list against its manifest.
+-- provider.called row with no action request may name none of them, in any letter case, and no capability or nonce,
+-- so every provider call a capability covers belongs to its action request, and a refund's lands in the accounting
+-- chain with it (docs/spec/17-audit-and-transcripts.md). A read, or a hosted checkout, which moves no money, records
+-- without one. A row the rule cannot classify needs one too: an operation that is not a plain name, or a connector
+-- that is missing or unknown. The processor's tests check this list against every connector manifest.
 create table capability_operation (
 	provider text not null,
 	operation text not null,
@@ -78,10 +79,13 @@ begin
 		raise exception 'unknown event type %', p_type using errcode = '22023';
 	end if;
 	if req is null then
-		if t.needs_action_request or (p_type = 'provider.called' and (p_payload ? 'capability' or p_payload ? 'nonce' or exists (
-			select from public.capability_operation o join public.connector c on c.provider = o.provider
-			where c.id = p_payload ->> 'connector' and o.operation = p_payload ->> 'operation'
-		))) then
+		if t.needs_action_request or (p_type = 'provider.called' and (p_payload ? 'capability' or p_payload ? 'nonce'
+			or jsonb_typeof(p_payload -> 'operation') is distinct from 'string' or (p_payload ->> 'operation') !~ '^[A-Za-z0-9_.-]{1,64}$'
+			or not exists (select from public.connector c where c.id = p_payload ->> 'connector')
+			or exists (
+				select from public.capability_operation o join public.connector c on c.provider = o.provider
+				where c.id = p_payload ->> 'connector' and lower(o.operation) = lower(p_payload ->> 'operation')
+			))) then
 			raise exception '% needs an action_request in its payload', p_type using errcode = '22023';
 		end if;
 		return case when t.accounting then 'accounting' else 'general' end;
