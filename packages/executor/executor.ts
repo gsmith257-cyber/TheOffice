@@ -444,8 +444,9 @@ export function executor(cfg: Config) {
 			const conn = connectorFor(a);
 			if (!conn) continue;
 			const run = { p, a, conn };
-			// The process died with the write in flight: its result is unknown until a lookup finds it.
-			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: conn.adapter.write(a, p.idempotency_key).operation, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
+			// The process died with the write in flight: its result is unknown until a lookup finds it. The receipt names
+			// the action's kind, since the write's call may no longer build, such as a reply whose approved body has gone.
+			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
 			out.push({ capability: p.capability, outcome: await resolve(run, Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000) });
 		}
 		return out;

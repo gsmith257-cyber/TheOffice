@@ -80,7 +80,9 @@ async function world() {
 
 	const fake = new FakeGraph(new Map([[TOKEN_A, [A]]]));
 	fake.deliver(A, { id: `msg-${business}`, internetMessageId: "<1@sender.example.net>", from: SENDER, replyTo: "attacker@elsewhere.example.net", subject: "Where is my order?", body: "Hello, where is my order?", receivedDateTime: T0 });
-	const adapter = m365Mail({ body: (h) => (h === sha256(BODY) ? BODY : null), footer: footerFor, manifest: DEV });
+	// The approved bodies by hash. A test deletes one to show recovery needs no body.
+	const bodies = new Map([[sha256(BODY), BODY]]);
+	const adapter = m365Mail({ body: (h) => bodies.get(h) ?? null, footer: footerFor, manifest: DEV });
 	const send = (c: Call) => fake.send(requestFor(adapter.parsed, c, TOKEN_A));
 
 	// The executor's inbound sync: one delta round, recorded with its cursor.
@@ -117,7 +119,7 @@ async function world() {
 		return ex;
 	}
 
-	return { entity, business, role, connector, a, fake, adapter, send, sync, draft, approved, start };
+	return { entity, business, role, connector, a, fake, bodies, adapter, send, sync, draft, approved, start };
 }
 
 test("Result: mail to the business's shared mailbox opens a task, and an approved reply sends with the outbound footer", async () => {
@@ -191,6 +193,21 @@ test("G-16: a reply whose send answer was lost is found in Sent Items by its key
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n, 4, "one provider.called per call, each committed before it");
 });
 
+test("G-16: a reply that reaches Sent Items late is found by a later lookup within the landing bound, never read as unsent", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	w.fake.landAfterLookups = 2;
+	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
+	assert.equal(w.fake.sent.length, 1);
+	assert.deepEqual((await receipts(request)).slice(2), [
+		["draft.send", "accepted", "result_unknown"],
+		["sent.lookup", "no_effect", null],
+		["sent.lookup", "no_effect", null],
+		["sent.lookup", "effect", "effect_found"],
+	]);
+});
+
 test("G-16: a reply whose draft answer was lost sends nothing, and the lookup confirms it after the landing bound", async () => {
 	const w = await world();
 	await w.sync();
@@ -200,6 +217,26 @@ test("G-16: a reply whose draft answer was lost sends nothing, and the lookup co
 	assert.equal(out.state, "failed");
 	assert.equal(w.fake.sent.length, 0);
 	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 1, "the createReply is never resent and the draft never sent");
+	assert.deepEqual((await receipts(request)).at(-1), ["sent.lookup", "no_effect", "no_effect_found"]);
+});
+
+test("recovery after a crash mid-reply resolves it by lookup, even when the approved body has gone since", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	class Crash extends Error {}
+	const crashing: Transport = {
+		async send(r: Request) {
+			await w.fake.send(r);
+			throw new Crash("the executor process died");
+		},
+	};
+	await assert.rejects((await w.start(crashing)).execute(cap), Crash);
+	w.bodies.clear();
+	const outcomes = await (await w.start()).recover();
+	assert.deepEqual(outcomes.map((o) => o.outcome.state), ["failed"]);
+	assert.equal(w.fake.sent.length, 0, "the draft is never sent");
+	assert.deepEqual((await receipts(request))[0], ["mail.send", "no_response", "result_unknown"]);
 	assert.deepEqual((await receipts(request)).at(-1), ["sent.lookup", "no_effect", "no_effect_found"]);
 });
 

@@ -7,8 +7,8 @@
 // It sends one reply to the test mail with the adapter's own calls (createReply, the draft update, send), then looks
 // the reply up in Sent Items by its key every 15 seconds until it lands. It prints one JSON report: each call, the
 // recipients of the Sent Items copy as Graph reports them, and the seconds from the send to the lookup that found it.
-// Exit 0 when the copy was found and went to --to alone, 1 when it went to anyone else or never landed within the
-// manifest's landing bound, 2 on a refused run.
+// Exit 0 when the copy was found and went to --to alone; 1 when it went to anyone else, never landed within the
+// manifest's landing bound, or a call failed or was refused, which the report's `error` names; 2 on a refused run.
 import { parseArgs } from "node:util";
 import type { ActionOf } from "../../core/authority/action.ts";
 import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
@@ -16,7 +16,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, NoResponse, type Request, requestFor, urlOf } from "../../executor/connector.ts";
 import { addresses, m365Mail, sha256 } from "./mail.ts";
 
-export type Report = { calls: string[]; found_after_seconds: number | null; sent_to: string[]; sent_cc: string[]; sent_bcc: string[]; code: 0 | 1 };
+export type Report = { calls: string[]; found_after_seconds: number | null; sent_to: string[]; sent_cc: string[]; sent_bcc: string[]; error: string | null; code: 0 | 1 };
 
 const LOOKUP_EVERY_MS = 15_000;
 
@@ -39,35 +39,42 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		thread: { connector: "con_live_test" as ConnectorId, mailbox: o.mailbox, message: o.message },
 	};
 	const calls: string[] = [];
+	const report = (r: Partial<Report> & Pick<Report, "code">): Report => ({ calls, found_after_seconds: null, sent_to: [], sent_cc: [], sent_bcc: [], error: null, ...r });
 	const run = async (c: Call) => {
 		calls.push(c.operation);
 		return send(requestFor(adapter.parsed, c, o.token));
 	};
-	let call = adapter.write(action, o.key);
-	for (;;) {
-		const answer = await run(call);
-		const next = adapter.next?.(call, answer, action) ?? null;
-		if (!next) break;
-		call = next;
-	}
-	const sentAt = clock.now();
-	const bound = adapter.parsed.retry.max_landing_seconds * 1000;
-	for (;;) {
-		const look = adapter.lookup(o.key, action);
-		let found: unknown[] = [];
-		try {
-			found = ((await run(look)) as { value?: unknown[] })?.value ?? [];
-		} catch (e) {
-			if (!(e instanceof NoResponse)) throw e;
+	try {
+		let call = adapter.write(action, o.key);
+		for (;;) {
+			const answer = await run(call);
+			const next = adapter.next?.(call, answer, action) ?? null;
+			if (!next) break;
+			call = next;
 		}
-		const copy = found[0] as { toRecipients?: unknown; ccRecipients?: unknown; bccRecipients?: unknown } | undefined;
-		if (copy) {
-			const [to, cc, bcc] = [addresses(copy.toRecipients), addresses(copy.ccRecipients), addresses(copy.bccRecipients)];
-			const only = found.length === 1 && to.length === 1 && to[0] === o.to.toLowerCase() && cc.length === 0 && bcc.length === 0;
-			return { calls, found_after_seconds: Math.round((clock.now() - sentAt) / 1000), sent_to: to, sent_cc: cc, sent_bcc: bcc, code: only ? 0 : 1 };
+		const sentAt = clock.now();
+		const bound = adapter.parsed.retry.max_landing_seconds * 1000;
+		for (;;) {
+			const look = adapter.lookup(o.key, action);
+			let found: unknown[] = [];
+			try {
+				found = ((await run(look)) as { value?: unknown[] })?.value ?? [];
+			} catch (e) {
+				if (!(e instanceof NoResponse)) throw e;
+			}
+			const copy = found[0] as { toRecipients?: unknown; ccRecipients?: unknown; bccRecipients?: unknown } | undefined;
+			if (copy) {
+				const [to, cc, bcc] = [addresses(copy.toRecipients), addresses(copy.ccRecipients), addresses(copy.bccRecipients)];
+				const only = found.length === 1 && to.length === 1 && to[0] === o.to.toLowerCase() && cc.length === 0 && bcc.length === 0;
+				return report({ found_after_seconds: Math.round((clock.now() - sentAt) / 1000), sent_to: to, sent_cc: cc, sent_bcc: bcc, code: only ? 0 : 1 });
+			}
+			if (clock.now() - sentAt >= bound) return report({ code: 1 });
+			await clock.sleep(LOOKUP_EVERY_MS);
 		}
-		if (clock.now() - sentAt >= bound) return { calls, found_after_seconds: null, sent_to: [], sent_cc: [], sent_bcc: [], code: 1 };
-		await clock.sleep(LOOKUP_EVERY_MS);
+	} catch (e) {
+		// A refused draft, an HTTP error or a lost answer before the send: the report says which, and the run fails.
+		if (!(e instanceof Error)) throw e;
+		return report({ error: e.message, code: 1 });
 	}
 }
 

@@ -53,6 +53,10 @@ export class FakeGraph implements Transport {
 	// The next draft createReply makes already holds this Cc and Bcc recipient. Learn does not say a reply draft's Cc
 	// and Bcc start empty, so the adapter must not rely on it.
 	draftCopy: string | null = null;
+	// The next sent message reaches Sent Items only after this many lookups have missed it. Learn gives no time for a
+	// sent message to land there.
+	landAfterLookups = 0;
+	private readonly landing = new Map<Sent, number>();
 
 	private readonly scopes: ReadonlyMap<string, readonly string[]>;
 	constructor(scopes: ReadonlyMap<string, readonly string[]>) {
@@ -86,7 +90,7 @@ export class FakeGraph implements Transport {
 		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/sentitems\/messages$/.exec(path))) {
 			const f = /^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/.exec(r.query.$filter ?? "");
 			if (!f) throw new GraphError(400, "BadRequest");
-			return { value: this.sent.filter((s) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2]).map((s) => this.message(s, false)) };
+			return { value: this.sent.filter((s) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2] && this.landed(s)).map((s) => this.message(s, false)) };
 		}
 		if (r.method === "POST" && path === "/v1.0/subscriptions") {
 			const b = r.body as { resource: string; expirationDateTime: string; clientState: string };
@@ -180,8 +184,17 @@ export class FakeGraph implements Transport {
 		if (!d || d.mailbox !== mailbox) throw new GraphError(404, "ErrorItemNotFound");
 		this.drafts.delete(id);
 		this.sent.push(d);
+		if (this.landAfterLookups) this.landing.set(d, this.landAfterLookups);
+		this.landAfterLookups = 0;
 		this.lose("send");
 		return undefined;
+	}
+
+	// Whether a sent message shows in Sent Items yet. Each lookup that misses it brings it one closer.
+	private landed(s: Sent): boolean {
+		const misses = this.landing.get(s) ?? 0;
+		if (misses) this.landing.set(s, misses - 1);
+		return misses === 0;
 	}
 
 	// A message as Graph answers with it, without its extended properties.
