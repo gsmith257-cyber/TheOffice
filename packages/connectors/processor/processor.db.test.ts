@@ -9,7 +9,7 @@ import type { Action } from "@theoffice/core/authority/action.ts";
 import { digestOf } from "@theoffice/core/authority/digest.ts";
 import { type ActionRequestId, type ConnectorId, newId, type TaskId } from "@theoffice/core/ids.ts";
 import type { Instant } from "@theoffice/core/treasury/keys.ts";
-import type { Transport } from "@theoffice/executor/connector.ts";
+import { type Call, requestFor, type Transport } from "@theoffice/executor/connector.ts";
 import { virtualClock } from "@theoffice/executor/fake.ts";
 import pg from "pg";
 import { importStatement } from "../../control/ledger/ledger.ts";
@@ -270,19 +270,73 @@ test("Change: the stop runbook's billing pause pauses every active subscription 
 	assert.equal(reason(await w.ex.execute(r.cap)), "already_claimed");
 });
 
-// Stripe's subscription statuses (its List subscriptions reference, read 4 December 2026). Every one that can still
-// charge a customer is paused; a canceled one and one whose first payment expired cannot.
-const CHARGING = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
-const ENDED = ["canceled", "incomplete_expired"];
+// Stripe's subscription statuses (its Subscription object reference and Pause payment collection page, read
+// 5 December 2026). trialing, active and past_due still charge and take a pause. An incomplete one takes no update but
+// metadata and default_source, and its one charge is its open first invoice, which the pause voids with the other open
+// invoices. An unpaid one closes each new invoice at once, a paused one generates none, and canceled and
+// incomplete_expired are ended: none of them charges, so none is written.
+const CHARGING = ["active", "trialing", "past_due"];
+const NOT_CHARGING = ["unpaid", "incomplete", "paused", "canceled", "incomplete_expired"];
 
-test("Blocker 3: the billing pause pauses every subscription that can still charge, whatever its status", async () => {
+test("Billing pause: it pauses each subscription that can still charge and takes an update, and leaves the rest alone", async () => {
 	const w = await world();
-	for (const status of [...CHARGING, ...ENDED]) w.fake.subscriptions.set(`sub_${status.replace("_", "")}`, { status, paused: null });
+	for (const status of [...CHARGING, ...NOT_CHARGING]) w.fake.subscriptions.set(`sub_${status.replace("_", "")}`, { status, paused: null });
+	w.fake.invoices.set("in_first1", "open");
 	const r = ok(await w.pauseRequest(true));
 	assert.equal(ok(await w.ex.execute(r.cap)).state, "applied");
 	const paused = subscriptionsOf(w);
 	for (const status of CHARGING) assert.equal(paused[`sub_${status.replace("_", "")}`], "void", status);
-	for (const status of ENDED) assert.equal(paused[`sub_${status.replace("_", "")}`], null, status);
+	for (const status of NOT_CHARGING) assert.equal(paused[`sub_${status.replace("_", "")}`], null, status);
+	assert.equal(w.fake.invoices.get("in_first1"), "void");
+	assert.deepEqual((await pauseTrail(w, r.request)).triggers, ["effect_confirmed"]);
+});
+
+// The restore each pause recorded, from the receipts of the request's calls.
+const restoresOf = async (request: ActionRequestId) =>
+	(await s.admin.query("select result -> 'restore' as r from receipt where action_request = $1 and result ? 'restore' order by recorded_at, id", [request])).rows.map((x) => x.r as Call);
+
+test("Billing pause: a pause that resumes on its own is made indefinite, an uncollectible one is kept, and each pause records the pause_collection a resume restores", async () => {
+	const w = await world();
+	const soon = Math.floor(Date.now() / 1000) + 86_400;
+	const before = {
+		sub_none1: { status: "active", paused: null },
+		sub_soon1: { status: "active", paused: "void", resumes_at: soon },
+		sub_unc1: { status: "active", paused: "mark_uncollectible", resumes_at: null },
+		sub_unc2: { status: "past_due", paused: "mark_uncollectible", resumes_at: soon },
+		sub_draft1: { status: "trialing", paused: "keep_as_draft", resumes_at: null },
+	};
+	for (const [id, x] of Object.entries(before)) w.fake.subscriptions.set(id, { ...x });
+	const sent = w.fake.received.length;
+	const r = ok(await w.pauseRequest(true));
+	assert.equal(ok(await w.ex.execute(r.cap)).state, "applied");
+	const state = () => Object.fromEntries([...w.fake.subscriptions].map(([id, x]) => [id, { paused: x.paused, resumes_at: x.resumes_at ?? null }]));
+	assert.deepEqual(state(), {
+		sub_none1: { paused: "void", resumes_at: null },
+		sub_soon1: { paused: "void", resumes_at: null },
+		sub_unc1: { paused: "mark_uncollectible", resumes_at: null },
+		sub_unc2: { paused: "mark_uncollectible", resumes_at: null },
+		sub_draft1: { paused: "void", resumes_at: null },
+	});
+	assert.ok(!w.fake.received.slice(sent).some((x) => x.path === "/v1/subscriptions/sub_unc1" && x.method === "POST"), "an indefinite uncollectible pause is not written");
+	// What a resume sends: each recorded restore, which puts back exactly the pause_collection the stop found.
+	const restores = await restoresOf(r.request);
+	assert.deepEqual(restores.map((x) => x.params.subscription).sort(), ["sub_draft1", "sub_none1", "sub_soon1", "sub_unc2"]);
+	for (const x of restores) await w.fake.send(requestFor(PARSED, { ...x, key: `restore/${x.params.subscription}` }, TEST_KEY));
+	assert.deepEqual(state(), Object.fromEntries(Object.entries(before).map(([id, x]) => [id, { paused: x.paused, resumes_at: "resumes_at" in x ? x.resumes_at : null }])));
+});
+
+test("Billing pause: once a pause has landed, a subscription that cannot be paused is reported, and the action does not fail", async () => {
+	const w = await world();
+	for (const id of ["sub_ok1", "sub_no1"]) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	w.fake.refusing.add("sub_no1");
+	const r = ok(await w.pauseRequest(true));
+	const out = ok(await w.ex.execute(r.cap));
+	assert.deepEqual(subscriptionsOf(w), { sub_ok1: "void", sub_no1: null });
+	assert.equal(out.state, "applied");
+	assert.deepEqual(out.state === "applied" ? out.left?.map((c) => c.params.subscription) : null, ["sub_no1"]);
+	assert.deepEqual((await pauseTrail(w, r.request)).triggers, ["effect_confirmed"]);
+	const last = (await s.admin.query("select result from receipt where action_request = $1 and result ->> 'trigger' = 'effect_confirmed'", [r.request])).rows[0]?.result;
+	assert.deepEqual(last?.left?.map((c: Call) => c.params.subscription), ["sub_no1"], "the receipt names what is still unpaused");
 });
 
 test("Change: a billing pause that keeps invoices as drafts voids none, one on another business's connector is refused, a provider that stops answering leaves it ambiguous, and recover() finishes a crashed one without resending", async () => {

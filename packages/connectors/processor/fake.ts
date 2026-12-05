@@ -17,7 +17,8 @@ export class FakeStripe implements Transport {
 	readonly charges: Charge[] = [];
 	readonly refunds: Refund[] = [];
 	readonly txns: Txn[] = [];
-	readonly subscriptions = new Map<string, { status: string; paused: string | null }>();
+	// Each subscription's status and pause_collection: its behavior, and when collection resumes on its own.
+	readonly subscriptions = new Map<string, { status: string; paused: string | null; resumes_at?: number | null }>();
 	// Answers the fake loses: each POST or GET whose path matches is dropped once, after it took effect.
 	readonly lose: RegExp[] = [];
 	// Subscriptions whose pause Stripe refuses with an error.
@@ -147,16 +148,25 @@ export class FakeStripe implements Transport {
 			return this.list(
 				[...this.subscriptions]
 					.filter(([, s]) => (q.status ? s.status === q.status : s.status !== "canceled"))
-					.map(([id, s]) => ({ id, object: "subscription", status: s.status, pause_collection: s.paused ? { behavior: s.paused } : null })),
+					.map(([id, s]) => ({ id, object: "subscription", status: s.status, pause_collection: s.paused ? { behavior: s.paused, resumes_at: s.resumes_at ?? null } : null })),
 				q,
 			);
 		if (route === "GET /v1/invoices") return this.list([...this.invoices].filter(([, s]) => s === q.status).map(([id]) => ({ id })), q);
 		const pause = /^POST \/v1\/subscriptions\/([^/]+)$/.exec(route);
 		if (pause?.[1] && this.refusing.has(pause[1])) return { error: { type: "invalid_request_error", code: "resource_missing" } };
-		if (pause?.[1] && this.subscriptions.has(pause[1])) {
-			const s = this.subscriptions.get(pause[1]);
-			if (s) s.paused = String((b.pause_collection as Record<string, unknown> | undefined)?.behavior);
-			return { id: pause[1], object: "subscription", pause_collection: b.pause_collection };
+		// An update sets pause_collection's keys it names and keeps the rest; an empty value unsets one, and an empty
+		// pause_collection resumes collection. An incomplete subscription "can only have metadata and default_source
+		// updated" (Stripe's Subscription object reference).
+		const sub = pause?.[1] ? this.subscriptions.get(pause[1]) : undefined;
+		if (pause?.[1] && sub) {
+			if (sub.status === "incomplete") return { error: { type: "invalid_request_error", message: "an incomplete subscription takes only metadata and default_source" } };
+			const pc = b.pause_collection as Record<string, unknown> | "";
+			if (pc === "") Object.assign(sub, { paused: null, resumes_at: null });
+			else {
+				sub.paused = String(pc.behavior);
+				if ("resumes_at" in pc) sub.resumes_at = pc.resumes_at === "" ? null : Number(pc.resumes_at);
+			}
+			return { id: pause[1], object: "subscription", status: sub.status, pause_collection: sub.paused ? { behavior: sub.paused, resumes_at: sub.resumes_at ?? null } : null };
 		}
 		const voided = /^POST \/v1\/invoices\/([^/]+)\/void$/.exec(route);
 		if (voided?.[1] && this.invoices.get(voided[1]) === "open") {
