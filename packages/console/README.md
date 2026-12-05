@@ -28,9 +28,9 @@
 | Done in the weekly batch | `clearException` with the owner minutes on the item, counted as below | the exception is already cleared |
 | Stop one action class of a business, one business, the entity or the whole portfolio | `stop` | the scope names no business, entity or kind that exists here: `unknown_target`; or a stop-runbook kind, which no stop blocks: `not_stoppable` |
 | Resume | `releaseHold` | an open reconciliation difference (G-10) |
-| Sign a policy version | `publishPolicy` with the document the owner's key signed | the signature does not verify, or `parsePolicy` refuses it (G-08). The console refuses a policy that fails `parsePolicy` before it offers a signature. |
+| Sign a policy version | `publishPolicy` with the document the owner's key signed | the signature does not verify, `parsePolicy` refuses it (G-08), or its effective time is not after the latest version's: `stale_policy`. The console refuses a policy that fails `parsePolicy` before it offers a signature. |
 | Sign a standing authorization | `signStanding` | `parseStanding` refuses it: an excluded act, over 90 days, bad caps |
-| Sign the owner decision record (G-31) | `signOwnerDecisions` | the signature does not verify, or `parseOwnerDecisions` refuses it. The console refuses a record that fails it before it offers a signature. |
+| Sign the owner decision record (G-31) | `signOwnerDecisions` | the signature does not verify, `parseOwnerDecisions` refuses it, or its effective time is not after the latest record's: `stale_record`. The console refuses a record that fails it before it offers a signature. |
 
 ### Pure parts
 
@@ -66,7 +66,7 @@ Enrollment: [07-security](../../docs/spec/07-security.md) does not say how the o
 ## Left to later pull requests
 
 - `control` has no network API yet, so the harness runs `authority(config)` in the console's process. The console reaches it only through the `Control` port, and every command already carries the owner's session to its event. No later entry yet owns a production console process; whichever adds `control`'s network API must have `control` authenticate the console's calls.
-- `control` keeps no passkey signature counter, so it cannot tell a cloned authenticator; each assertion is bound to its body's digest, so a replay signs nothing new.
+- `control` keeps no passkey signature counter, so it cannot tell a cloned authenticator. Each assertion is bound to its body's digest, and a replayed document adds nothing: a policy version or an owner decision record must take effect after the latest one (`stale_policy`, `stale_record`), and a standing authorization's or delegation's replay returns the record it already made.
 - The policy preview flags an open reservation whose approver's limit no longer covers it. Releasing one by hand from the console waits for a release command in `control`.
 - A batch item that names no request has no deep link: no code opens one yet. The stop runbook's exceptions, which 07-security gives a deep link, add a column for it.
 - The weekly batch lists owner exceptions. The CEO's proposed standing authorizations and onboarding packets join it when their records exist.

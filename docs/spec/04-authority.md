@@ -91,7 +91,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | A change plan's requester never approves it. | the review board's decision check |
 | A developer never verifies its own fix. | the ticket lifecycle's `verifying` guard |
 | A card action needs both the CEO and the Controller. Another role requests it, usually the GM or the Platform lead whose vendor needs the card. | the action kind's two fixed approvers, neither of whom may request it |
-| Only an owner signature changes policy. | `policy_version` requires the owner's signature |
+| Only an owner signature changes policy. | `policy_version` requires the owner's signature, and an effective time after the latest version's |
 
 ## Routing a decision
 

@@ -66,6 +66,8 @@ export type Refusal =
 	| "not_owner"
 	| "unknown_target"
 	| "not_stoppable"
+	| "stale_policy"
+	| "stale_record"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -764,17 +766,24 @@ export function authority(cfg: Config) {
 		if (!p.ok) return { ok: false, reason: "owner_signature_required" };
 		return run(async (c) => {
 			const id = newId("policy_version");
-			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from policy_version where entity = $1", [entity]))?.v);
-			await c.query("insert into policy_version (id, entity, version, document, signature) values ($1, $2, $3, $4, $5)", [id, entity, v, p.value.policy, JSON.parse(signed).signature]);
+			const latest = await one(c, "select coalesce(max(version), 0) + 1 as v, max(effective_at) as at from policy_version where entity = $1", [entity]);
+			// A version takes effect after the latest one, so a replayed earlier version cannot roll the policy back.
+			if (latest?.at && Date.parse(p.value.effective_at) <= (latest.at as Date).getTime()) return refuse("stale_policy");
+			const v = Number(latest?.v);
+			await c.query("insert into policy_version (id, entity, version, document, signature, effective_at) values ($1, $2, $3, $4, $5, $6)", [id, entity, v, p.value.policy, JSON.parse(signed).signature, p.value.effective_at]);
 			await append(c, "policy.published", null, { policy_version: id, version: v, ...withSession(session) });
 			return id;
 		});
 	}
 
 	async function signOwnerDecisions(signed: string, session?: OwnerSession): Promise<Result<number>> {
-		if (!verifyOwnerDecisions(signed, owner()).ok) return { ok: false, reason: "owner_signature_required" };
+		const d = verifyOwnerDecisions(signed, owner());
+		if (!d.ok) return { ok: false, reason: "owner_signature_required" };
 		return run(async (c) => {
-			const v = Number((await one(c, "select coalesce(max(version), 0) + 1 as v from owner_decision_record where entity = $1", [entity]))?.v);
+			const latest = await one(c, "select version, document from owner_decision_record where entity = $1 order by version desc limit 1", [entity]);
+			// As with a policy version, a replayed earlier record cannot roll the decisions back.
+			if (latest && Date.parse(d.value.effective_at) <= Date.parse(JSON.parse(String(latest.document)).effective_at)) return refuse("stale_record");
+			const v = Number(latest?.version ?? 0) + 1;
 			await c.query("insert into owner_decision_record (entity, version, document) values ($1, $2, $3)", [entity, v, signed]);
 			await append(c, "owner.decisions_signed", null, { version: v, ...withSession(session) });
 			return v;

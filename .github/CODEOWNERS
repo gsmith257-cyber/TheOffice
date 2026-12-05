@@ -34,6 +34,7 @@
 /packages/control/authority/authority.ts @gsmith257-cyber
 /packages/control/authority/authority.db.test.ts @gsmith257-cyber
 /packages/control/authority/start.ts @gsmith257-cyber
+/packages/control/authority/passkey.ts @gsmith257-cyber
 /packages/control/authority/README.md @gsmith257-cyber
 /packages/control/treasury/treasury.ts @gsmith257-cyber
 /packages/core/authority/owner-key.ts @gsmith257-cyber
@@ -45,6 +46,9 @@
 /packages/core/treasury/signed-policy.ts @gsmith257-cyber
 /packages/core/treasury/policy.test.ts @gsmith257-cyber
 /packages/core/treasury/mutations.ts @gsmith257-cyber
+/packages/db/migrations/0012_console.sql @gsmith257-cyber
+/packages/db/grants.json @gsmith257-cyber
+/packages/db/grants.sql @gsmith257-cyber
 /docs/spec/plan.json @gsmith257-cyber
 /docs/spec/13-build-plan.md @gsmith257-cyber
 /packages/core/infra/ @gsmith257-cyber

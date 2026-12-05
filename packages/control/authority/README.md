@@ -29,6 +29,7 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 - `releaseHold` of an owner stop is `owner.resume`. It is refused as `open_suspense` while treasury has an open reconciliation difference (G-10). It reads treasury's state with `stateOn` on its own connection, under the chain heads it holds, so no `suspense.opened` can commit between the check and the release.
 - `clearException` sets an owner exception's `cleared_at` and records `owner.exception_cleared` with the minutes the console measured, a whole number of at least 1. Another role is refused as `not_owner`, and a cleared exception as `wrong_state`.
+- `publishPolicy` and `signOwnerDecisions` record a version only when its signed `effective_at` is after the latest version's, and refuse it otherwise as `stale_policy` or `stale_record`, so a replayed earlier version cannot roll policy or the owner's decisions back. Migration 0012 stores each policy version's `effective_at`; versions recorded before it have none.
 - `stop` takes one action class of a business, one business, the entity or the portfolio. A scope that names a business of another entity or none, another entity, or a kind the registry does not define is refused as `unknown_target`. A stop of a stop-runbook kind, such as `ads.pause`, is refused as `not_stoppable`: those kinds are how a stop acts, so no stop blocks them.
 
 ## Registries

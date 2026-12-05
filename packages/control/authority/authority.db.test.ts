@@ -512,7 +512,7 @@ test("G-31: starting production with O-7 unset exits with owner_decision_missing
 	});
 	assert.deepEqual([start.status, start.stdout.trim()], [1, "owner_decision_missing:O-7"], start.stderr);
 	assert.deepEqual(await w.a.startRefusals("development", today), []);
-	ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: T1, decisions: decided }, owner.privateKey)));
+	ok(await w.a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: hoursAfter(T1, 1), decisions: decided }, owner.privateKey)));
 	assert.deepEqual(await w.a.startRefusals("production", today), []);
 });
 
