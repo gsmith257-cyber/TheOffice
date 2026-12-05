@@ -561,6 +561,178 @@ test("Billing resume: a stop still in force blocks the restore, and a second res
 	assert.deepEqual(collections(w), { sub_a1: [null, null] });
 });
 
+// The owner approves a request at `at`, with an approval that lasts a day from then, and control issues its capability.
+const approveAt = async (w: Awaited<ReturnType<typeof world>>, request: string, at: Instant) => {
+	ok(await w.a.decide({ request: request as never, approver: w.role.owner, outcome: { outcome: "approved", expires_at: hoursAfter(at, 24) }, at }));
+	ok(await w.a.reserve({ request: request as never, at }));
+	return w.a.issue({ request: request as never, at });
+};
+const stateOf = (w: Awaited<ReturnType<typeof world>>) => Object.fromEntries([...w.fake.subscriptions].map(([id, x]) => [id, [x.status, x.paused, x.resumes_at ?? null]]));
+const restored = (r: { action: Record<string, unknown> } | undefined) => ((r?.action.restores ?? []) as Call[]).map((c) => c.params.subscription).sort();
+
+test("Billing resume: one the owner approves after its window ends expired, and a fresh one opens for the same pauses, which restores billing", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [first] = await w.resumeOf(pause.request);
+	const late = hoursAfter(T1, 8 * 24);
+	const refused = await approveAt(w, String(first?.id), late);
+	assert.deepEqual(refused.ok ? null : [refused.reason, refused.blockers], ["blocked", [{ blocker: "action_expired" }]]);
+	const after = await w.resumeOf(pause.request);
+	assert.deepEqual(after.map((r) => r.state), ["expired", "pending_approval"]);
+	assert.deepEqual(restored(after[1]), restored(first));
+	assert.equal(ok(await w.ex.execute(ok(await approveAt(w, String(after[1]?.id), late)))).state, "applied");
+	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null] });
+});
+
+test("Billing resume: one a second stop holds past its window and its approval expires, and the second stop's resume opens a fresh one", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const s1 = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: s1, by: w.role.owner, at: T1 }));
+	const [first] = await w.resumeOf(pause.request);
+	const s2 = ok(await businessStop(w));
+	assert.equal(reason(await approveAt(w, String(first?.id), T1)), "blocked");
+	const late = hoursAfter(T1, 8 * 24);
+	ok(await w.a.releaseHold({ hold: s2, by: w.role.owner, at: late }));
+	const after = await w.resumeOf(pause.request);
+	assert.deepEqual(after.map((r) => r.state), ["expired", "pending_approval"]);
+	assert.equal(ok(await w.ex.execute(ok(await approveAt(w, String(after[1]?.id), late)))).state, "applied");
+	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null] });
+});
+
+test("Billing resume: owner.resume while the stop's pause is still running stops the pause, and the restore covers every write it sent", async () => {
+	const hook: { on: (() => Promise<void>) | null } = { on: null };
+	const w = await world((fake) => ({
+		async send(req) {
+			if (req.method === "POST" && req.path === "/v1/subscriptions/sub_b1" && hook.on) {
+				const f = hook.on;
+				hook.on = null;
+				await f();
+			}
+			return fake.send(req);
+		},
+	}));
+	for (const id of ["sub_a1", "sub_b1", "sub_c1"]) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	hook.on = async () => void ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const sent = w.fake.received.length;
+	await w.ex.execute(pause.cap);
+	assert.deepEqual(postsSince(w, sent), ["/v1/subscriptions/sub_a1", "/v1/subscriptions/sub_b1"], "no pause leaves once the stop is lifted");
+	const [resume] = await w.resumeOf(pause.request);
+	assert.deepEqual(restored(resume), ["sub_a1", "sub_b1"]);
+	ok(await w.ex.execute(ok(await w.approveResume(String(resume?.id), T1))));
+	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null], sub_b1: ["active", null, null], sub_c1: ["active", null, null] });
+});
+
+test("Billing resume: a pause made outside any stop gets none, and a resume the owner rejected does not reopen at a later resume", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const own = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(own.cap));
+	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: T1 }));
+	assert.deepEqual(await w.resumeOf(own.request), [], "a pause no stop made");
+	w.fake.subscriptions.set("sub_b1", { status: "active", paused: null });
+	const s1 = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: s1, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	assert.deepEqual(restored(resume), ["sub_b1"], "only what this stop paused");
+	ok(await w.a.decide({ request: resume?.id as never, approver: w.role.owner, outcome: { outcome: "rejected", reason: "keep paused" }, at: T1 }));
+	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: hoursAfter(T1, 8 * 24) }));
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["rejected"]);
+	assert.deepEqual(await w.resumeOf(own.request), []);
+});
+
+test("Billing resume: a pause write that landed with its answer lost is restored, and one Stripe refused is not", async () => {
+	const w = await world();
+	for (const id of ["sub_ok1", "sub_lost1", "sub_no1"]) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	w.fake.refusing.add("sub_no1");
+	w.fake.lose.push(/^POST \/v1\/subscriptions\/sub_lost1$/);
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	assert.deepEqual(restored(resume), ["sub_lost1", "sub_ok1"]);
+	ok(await w.ex.execute(ok(await w.approveResume(String(resume?.id), T1))));
+	assert.deepEqual(stateOf(w), { sub_ok1: ["active", null, null], sub_lost1: ["active", null, null], sub_no1: ["active", null, null] });
+});
+
+test("Billing resume: a stop placed while the restore runs keeps every later restore from leaving", async () => {
+	const hook: { on: (() => Promise<void>) | null } = { on: null };
+	const w = await world((fake) => ({
+		async send(req) {
+			if (req.method === "GET" && req.path === "/v1/subscriptions" && hook.on) {
+				const f = hook.on;
+				hook.on = null;
+				await f();
+			}
+			return fake.send(req);
+		},
+	}));
+	for (const id of ["sub_a1", "sub_b1"]) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	const cap = ok(await w.approveResume(String(resume?.id), T1));
+	hook.on = async () => void ok(await businessStop(w));
+	const sent = w.fake.received.length;
+	await w.ex.execute(cap);
+	assert.deepEqual(postsSince(w, sent), [], "no restore after the stop");
+	assert.deepEqual(stateOf(w), { sub_a1: ["active", "void", null], sub_b1: ["active", "void", null] });
+});
+
+test("Billing resume: lifting a stop that does not cover a pause leaves its resume alone", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const refunds = ok(await w.a.stop({ scope: { scope: "action_class", business: w.business, kind: "refund" }, owner: w.role.owner, at: T1 }));
+	ok(await w.a.releaseHold({ hold: refunds, by: w.role.owner, at: hoursAfter(T1, 8 * 24) }));
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["pending_approval"]);
+});
+
+for (const voidOpen of [false, true]) {
+	test(`Billing pause and resume, void_open_invoices ${voidOpen}: a subscription the merchant paused stays exactly as it was, and the resume puts every other back`, async () => {
+		const w = await world();
+		const t1 = Math.floor(Date.parse(T1) / 1000);
+		const before = {
+			sub_plain1: { status: "active", paused: null, resumes_at: null },
+			sub_trial1: { status: "trialing", paused: null, resumes_at: null },
+			sub_mkd1: { status: "active", paused: "keep_as_draft", resumes_at: null },
+			sub_mvd1: { status: "active", paused: "void", resumes_at: null },
+			sub_mvdT1: { status: "active", paused: "void", resumes_at: t1 + 40 * 86_400 },
+			sub_munc1: { status: "active", paused: "mark_uncollectible", resumes_at: null },
+		};
+		for (const [id, x] of Object.entries(before)) w.fake.subscriptions.set(id, { ...x });
+		const start = stateOf(w);
+		const stop = ok(await businessStop(w));
+		const pause = ok(await w.pauseRequest(voidOpen));
+		ok(await w.ex.execute(pause.cap));
+		const during = stateOf(w);
+		for (const id of ["sub_mkd1", "sub_mvd1", "sub_munc1"]) assert.deepEqual(during[id], start[id], `${id} during the stop`);
+		assert.deepEqual(during.sub_mvdT1, ["active", "void", null]);
+		assert.deepEqual(during.sub_plain1, ["active", voidOpen ? "void" : "keep_as_draft", null]);
+		ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+		const [resume] = await w.resumeOf(pause.request);
+		assert.deepEqual(restored(resume), ["sub_mvdT1", "sub_plain1", "sub_trial1"]);
+		ok(await w.ex.execute(ok(await w.approveResume(String(resume?.id), T1))));
+		assert.deepEqual(stateOf(w), start);
+	});
+}
+
 const OFFER = { order: "ord_chk1", name: "Fixture", amount_cents: 4900, success_url: "https://shop.example.com/ok", cancel_url: "https://shop.example.com/no" };
 // Every provider.called row of the connector, the capability-free ones included.
 const calledRows = async (w: Awaited<ReturnType<typeof world>>) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and payload ->> 'connector' = $1", [w.connector])).rows[0].count);
