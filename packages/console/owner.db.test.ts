@@ -270,6 +270,32 @@ test("The owner who lost the only passkey removes it with the owner key from the
 	}
 });
 
+test("The passkey page lists the passkeys control verifies, not the owner_passkey rows: a forged enrollment or removal row changes nothing", async () => {
+	const h = await harness("forged");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator.passkey.credentialId;
+		const credentials = async () => (/data-enroll data-rp-id="localhost" data-owner="[^"]*" data-credentials="([^"]*)"/.exec((await c.get("/passkey")).html)?.[1] ?? "").split(" ").filter(Boolean);
+		// office_control inserts rows that the owner key and no enrolled passkey signed.
+		const forged = softPasskey("localhost", h.base);
+		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [h.entity, forged.passkey.credentialId, canonical({ ...forged.record, signature: forged.sign(canonical(forged.record)) })]);
+		assert.deepEqual(await credentials(), [a], "a forged enrollment is not listed");
+		const b = softPasskey("localhost", h.base);
+		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: h.authenticator.sign(canonical(b.record)) })).html, /Enrolled\./);
+		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', '{}')", [h.entity, b.passkey.credentialId]);
+		assert.deepEqual(await credentials(), [a, b.passkey.credentialId], "a forged removal hides no passkey control still accepts");
+		// The owner loses both real passkeys: with only the forged row left, the page offers Create again.
+		for (const id of [a, b.passkey.credentialId]) assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: id, removed_at: new Date().toISOString() }) })).html, /Removed\./);
+		const none = (await c.get("/passkey")).html;
+		assert.match(none, /No passkey is enrolled yet/);
+		assert.match(none, /<button class="primary">Create a passkey<\/button>/);
+		assert.doesNotMatch(none, /action="\/passkey\/remove"/);
+	} finally {
+		await h.close();
+	}
+});
+
 test("When the start check would refuse the owner decision record, the decisions page names the version, why, and that it must be signed again", async () => {
 	const h = await harness("decision_state");
 	try {
