@@ -380,6 +380,32 @@ test("Billing pause: a write the provider refused is not landed when its target 
 	assert.deepEqual(last?.left?.map((c: Call) => c.params.subscription), ["sub_no1"], "the failed run's receipt names what is still unpaused");
 });
 
+test("Billing pause: a write answered as landed counts while a lagging read still plans it, and an answer without the state the write set has not landed", async () => {
+	// Stripe answers sub_lag's pause, but its listing still shows it unpaused every round. It answers sub_ign with the
+	// subscription as it was, unpaused, and in_keep's void with the invoice still open.
+	const w = await world((fake) => ({
+		async send(req) {
+			if (req.method === "POST" && req.path === "/v1/subscriptions/sub_ign") {
+				fake.received.push(req);
+				return { id: "sub_ign", object: "subscription", status: "active", pause_collection: null };
+			}
+			if (req.method === "POST" && req.path === "/v1/invoices/in_keep/void") {
+				fake.received.push(req);
+				return { id: "in_keep", object: "invoice", status: "open" };
+			}
+			const answer = await fake.send(req);
+			if (req.method === "POST" && req.path === "/v1/subscriptions/sub_lag") fake.subscriptions.set("sub_lag", { status: "active", paused: null });
+			return answer;
+		},
+	}));
+	w.fake.subscriptions.set("sub_lag", { status: "active", paused: null });
+	w.fake.subscriptions.set("sub_ign", { status: "active", paused: null });
+	w.fake.invoices.set("in_keep", "open");
+	const lagging = ok(await w.pauseRequest(true));
+	assert.equal(ok(await w.ex.execute(lagging.cap)).state, "applied", "the landed answer counts though the plan still holds its target");
+	assert.deepEqual((await writesOf(lagging.request)).sort(), [...Array(3).fill("pause sub_ign no_effect"), ...Array(3).fill("pause sub_lag effect"), ...Array(3).fill("void_invoice - no_effect")]);
+});
+
 test("Change: a billing pause that keeps invoices as drafts voids none, one on another business's connector is refused, a provider that stops answering leaves it ambiguous, and recover() finishes a crashed one without resending", async () => {
 	class Crash extends Error {}
 	const crash = { on: null as RegExp | null };
