@@ -26,7 +26,7 @@
 |---|---|---|
 | Approve or reject in the inbox | `decide` with the request's own `expires_at` | the request left `pending_approval`, or its hop no longer names the owner |
 | Done in the weekly batch | `clearException` with the owner minutes on the item, counted as below | the exception is already cleared |
-| Stop one action class of a business, one business, the entity or the whole portfolio | `stop` | the scope names no business, entity or kind that exists here: `unknown_target` |
+| Stop one action class of a business, one business, the entity or the whole portfolio | `stop` | the scope names no business, entity or kind that exists here: `unknown_target`; or a stop-runbook kind, which no stop blocks: `not_stoppable` |
 | Resume | `releaseHold` | an open reconciliation difference (G-10) |
 | Sign a policy version | `publishPolicy` with the document the owner's key signed | the signature does not verify, or `parsePolicy` refuses it (G-08). The console refuses a policy that fails `parsePolicy` before it offers a signature. |
 | Sign a standing authorization | `signStanding` | `parseStanding` refuses it: an excluded act, over 90 days, bad caps |

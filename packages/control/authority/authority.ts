@@ -65,6 +65,7 @@ export type Refusal =
 	| "invalid_minutes"
 	| "not_owner"
 	| "unknown_target"
+	| "not_stoppable"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -713,6 +714,8 @@ export function authority(cfg: Config) {
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
 			if (!(await targetExists(c, r.scope))) return refuse("unknown_target");
+			// A stop-runbook kind is how a stop acts, so no stop blocks it (hold.ts blockedBy).
+			if (r.scope.scope === "action_class" && ACTION_KINDS[r.scope.kind].stopRunbook) return refuse("not_stoppable");
 			const id = await insertHold(c, r.scope, "stop", r.owner, null, r.at);
 			await append(c, "owner.stop", null, { hold: id, scope: r.scope, ...withSession(r.session) }, r.owner);
 			return id;

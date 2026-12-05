@@ -49,13 +49,15 @@ function verifyAssertion(body: string, encoded: string, passkey: Passkey | null)
 	const [authData, clientDataJSON, sig] = parts.map(base64url);
 	if (parts.length !== 3 || !authData || !clientDataJSON || !sig) return "bad_signature_encoding";
 	if (!passkey) return "bad_signature";
-	let client: Record<string, unknown>;
+	let client: unknown;
 	try {
 		client = JSON.parse(clientDataJSON.toString("utf8"));
 	} catch {
 		return "bad_signature_encoding";
 	}
-	if (client.type !== "webauthn.get" || client.challenge !== challengeOf(body) || client.origin !== passkey.origin || client.crossOrigin === true) return "bad_signature";
+	if (typeof client !== "object" || client === null || Array.isArray(client)) return "bad_signature_encoding";
+	const c = client as Record<string, unknown>;
+	if (c.type !== "webauthn.get" || c.challenge !== challengeOf(body) || c.origin !== passkey.origin || c.crossOrigin === true) return "bad_signature";
 	if (authData.length < 37 || !authData.subarray(0, 32).equals(sha256(passkey.rpId))) return "bad_signature";
 	if (((authData[32] ?? 0) & (UP | UV)) !== (UP | UV)) return "bad_signature";
 	const signed = Buffer.concat([authData, sha256(clientDataJSON)]);
