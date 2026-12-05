@@ -7,12 +7,12 @@ import type { ConnectorId } from "@theoffice/core/ids.ts";
 import type { Call } from "@theoffice/executor/connector.ts";
 import type { Answer } from "@theoffice/executor/executor.ts";
 import type pg from "pg";
-import { checkoutCall, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
+import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
 import { type ProcessorEvent, verify } from "./webhook.ts";
 
-// One balance transaction a payout paid out: a sale with its fee, a refund, or anything else, which leaves the payout
-// unexplained until the Controller looks at it.
-export type Item = { source: string; type: "sale" | "refund" | "other"; amount_cents: number; fee_cents: number };
+// One balance transaction a payout paid out: a sale with its fee, a refund with the charge it refunded, or anything
+// else, which leaves the payout unexplained until the Controller looks at it.
+export type Item = { source: string; type: "sale" | "refund" | "other"; amount_cents: number; fee_cents: number; charge?: string };
 
 export type Receiver = {
 	pool: pg.Pool;
@@ -44,17 +44,25 @@ async function send(r: Receiver, call: Call): Promise<unknown> {
 // Every page of a list operation.
 export const list = (r: Receiver, first: Call): Promise<Record<string, unknown>[]> => pages(PARSED, first, (call) => send(r, call), r.maxPages);
 
-// A payout's items: every balance transaction it paid out except the payout itself.
+// A payout's items: every balance transaction it paid out except the payout itself. A refund's balance transaction
+// names the refund, so its charge is read from the refund, and a refund Stripe does not confirm is unexplained.
 async function itemsOf(r: Receiver, payout: string): Promise<Item[]> {
 	const rows = await list(r, { operation: "balance_transactions", params: {}, query: { payout }, body: null, key: null });
-	return rows
+	const items = rows
 		.filter((t) => t.type !== "payout")
-		.map((t) => {
+		.map((t): Item => {
 			const [amount, fee] = [Number(t.amount), Number(t.fee)];
 			const typed = Number.isSafeInteger(amount) && Number.isSafeInteger(fee) && typeof t.source === "string" && PROVIDER_ID.test(t.source);
 			const type = !typed ? "other" : SALE.has(String(t.type)) && amount > 0 ? "sale" : REFUND.has(String(t.type)) && amount < 0 ? "refund" : "other";
 			return { source: typed ? String(t.source) : "unknown", type, amount_cents: typed ? Math.abs(amount) : 0, fee_cents: typed ? fee : 0 };
 		});
+	for (const i of items) {
+		if (i.type !== "refund") continue;
+		const re = (await send(r, { operation: "refund_of", params: { refund: i.source }, query: {}, body: null, key: null })) as Record<string, unknown> | null;
+		if (re?.object === "refund" && re.id === i.source && re.amount === i.amount_cents && typeof re.charge === "string" && CHARGE.test(re.charge)) i.charge = re.charge;
+		else i.type = "other";
+	}
+	return items;
 }
 
 export type Received = { status: 200 | 400 | 503; stored: boolean; reason?: string };

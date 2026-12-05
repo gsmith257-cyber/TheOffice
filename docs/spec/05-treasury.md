@@ -134,8 +134,8 @@ If the bank feed is older than `bank_feed_max_age_hours`, which is 24 at launch,
 A cleared receipt is not spendable until its refund exposure is covered.
 
 - When the processor reports a sale, treasury opens a holdback obligation for the receipt's refund exposure. At launch the holdback is 100% of the receipt (`holdbacks.refund_window_share_bps`) until the offer's refund window closes.
-- When the window closes, the holdback is released, minus any refund issued.
-- When the refund window closes, the refund holdback is replaced by a dispute holdback of 10% of the receipt, plus the processor's dispute fee. The two never stack. The dispute holdback stays open for 120 days after the later of payment and delivery, or 180 days for payment methods other than cards. Stripe's dispute documentation gives these windows.
+- When the window closes, the holdback is released, minus any refund issued. A refund shrinks the holdback at once to what the sale has left to refund, if that is less, so a sale refunded in full holds nothing.
+- When the refund window closes, the refund holdback is replaced by a dispute holdback of 10% of the receipt less its refunds, plus the processor's dispute fee, and by none for a sale refunded in full. The two never stack. The dispute holdback stays open for 120 days after the later of payment and delivery, or 180 days for payment methods other than cards. Stripe's dispute documentation gives these windows.
 - A holdback rounds up to the next cent, as the reserve target does.
 - See the vector "a refundable receipt stays held until its refund window closes". [`packages/connectors/processor`](../../packages/connectors/processor/README.md) computes the amounts and dates, and its tests check them against this policy.
 
@@ -215,7 +215,7 @@ Launch chart of accounts:
 
 Daily, the accounting role matches two chains:
 
-- order, then gross receipt, then fees and refunds, then payout, then bank. A sale posts Dr 1100, Cr 4000, a refund Dr 4900, Cr 1100, a payout's fees Dr 5100, Cr 1100, and the payout's bank line Dr 1000, Cr 1100, so 1100 is zero for every payout the bank received. A payout's chain is complete only when the ledger posted each sale it paid out and its amount equals those sales less their fees and its refunds
+- order, then gross receipt, then fees and refunds, then payout, then bank. A sale posts Dr 1100, Cr 4000, a refund Dr 4900, Cr 1100, a payout's fees Dr 5100, Cr 1100, and the payout's bank line Dr 1000, Cr 1100. A payout's chain is complete only when the ledger posted each sale and each refund it paid out, it carries nothing else, and its amount equals those sales less their fees and its refunds. So a payout whose bank line matched leaves nothing in 1100 for what it carried, and one whose refund never reached the ledger goes to suspense
 - approved commitment, then vendor invoice, then payment, then bank
 
 An unmatched item goes to suspense with an owner and a deadline. The payment executor cannot mark its own exception resolved.

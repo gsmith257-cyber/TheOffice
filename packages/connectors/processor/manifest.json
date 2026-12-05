@@ -9,6 +9,7 @@
 	"operations": {
 		"refund": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/refunds" },
 		"refunds": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/refunds", "query": { "limit": "100" } },
+		"refund_of": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/refunds/{refund}" },
 		"checkout": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/checkout/sessions" },
 		"pause": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/subscriptions/{subscription}" },
 		"subscriptions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/subscriptions", "query": { "status": "active", "limit": "100", "starting_after": null } },
@@ -34,7 +35,7 @@
 	"account": { "owner_login": "the owner's Stripe login", "recovery_email": "the owner's recovery address", "owner_recoverable_verified_at": null },
 	"bootstrap_steps": [
 		"the owner creates the Stripe account, passes KYC and connects the business checking account for automatic payouts",
-		"the owner creates a restricted key with only the scopes above, and a webhook endpoint for charge.succeeded, charge.refunded and payout.paid",
+		"the owner creates a restricted key with only the scopes above, and a webhook endpoint for charge.succeeded, charge.refunded, payout.paid and payout.reconciliation_completed",
 		"the owner stores both secrets in the business's vault scope and runs the recovery check"
 	],
 	"expiry": "a restricted key does not expire, and the owner rolls it yearly",

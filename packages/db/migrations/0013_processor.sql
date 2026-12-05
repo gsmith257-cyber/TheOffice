@@ -39,14 +39,14 @@ create table processor_posting (
 );
 
 -- The holdbacks on each sale: the treasury obligation each one is, and when it releases. The obligation's closed_at
--- records the release.
+-- records the release. A refund closes the sale's refund holdback and opens one for what is left, so a sale may have
+-- several refund holdbacks, at most one of them open.
 create table holdback (
 	obligation text primary key references obligation,
 	connector text not null,
 	sale text not null,
 	kind text not null check (kind in ('refund', 'dispute')),
 	releases_at timestamptz not null,
-	unique (connector, sale, kind),
 	foreign key (connector, sale) references processor_event
 );
 

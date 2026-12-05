@@ -50,11 +50,40 @@ const legs = (debit: AccountCode, credit: AccountCode, amount: number, business:
 ];
 const dayOf = (d: Date) => d.toISOString().slice(0, 10) as IsoDate;
 
-async function openHoldback(db: Db, ctx: Ctx, connector: string, sale: string, h: { kind: "refund" | "dispute"; amount_cents: number; releases_at: string }, at: Instant) {
+// `step` names a holdback a refund re-sized, so its event key differs from the one it replaced.
+async function openHoldback(db: Db, ctx: Ctx, connector: string, sale: string, h: { kind: "refund" | "dispute"; amount_cents: number; releases_at: string }, at: Instant, step = "") {
 	const obligation = newId("obligation");
-	const { outcome } = await within(db, ctx.entity, ctx.role).post({ type: "obligation.opened", id: `${connector}/${sale}/holdback.${h.kind}` as EventKey, obligation: obligation as unknown as ObligationKey, amount: h.amount_cents, at, kind: `holdback.${h.kind}` });
+	const { outcome } = await within(db, ctx.entity, ctx.role).post({ type: "obligation.opened", id: `${connector}/${sale}/holdback.${h.kind}${step}` as EventKey, obligation: obligation as unknown as ObligationKey, amount: h.amount_cents, at, kind: `holdback.${h.kind}` });
 	if (outcome.kind !== "applied") throw new Error(`treasury did not open the ${h.kind} holdback of ${sale}: ${JSON.stringify(outcome)}`);
 	await db.query("insert into holdback (obligation, connector, sale, kind, releases_at) values ($1, $2, $3, $4, $5)", [obligation, connector, sale, h.kind, h.releases_at]);
+}
+
+// A charge's refund total as the ledger posted it.
+async function refundedOf(db: Db, connector: string, charge: string | null): Promise<number> {
+	const r = await db.query(
+		"select coalesce(max(x.refunded_cents), 0)::bigint as total from processor_posting x join processor_event r on r.connector = x.connector and r.id = x.event where r.connector = $1 and r.charge = $2",
+		[connector, charge],
+	);
+	return Number(r.rows[0]?.total ?? 0);
+}
+
+// The refund holdback never holds more than the sale has left to refund, so a refund shrinks it: the open one closes,
+// and one for what is left opens with the same release date. A fully refunded sale holds nothing.
+async function shrinkRefundHoldback(db: Db, ctx: Ctx, e: Row, refunded: number, at: Instant): Promise<void> {
+	const h = (
+		await db.query<{ obligation: string; sale: string; sale_cents: string; held: string; releases_at: Date }>(
+			`select h.obligation, h.sale, s.amount_cents as sale_cents, o.amount_cents as held, h.releases_at from holdback h
+			join obligation o on o.id = h.obligation join processor_event s on s.connector = h.connector and s.id = h.sale
+			where h.connector = $1 and s.charge = $2 and h.kind = 'refund' and o.closed_at is null`,
+			[e.connector, e.charge],
+		)
+	).rows[0];
+	if (!h) return;
+	const left = Math.min(Number(h.held), Number(h.sale_cents) - refunded);
+	if (left >= Number(h.held)) return;
+	const { outcome } = await within(db, ctx.entity, ctx.role).post({ type: "obligation.cancelled", id: `${h.obligation}/refunded/${e.id}` as EventKey, obligation: h.obligation as unknown as ObligationKey, at });
+	if (outcome.kind !== "applied") throw new Error(`treasury did not shrink holdback ${h.obligation}: ${JSON.stringify(outcome)}`);
+	if (left > 0) await openHoldback(db, ctx, e.connector, h.sale, { kind: "refund", amount_cents: left, releases_at: h.releases_at.toISOString() }, at, `/${e.id}`);
 }
 
 // G-51: a sale billed outside the checkout countries opens a compliance case naming the charge, which compliance
@@ -87,18 +116,17 @@ async function postOne(db: Db, ctx: Ctx, e: Row, offerOf: OfferOf, p: Policy): P
 		if (e.type === "charge.succeeded") {
 			entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("sale"), legs: legs(CLEARING, "4000", amount, e.business) }, ref);
 			const offer = offerOf({ business: e.business, order: e.order_ref });
-			await openHoldback(db, ctx, e.connector, e.id, refundHoldback(amount, at, offer.refund_window_days, p), at);
+			const h = refundHoldback(amount, at, offer.refund_window_days, p);
+			const left = Math.min(h.amount_cents, amount - (await refundedOf(db, e.connector, e.charge)));
+			if (left > 0) await openHoldback(db, ctx, e.connector, e.id, { ...h, amount_cents: left }, at);
 			if (!e.country || !CHECKOUT_COUNTRIES.includes(e.country)) await openCountryCase(db, ctx, e);
 		} else if (e.type === "charge.refunded") {
 			// Stripe reports the charge's refund total, so only what it adds over the largest total posted posts.
-			const before = await db.query(
-				"select coalesce(max(x.refunded_cents), 0)::bigint as total from processor_posting x join processor_event r on r.connector = x.connector and r.id = x.event where r.connector = $1 and r.charge = $2",
-				[e.connector, e.charge],
-			);
-			const added = amount - Number(before.rows[0]?.total ?? 0);
+			const added = amount - (await refundedOf(db, e.connector, e.charge));
 			if (added > 0) {
 				entry = await writeEntry(db, ctx, { effectiveOn: dayOf(e.occurred_at), memo: memo("refund"), legs: legs("4900", CLEARING, added, e.business) }, ref);
 				refunded = amount;
+				await shrinkRefundHoldback(db, ctx, e, amount, at);
 			}
 		} else {
 			const fees = (e.items ?? []).reduce((s, i) => s + (i.type === "other" ? 0 : i.fee_cents), 0);
@@ -142,18 +170,21 @@ export async function releaseHoldbacks(db: Db, ctx: Ctx, at: Instant, offerOf: O
 			if (outcome.kind !== "applied") throw new Error(`treasury did not release holdback ${h.obligation}: ${JSON.stringify(outcome)}`);
 			released++;
 			if (h.kind !== "refund") return;
-			const s = (await db.query<{ amount_cents: string; occurred_at: Date; business: BusinessId; order_ref: string | null }>("select amount_cents, occurred_at, business, order_ref from processor_event where connector = $1 and id = $2", [h.connector, h.sale])).rows[0];
+			const s = (await db.query<{ amount_cents: string; occurred_at: Date; business: BusinessId; order_ref: string | null; charge: string }>("select amount_cents, occurred_at, business, order_ref, charge from processor_event where connector = $1 and id = $2", [h.connector, h.sale])).rows[0];
 			if (!s) throw new Error(`holdback ${h.obligation} names no sale`);
+			// The dispute holdback covers what the sale has left after its refunds.
+			const left = Number(s.amount_cents) - (await refundedOf(db, h.connector, s.charge));
 			const delivered = offerOf({ business: s.business, order: s.order_ref }).delivered_at;
-			await openHoldback(db, ctx, h.connector, h.sale, disputeHoldback(Number(s.amount_cents), s.occurred_at.toISOString(), delivered, DISPUTE_FEE_CENTS, p), at);
+			if (left > 0) await openHoldback(db, ctx, h.connector, h.sale, disputeHoldback(left, s.occurred_at.toISOString(), delivered, DISPUTE_FEE_CENTS, p), at);
 		});
 	return { released };
 }
 
 // The sales chain's records for each payout no bank line has taken: order, gross receipt, fees and refunds, payout.
-// A payout's chain is complete when every sale it paid out was posted with its order, it carries nothing but sales
-// and refunds, and its amount is its sales less their fees and its refunds. An incomplete payout offers no chain, so
-// its bank line goes to suspense for the Controller.
+// A payout's chain is complete when every sale it paid out was posted with its order, every refund it carried was
+// posted (the charge's posted refund total covers its refunds in this payout and every earlier one), it carries
+// nothing but sales and refunds, and its amount is its sales less their fees and its refunds. An incomplete payout
+// offers no chain, so its bank line goes to suspense for the Controller.
 export async function payoutLinks(db: Db, entity: string): Promise<Link[]> {
 	const { rows } = await db.query<{ payout: string; connector: string; business: BusinessId; amount_cents: string; arrival_on: IsoDate; items: Item[]; sales: string[] }>(
 		`select e.payout, e.connector, e.business, e.amount_cents, to_char(e.arrival_on, 'YYYY-MM-DD') as arrival_on, e.items,
@@ -165,6 +196,27 @@ export async function payoutLinks(db: Db, entity: string): Promise<Link[]> {
 		and not exists (select from statement_line l where l.entity = $1 and l.payout = e.payout)`,
 		[entity],
 	);
+	const posted = new Map(
+		(
+			await db.query<{ connector: string; charge: string; total: string }>(
+				`select r.connector, r.charge, max(x.refunded_cents) as total from processor_posting x
+				join processor_event r on r.connector = x.connector and r.id = x.event where r.entity = $1 and r.type = 'charge.refunded' group by 1, 2`,
+				[entity],
+			)
+		).rows.map((r) => [`${r.connector}/${r.charge}`, Number(r.total)]),
+	);
+	const refundsPosted = new Set<string>();
+	const paidOut = new Map<string, number>();
+	const payouts = await db.query<{ connector: string; payout: string; items: Item[] }>(`select connector, payout, items from processor_event where entity = $1 and payout is not null order by arrival_on, payout collate "C"`, [entity]);
+	for (const p of payouts.rows) {
+		let ok = true;
+		for (const i of p.items.filter((x) => x.type === "refund")) {
+			const k = `${p.connector}/${i.charge}`;
+			paidOut.set(k, (paidOut.get(k) ?? 0) + i.amount_cents);
+			if ((paidOut.get(k) ?? 0) > (posted.get(k) ?? 0)) ok = false;
+		}
+		if (ok) refundsPosted.add(`${p.connector}/${p.payout}`);
+	}
 	const record = { account: null, on: null, reference: null };
 	return rows.flatMap((r): Link[] => {
 		const items = r.items;
@@ -172,8 +224,8 @@ export async function payoutLinks(db: Db, entity: string): Promise<Link[]> {
 		const gross = sales.reduce((s, i) => s + i.amount_cents, 0);
 		const net = gross - items.reduce((s, i) => s + i.fee_cents + (i.type === "refund" ? i.amount_cents : 0), 0);
 		const amount = Number(r.amount_cents);
-		const posted = new Set(r.sales);
-		const complete = items.every((i) => i.type !== "other") && sales.every((i) => posted.has(i.source)) && net === amount;
+		const sold = new Set(r.sales);
+		const complete = items.every((i) => i.type !== "other") && sales.every((i) => sold.has(i.source)) && refundsPosted.has(`${r.connector}/${r.payout}`) && net === amount;
 		const k = (step: string) => `${r.payout}/${step}`;
 		const c = (n: number) => n as Cents;
 		return [

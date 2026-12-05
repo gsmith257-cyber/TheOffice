@@ -380,3 +380,51 @@ test("Should-fix 5: a payout's items are read only once Stripe has reconciled it
 	assert.deepEqual(await importStatement(w.db, w.ctx, [line(p.amount, arrival)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK }), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual(await w.balances(), { "1000": p.amount, "1100": 0, "4000": -6900, "5100": fee(4900) + fee(2000) });
 });
+
+test("Blocker 4: a payout whose refund the ledger never posted goes to suspense, and matches once it did", async () => {
+	const arrival = new Date(SALE_AT + 3 * DAY).toISOString().slice(0, 10);
+	const bank = (v: Awaited<ReturnType<typeof world>>, amount: number) => importStatement(v.db, v.ctx, [line(amount, arrival)], new Date().toISOString() as Instant, { owner: v.role.controller, deadline: WEEK });
+	for (const webhook of [false, true]) {
+		const w = await world();
+		const sale = w.fake.pay(4900);
+		await w.deliver(sale);
+		ok(await w.ex.execute(ok(await w.refundRequest(sale.charge, 1000)).cap));
+		// Without the webhook, the refund never reaches the ledger.
+		if (webhook) await w.deliver(w.fake.refundedDelivery(sale.charge));
+		w.salesClock.t += DAY;
+		const p = w.fake.payout(2);
+		await w.deliver(p);
+		await postProcessorEvents(w.db, w.ctx, offerOf);
+		assert.deepEqual(await bank(w, p.amount), webhook ? { matched: 1, suspense: 0, duplicates: 0 } : { matched: 0, suspense: 1, duplicates: 0 }, `refund webhook ${webhook}`);
+	}
+});
+
+test("Should-fix 7: a refund shrinks the sale's refund holdback, and the dispute holdback holds only what is left", async () => {
+	const w = await world();
+	const held = async (v: Awaited<ReturnType<typeof world>>) => [...(await v.t.snapshot(T0)).state.obligations.values()].reduce((x, y) => x + y, 0);
+	const refundCloses = iso(SALE_AT + REFUND_WINDOW_DAYS * DAY);
+	const full = w.fake.pay(4900);
+	const part = w.fake.pay(4900);
+	await w.deliver(full);
+	await w.deliver(part);
+	await postProcessorEvents(w.db, w.ctx, offerOf);
+	assert.equal(await held(w), 9800);
+	ok(await w.ex.execute(ok(await w.refundRequest(full.charge, 4900)).cap));
+	ok(await w.ex.execute(ok(await w.refundRequest(part.charge, 1000)).cap));
+	await w.deliver(w.fake.refundedDelivery(full.charge));
+	await w.deliver(w.fake.refundedDelivery(part.charge));
+	await postProcessorEvents(w.db, w.ctx, offerOf);
+	assert.equal(await held(w), 3900, "the fully refunded sale holds nothing, the other what it has left");
+	await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf);
+	// 10% of the 3,900 cents left, plus the fee; nothing for the sale refunded in full.
+	assert.equal(await held(w), 390 + (MANIFEST.disputes as { fee_cents: number }).fee_cents);
+	// A refund posted before its sale sizes the sale's holdback when the sale posts.
+	const v = await world();
+	const late = v.fake.pay(4900);
+	await v.deliver(late);
+	ok(await v.ex.execute(ok(await v.refundRequest(late.charge, 4000)).cap));
+	await v.deliver(v.fake.refundedDelivery(late.charge));
+	await s.admin.query("update processor_event set received_at = received_at + interval '1 hour' where connector = $1 and type = 'charge.succeeded'", [v.connector]);
+	await postProcessorEvents(v.db, v.ctx, offerOf);
+	assert.equal(await held(v), 900);
+});
