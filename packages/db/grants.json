@@ -60,7 +60,8 @@
 		"posting": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"processor_event": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"processor_posting": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
-		"holdback": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]}
+		"holdback": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
+		"capability_operation": {"office_console": ["SELECT"], "office_audit": ["SELECT"]}
 	},
 	"functions": {"restore_events": ["office_audit"], "lock_chain_heads": ["office_control", "office_executor"]},
 	"action_request_types": ["action.requested", "approval.requested", "approval.decided", "action.transitioned", "capability.issued", "action.executed", "action.ambiguous"],

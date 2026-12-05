@@ -408,9 +408,9 @@ const GUARDS: Guard[] = [
 
 test("G-20: every hold and stop scope blocks a call no capability covers as blockedBy() decides, and only in its scope", async () => {
 	const got: Record<string, { read: boolean; checkout: boolean }> = {};
+	const w = await world();
+	const other = await world();
 	for (const g of GUARDS) {
-		const w = await world();
-		const other = await world();
 		await w.deliver(w.fake.pay(4900));
 		w.salesClock.t += DAY;
 		const hold = await g.place(w, other);
@@ -421,7 +421,7 @@ test("G-20: every hold and stop scope blocks a call no capability covers as bloc
 		got[g.name] = { read, checkout };
 		assert.equal(afterRead === sent, read, `${g.name}: a blocked read sends nothing`);
 		assert.equal(w.fake.received.length === afterRead, checkout, `${g.name}: a blocked checkout sends nothing`);
-		// Lift it, so a portfolio or entity guard leaves the next tests alone.
+		// Lift it, so the next guard and a later test start with none.
 		ok(await w.a.releaseHold({ hold: hold as never, by: w.role.owner, at: T1 }));
 	}
 	assert.deepEqual(got, Object.fromEntries(GUARDS.map((g) => [g.name, { read: g.read[1], checkout: g.checkout[1] }])));

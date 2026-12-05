@@ -77,6 +77,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `processor_event` | `executor`, from a merchant processor webhook whose signature it verified, with a payout's items from the processor's balance transactions once the processor reconciled the payout | nobody. A second delivery of an event changes nothing. |
 | `processor_posting` | `control`, with the ledger entry it posts from a processor event | nobody. Each event posts once. |
 | `holdback` | `control`, with the treasury obligation each sale's holdback is | nobody. Its obligation's `closed_at` records the release. |
+| `capability_operation` | the migrations, with each provider operation only a capability may call | the migrations |
 | `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |
 | `event` | `append_event()`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
 | `chain_head` | the migrations | `append_event()` and `restore_events()` only |

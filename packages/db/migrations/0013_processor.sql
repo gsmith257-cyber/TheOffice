@@ -55,4 +55,50 @@ alter table statement_line add column payout text;
 alter table statement_line add constraint statement_line_payout unique (entity, payout);
 alter table statement_line add constraint statement_line_one_record check (num_nonnulls(reservation, financing, payout) <= 1);
 
+-- The provider operations only a capability may call: each moves money or changes what a customer is billed. A
+-- provider.called row with no action request may name none of them, and no capability or nonce, so every provider
+-- call a capability covers belongs to its action request, and a refund's lands in the accounting chain with it
+-- (docs/spec/17-audit-and-transcripts.md). A read, or a hosted checkout, which moves no money, records without one.
+-- The processor's tests check this list against its manifest.
+create table capability_operation (
+	provider text not null,
+	operation text not null,
+	primary key (provider, operation)
+);
+insert into capability_operation values ('stripe', 'pause'), ('stripe', 'refund'), ('stripe', 'void_invoice');
+
+create or replace function event_chain(p_type text, p_entity text, p_business text, p_payload jsonb) returns text language plpgsql stable set search_path = public, pg_temp as $$
+declare
+	t public.event_type;
+	req text := p_payload ->> 'action_request';
+	r record;
+begin
+	select * into t from public.event_type where type = p_type;
+	if not found then
+		raise exception 'unknown event type %', p_type using errcode = '22023';
+	end if;
+	if req is null then
+		if t.needs_action_request or (p_type = 'provider.called' and (p_payload ? 'capability' or p_payload ? 'nonce' or exists (
+			select from public.capability_operation o join public.connector c on c.provider = o.provider
+			where c.id = p_payload ->> 'connector' and o.operation = p_payload ->> 'operation'
+		))) then
+			raise exception '% needs an action_request in its payload', p_type using errcode = '22023';
+		end if;
+		return case when t.accounting then 'accounting' else 'general' end;
+	end if;
+	select tk.business, b.entity, coalesce(k.money_rail, false) as money_rail into r
+	from public.action_request q
+	join public.task tk on tk.id = q.task
+	left join public.business b on b.id = tk.business
+	left join public.action_kind k on k.kind = q.action ->> 'kind'
+	where q.id = req;
+	if not found then
+		raise exception 'action request % does not exist', req using errcode = '22023';
+	end if;
+	if r.business is distinct from p_business or r.entity <> p_entity then
+		raise exception 'action request % belongs to business % of entity %, not business % of entity %', req, r.business, r.entity, p_business, p_entity using errcode = '22023';
+	end if;
+	return case when t.accounting or r.money_rail then 'accounting' else 'general' end;
+end $$;
+
 reset role;

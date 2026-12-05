@@ -51,6 +51,8 @@ grant select on table capability to office_audit;
 grant select on table capability to office_console;
 grant select, insert on table capability to office_control;
 grant select, update (claimed_at) on table capability to office_executor;
+grant select on table capability_operation to office_audit;
+grant select on table capability_operation to office_console;
 grant select on table ceiling to office_console;
 grant select, insert, update (used_cents, limit_cents) on table ceiling to office_control;
 grant select on table ceiling to office_executor;
