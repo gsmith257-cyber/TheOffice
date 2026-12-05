@@ -270,6 +270,37 @@ test("The owner who lost the only passkey removes it with the owner key from the
 	}
 });
 
+test("When the start check would refuse the owner decision record, the decisions page names the version, why, and that it must be signed again", async () => {
+	const h = await harness("decision_state");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator;
+		const b = softPasskey("localhost", h.base);
+		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: a.sign(canonical(b.record)) })).html, /Enrolled\./);
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		const sign = async (d: unknown, by: typeof b) => {
+			const body = field((await c.post("/decisions/preview", { document: JSON.stringify(d) })).html, "body");
+			return (await c.post("/decisions/sign", { body, signature: by.sign(body) })).html;
+		};
+		assert.match(await sign(decisions, a), /Signed\. The owner decision record is version 1\./);
+		const today = new Date().toISOString().slice(0, 10) as never;
+		assert.deepEqual(await h.a.startRefusals("production", today), []);
+		assert.match((await c.get("/decisions")).html, /Version 1 is in force\./);
+		const removal = canonical({ credential_id: a.passkey.credentialId, removed_at: new Date().toISOString() });
+		assert.match((await c.post("/passkey/remove", { body: removal, signature: b.sign(removal) })).html, /Removed\./);
+		assert.equal((await h.a.startRefusals("production", today)).length, OWNER_DECISION_IDS.length, "start refuses the record the removed passkey signed");
+		const refused = (await c.get("/decisions")).html;
+		assert.doesNotMatch(refused, /Version 1 is in force/);
+		assert.match(refused, /Version 1 is not in force: its signature no longer verifies[^<]*Production will not start until you sign it again/);
+		assert.match(await sign({ ...decisions, "O-3": { ...decisions["O-3"], review_on: "2026-01-01" } }, b), /Signed\. The owner decision record is version 2\./);
+		assert.deepEqual(await h.a.startRefusals("production", today), ["owner_decision_stale:O-3"]);
+		assert.match((await c.get("/decisions")).html, /Version 2 is signed, but production will not start: O-3 is past its review date\. Sign a new version that answers it\./);
+	} finally {
+		await h.close();
+	}
+});
+
 test("The inbox shows only this entity's requests", async () => {
 	const c = await signedIn();
 	const mine = await w.submit("example-hosting");
