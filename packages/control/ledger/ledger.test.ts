@@ -42,7 +42,7 @@ async function onAdmin(sql: string) {
 
 before(async () => {
 	await onAdmin(`create database ${name}`);
-	migrate(urlAs());
+	await migrate(urlAs());
 	su = await connect("");
 	control = new pg.Pool({ connectionString: urlAs("office_control") });
 });

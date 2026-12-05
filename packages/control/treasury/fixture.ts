@@ -36,7 +36,7 @@ export async function scratch(tag: string): Promise<Scratch> {
 	await root.query(`create database ${name}`);
 	await root.end();
 	const url = urlFor(ADMIN, name);
-	migrate(url);
+	await migrate(url);
 	const admin = new pg.Pool({ connectionString: url, max: 4 });
 	const control = new pg.Pool({ connectionString: urlFor(ADMIN, name, "office_control"), max: 40 });
 	return {

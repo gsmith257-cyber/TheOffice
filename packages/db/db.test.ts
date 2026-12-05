@@ -44,9 +44,9 @@ const appendSql = (type: string, extra = "", field = "chain", payload = '{"n": 1
 const B2 = id("biz", 2), OTHER_REQ = id("req", 3);
 const migrations = readdirSync(new URL("migrations", import.meta.url)).filter((f) => f.endsWith(".sql")).length;
 
-before(() => {
+before(async () => {
 	ok(psql(admin, `create database ${name};`));
-	migrate(url);
+	await migrate(url);
 });
 after(() => psql(admin, `drop database if exists ${name} with (force);`));
 
@@ -66,13 +66,13 @@ function seed() {
 	seeded = true;
 }
 
-test("the migration gives an empty schema, and a rerun applies nothing", () => {
+test("the migration gives an empty schema, and a rerun applies nothing", async () => {
 	const r = sql(`select string_agg(relname || '=' || n, ',' order by relname) from (
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
 	assert.equal(r.stdout.trim(), `account=16,action_kind=15,capability_operation=9,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
-	assert.deepEqual(migrate(url), []);
+	assert.deepEqual(await migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
 
@@ -124,7 +124,7 @@ test("migrate runs started together on one cluster, on two databases and on one,
 	}
 });
 
-test("migrating a cluster where a process role could reach the owner leaves no login role that can", () => {
+test("migrating a cluster where a process role could reach the owner leaves no login role that can", async () => {
 	const other = `${name}_roles`;
 	const otherUrl = Object.assign(new URL(admin), { pathname: `/${other}` }).toString();
 	ok(psql(admin, `
@@ -134,7 +134,7 @@ test("migrating a cluster where a process role could reach the owner leaves no l
 		alter role office_runner createrole bypassrls;
 		create database ${other};`));
 	try {
-		migrate(otherUrl);
+		await migrate(otherUrl);
 		const r = json<{ reach: string[]; members: string[]; attrs: string[] }>(psql(admin, `select json_build_object(
 			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
 			'members', (select coalesce(json_agg(a.rolname || '>' || b.rolname), '[]') from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member
@@ -196,17 +196,17 @@ test("no process role can create a temp table", () => {
 	for (const role of matrix.roles) refused(sql("create temp table posting (entry text, amount_cents bigint);", as(role)), "42501", /permission denied to create temporary tables/);
 });
 
-test("a migrate run with nothing pending takes TEMP back from PUBLIC and every process role, as a restored dump needs", () => {
+test("a migrate run with nothing pending takes TEMP back from PUBLIC and every process role, as a restored dump needs", async () => {
 	ok(sql(`do $$ begin execute format('grant temporary on database %I to public, office_runner', current_database()); end $$;`));
-	assert.deepEqual(migrate(url), []);
+	assert.deepEqual(await migrate(url), []);
 	const r = sql(`select string_agg(r, ' ') from unnest(array['public', ${matrix.roles.map((r) => `'${r}'`).join(", ")}]) r where has_database_privilege(r, current_database(), 'temporary');`);
 	ok(r);
 	assert.equal(r.stdout.trim(), "");
 });
 
-test("a migrate run with nothing pending takes back a function grant that grants.json does not give", () => {
+test("a migrate run with nothing pending takes back a function grant that grants.json does not give", async () => {
 	ok(sql("grant execute on function restore_events to office_control;"));
-	assert.deepEqual(migrate(url), []);
+	assert.deepEqual(await migrate(url), []);
 	assert.equal(sql("select has_function_privilege('office_control', 'restore_events'::regproc, 'execute');").stdout.trim(), "f");
 });
 
