@@ -257,7 +257,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				return back("/passkey", r, "Enrolled. The passkey signs from now on.");
 			}
 			case "/passkey/remove": {
-				const r = await cfg.control.removePasskey(signed(f), by);
+				// The removal the operator signed with the owner key, or the body an enrolled passkey signed.
+				const r = await cfg.control.removePasskey(f.get("document")?.trim() || signed(f), by);
 				return back("/passkey", r, "Removed. That passkey verifies nothing from now on.");
 			}
 			case "/standing/draft": {
