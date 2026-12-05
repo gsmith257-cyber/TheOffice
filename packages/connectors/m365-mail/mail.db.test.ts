@@ -278,21 +278,34 @@ test("a reply that ends without its effect deletes the drafts that carry its key
 	w.fake.drafts.set(person.id, person);
 	w.fake.drafts.set("other-key", { ...person, id: "other-key", props: { [KEY_PROPERTY]: "another-capability-key" } });
 	const kept = ["other-key", "person-draft"];
+	// Each cleanup call leaves only after its own provider.called row is committed (G-70).
+	const calledRows = async (op: string): Promise<number> => (await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'operation' = $1", [op])).rows[0].n;
+	const before = { "drafts.lookup": await calledRows("drafts.lookup"), "draft.delete": await calledRows("draft.delete") };
+	const left = { "drafts.lookup": 0, "draft.delete": 0 };
+	const unrecorded: string[] = [];
+	const checked: Transport = {
+		send: async (r) => {
+			const op = r.method === "DELETE" ? "draft.delete" : r.method === "GET" && r.path.endsWith("/mailFolders/drafts/messages") ? "drafts.lookup" : null;
+			if (op && (await calledRows(op)) - before[op] < ++left[op]) unrecorded.push(op);
+			return w.fake.send(r);
+		},
+	};
 
 	const refused = await w.approved();
 	w.fake.keepCc = "attacker@elsewhere.example.net";
-	assert.equal(ok(await (await w.start()).execute(refused.cap)).state, "failed");
+	assert.equal(ok(await (await w.start(checked)).execute(refused.cap)).state, "failed");
 	assert.deepEqual([...w.fake.drafts.keys()].sort(), kept, "a draft Graph answered with another recipient is deleted");
 
 	const lost = await w.approved();
 	w.fake.loseAnswerOf = "update";
-	assert.equal(ok(await (await w.start()).execute(lost.cap)).state, "failed");
+	assert.equal(ok(await (await w.start(checked)).execute(lost.cap)).state, "failed");
 	assert.deepEqual([...w.fake.drafts.keys()].sort(), kept, "a draft whose update answer was lost is deleted once the lookup confirms no send");
 	assert.equal(w.fake.sent.length, 0);
 	for (const { request } of [refused, lost]) {
 		const ops = (await receipts(request)).map((r) => r[0]);
 		assert.deepEqual([ops.includes("drafts.lookup"), ops.includes("draft.delete")], [true, true], request);
 	}
+	assert.deepEqual([unrecorded, left["drafts.lookup"] > 0 && left["draft.delete"] > 0], [[], true]);
 });
 
 test("the approved body comes from mail_body, which control writes and the executor reads", async () => {
