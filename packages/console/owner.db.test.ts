@@ -137,7 +137,7 @@ test("The policy preview flags each open reservation the proposed policy would n
 	assert.match((await c.post("/reservations/release", { reservation: reserved.value.reservation })).html, /Released\. Its money is free again\./);
 	assert.equal((await rows("select state from reservation where id = $1", [reserved.value.reservation]))[0].state, "released");
 	assert.equal((await rows("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reserved.value.reservation]))[0].payload.session.oid, OWNER.oid);
-	assert.match((await c.post("/reservations/release", { reservation: reserved.value.reservation })).html, /Control refused: treasury rejected\./);
+	assert.match((await c.post("/reservations/release", { reservation: "res_00000000000000000000000000" })).html, /Control refused: treasury rejected\./);
 });
 
 test("The passkey page enrolls the owner's passkey in the browser, and no page takes a private key", async () => {

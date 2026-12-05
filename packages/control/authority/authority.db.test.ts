@@ -595,7 +595,8 @@ test("The owner releases an open reservation by hand through treasury's release,
 	assert.equal((await s.admin.query("select state from reservation where id = $1", [reservation])).rows[0].state, "released");
 	const e = (await s.admin.query("select payload from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reservation])).rows;
 	assert.deepEqual(e.map((x) => x.payload.session), [session], "the owner's session is on treasury's event");
-	assert.deepEqual(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }), { ok: false, reason: "treasury_rejected", treasury: "unknown_reservation" }, "a released reservation stays released");
+	ok(await w.a.releaseReservation({ reservation, owner: w.role.owner, at: T1, session }));
+	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'reservation.released' and payload ->> 'reservation' = $1", [reservation])).rows[0].n, 1, "a replay releases nothing twice");
 	const claimed = await readyPurchase(w);
 	const cap = ok(await w.a.issue({ request: claimed, at: T1 }));
 	await executorClaims(w, claimed, cap.capability);

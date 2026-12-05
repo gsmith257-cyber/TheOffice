@@ -70,6 +70,7 @@ export type Refusal =
 	| "stale_record"
 	| "invalid_passkey"
 	| "passkey_removed"
+	| "capability_claimed"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -728,6 +729,15 @@ export function authority(cfg: Config) {
 		});
 	}
 
+	// 05-treasury: a policy change cancels no reservation, and the owner may release one by hand. Treasury's release
+	// records it with the owner's session, and refuses a reservation whose capability an executor claimed.
+	async function releaseReservation(r: { reservation: ReservationId; owner: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
+		if ((await titleOf(pool, r.owner).catch(() => null))?.title !== "owner") return { ok: false, reason: "not_owner" };
+		const o = await t.releaseUnclaimed({ key: `owner/${r.reservation}`, reservation: r.reservation, at: r.at, extra: withSession(r.session) });
+		if (!o) return { ok: false, reason: "capability_claimed" };
+		return o.kind === "rejected" ? { ok: false, reason: "treasury_rejected", treasury: o.reason } : { ok: true, value: null };
+	}
+
 	// The owner clears an owner exception with the minutes the console's timer measured
 	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost).
 	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
@@ -882,6 +892,7 @@ export function authority(cfg: Config) {
 		releaseHold,
 		stop,
 		clearException,
+		releaseReservation,
 		delegate,
 		signStanding,
 		publishPolicy,

@@ -11,7 +11,7 @@ import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
 import { parseOwnerDecisions } from "../core/authority/owner-decisions.ts";
 import { isCoverable, parseStanding } from "../core/authority/standing.ts";
-import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, RoleId } from "../core/ids.ts";
+import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
@@ -20,7 +20,7 @@ import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
-export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey">;
+export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation">;
 
 export type ConsoleConfig = {
 	entity: LegalEntityId;
@@ -227,6 +227,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				if (!preview.ok) return show("Policy", policyPage(p.document, p.version, session.csrf, preview.errors, draft), 422);
 				const body = canonical({ editor: "owner", effective_at: at, policy: doc });
 				return show("Policy preview", previewPage(preview.value, await cfg.reads.businesses(), session.csrf, body, signer));
+			}
+			case "/reservations/release": {
+				const r = await cfg.control.releaseReservation({ reservation: f.get("reservation") as ReservationId, owner: cfg.owner, at, session: by });
+				return back("/policy", r, "Released. Its money is free again.");
 			}
 			case "/policy/publish": {
 				const r = await cfg.control.publishPolicy(signed(f), by);
