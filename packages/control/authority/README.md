@@ -4,7 +4,7 @@
 
 | File | Holds |
 |---|---|
-| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `passkeys`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `passkey.ts` | the operator's step for the owner's first passkey: it signs the Passkey page's record with the owner key, offline |
 | `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
@@ -28,7 +28,7 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 
 ## Owner commands from the console
 
-[`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy`, `signStanding`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey` and `releaseReservation`, and it reads `startCheck`, G-31's check of the latest owner decision record, for its decisions page. These rules live here for it:
+[`packages/console`](../../console/README.md) sends the owner's commands here: `decide`, `stop`, `releaseHold`, `clearException`, `publishPolicy`, `signStanding`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey` and `releaseReservation`, and it reads `startCheck`, G-31's check of the latest owner decision record, for its decisions page, and `passkeys`, the owner's passkeys that verify now, for its passkey page. These rules live here for it:
 
 - `releaseHold` of an owner stop is `owner.resume`. It is refused as `open_suspense` while treasury has an open reconciliation difference (G-10). It reads treasury's state with `stateOn` on its own connection, under the chain heads it holds, so no `suspense.opened` can commit between the check and the release.
 - `clearException` sets an owner exception's `cleared_at` and records `owner.exception_cleared` with the minutes the console measured, a whole number of at least 1. Another role is refused as `not_owner`, and a cleared exception as `wrong_state`.

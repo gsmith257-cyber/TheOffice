@@ -941,6 +941,12 @@ export function authority(cfg: Config) {
 		return { version: r ? Number(r.version) : null, verifies: signed?.ok ?? false, refusals: startRefusals(signed?.ok ? signed.value.decisions : {}, today) };
 	}
 
+	// The credential ids of the owner's passkeys that verify now, oldest first: the console's passkey page lists these,
+	// never the owner_passkey rows, so a row nobody signed adds or hides nothing there.
+	async function passkeys(): Promise<string[]> {
+		return (await owner(pool)).passkeys.map((p) => p.credentialId);
+	}
+
 	// G-31: why control may not start. Outside production nothing blocks it.
 	async function startRefusalsFor(env: string, today: IsoDay): Promise<string[]> {
 		return env === "production" ? (await startCheck(today)).refusals : [];
@@ -1035,6 +1041,7 @@ export function authority(cfg: Config) {
 		removePasskey,
 		startRefusals: startRefusalsFor,
 		startCheck,
+		passkeys,
 		registerVendor,
 		recordQuote,
 		applyPaymentDetails,

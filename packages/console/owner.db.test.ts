@@ -281,16 +281,16 @@ test("The passkey page lists the passkeys control verifies, not the owner_passke
 		const forged = softPasskey("localhost", h.base);
 		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [h.entity, forged.passkey.credentialId, canonical({ ...forged.record, signature: forged.sign(canonical(forged.record)) })]);
 		assert.deepEqual(await credentials(), [a], "a forged enrollment is not listed");
-		const b = softPasskey("localhost", h.base);
-		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: h.authenticator.sign(canonical(b.record)) })).html, /Enrolled\./);
-		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', '{}')", [h.entity, b.passkey.credentialId]);
-		assert.deepEqual(await credentials(), [a, b.passkey.credentialId], "a forged removal hides no passkey control still accepts");
-		// The owner loses both real passkeys: with only the forged row left, the page offers Create again.
-		for (const id of [a, b.passkey.credentialId]) assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: id, removed_at: new Date().toISOString() }) })).html, /Removed\./);
+		// The owner loses the only real passkey: with the forged row left, the page offers Create again.
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: a, removed_at: new Date().toISOString() }) })).html, /Removed\./);
 		const none = (await c.get("/passkey")).html;
 		assert.match(none, /No passkey is enrolled yet/);
 		assert.match(none, /<button class="primary">Create a passkey<\/button>/);
 		assert.doesNotMatch(none, /action="\/passkey\/remove"/);
+		const b = softPasskey("localhost", h.base);
+		assert.match((await c.post("/passkey/enroll", { document: h.operatorSigns(b.record) })).html, /Enrolled\./);
+		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', '{}')", [h.entity, b.passkey.credentialId]);
+		assert.deepEqual(await credentials(), [b.passkey.credentialId], "a forged removal hides no passkey control still accepts");
 	} finally {
 		await h.close();
 	}

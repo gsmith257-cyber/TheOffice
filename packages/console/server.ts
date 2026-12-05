@@ -21,7 +21,7 @@ import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
-export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck">;
+export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys">;
 
 export type ConsoleConfig = {
 	entity: LegalEntityId;
@@ -147,7 +147,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			return decisionsPage(d, check, session.csrf, errors, draft);
 		};
 		// Read only by the pages that ask a passkey to sign.
-		const signer = async () => ({ rpId: cfg.rpId, credentials: await cfg.reads.passkeys() });
+		const signer = async () => ({ rpId: cfg.rpId, credentials: await cfg.control.passkeys() });
 
 		if (req.method === "GET") {
 			const at = now();
