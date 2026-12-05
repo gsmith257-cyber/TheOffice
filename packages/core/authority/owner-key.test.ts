@@ -33,6 +33,10 @@ for (const alg of ["ES256", "Ed25519"] as const) {
 		assert.equal(verifyOwnerSignature(body, [prefix, auth, client, `${sig.slice(0, -4)}AAAA`].join("."), owner), "bad_signature", "a changed signature");
 		assert.equal(verifyOwnerSignature(body, [prefix, auth, client].join("."), owner), "bad_signature_encoding");
 		assert.equal(verifyOwnerSignature(body, [prefix, auth, client, `${sig}=`].join("."), owner), "bad_signature_encoding");
+		for (const json of ["null", "1", '"webauthn.get"', "[]"]) {
+			const notObject = Buffer.from(json).toString("base64url");
+			assert.equal(verifyOwnerSignature(body, [prefix, auth, notObject, sig].join("."), owner), "bad_signature_encoding", `clientDataJSON ${json}`);
+		}
 		assert.equal(verifyOwnerSignature(body, a.sign(body), { key: ed.publicKey, passkey: null }), "bad_signature", "no passkey recorded");
 	});
 }

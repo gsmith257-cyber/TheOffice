@@ -534,7 +534,7 @@ test("G-19: the action_kind table holds the registry's rows", async () => {
 	assert.deepEqual(rows, want);
 });
 
-test("The owner stops and resumes one action class, one business, the entity or the portfolio; a stop that names no real target is refused", async () => {
+test("The owner stops and resumes one action class, one business, the entity or the portfolio; a stop that names no real target, or a kind a stop cannot block, is refused", async () => {
 	const w = await world();
 	const other = newId("business") as BusinessId;
 	const elsewhere = newId("legal_entity") as LegalEntityId;
@@ -551,6 +551,9 @@ test("The owner stops and resumes one action class, one business, the entity or 
 	] as unknown as Scope[];
 	const stops = await count("select count(*)::int as n from hold where class = 'stop'");
 	for (const scope of missing) assert.equal(reason(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 })), "unknown_target", JSON.stringify(scope));
+	// A stop-runbook kind is how an owner stop acts, so a stop never blocks it (07-security): a stop of one would block nothing.
+	for (const kind of Object.keys(ACTION_KINDS).filter((k) => ACTION_KINDS[k as keyof typeof ACTION_KINDS].stopRunbook))
+		assert.equal(reason(await w.a.stop({ scope: { scope: "action_class", business: w.business, kind } as never, owner: w.role.owner, at: T1 })), "not_stoppable", kind);
 	assert.equal(await count("select count(*)::int as n from hold where class = 'stop'"), stops, "a refused stop places no hold");
 	const real: Scope[] = [{ scope: "action_class", business: w.business, kind: "purchase" }, { scope: "business", business: w.business, except: [] }, { scope: "entity", entity: w.entity }, { scope: "portfolio" }];
 	for (const scope of real) {
