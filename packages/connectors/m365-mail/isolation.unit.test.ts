@@ -1117,6 +1117,8 @@ test("G-27: an allowlist: every Graph application permission but the scan app's 
 		[{ id: "fixture-dup", value: "Mail.Read" }, { id: "fixture-dup", value: "User.Read.All" }],
 		[{ id: "fixture-dup", value: "User.Read.All" }, { id: "fixture-dup", value: "Mail.Read" }],
 		[{ id: "741f803b-c850-494e-b5df-cde7c675a1ca", value: "User.Read.All" }],
+		// An id off the list under a scan permission's name, in its case or another, fails too.
+		...SCAN_APP.flatMap(([name]) => [[{ id: `fixture-${name}`, value: name }], [{ id: `fixture-lower-${name}`, value: name.toLowerCase() }]]),
 	])
 		await withGrants(roles, [{ appRoleId: roles[0]?.id as string, principalDisplayName: "fixture app" }], async () => {
 			const r = await run();
