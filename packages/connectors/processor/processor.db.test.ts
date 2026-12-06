@@ -762,9 +762,9 @@ test("Billing resume: a stop placed after its capability is issued refuses the c
 	assert.deepEqual(stateOf(w), { sub_a1: ["active", "void", null] });
 });
 
-// A transport that runs `then` once, when the POST to `path` is sent: before it reaches the fake, after it landed, or
-// after it landed with its answer lost.
-function onPost(path: string, mode: "before" | "after" | "lost" = "before") {
+// A transport that runs `then` once, when the POST to `path` is sent: before it reaches the fake, after it landed,
+// after it landed with its answer lost, or instead of sending it, with its answer lost.
+function onPost(path: string, mode: "before" | "after" | "lost" | "dropped" = "before") {
 	const hook: { then: (() => Promise<unknown>) | null } = { then: null };
 	const wrap =
 		(fake: FakeStripe): Transport => ({
@@ -772,6 +772,10 @@ function onPost(path: string, mode: "before" | "after" | "lost" = "before") {
 				const then = req.method === "POST" && req.path === path ? hook.then : null;
 				if (!then) return fake.send(req);
 				hook.then = null;
+				if (mode === "dropped") {
+					await then();
+					throw new NoResponse("the call never arrived");
+				}
 				if (mode === "before") await then();
 				const got = await fake.send(req);
 				if (mode === "before") return got;
@@ -852,6 +856,44 @@ test("Billing resume: a stop placed while the restore runs leaves what it did no
 	ok(await w.ex.execute(ok(await w.approveResume(String(after[1]?.id), T1))));
 	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null], sub_b1: ["active", null, null], sub_c1: ["active", null, null] });
 	assert.equal(reason(await directResume(w, pause.request)), "nothing_to_resume");
+});
+
+test("Billing resume: a restore whose answer was lost when a stop halted the run is named unknown, and the fresh resume restores it", async () => {
+	const h = onPost("/v1/subscriptions/sub_b1", "dropped");
+	const w = await world(h.wrap);
+	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	const first = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: first, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	const cap = ok(await w.approveResume(String(resume?.id), T1));
+	let second = "" as HoldId;
+	h.hook.then = async () => void (second = ok(await businessStop(w)));
+	const out = ok(await w.ex.execute(cap));
+	assert.deepEqual([out.state, named(out, "left"), named(out, "unknown")], ["applied", ["sub_c1"], ["sub_b1"]]);
+	ok(await w.a.releaseHold({ hold: second, by: w.role.owner, at: T1 }));
+	const fresh = (await w.resumeOf(pause.request)).filter((r) => r.state === "pending_approval");
+	assert.deepEqual(fresh.map(restored), [["sub_b1", "sub_c1"]]);
+	ok(await w.ex.execute(ok(await w.approveResume(String(fresh[0]?.id), T1))));
+	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null], sub_b1: ["active", null, null], sub_c1: ["active", null, null] });
+});
+
+test("Billing resume: two direct submits at once for a pause with none live open one", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [first] = await w.resumeOf(pause.request);
+	// Its window passes unapproved, so neither submit finds a live one before it records its own.
+	const late = hoursAfter(T1, 8 * 24);
+	assert.equal(reason(await approveAt(w, String(first?.id), late)), "blocked");
+	const [fresh] = (await w.resumeOf(pause.request)).filter((r) => r.state === "pending_approval");
+	ok(await w.a.decide({ request: fresh?.id as never, approver: w.role.owner, outcome: { outcome: "rejected", reason: "not yet" }, at: late }));
+	const both = await Promise.all([directResume(w, pause.request), directResume(w, pause.request)]);
+	assert.deepEqual(both.map(reason).sort(), ["ok", "resume_open"]);
 });
 
 test("Billing pause: a write whose answer was lost is named unknown and never left, and a write that landed is never named left", async () => {
