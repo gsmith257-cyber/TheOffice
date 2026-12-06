@@ -70,7 +70,11 @@ const MAY_RECEIVE: Record<"lead" | "customer", readonly DataClass[]> = {
 // U+2066 to U+2069), which would show a person another address than the one stored. The top-level domain is letters,
 // or an internationalized one as its xn-- label. No `u` flag: with it, `i` would let [a-z] match non-ASCII letters that
 // fold to ASCII.
-export const ADDRESS = /^[^\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069@<>",;]+@[^\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069@<>",;]+\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i;
+const ADDRESS_PART = String.raw`[^\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069@<>",;]+`;
+export const ADDRESS = new RegExp(String.raw`^${ADDRESS_PART}@${ADDRESS_PART}\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$`, "i");
+// Whether an ISO time is one Postgres's timestamptz stores: the years 1 to 9999. Others print as year 0, or with a sign
+// and six digits.
+export const storableTime = (t: string): boolean => /^\d{4}-/.test(t) && !t.startsWith("0000");
 
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";

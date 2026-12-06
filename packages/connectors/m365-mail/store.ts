@@ -7,7 +7,7 @@ import type pg from "pg";
 import type { BusinessId, ConnectorId, LegalEntityId, TaskId } from "../../core/ids.ts";
 import { newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { type Cursor, type InboundMessage, sha256 } from "./mail.ts";
+import { type Cursor, type InboundMessage, sha256, storableTime } from "./mail.ts";
 
 export const TASK_TYPE = "mail.inbound";
 export const TASK_DUE_HOURS = 24;
@@ -42,7 +42,7 @@ const refusedData = (e: unknown): e is { code: string; message: string } => {
 function refusal(m: InboundMessage): string | null {
 	const text = { graph_id: m.graph_id, internet_message_id: m.internet_message_id, from: m.from ?? "", reply_to: m.reply_to.join(","), subject: m.subject, body: m.body };
 	for (const [field, v] of Object.entries(text)) if (/\p{Cs}/u.test(v)) return `the ${field} holds a lone surrogate`;
-	if (!/^\d{4}-/.test(m.received_at) || m.received_at.startsWith("0000")) return `received_at ${m.received_at} is outside the years 1 to 9999`;
+	if (!storableTime(m.received_at)) return `received_at ${m.received_at} is outside the years 1 to 9999`;
 	return null;
 }
 
