@@ -614,6 +614,8 @@ test("G-27: the script reads step 2's raw cmdlet output and makes each decision 
 	const admin = { ...inv, assignments: [...list(inv.assignments), { Name: "app admin", Role: { Name: "Role Management", DistinguishedName: "CN=Role Management,CN=Roles" }, RoleAssigneeName: APP_B, RoleAssigneeType: "servicePrincipal", AssignmentMethod: "Direct" }] };
 	let r = await runWith(admin);
 	assert.deepEqual([r.code, failed(r)], [1, [RBAC_TESTED]], "an Exchange management role held by an app");
+	r = await runWith({ ...inv, assignments: list(inv.assignments).map((a) => ({ ...a, Role: { Name: a.Role, DistinguishedName: `CN=${a.Role},CN=Roles` } })) });
+	assert.equal(r.code, 0, "application roles serialized as objects read by their Name");
 
 	// Another app's organization-wide Mail.Read, its GrantedPermissions an array and its InScope a boolean, fails.
 	r = await runWith(withRogue([{ AppId: ROGUE, Resource: A, Rows: [{ RoleName: "Application Mail.Read", GrantedPermissions: ["Calendars.Read", "Mail.Read"], AllowedResourceScope: "Organization", ScopeType: "Organization", InScope: true }], Error: "" }]));
