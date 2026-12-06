@@ -506,15 +506,17 @@ export function executor(cfg: Config) {
 			await receipt(run, { ...base, answer: got ? "no_effect" : "no_response" });
 			return got;
 		};
-		const plan: Call[] = [d.list(p.idempotency_key, a)];
+		const lookup = d.list(p.idempotency_key, a);
+		const plan: Call[] = [lookup];
 		const residue = (done: number) => (done < plan.length || unnamed ? { residue: { left: plan.slice(done), unnamed } } : {});
-		const listed = await once(plan[0] as Call);
+		const listed = await once(lookup);
 		if (!listed) return residue(0);
 		const keyed = d.remove(listed.answer, a, p.idempotency_key);
 		const planned = new Set(keyed.map(canonical));
-		const byId = d.made ? [...ids].map((id) => d.made!.remove(id, a)).filter((c) => !planned.has(canonical(c))) : [];
+		const maker = d.made;
+		const byId = maker ? [...ids].map((id) => maker.remove(id, a)).filter((c) => !planned.has(canonical(c))) : [];
 		plan.push(...keyed, ...byId);
-		for (let i = 1; i < plan.length; i++) if (!(await once(plan[i] as Call))) return residue(i);
+		for (const [i, call] of plan.entries()) if (i > 0 && !(await once(call))) return residue(i);
 		return residue(plan.length);
 	}
 
