@@ -235,21 +235,33 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 	assert.equal(module.html, readFileSync(new URL("./static/passkey.js", import.meta.url), "utf8"));
 });
 
-test("The console serves each script and stylesheet its pages load, and each module those import, as that file's bytes", async () => {
+test("The console serves each script and stylesheet its pages load, the sign-in page's too, and each module those import, as that file's bytes with a type the browser accepts", async () => {
 	const c = await signedIn();
-	const loads = new Set<string>();
-	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey"]) {
-		for (const [, src] of (await c.get(path)).html.matchAll(/<(?:script[^>]* src|link rel="stylesheet" href)="([^"]+)"/g)) loads.add(src as string);
+	const pages = await Promise.all(["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey"].map(async (path) => (await c.get(path)).html));
+	const signin = (await client(w.base).get("/")).html;
+	assert.match(signin, /<title>Sign in /);
+	// Each path, with the content type a browser needs before it runs a module or applies a stylesheet.
+	const JS = /^(text|application)\/javascript(;|$)/;
+	const CSS = /^text\/css(;|$)/;
+	const loads = new Map<string, RegExp>();
+	for (const [tag, name] of [...pages, signin].join("").matchAll(/<(script|link)\b[^>]*>/g)) {
+		const attr = (a: string) => new RegExp(`\\s${a}="([^"]*)"`).exec(tag)?.[1];
+		const src = attr("src");
+		const href = attr("href");
+		if (name === "script" && src) loads.set(src, JS);
+		if (name === "link" && attr("rel") === "stylesheet" && href) loads.set(href, CSS);
 	}
-	assert.ok(loads.has("/static/console.js") && loads.has("/static/console.css"), [...loads].join(", "));
-	// A Set's loop also visits what the loop adds, so each import is fetched in turn.
-	for (const path of loads) {
-		const r = await c.get(path);
+	assert.ok(loads.has("/static/console.js") && loads.has("/static/console.css"), [...loads.keys()].join(", "));
+	// A Map's loop also visits what the loop adds, so each import is fetched in turn.
+	for (const [path, type] of loads) {
+		const r = await c.raw(path);
 		assert.equal(r.status, 200, path);
-		assert.equal(r.html, readFileSync(new URL(`.${path}`, import.meta.url), "utf8"), path);
-		if (path.endsWith(".js")) for (const [, rel] of r.html.matchAll(/^import .* from "(\.\/[^"]+)";$/gm)) loads.add(new URL(rel as string, `http://console${path}`).pathname);
+		assert.match(r.headers.get("content-type") ?? "", type, path);
+		const text = await r.text();
+		assert.equal(text, readFileSync(new URL(`.${path}`, import.meta.url), "utf8"), path);
+		if (path.endsWith(".js")) for (const [, rel] of text.matchAll(/^import .* from "(\.\/[^"]+)";$/gm)) loads.set(new URL(rel as string, `http://console${path}`).pathname, JS);
 	}
-	assert.ok(loads.has("/static/passkey.js") && loads.has("/static/timer.js"), [...loads].join(", "));
+	assert.ok(loads.has("/static/passkey.js") && loads.has("/static/timer.js"), [...loads.keys()].join(", "));
 });
 
 test("The owner enrolls a first passkey through the operator's step, adds a second that the first signs, and removes the first; a record the first signed stays in force until then", async () => {
