@@ -235,6 +235,23 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 	assert.equal(module.html, readFileSync(new URL("./static/passkey.js", import.meta.url), "utf8"));
 });
 
+test("The console serves each script and stylesheet its pages load, and each module those import, as that file's bytes", async () => {
+	const c = await signedIn();
+	const loads = new Set<string>();
+	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey"]) {
+		for (const [, src] of (await c.get(path)).html.matchAll(/<(?:script[^>]* src|link rel="stylesheet" href)="([^"]+)"/g)) loads.add(src as string);
+	}
+	assert.ok(loads.has("/static/console.js") && loads.has("/static/console.css"), [...loads].join(", "));
+	// A Set's loop also visits what the loop adds, so each import is fetched in turn.
+	for (const path of loads) {
+		const r = await c.get(path);
+		assert.equal(r.status, 200, path);
+		assert.equal(r.html, readFileSync(new URL(`.${path}`, import.meta.url), "utf8"), path);
+		if (path.endsWith(".js")) for (const [, rel] of r.html.matchAll(/^import .* from "(\.\/[^"]+)";$/gm)) loads.add(new URL(rel as string, `http://console${path}`).pathname);
+	}
+	assert.ok(loads.has("/static/passkey.js") && loads.has("/static/timer.js"), [...loads].join(", "));
+});
+
 test("The owner enrolls a first passkey through the operator's step, adds a second that the first signs, and removes the first; a record the first signed stays in force until then", async () => {
 	const h = await harness("passkeys", { enrolled: false });
 	try {
