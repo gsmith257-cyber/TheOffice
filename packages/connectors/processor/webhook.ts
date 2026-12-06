@@ -56,6 +56,11 @@ export function verify(secret: string, header: string, body: string, nowSeconds:
 	} catch {
 		return { ok: false, reason: "malformed" };
 	}
+	return parseEvent(e, environment);
+}
+
+// One event, from a verified delivery or from Stripe's own events list, into its typed fields.
+export function parseEvent(e: Record<string, unknown>, environment: "development" | "production"): Verified {
 	if (e.livemode !== (environment === "production")) return { ok: false, reason: "live_mode" };
 	// An event from a connected account names it. This endpoint takes the account's own events only.
 	if (e.account !== undefined) return { ok: false, reason: "malformed" };

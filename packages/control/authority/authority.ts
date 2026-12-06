@@ -82,6 +82,7 @@ export type Refusal =
 	| Kept
 	| "nothing_to_resume"
 	| "resume_open"
+	| "stop_in_force"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -129,10 +130,15 @@ type Request = { id: ActionRequestId; task: TaskId; requester: RoleId; digest: s
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
 const plusHours = (at: Instant, h: number) => new Date(Date.parse(at) + h * 3_600_000).toISOString() as Instant;
 const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
-// How long the owner has to approve the billing.resume that owner.resume opens.
+// How long the owner has to approve the billing.resume that owner.resume opens. One that runs out before it runs is
+// replaced by a fresh one (openResumes, issue).
 const RESUME_HOURS = 7 * 24;
-// A receipt `r` of a pause write whose restore a resume sends: the write landed, or its answer was lost.
-const RESTORABLE = "r.result ? 'restore' and r.result ->> 'answer' in ('effect', 'no_response')";
+// The triggers of the receipt a runbook's run ends with.
+const ENDED = "'effect_confirmed', 'effect_found', 'no_effect_confirmed', 'no_effect_found'";
+// A billing.resume that may still run: not dead, and its run has not ended. resolveResume holds one per pause.
+const LIVE_RESUME = `select q.id from action_request q where q.action ->> 'kind' = 'billing.resume' and q.action ->> 'pause' = $1
+	and q.state not in ('rejected', 'returned', 'expired', 'failed')
+	and not exists (select from receipt r where r.action_request = q.id and r.result ->> 'trigger' in (${ENDED}))`;
 
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
@@ -218,8 +224,8 @@ export function authority(cfg: Config) {
 			case "refund":
 				return resolveRefund(d);
 			case "billing.pause":
-				// The stop runbook pauses billing on a live connector of the request's own business.
-				return { ...d, provider: await liveProvider(pool, d) };
+				// The stop runbook pauses billing on a live connector of the request's own business, for the stop in force.
+				return { ...d, provider: await liveProvider(pool, d), stop: await stopFor(d) };
 			case "billing.resume":
 				return resolveResume(pool, d);
 			case "mail.send":
@@ -236,24 +242,60 @@ export function authority(cfg: Config) {
 		return r ? String(r.provider) : refuse("unknown_connector");
 	}
 
-	// The billing a stop paused, to restart (docs/spec/07-security.md#the-owner-stop): the restore each pause write
-	// recorded, from the receipts of the writes that landed or whose answer was lost, the first per target, in one
-	// order. The adapter sends a restore only where the subscription is still as the pause left it. A pause with
-	// nothing to restore, or with a resume already live, resolves to none.
+	// The owner stops in force, earliest first.
+	const stopsInForce = async (c: Db | pg.Pool) => (await c.query("select * from hold where class = 'stop' and released_at is null order by placed_at, id")).rows.map(holdOf);
+	// Those that cover a billing pause. A pause runs while one does, and nothing restores it until none does
+	// (docs/spec/07-security.md#the-owner-stop).
+	const over = (stops: readonly (Hold | OwnerStop)[], d: { business: BusinessId; connector: ConnectorId }) => stops.filter((s) => covers(s, { entity, business: d.business, kind: "billing.pause", connector: d.connector }));
+
+	// The owner stop a billing pause is made for: the earliest in force that covers it. None for a pause no stop made.
+	async function stopFor(d: DraftOf<"billing.pause">): Promise<HoldId | null> {
+		return over(await stopsInForce(pool), d)[0]?.id ?? null;
+	}
+
+	// The billing a stop paused, to restart (docs/spec/07-security.md#the-owner-stop): the restore each pause write's
+	// provider.called row recorded before it was sent, except a write Stripe answered as not landed, the first per
+	// target, in one order. So a write in flight when the owner resumed is restored too. An earlier resume of the pause
+	// whose run ended keeps only the restores its final receipt names as left or unknown. The adapter sends a restore
+	// only where the subscription is still as the pause left it. A pause no stop made, one a stop in force still covers,
+	// one with a resume that may still run, or one with nothing left to restore, resolves to none.
 	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">): Promise<ActionOf<"billing.resume">> {
 		const provider = await liveProvider(c, d);
-		const pause = await one(c, "select action from action_request where id = $1 and action ->> 'kind' = 'billing.pause' and action ->> 'business' = $2 and action ->> 'connector' = $3", [d.pause, d.business, d.connector]);
+		const pause = await one(
+			c,
+			"select action from action_request where id = $1 and action ->> 'kind' = 'billing.pause' and action ->> 'business' = $2 and action ->> 'connector' = $3 and action ->> 'stop' is not null",
+			[d.pause, d.business, d.connector],
+		);
 		if (!pause) return refuse("nothing_to_resume");
-		if (await one(c, "select from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state not in ('rejected', 'returned', 'expired', 'failed')", [d.pause])) return refuse("resume_open");
+		if (over(await stopsInForce(c), d).length) return refuse("stop_in_force");
+		if (await one(c, LIVE_RESUME, [d.pause])) return refuse("resume_open");
+		const target = (x: { operation: string; params: Readonly<Record<string, string>> }) => canonical({ operation: x.operation, params: x.params });
+		// What each earlier resume's run restored: its restores, less those its final receipt names. One never sent
+		// restored nothing.
+		const done = new Set(
+			(
+				await c.query(
+					`select q.action -> 'restores' as restores, r.result from action_request q join receipt r on r.action_request = q.id
+					where q.action ->> 'kind' = 'billing.resume' and q.action ->> 'pause' = $1 and r.result ->> 'trigger' in (${ENDED}) and r.result ->> 'answer' <> 'not_sent'`,
+					[d.pause],
+				)
+			).rows.flatMap((e) => {
+				const open = new Set([...(e.result.left ?? []), ...(e.result.unknown ?? [])].map(target));
+				return (e.restores as Restore[]).map(target).filter((t) => !open.has(t));
+			}),
+		);
 		const rows = (
 			await c.query(
-				`select distinct on (result -> 'restore' -> 'operation', result -> 'restore' -> 'params') result -> 'restore' as restore from receipt r
-				where action_request = $1 and ${RESTORABLE} order by result -> 'restore' -> 'operation', result -> 'restore' -> 'params', recorded_at, id`,
+				`select distinct on (e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params') e.payload -> 'restore' as restore from event e
+				where e.type = 'provider.called' and e.payload ->> 'action_request' = $1 and e.payload ? 'restore'
+				and not exists (select from receipt r where r.action_request = $1 and r.result ->> 'call' = e.id and r.result ->> 'answer' = 'no_effect')
+				order by e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params', e.seq`,
 				[d.pause],
 			)
-		).rows.map((r) => r.restore as Restore);
+		)
+			.rows.map((r) => r.restore as Restore)
+			.filter((x) => !done.has(target(x)));
 		if (!rows.length) return refuse("nothing_to_resume");
-		const target = (x: Restore) => canonical({ operation: x.operation, params: x.params });
 		const restores = rows.sort((x, y) => (target(x) < target(y) ? -1 : 1));
 		return { ...d, provider, void_open_invoices: (pause.action as ActionOf<"billing.pause">).void_open_invoices, restores };
 	}
@@ -374,7 +416,9 @@ export function authority(cfg: Config) {
 		}
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
-		return run((c) => record(c, { ...r, action, routed }));
+		// A billing.resume resolves again in the transaction that records it, which lock_chain_heads() runs one at a time
+		// with every other authority transaction, so two resumes of one pause never open at once.
+		return run(async (c) => record(c, { ...r, action: d.kind === "billing.resume" ? await resolveResume(c, d) : action, routed }));
 	}
 
 	// Record a resolved, routed request: the request, its first hop and their events.
@@ -604,6 +648,7 @@ export function authority(cfg: Config) {
 			const done = await run(async (c) => {
 				await setState(c, q.id, "approved", "expired");
 				await append(c, "action.transitioned", q.business, { action_request: q.id, from: "approved", to: "expired", trigger: "approval_expired" });
+				if (q.action.kind === "billing.resume") await openResume(c, q.action.pause, r.at);
 				return null;
 			});
 			return done.ok ? { ok: false, reason: "approval_expired" } : done;
@@ -649,7 +694,7 @@ export function authority(cfg: Config) {
 		return h.class === "stop" ? ({ ...s, id: h.id, class: "stop", placed_at } as OwnerStop) : ({ ...s, id: h.id, class: h.class, blocks: h.action_request, placed_at } as Hold);
 	};
 
-	const subjectOf = (a: Action) => ({ entity, business: a.business, kind: a.kind, connector: "connector" in a ? a.connector : null });
+	const subjectOf = (a: Action) => ({ entity, business: a.business, kind: a.kind, connector: "connector" in a ? a.connector : null, ...("stop" in a ? { stop: a.stop } : {}) });
 
 	async function guards(c: Db, approvals: readonly Decision[], kind: ActionKind): Promise<Guards> {
 		const all = (await c.query("select * from hold where released_at is null")).rows.map(holdOf);
@@ -665,7 +710,7 @@ export function authority(cfg: Config) {
 	// unclaimed, the request moves to expired, then treasury releases each reservation in its own transaction under its
 	// own key, so a retry after a crash releases what is left (docs/spec/03-domain-model.md).
 	async function issue(r: { request: ActionRequestId; at: Instant }): Promise<Result<Issued>> {
-		const out = await run(async (c): Promise<Issued | "expired"> => {
+		const out = await run(async (c): Promise<Issued | "expired" | { replaced: Blocker[] }> => {
 			const q = await load(c, r.request);
 			if (q.state !== "ready" && q.state !== "expired") return refuse("wrong_state");
 			if (ACTION_KINDS[q.action.kind].effect === "internal") return refuse("internal_kind");
@@ -686,6 +731,12 @@ export function authority(cfg: Config) {
 				approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })),
 			};
 			const blockers = blockedBy(subject, await guards(c, approvals, q.action.kind), r.at);
+			// A billing.resume that only ran out of time is replaced, so the owner always has one that can run.
+			const timedOut = blockers.length > 0 && blockers.every((b) => b.blocker === "action_expired" || b.blocker === "approval_expired");
+			if (q.action.kind === "billing.resume" && timedOut && (await expireResume(c, q.id, r.at))) {
+				await openResume(c, q.action.pause, r.at);
+				return { replaced: blockers };
+			}
 			if (blockers.length) return refuse("blocked", blockers);
 			await checkCitations([...new Set(approvals.flatMap((d) => d.citations))], r.at);
 			if (prior) {
@@ -712,6 +763,7 @@ export function authority(cfg: Config) {
 			await append(c, "capability.issued", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });
 			return { capability: payload.capability, ...signed };
 		});
+		if (out.ok && typeof out.value === "object" && "replaced" in out.value) return { ok: false, reason: "blocked", blockers: out.value.replaced };
 		if (!out.ok || out.value !== "expired") return out as Result<Issued>;
 		const open = (await pool.query("select id from reservation where action_request = $1 and state = 'open'", [r.request])).rows;
 		for (const { id } of open) {
@@ -814,31 +866,67 @@ export function authority(cfg: Config) {
 		return (await one(c, "select entity from business where id = $1", [s.business]))?.entity === entity;
 	}
 
-	// owner.resume opens a billing.resume for each billing pause in the lifted stop's scope that has something to
-	// restore and no live resume, so nobody has to remember it. The pause's requester asks, and the owner approves.
-	async function openResumes(c: Db, stop: Hold | OwnerStop, at: Instant): Promise<void> {
+	// owner.resume makes sure the owner has a billing.resume for each billing pause a stop made that the lifted stop
+	// covered and that no stop in force still covers, so nobody has to remember it: it opens one where none may still
+	// run, for what is still paused, and replaces one whose window or approval ran out before it ran, such as one a
+	// later stop held. A pause whose resume the owner rejected or returned gets none. The pause's requester asks, and the
+	// owner approves.
+	async function openResumes(c: Db, lifted: Hold | OwnerStop, at: Instant): Promise<void> {
 		const pauses = (
 			await c.query(
-				`select q.id, q.requester, q.task, q.action from action_request q where q.action ->> 'kind' = 'billing.pause' and q.action ->> 'entity' = $1
-				and exists (select from receipt r where r.action_request = q.id and ${RESTORABLE}) order by q.id`,
+				`select q.id, q.action from action_request q
+				where q.action ->> 'kind' = 'billing.pause' and q.action ->> 'entity' = $1 and q.action ->> 'stop' is not null
+				and not exists (select from action_request x where x.action ->> 'kind' = 'billing.resume' and x.action ->> 'pause' = q.id and x.state in ('rejected', 'returned'))
+				order by q.id`,
 				[entity],
 			)
 		).rows;
-		const active = await activeTitles(c);
 		for (const p of pauses) {
 			const a = p.action as ActionOf<"billing.pause">;
-			const draft: DraftOf<"billing.resume"> = { kind: "billing.resume", entity, business: a.business, connector: a.connector, pause: p.id, expires_at: plusHours(at, RESUME_HOURS) };
-			if (!covers(stop, draft)) continue;
-			let action: ActionOf<"billing.resume">;
-			try {
-				action = await resolveResume(c, draft);
-			} catch (e) {
-				if (e instanceof Refused) continue;
-				throw e;
-			}
-			const routed = route({ kind: draft.kind, requester: (await titleOf(c, p.requester)).title, active, spend: null, inPattern: false });
-			if (routed.route !== "refused") await record(c, { requester: p.requester, task: p.task, action, routed, at });
+			// resolveResume opens none while a stop in force still covers the pause.
+			if (!covers(lifted, { entity, business: a.business, kind: a.kind, connector: a.connector })) continue;
+			const live = await one(c, LIVE_RESUME, [p.id]);
+			if (live && !(await expireResume(c, live.id as ActionRequestId, at))) continue;
+			await openResume(c, p.id as ActionRequestId, at);
 		}
+	}
+
+	// A billing.resume that has not run and whose window or approval has passed at `at` moves to expired.
+	async function expireResume(c: Db, id: ActionRequestId, at: Instant): Promise<boolean> {
+		const q = await load(c, id);
+		if (!["pending_approval", "approved", "ready"].includes(q.state) || (await one(c, "select from capability where action_request = $1 and claimed_at is not null", [id]))) return false;
+		const now = Date.parse(at);
+		const window = Date.parse(q.action.expires_at) <= now;
+		if (!window && !(await approvalsOf(c, q)).some((d) => Date.parse(d.expires_at) <= now)) return false;
+		let from = q.state;
+		// A resume moves no money, so an approved one is ready, and one whose window passed expires as such.
+		if (from === "approved" && window) {
+			await setState(c, id, from, "ready");
+			await append(c, "action.transitioned", q.business, { action_request: id, from, to: "ready", trigger: "reserved" });
+			from = "ready";
+		}
+		const trigger = from === "pending_approval" ? "decision_deadline_passed" : from === "approved" ? "approval_expired" : "window_passed";
+		await setState(c, id, from, "expired");
+		await append(c, "action.transitioned", q.business, { action_request: id, from, to: "expired", trigger });
+		return true;
+	}
+
+	// A fresh billing.resume for a pause, with a new window, unless it resolves to none.
+	async function openResume(c: Db, pause: ActionRequestId, at: Instant): Promise<void> {
+		const p = await one(c, "select requester, task, action from action_request where id = $1", [pause]);
+		if (!p) return;
+		const a = p.action as ActionOf<"billing.pause">;
+		const draft: DraftOf<"billing.resume"> = { kind: "billing.resume", entity, business: a.business, connector: a.connector, pause, expires_at: plusHours(at, RESUME_HOURS) };
+		let action: ActionOf<"billing.resume">;
+		try {
+			action = await resolveResume(c, draft);
+		} catch (e) {
+			if (e instanceof Refused) return;
+			throw e;
+		}
+		const requester = p.requester as RoleId;
+		const routed = route({ kind: draft.kind, requester: (await titleOf(c, requester)).title, active: await activeTitles(c), spend: null, inPattern: false });
+		if (routed.route !== "refused") await record(c, { requester, task: p.task as TaskId, action, routed, at });
 	}
 
 	// The owner stop: records owner.stop, and from then on no capability in scope is issued.

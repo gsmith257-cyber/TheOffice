@@ -2,7 +2,7 @@
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
 // covers the Action. The executor uses only the Action's fields.
 import { type Cents, parseCents } from "../cents.ts";
-import { type ActionRequestId, type BusinessId, type CeilingId, type ConnectorId, type ExperimentId, type JournalEntryId, type LegalEntityId, parseId } from "../ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, parseId } from "../ids.ts";
 import type { Parsed } from "../parse.ts";
 import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey, type VendorKey } from "../treasury/keys.ts";
 import { CATEGORIES, type Category } from "../treasury/policy.ts";
@@ -46,8 +46,16 @@ export type Drafts = {
 	"billing.resume": InBusiness<"billing.resume"> & { connector: ConnectorId; pause: ActionRequestId };
 };
 
-// A call that puts back what a stop runbook write changed, as the write's receipt recorded it.
-export type Restore = { operation: string; params: Readonly<Record<string, string>>; query: Readonly<Record<string, string>>; body: Readonly<Record<string, unknown>> | null; key: null };
+// A call that puts back what a stop runbook write changed, as the write's provider.called row recorded it. `expect`:
+// what the adapter read of the target when it wrote, so a restore runs only on a target still as the write left it.
+export type Restore = {
+	operation: string;
+	params: Readonly<Record<string, string>>;
+	query: Readonly<Record<string, string>>;
+	body: Readonly<Record<string, unknown>> | null;
+	key: null;
+	expect?: Readonly<Record<string, unknown>>;
+};
 
 // What control adds when it resolves a draft. Every value comes from a registry no agent can write.
 export type Resolved = {
@@ -62,7 +70,9 @@ export type Resolved = {
 	"card.create": Record<never, never>;
 	"card.raise_limit": Record<never, never>;
 	"card.unfreeze": Record<never, never>;
-	"billing.pause": { provider: string };
+	// The owner stop the pause acts for: the earliest in force that covers it, or null for a pause no stop made, which
+	// no resume restores.
+	"billing.pause": { provider: string; stop: HoldId | null };
 	"ads.pause": { provider: string };
 	"mail.cancel_scheduled": { provider: string };
 	"ledger.correction": Record<never, never>;

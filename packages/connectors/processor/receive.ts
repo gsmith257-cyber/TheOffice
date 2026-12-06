@@ -3,12 +3,12 @@
 // ledger (packages/control/ledger/processor.ts). Every call goes through the executor's `call`, which commits its
 // provider.called row and checks the owner stop first, and builds it with requestFor. A list's pages continue through
 // nextPage, so no URL from Stripe is ever sent as it came.
-import type { ConnectorId } from "@theoffice/core/ids.ts";
+import { type ConnectorId, newId } from "@theoffice/core/ids.ts";
 import type { Call } from "@theoffice/executor/connector.ts";
 import type { Answer } from "@theoffice/executor/executor.ts";
 import type pg from "pg";
-import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
-import { type ProcessorEvent, verify } from "./webhook.ts";
+import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages, TooManyPages } from "./stripe.ts";
+import { type ProcessorEvent, parseEvent, verify } from "./webhook.ts";
 
 // One balance transaction a payout paid out: a sale with its fee, a refund with the charge it refunded, or anything
 // else, which leaves the payout unexplained until the Controller looks at it.
@@ -41,8 +41,10 @@ async function send(r: Receiver, call: Call): Promise<unknown> {
 	return a.answer;
 }
 
-// Every page of a list operation.
-export const list = (r: Receiver, first: Call): Promise<Record<string, unknown>[]> => pages(PARSED, first, (call) => send(r, call), r.maxPages);
+// Every page of a list operation, or those up to the first that holds a row `until` matches, each passed to `each` as
+// it arrives.
+export const list = (r: Receiver, first: Call, until?: (row: Record<string, unknown>) => boolean, each?: (rows: Record<string, unknown>[]) => Promise<void>): Promise<Record<string, unknown>[]> =>
+	pages(PARSED, first, (call) => send(r, call), r.maxPages, until, each);
 
 // A payout's items: every balance transaction it paid out except the payout itself. A refund's balance transaction
 // names the refund, so its charge is read from the refund, and a refund Stripe does not confirm is unexplained.
@@ -75,7 +77,50 @@ export type Received = { status: 200 | 400 | 503; stored: boolean; reason?: stri
 export async function receive(r: Receiver, header: string, body: string): Promise<Received> {
 	const v = verify(r.webhookSecret, header, body, r.now(), r.environment);
 	if (!v.ok) return v.reason === "ignored" || v.reason === "not_usd" ? { status: 200, stored: false, reason: v.reason } : { status: 400, stored: false, reason: v.reason };
-	const e: ProcessorEvent = v.event;
+	return store(r, v.event);
+}
+
+// The event types the ledger needs, which backfill reads from Stripe's events list, payouts first.
+const BACKFILLED = ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"] as const;
+// How far back Stripe's events list reaches (docs.stripe.com/api/events/list, read 5 December 2026).
+export const EVENTS_DAYS = 30;
+
+export type Backfilled = { stored: number; refused: string | null; truncated: string[] };
+
+// The events of the types the ledger needs that Stripe created at or after `since`, in seconds, read from Stripe's
+// events list through the executor's `call`, each with its provider.called row, and stored page by page as their
+// webhooks would have been. Stripe retries a webhook for up to three days, so after a longer stop nothing else brings
+// these back. A webhook that arrived already, or arrives late, stores nothing twice: both key on Stripe's event id, and
+// a payout on its own id. The list answers newest first, so each type is read until an event older than `since`. Each
+// type is read on its own: one with more pages than `maxPages` keeps what was read, is named in `truncated`, and
+// records backfill.truncated for the owner. A call the executor refuses stops the backfill, which a later run repeats.
+export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_400): Promise<Backfilled> {
+	const out: Backfilled = { stored: 0, refused: null, truncated: [] };
+	const storeAll = async (events: Record<string, unknown>[]) => {
+		for (const e of events.filter((e) => Number(e.created) >= since)) {
+			const v = parseEvent(e, r.environment);
+			if (v.ok && (await store(r, v.event)).stored) out.stored++;
+		}
+	};
+	for (const type of BACKFILLED) {
+		try {
+			await list(r, { operation: "events", params: {}, query: { type }, body: null, key: null }, (e) => Number(e.created) < since, storeAll);
+		} catch (err) {
+			if (err instanceof Unsent) return { ...out, refused: err.message };
+			if (!(err instanceof TooManyPages)) throw err;
+			out.truncated.push(type);
+			await r.pool.query(
+				`select append_event($1, 'backfill.truncated', b.entity, b.id, (select id from policy_version where entity = b.entity order by version desc limit 1), $3)
+				from connector k join business b on b.id = k.business where k.id = $2`,
+				[newId("event"), r.connector, { connector: r.connector, type, since: new Date(since * 1000).toISOString(), pages: err.pages }],
+			);
+		}
+	}
+	return out;
+}
+
+// One typed event, stored once.
+async function store(r: Receiver, e: ProcessorEvent): Promise<Received> {
 	const payout = "payout" in e ? e : null;
 	if (payout && !payout.reconciled) return { status: 200, stored: false, reason: "not_reconciled" };
 	if (payout && (await r.pool.query("select from processor_event where connector = $1 and payout = $2", [r.connector, payout.payout])).rowCount) return { status: 200, stored: false };

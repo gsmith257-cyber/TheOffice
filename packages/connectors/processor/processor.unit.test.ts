@@ -10,7 +10,7 @@ import { type Call, Disallowed, guard, NoResponse, requestFor, urlOf } from "@th
 import { FakeStripe } from "./fake.ts";
 import { daysAfter, disputeHoldback, refundHoldback } from "./holdback.ts";
 import { list, type Receiver, receive } from "./receive.ts";
-import { checkoutCall, idsOf, KEY_FIELD, MANIFEST, nextPage, pauseCalls, Stripe } from "./stripe.ts";
+import { checkoutCall, idsOf, KEY_FIELD, MANIFEST, nextPage, pauseCalls, resumeCalls, Stripe } from "./stripe.ts";
 import { form, STRIPE_VERSION, stripeTransport } from "./transport.ts";
 import { signature, verify } from "./webhook.ts";
 
@@ -88,6 +88,8 @@ test("a list continues from its last item until Stripe says it has no more, and 
 		["", `&starting_after=${fake.txns[1]?.id}`, `&starting_after=${fake.txns[3]?.id}`].map((q) => `https://api.stripe.com/v1/balance_transactions?limit=100${q}`),
 	);
 	await assert.rejects(list(through(2), { ...first, query: {} }), /more than 2 pages/);
+	// A newest-first read stops after the page that holds the first row it no longer needs.
+	assert.equal((await list(through(), { ...first, query: {} }, (t) => t.id === fake.txns[1]?.id)).length, 2);
 });
 
 test("checkout is hosted, card-only and collects the billing address; billing pause pauses each subscription", () => {
@@ -252,4 +254,35 @@ test("Nits: a delivery time with a UTC offset starts the dispute window at its r
 	const paid = "2026-03-01T01:00:00.000Z";
 	assert.equal(disputeHoldback(4900, paid, "2026-03-01T04:00:00+03:00", 1500, policy).releases_at, daysAfter(paid, 120), "04:00+03:00 is before the payment");
 	assert.equal(disputeHoldback(4900, paid, "2026-03-01T00:00:00-04:00", 1500, policy).releases_at, daysAfter("2026-03-01T04:00:00.000Z", 120));
+});
+
+test("Billing pause: a subscription the merchant already paused for good is left exactly as it is, whatever the owner chose, and one that would resume on its own keeps its behavior", () => {
+	const merchant = [
+		{ id: "sub_v1", status: "active", pause_collection: { behavior: "void", resumes_at: null } },
+		{ id: "sub_d1", status: "active", pause_collection: { behavior: "keep_as_draft", resumes_at: null } },
+		{ id: "sub_u1", status: "active", pause_collection: { behavior: "mark_uncollectible", resumes_at: null } },
+	];
+	for (const voidOpen of [false, true]) assert.deepEqual(pauseCalls(merchant, [], voidOpen, "req_9"), [], `voidOpen=${voidOpen}`);
+	const timed = [{ id: "sub_t1", status: "active", pause_collection: { behavior: "void", resumes_at: 1_800_000_000 } }];
+	for (const voidOpen of [false, true]) {
+		const [call] = pauseCalls(timed, [], voidOpen, "req_9");
+		assert.deepEqual(call?.body, { pause_collection: { behavior: "void", resumes_at: "" } }, `voidOpen=${voidOpen}`);
+		assert.deepEqual(call?.restore?.body, { pause_collection: { behavior: "void", resumes_at: 1_800_000_000 } });
+	}
+});
+
+test("Billing resume: a subscription re-priced, with its items changed, unpaid or set to cancel since the pause is left, and one as the pause left it is restored", () => {
+	const item = (price: string, quantity = 1) => ({ id: `si_${price}`, price: { id: price }, quantity });
+	const sub = { id: "sub_r1", object: "subscription", status: "active", cancel_at: null, items: { object: "list", data: [item("price_a"), item("price_b", 2)], has_more: false } };
+	const [pause] = pauseCalls([{ ...sub, pause_collection: null }], [], true, "req_9");
+	const restore = { ...(pause?.restore as Call), key: null };
+	const paused = { ...sub, pause_collection: { behavior: "void", resumes_at: null } };
+	const run = (listed: Record<string, unknown>) => resumeCalls([listed], [restore], true, "k", Date.now()).map((x) => (x.left ? "left" : "sent"));
+	assert.deepEqual(run(paused), ["sent"], "as the pause left it");
+	assert.deepEqual(run({ ...paused, items: { ...sub.items, data: [item("price_b", 2), item("price_a")] } }), ["sent"], "the same items listed in another order");
+	assert.deepEqual(run({ ...paused, status: "unpaid" }), ["left"], "unpaid");
+	assert.deepEqual(run({ ...paused, items: { ...sub.items, data: [item("price_c"), item("price_b", 2)] } }), ["left"], "re-priced");
+	assert.deepEqual(run({ ...paused, items: { ...sub.items, data: [item("price_a"), item("price_b", 3)] } }), ["left"], "quantity changed");
+	assert.deepEqual(run({ ...paused, items: { ...sub.items, data: [item("price_a")] } }), ["left"], "an item removed");
+	assert.deepEqual(run({ ...paused, cancel_at: 1_900_000_000 }), ["left"], "set to cancel");
 });

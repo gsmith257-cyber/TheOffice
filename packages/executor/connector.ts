@@ -2,7 +2,7 @@
 // and how to read the provider's answer. Every request leaves through `requestFor`, which allows only the manifest's
 // operations on its endpoints and never a money-movement route (G-57).
 import { createHash } from "node:crypto";
-import type { Action } from "../core/authority/action.ts";
+import type { Action, Restore } from "../core/authority/action.ts";
 import { canonical } from "../core/authority/digest.ts";
 import { bankAllows, isBank, type Manifest, type Method, movesRoute, type Operation, sendsMoney } from "../core/connector/manifest.ts";
 
@@ -46,9 +46,10 @@ export interface Adapter {
 }
 
 // One write of a runbook's plan. `restore` is the call that puts back what it changes, as the adapter read it before
-// the write, which the write's receipt records for the owner's resume. `left`: a write the adapter will not send,
-// because its target is no longer as the action expects, which the outcome reports as left.
-export type Step = Call & { restore?: Call; left?: true };
+// the write, which the write's provider.called row records for the owner's resume before the write is sent. `left`: a
+// write the adapter will not send, because its target is no longer as the action expects, which the outcome reports
+// as left.
+export type Step = Call & { restore?: Restore; left?: true };
 
 // Milliseconds since the epoch. Tests pass a virtual clock, so waiting out a landing bound takes no real time.
 export type Clock = { now(): number; sleep(ms: number): Promise<void> };

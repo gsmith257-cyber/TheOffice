@@ -309,7 +309,7 @@
 		},
 		{
 			"id": "PR-12",
-			"change": "Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner",
+			"change": "Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner, and schedules the processor backfill in the feed cycle",
 			"depends_on": [
 				"PR-07"
 			],
