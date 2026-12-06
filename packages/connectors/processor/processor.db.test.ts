@@ -20,7 +20,7 @@ import { type OfferOf, postProcessorEvents, releaseHoldbacks } from "../../contr
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe, fee } from "./fake.ts";
-import { backfill, openCheckout } from "./receive.ts";
+import { backfill, openCheckout, receive } from "./receive.ts";
 import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
 import { fileURLToPath } from "node:url";
 import { processorWorld } from "./world.ts";
@@ -1079,6 +1079,153 @@ test("Billing resume: once the owner rejects a pause's resume, no direct submit 
 	assert.deepEqual(stateOf(w), { sub_a1: ["active", "void", null] });
 });
 
+test("Billing resume: a rejection blocks every later submit for its pause, also when someone other than the pause's requester asked for the rejected one", async () => {
+	const w = await world();
+	for (const id of ["sub_a1", "sub_b1"]) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	// sub_b1 falls past due during the stop, so the first resume leaves it, and the GM asks again for it alone.
+	Object.assign(w.fake.subscriptions.get("sub_b1") as object, { status: "past_due" });
+	const [first] = await w.resumeOf(pause.request);
+	assert.deepEqual(named(ok(await w.ex.execute(ok(await w.approveResume(String(first?.id), T1)))), "left"), ["sub_b1"]);
+	const task = await taskOf(w);
+	const draft = { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: pause.request, expires_at: WEEK };
+	const gm = ok(await w.a.submit({ requester: w.role.gm, task, draft, at: T1 }));
+	ok(await w.a.decide({ request: gm.request, approver: w.role.owner, outcome: { outcome: "rejected", reason: "keep it paused" }, at: T1 }));
+	assert.equal(reason(await directResume(w, pause.request, task)), "resume_rejected");
+	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: T1 }));
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["ready", "rejected"], "a later owner.resume opens none");
+});
+
+test("Billing resume: while a returned resume waits, a submit for its pause is refused unless the returned one's requester resubmits it", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [first] = await w.resumeOf(pause.request);
+	ok(await w.a.decide({ request: first?.id as never, approver: w.role.owner, outcome: { outcome: "returned", fields: ["expires_at"] }, at: T1 }));
+	const task = await taskOf(w);
+	const draft = { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: pause.request, expires_at: WEEK };
+	const submit = (title: "worker" | "gm" | "compliance", resubmits?: string) => w.a.submit({ requester: w.role[title], task, draft, at: T1, ...(resubmits ? { resubmits: resubmits as ActionRequestId } : {}) });
+	for (const title of ["worker", "gm", "compliance"] as const) assert.equal(reason(await submit(title)), "resume_returned", `${title}: a fresh submit`);
+	for (const title of ["worker", "gm"] as const) assert.equal(reason(await submit(title, first?.id)), "resume_returned", `${title}: not the returned one's requester`);
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["returned"]);
+	assert.deepEqual(ok(await submit("compliance", first?.id)).approvers, ["owner"]);
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["returned", "pending_approval"]);
+});
+
+// Main's pause (79dda82) recorded each restore with no `expect`: the pause_collection the subscription had, here none.
+async function withMainRestores<T>(run: () => Promise<T>): Promise<T> {
+	const runbook = Stripe.prototype.runbook;
+	Stripe.prototype.runbook = async function (this: Stripe, action, key, read, now) {
+		const steps = await runbook.call(this, action, key, read, now);
+		return steps.map((x) => (x.restore ? { ...x, restore: { operation: "pause", params: x.restore.params, query: {}, body: { pause_collection: "" }, key: null } as never } : x));
+	};
+	try {
+		return await run();
+	} finally {
+		Stripe.prototype.runbook = runbook;
+	}
+}
+
+test("Billing resume: a restore main's pause stored with no expect is left as it is, and the next owner.resume opens a fresh resume for it", async () => {
+	const w = await world();
+	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	await withMainRestores(() => w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	assert.deepEqual((resume?.action.restores as object[]).map((r) => Object.keys(r).sort().join()), ABC.map(() => "body,key,operation,params,query"));
+	const out = ok(await w.ex.execute(ok(await w.approveResume(String(resume?.id), T1))));
+	assert.deepEqual([out.state, named(out, "left")], ["applied", ABC]);
+	assert.deepEqual(stateOf(w), Object.fromEntries(ABC.map((id) => [id, ["active", "void", null]])));
+	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: T1 }));
+	const resumes = await w.resumeOf(pause.request);
+	assert.deepEqual(resumes.map((r) => r.state), ["ready", "pending_approval"]);
+	assert.deepEqual(restored(resumes[1]), ABC);
+});
+
+test("Billing resume: recover() finishes a crashed resume whose restores main's pause stored with no expect, and the refund crashed after it", async () => {
+	class Crash extends Error {}
+	const crash = { on: null as RegExp | null };
+	const w = await world((fake) => ({
+		async send(r) {
+			const answer = await fake.send(r);
+			if (crash.on?.test(`${r.method} ${r.path}`)) {
+				crash.on = null;
+				throw new Crash("the executor process died");
+			}
+			return answer;
+		},
+	}));
+	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	await withMainRestores(() => w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	const cap = ok(await w.approveResume(String(resume?.id), T1));
+	crash.on = /^GET \/v1\/subscriptions$/;
+	await assert.rejects(w.ex.execute(cap), Crash);
+	// A refund claimed after it crashes too: recover() must reach it after the resume.
+	const sale = w.fake.pay(4900);
+	await w.deliver(sale);
+	const refund = ok(await w.refundRequest(sale.charge, 1000));
+	crash.on = /^POST \/v1\/refunds$/;
+	await assert.rejects(w.ex.execute(refund.cap), Crash);
+	const outcomes = Object.fromEntries((await w.ex.recover()).map((o) => [o.capability, o.outcome]));
+	assert.deepEqual(Object.keys(outcomes).sort(), [cap.payload.capability, refund.cap.payload.capability].sort());
+	const done = outcomes[cap.payload.capability];
+	assert.deepEqual([done?.state, named(done, "left")], ["applied", ABC]);
+	assert.equal(outcomes[refund.cap.payload.capability]?.state, "succeeded");
+});
+
+test("Executor: recover() recovers every claimed capability of the entity when one of them throws, then reports the one that threw", async () => {
+	class Crash extends Error {}
+	const crash = { on: null as RegExp | null };
+	const w = await world((fake) => ({
+		async send(r) {
+			const answer = await fake.send(r);
+			if (crash.on?.test(`${r.method} ${r.path}`)) {
+				crash.on = null;
+				throw new Crash("the executor process died");
+			}
+			return answer;
+		},
+	}));
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [resume] = await w.resumeOf(pause.request);
+	const bad = { request: resume?.id as ActionRequestId, cap: ok(await w.approveResume(String(resume?.id), T1)) };
+	crash.on = /^GET \/v1\/subscriptions$/;
+	await assert.rejects(w.ex.execute(bad.cap), Crash);
+	const sale = w.fake.pay(4900);
+	await w.deliver(sale);
+	const refund = ok(await w.refundRequest(sale.charge, 1000));
+	crash.on = /^POST \/v1\/refunds$/;
+	await assert.rejects(w.ex.execute(refund.cap), Crash);
+	const runbook = Stripe.prototype.runbook;
+	Stripe.prototype.runbook = async () => {
+		throw new Error("a stored action this adapter cannot read");
+	};
+	try {
+		await assert.rejects(w.ex.recover(), (e: unknown) => e instanceof AggregateError && e.errors.length === 1 && e.message.includes(bad.cap.payload.capability));
+	} finally {
+		Stripe.prototype.runbook = runbook;
+	}
+	const final = async (request: ActionRequestId) => (await pauseTrail(w, request)).triggers;
+	assert.deepEqual(await final(refund.request), ["result_unknown", "effect_found"]);
+	assert.deepEqual(await final(bad.request), ["result_unknown"], "the one that threw is still open for the next recover()");
+});
+
 test("Billing resume: a subscription the merchant paused on a timer after a pause write that never arrived is restored to that timer", async () => {
 	const h = onPost("/v1/subscriptions/sub_b1", "dropped");
 	const w = await world(h.wrap);
@@ -1200,8 +1347,9 @@ test("Backfill: each event type is read on its own, payouts first, and stored as
 	for (let i = 0; i < 250; i++) w.fake.pay(100);
 	const reads = w.fake.received.length;
 	assert.deepEqual(await backfill({ ...w.receiver, maxPages: 2 }, since), { stored: 201, refused: null, truncated: ["charge.succeeded"], items: [] });
-	const types = w.fake.received.slice(reads).filter((r) => r.path === "/v1/events").map((r) => r.query.type);
-	assert.deepEqual([...new Set(types)], ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"]);
+	const listed = w.fake.received.slice(reads).filter((r) => r.path === "/v1/events");
+	assert.deepEqual([...new Set(listed.map((r) => r.query.type))], ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"]);
+	assert.ok(listed.length > 4 && listed.every((r) => r.query["created[gte]"] === String(since)), "every page, a continuation too, reads from `since`");
 	assert.equal((await s.admin.query("select count(*)::int as n from processor_event where connector = $1 and type = 'charge.succeeded'", [w.connector])).rows[0].n, 200);
 	assert.equal((await s.admin.query("select count(*)::int as n from processor_event where connector = $1 and payout = $2", [w.connector, payout.payout])).rows[0].n, 1);
 	const gaps = (await s.admin.query("select business, payload from event where type = 'backfill.truncated'")).rows;
@@ -1250,6 +1398,64 @@ test("Backfill: a payout whose items run past maxPages is recorded as cut, not s
 	assert.deepEqual(payouts, [small.payout]);
 	const cut = (await s.admin.query("select business, payload from event where type = 'backfill.truncated' and business = $1", [w.business])).rows;
 	assert.deepEqual(cut, [{ business: w.business, payload: { connector: w.connector, list: "balance_transactions", type: "payout.paid", event: JSON.parse(big.body).id, payout: big.payout, pages: 2 } }]);
+});
+
+test("Backfill: only events created at or after `since` are read, so older ones cost no read and report no gap", async () => {
+	const w = await world();
+	for (let i = 0; i < 250; i++) w.fake.pay(100);
+	w.salesClock.t += 3_600_000;
+	const since = Math.floor(w.salesClock.t / 1000);
+	for (let i = 0; i < 3; i++) w.fake.pay(100);
+	const reads = w.fake.received.length;
+	assert.deepEqual(await backfill({ ...w.receiver, maxPages: 2 }, since), { stored: 3, refused: null, truncated: [], items: [] });
+	const events = w.fake.received.slice(reads).filter((r) => r.path === "/v1/events");
+	assert.deepEqual(
+		events.map((r) => [r.query.type, r.query["created[gte]"]]),
+		["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"].map((type) => [type, String(since)]),
+	);
+	assert.equal((await s.admin.query("select from event where type = 'backfill.truncated' and entity = $1", [w.entity])).rowCount, 0);
+});
+
+// Balance transactions answer two to a page, so a payout of five sales and itself takes three pages.
+const pairs = (fake: FakeStripe): Transport => ({
+	send(req) {
+		fake.pageSize = req.path === "/v1/balance_transactions" ? 2 : 100;
+		return fake.send(req);
+	},
+});
+const cutsOf = async (w: Awaited<ReturnType<typeof world>>) => (await s.admin.query("select policy_version, payload from event where type = 'backfill.truncated' and entity = $1 order by seq", [w.entity])).rows;
+
+test("Receive: a payout webhook whose items run past maxPages answers 200, stores nothing and records its cut once, under the latest policy; a backfill with room stores it once", async () => {
+	const w = await world(pairs);
+	const latest = newId("policy_version");
+	await s.admin.query("insert into policy_version (id, entity, version, document, signature) select $1, entity, 2, document, signature from policy_version where entity = $2 and version = 1", [latest, w.entity]);
+	const since = Math.floor(w.salesClock.t / 1000);
+	w.salesClock.t += 1000;
+	for (let i = 0; i < 5; i++) w.fake.pay(100);
+	const big = w.fake.payout(2);
+	const tight = { ...w.receiver, maxPages: 2 };
+	for (let i = 0; i < 3; i++) assert.deepEqual(await receive(tight, big.header, big.body), { status: 200, stored: false, reason: "items_truncated" }, `delivery ${i + 1}`);
+	for (let i = 0; i < 2; i++) assert.deepEqual(await backfill(tight, since), { stored: i ? 0 : 5, refused: null, truncated: [], items: [big.payout] });
+	const cut = { connector: w.connector, list: "balance_transactions", type: "payout.paid", event: JSON.parse(big.body).id, payout: big.payout, pages: 2 };
+	assert.deepEqual(await cutsOf(w), [{ policy_version: latest, payload: cut }], "one cut for the payout, however often it is met");
+	assert.equal((await s.admin.query("select from processor_event where payout = $1", [big.payout])).rowCount, 0);
+	assert.deepEqual(await backfill(w.receiver, since), { stored: 1, refused: null, truncated: [], items: [] });
+	const stored = (await s.admin.query("select items from processor_event where payout = $1", [big.payout])).rows;
+	assert.deepEqual(stored.map((r) => r.items.length), [5]);
+});
+
+test("Backfill: a payout whose items only payout.reconciliation_completed lets it read, and that run past maxPages, is an items cut of that event, not a gap in its type", async () => {
+	const w = await world(pairs);
+	const since = Math.floor(w.salesClock.t / 1000);
+	w.salesClock.t += 1000;
+	for (let i = 0; i < 5; i++) w.fake.pay(100);
+	const big = w.fake.payout(2, false);
+	const done = w.fake.reconcile(big.payout);
+	assert.deepEqual(await backfill({ ...w.receiver, maxPages: 2 }, since), { stored: 5, refused: null, truncated: [], items: [big.payout] });
+	assert.deepEqual(
+		(await cutsOf(w)).map((r) => r.payload),
+		[{ connector: w.connector, list: "balance_transactions", type: "payout.reconciliation_completed", event: JSON.parse(done.body).id, payout: big.payout, pages: 2 }],
+	);
 });
 
 // Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout, at 4fca6c3 and now.

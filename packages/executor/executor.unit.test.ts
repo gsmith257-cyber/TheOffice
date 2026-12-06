@@ -278,8 +278,9 @@ test("Unit: a manifest operation declares its query keys, each fixed or set per 
 	assert.deepEqual(m.operations.charges?.query, { limit: null, starting_after: null });
 	assert.deepEqual(m.operations.purchase?.query, {}, "a manifest may leave query out");
 	const withQuery = (query: unknown) => armManifest({ operations: { ...(armManifest().operations as object), sites: { effect: "read", method: "GET", host: ARM_HOST, path: "/subscriptions/{subscription}/sites", query } } });
-	for (const query of [{ $top: null }, { "api-version": "2024-04-01" }, { "a.b_c-d$": "x~y" }, {}]) assert.deepEqual(errors(withQuery(query)), [], JSON.stringify(query));
-	for (const query of [{ "": null }, { "1x": null }, { "a b": null }, { "a=b": null }, { "a&b": null }, { "created[gte]": null }, { "expand[]": null }, { [`a${"b".repeat(64)}`]: null }, { k: "" }, { k: "a b" }, { k: "a&b" }, { k: "a=b" }, { k: "a%20b" }, { k: "x".repeat(129) }, { k: 1 }, [], "api-version=1", null])
+	// A bracketed key passes only when the schema names it: Stripe's `created[gte]`.
+	for (const query of [{ $top: null }, { "api-version": "2024-04-01" }, { "a.b_c-d$": "x~y" }, { "created[gte]": null }, {}]) assert.deepEqual(errors(withQuery(query)), [], JSON.stringify(query));
+	for (const query of [{ "": null }, { "1x": null }, { "a b": null }, { "a=b": null }, { "a&b": null }, { "created[gt]": null }, { "created[lte]": null }, { "created[gte][x]": null }, { "Created[gte]": null }, { "metadata[gte]": null }, { "expand[]": null }, { [`a${"b".repeat(64)}`]: null }, { k: "" }, { k: "a b" }, { k: "a&b" }, { k: "a=b" }, { k: "a%20b" }, { k: "x".repeat(129) }, { k: 1 }, [], "api-version=1", null])
 		assert.ok(errors(withQuery(query)).some((e) => e.startsWith("manifest.operations.sites.query")), JSON.stringify(query));
 	// The parsed query is a copy: a change to the raw manifest after it loaded changes nothing.
 	const raw = armManifest();
