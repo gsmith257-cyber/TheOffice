@@ -820,6 +820,9 @@ test("G-27: another app's Exchange grant fails unless its InScope is a documente
 	assert.deepEqual(bad({ ...GOOD_RBAC, principals: [{ ...GOOD_RBAC.principals[0], Rows: [grant("Application Mail.ReadWrite", "Mail.ReadWrite", SCOPE_A, "true")] }, ...GOOD_RBAC.principals.slice(1)] }), [`${RBAC_OWN}=false`]);
 	// An administrative unit can be given A's mailbox, so another app's unit-scoped grant fails even out of scope.
 	assert.deepEqual(bad(withOther([grant("Application Mail.Read", "Mail.Read", "au-b", false, "AdministrativeUnit")])), [`${RBAC_OTHERS}=false`], "a unit-scoped grant");
+	// Only a custom recipient scope fences: any other scope type fails even when its row names a judged scope.
+	for (const type of ["AdministrativeUnit", "Organization", "customrecipientscope", ""])
+		assert.deepEqual(bad(withOther([grant("Application Mail.Read", "Mail.Read", "theoffice-biz_b", false, type)])), [`${RBAC_OTHERS}=false`], `scope type ${JSON.stringify(type)}`);
 	// A scope the file does not list, or one that filters on anything but CustomAttribute1, cannot be judged.
 	assert.deepEqual(bad(withOther([grant("Application Mail.Read", "Mail.Read", "theoffice-biz_x", false)])), [`${RBAC_OTHERS}=false`], "an unlisted scope");
 	for (const RecipientFilter of ["Department -eq 'Sales'", "CustomAttribute2 -eq 'x'", "CustomAttribute1 -like 'theoffice-*'", "CustomAttribute1 -eq 'a' -or Department -eq 'Sales'"])
