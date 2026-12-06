@@ -1044,7 +1044,7 @@ test("Billing resume: lifting a stop that does not cover a pause leaves its resu
 	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["pending_approval"]);
 });
 
-test("Billing resume: the owner approves it and may not request it, and a second return of the same field rejects it", async () => {
+test("Billing resume: the owner approves it and may not request it, and a second return of the same field rejects it, which blocks the pause's later submits", async () => {
 	const w = await world();
 	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
@@ -1060,6 +1060,9 @@ test("Billing resume: the owner approves it and may not request it, and a second
 	const again = ok(await w.a.submit({ requester: w.role.compliance, task, draft, at: T1, resubmits: first?.id as never }));
 	assert.deepEqual(again.approvers, ["owner"]);
 	assert.equal(ok(await w.a.decide({ request: again.request, approver: w.role.owner, outcome: returned, at: T1 })).state, "rejected");
+	// A rejection by a second return blocks the pause's submits like any other, the rejected one's requester's included.
+	assert.equal(reason(await w.a.submit({ requester: w.role.compliance, task, draft, at: T1 })), "resume_rejected");
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft, at: T1 })), "resume_rejected");
 });
 
 test("Billing resume: after the owner returns a resume, the owner's next owner.resume opens a fresh one that supersedes it, so the return no longer blocks a submit", async () => {
