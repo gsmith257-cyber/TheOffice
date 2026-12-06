@@ -447,18 +447,20 @@ export function executor(cfg: Config) {
 			const sentAt = clock.now();
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
 			// The write ends without its effect. What it may have left is removed first, unless none of its calls left.
-			const none = async (answer: ReceiptResult["answer"], status?: number) => {
-				const residue = sent ? await discard(running, seen) : {};
+			const none = async (answer: ReceiptResult["answer"], status?: number, left = sent) => {
+				const residue = left ? await discard(running, seen) : {};
 				return finished(await receipt(running, { ...base, answer, ...(status ? { status } : {}), effect: null, trigger: "no_effect_confirmed", ...residue }), false);
 			};
 			// A capability that expired while it was claimed sends nothing more, so a later lookup can bound the landing time
 			// by the capability's expiry.
 			if (callId === null || sentAt >= Date.parse(p.expires_at)) return none("not_sent");
+			const earlier = sent;
 			sent = true;
 			const got = await attempt(req);
-			// A 4xx error answer refuses the call, which did nothing. Any other, like a lost answer, says nothing of whether
-			// the call took effect, so the write is looked up by its key (G-16), as the processor's transport reads a 5xx.
-			if (got && "refused" in got && got.refused >= 400 && got.refused < 500) return none("refused", got.refused);
+			// A 4xx error answer refuses the call, which did nothing, so only the calls before it can have left something.
+			// Any other, like a lost answer, says nothing of whether the call took effect, so the write is looked up by its
+			// key (G-16), as the processor's transport reads a 5xx.
+			if (got && "refused" in got && got.refused >= 400 && got.refused < 500) return none("refused", got.refused, earlier);
 			if (!got || "refused" in got) {
 				await receipt(running, { ...base, answer: got ? "refused" : "no_response", ...(got ? { status: got.refused } : {}), effect: null, trigger: "result_unknown" });
 				return resolve(running, sentAt + bound);
@@ -502,7 +504,8 @@ export function executor(cfg: Config) {
 	// ends the cleanup, except one the provider answers 404, whose item is gone; a lookup that does not complete still
 	// lets the removes by id go. What may remain goes on the final
 	// receipt: the calls that did not complete, and the item no answer named, when the making call may have made one.
-	async function discard(run: Running, seen?: { first: string; made: string | null; unnamed: number }): Promise<{ residue?: Residue }> {
+	// With `remove` false, while the write may still have landed, nothing is sent, and every call is named as left.
+	async function discard(run: Running, seen?: { first: string; made: string | null; unnamed: number }, remove = true): Promise<{ residue?: Residue }> {
 		const d = run.conn.adapter.discard;
 		if (!d) return {};
 		const { p, a } = run;
@@ -537,12 +540,12 @@ export function executor(cfg: Config) {
 		const residue = (left: Call[]) => (left.length || unnamed ? { residue: { left, unnamed } } : {});
 		// A lookup that did not complete finds no keyed item, so it stays on the residue, and the removes by id still go.
 		const lookup = d.list(p.idempotency_key, a);
+		const maker = d.made;
+		const byId = (planned: Set<string>) => (maker ? [...ids].map((id) => maker.remove(id, a)).filter((c) => !planned.has(canonical(c))) : []);
+		if (!remove) return residue([lookup, ...byId(new Set())]);
 		const listed = await once(lookup);
 		const keyed = listed ? d.remove(listed.answer, a, p.idempotency_key) : [];
-		const planned = new Set(keyed.map(canonical));
-		const maker = d.made;
-		const byId = maker ? [...ids].map((id) => maker.remove(id, a)).filter((c) => !planned.has(canonical(c))) : [];
-		const plan = [...keyed, ...byId];
+		const plan = [...keyed, ...byId(new Set(keyed.map(canonical)))];
 		const unlisted = listed ? [] : [lookup];
 		for (const [i, call] of plan.entries()) if (!(await once(call, true))) return residue([...unlisted, ...plan.slice(i)]);
 		return residue(unlisted);
@@ -655,8 +658,8 @@ export function executor(cfg: Config) {
 			}
 			const sentAt = clock.now();
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
-			const got = await send(req);
-			if (got) {
+			const got = await attempt(req);
+			if (got && "answer" in got) {
 				const read = conn.adapter.read(call, got.answer);
 				const effect = read === "unknown" ? null : read;
 				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
@@ -666,8 +669,12 @@ export function executor(cfg: Config) {
 				}
 				await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: null });
 			} else {
-				await receipt(run, { ...base, answer: "no_response", effect: null, trigger: null });
-				if (sentAt >= deadline && ++unanswered >= (cfg.lookupsAfterBound ?? 3)) return { state: "ambiguous", why: "no_answer" };
+				// A lookup Graph refuses or never answers is looked up again. When none answers, the write stays ambiguous: its
+				// effect may have landed, so nothing is removed, and this receipt names what it may have left for a person.
+				const last = sentAt >= deadline && ++unanswered >= (cfg.lookupsAfterBound ?? 3);
+				const residue = last ? await discard(run, undefined, false) : {};
+				await receipt(run, { ...base, answer: got ? "refused" : "no_response", ...(got ? { status: got.refused } : {}), effect: null, trigger: null, ...residue });
+				if (last) return { state: "ambiguous", why: "no_answer" };
 			}
 			await clock.sleep(Math.min(every, Math.max(1, deadline - clock.now())));
 		}

@@ -75,6 +75,9 @@ export function errorStatus(e: unknown): number | null {
 	return typeof status === "number" ? status : null;
 }
 
+// A transport sends each request once. It never resends a POST, such as Graph's createReply or send: a provider that
+// keeps no idempotency key would make a second item that no receipt names. An error answer or a lost one goes back to
+// the executor, which resolves it by lookup.
 export interface Transport {
 	send(r: Request): Promise<unknown>;
 }

@@ -110,10 +110,11 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 	}
 }
 
-const fetchSend =
-	(token: string) =>
+// The run's transport: one fetch per request and no retry, as the executor's Transport requires.
+export const fetchSend =
+	(token: string, fetchFn: typeof fetch = fetch) =>
 	async (r: Request): Promise<unknown> => {
-		const res = await fetch(urlOf(r), { method: r.method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(r.body === null ? {} : { body: JSON.stringify(r.body) }) });
+		const res = await fetchFn(urlOf(r), { method: r.method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(r.body === null ? {} : { body: JSON.stringify(r.body) }) });
 		const text = await res.text();
 		if (!res.ok) throw new Error(`${r.method} ${r.path}: HTTP ${res.status} ${text.slice(0, 200)}`);
 		return text ? JSON.parse(text) : undefined;
