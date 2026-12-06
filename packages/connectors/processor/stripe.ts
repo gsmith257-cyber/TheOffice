@@ -53,18 +53,35 @@ export function nextPage(m: Manifest, call: Call, answer: unknown): Call | null 
 	return callFromLink(m, call.operation, call.params, `https://${HOST}/?${query.join("&")}`);
 }
 
-// Every row of a list, page by page through nextPage, with `read` sending each call. A list longer than `maxPages`
-// is refused, so a provider that never ends a list cannot keep the executor reading.
-// `until`: a row after whose page the list stops, such as one older than what a newest-first read needs.
-export async function pages(m: Manifest, first: Call, read: (call: Call) => Promise<unknown>, maxPages = 50, until?: (row: Record<string, unknown>) => boolean): Promise<Record<string, unknown>[]> {
+// A list with more pages than one read may take.
+export class TooManyPages extends Error {
+	readonly pages: number;
+	constructor(operation: string, pages: number) {
+		super(`stripe: ${operation} has more than ${pages} pages`);
+		this.pages = pages;
+	}
+}
+
+// Every row of a list, page by page through nextPage, with `read` sending each call, and each page passed to `each` as
+// it arrives. A list longer than `maxPages` is refused, so a provider that never ends a list cannot keep the executor
+// reading. `until`: a row after whose page the list stops, such as one older than what a newest-first read needs.
+export async function pages(
+	m: Manifest,
+	first: Call,
+	read: (call: Call) => Promise<unknown>,
+	maxPages = 50,
+	until?: (row: Record<string, unknown>) => boolean,
+	each?: (rows: Record<string, unknown>[]) => Promise<void>,
+): Promise<Record<string, unknown>[]> {
 	const out: Record<string, unknown>[] = [];
 	let call: Call | null = first;
 	for (let page = 0; call; page++) {
-		if (page === maxPages) throw new Error(`stripe: ${first.operation} has more than ${page} pages`);
+		if (page === maxPages) throw new TooManyPages(first.operation, page);
 		const answer = await read(call);
 		const data = (answer as { data?: unknown } | null)?.data;
 		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
 		out.push(...(data as Record<string, unknown>[]));
+		await each?.(data as Record<string, unknown>[]);
 		call = until && (data as Record<string, unknown>[]).some(until) ? null : nextPage(m, call, answer);
 	}
 	return out;

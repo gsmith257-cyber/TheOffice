@@ -3,11 +3,11 @@
 // ledger (packages/control/ledger/processor.ts). Every call goes through the executor's `call`, which commits its
 // provider.called row and checks the owner stop first, and builds it with requestFor. A list's pages continue through
 // nextPage, so no URL from Stripe is ever sent as it came.
-import type { ConnectorId } from "@theoffice/core/ids.ts";
+import { type ConnectorId, newId } from "@theoffice/core/ids.ts";
 import type { Call } from "@theoffice/executor/connector.ts";
 import type { Answer } from "@theoffice/executor/executor.ts";
 import type pg from "pg";
-import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages } from "./stripe.ts";
+import { CHARGE, checkoutCall, type Offer, PARSED, PROVIDER_ID, pages, TooManyPages } from "./stripe.ts";
 import { type ProcessorEvent, parseEvent, verify } from "./webhook.ts";
 
 // One balance transaction a payout paid out: a sale with its fee, a refund with the charge it refunded, or anything
@@ -79,32 +79,43 @@ export async function receive(r: Receiver, header: string, body: string): Promis
 	return store(r, v.event);
 }
 
-// The event types the ledger needs, which backfill reads from Stripe's events list.
-const BACKFILLED = ["charge.succeeded", "charge.refunded", "payout.paid", "payout.reconciliation_completed"] as const;
+// The event types the ledger needs, which backfill reads from Stripe's events list, payouts first.
+const BACKFILLED = ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"] as const;
 // How far back Stripe's events list reaches (docs.stripe.com/api/events/list, read 5 December 2026).
 export const EVENTS_DAYS = 30;
 
+export type Backfilled = { stored: number; refused: string | null; truncated: string[] };
+
 // The events of the types the ledger needs that Stripe created at or after `since`, in seconds, read from Stripe's
-// events list through the executor's `call`, each with its provider.called row, and stored as their webhooks would
-// have been. Stripe retries a webhook for up to three days, so after a longer stop nothing else brings these back. A
-// webhook that arrived already, or arrives late, stores nothing twice: both key on Stripe's event id, and a payout on
-// its own id. The list answers newest first, so each type is read until an event older than `since`. A call the
-// executor refuses stops the backfill, which a later run repeats.
-export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_400): Promise<{ stored: number; refused: string | null }> {
-	let stored = 0;
-	try {
-		for (const type of BACKFILLED) {
-			const events = await list(r, { operation: "events", params: {}, query: { type }, body: null, key: null }, (e) => Number(e.created) < since);
-			for (const e of events.filter((e) => Number(e.created) >= since)) {
-				const v = parseEvent(e, r.environment);
-				if (v.ok && (await store(r, v.event)).stored) stored++;
-			}
+// events list through the executor's `call`, each with its provider.called row, and stored page by page as their
+// webhooks would have been. Stripe retries a webhook for up to three days, so after a longer stop nothing else brings
+// these back. A webhook that arrived already, or arrives late, stores nothing twice: both key on Stripe's event id, and
+// a payout on its own id. The list answers newest first, so each type is read until an event older than `since`. Each
+// type is read on its own: one with more pages than `maxPages` keeps what was read, is named in `truncated`, and
+// records backfill.truncated for the owner. A call the executor refuses stops the backfill, which a later run repeats.
+export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_400): Promise<Backfilled> {
+	const out: Backfilled = { stored: 0, refused: null, truncated: [] };
+	const storeAll = async (events: Record<string, unknown>[]) => {
+		for (const e of events.filter((e) => Number(e.created) >= since)) {
+			const v = parseEvent(e, r.environment);
+			if (v.ok && (await store(r, v.event)).stored) out.stored++;
 		}
-	} catch (err) {
-		if (err instanceof Unsent) return { stored, refused: err.message };
-		throw err;
+	};
+	for (const type of BACKFILLED) {
+		try {
+			await pages(PARSED, { operation: "events", params: {}, query: { type }, body: null, key: null }, (call) => send(r, call), r.maxPages, (e) => Number(e.created) < since, storeAll);
+		} catch (err) {
+			if (err instanceof Unsent) return { ...out, refused: err.message };
+			if (!(err instanceof TooManyPages)) throw err;
+			out.truncated.push(type);
+			await r.pool.query(
+				`select append_event($1, 'backfill.truncated', b.entity, b.id, (select id from policy_version where entity = b.entity order by version desc limit 1), $3)
+				from connector k join business b on b.id = k.business where k.id = $2`,
+				[newId("event"), r.connector, { connector: r.connector, type, since: new Date(since * 1000).toISOString(), pages: err.pages }],
+			);
+		}
 	}
-	return { stored, refused: null };
+	return out;
 }
 
 // One typed event, stored once.
