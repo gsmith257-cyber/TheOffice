@@ -41,9 +41,10 @@ async function send(r: Receiver, call: Call): Promise<unknown> {
 	return a.answer;
 }
 
-// Every page of a list operation, or those up to the first that holds a row `until` matches.
-export const list = (r: Receiver, first: Call, until?: (row: Record<string, unknown>) => boolean): Promise<Record<string, unknown>[]> =>
-	pages(PARSED, first, (call) => send(r, call), r.maxPages, until);
+// Every page of a list operation, or those up to the first that holds a row `until` matches, each passed to `each` as
+// it arrives.
+export const list = (r: Receiver, first: Call, until?: (row: Record<string, unknown>) => boolean, each?: (rows: Record<string, unknown>[]) => Promise<void>): Promise<Record<string, unknown>[]> =>
+	pages(PARSED, first, (call) => send(r, call), r.maxPages, until, each);
 
 // A payout's items: every balance transaction it paid out except the payout itself. A refund's balance transaction
 // names the refund, so its charge is read from the refund, and a refund Stripe does not confirm is unexplained.
@@ -103,7 +104,7 @@ export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_4
 	};
 	for (const type of BACKFILLED) {
 		try {
-			await pages(PARSED, { operation: "events", params: {}, query: { type }, body: null, key: null }, (call) => send(r, call), r.maxPages, (e) => Number(e.created) < since, storeAll);
+			await list(r, { operation: "events", params: {}, query: { type }, body: null, key: null }, (e) => Number(e.created) < since, storeAll);
 		} catch (err) {
 			if (err instanceof Unsent) return { ...out, refused: err.message };
 			if (!(err instanceof TooManyPages)) throw err;

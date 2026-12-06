@@ -242,16 +242,15 @@ export function authority(cfg: Config) {
 		return r ? String(r.provider) : refuse("unknown_connector");
 	}
 
-	// The owner stops in force that cover a billing pause, earliest first. A pause runs while one does, and nothing
-	// restores it until none does (docs/spec/07-security.md#the-owner-stop).
-	async function stopsOver(c: Db | pg.Pool, d: { business: BusinessId; connector: ConnectorId }): Promise<(Hold | OwnerStop)[]> {
-		const stops = (await c.query("select * from hold where class = 'stop' and released_at is null order by placed_at, id")).rows.map(holdOf);
-		return stops.filter((s) => covers(s, { entity, business: d.business, kind: "billing.pause", connector: d.connector }));
-	}
+	// The owner stops in force, earliest first.
+	const stopsInForce = async (c: Db | pg.Pool) => (await c.query("select * from hold where class = 'stop' and released_at is null order by placed_at, id")).rows.map(holdOf);
+	// Those that cover a billing pause. A pause runs while one does, and nothing restores it until none does
+	// (docs/spec/07-security.md#the-owner-stop).
+	const over = (stops: readonly (Hold | OwnerStop)[], d: { business: BusinessId; connector: ConnectorId }) => stops.filter((s) => covers(s, { entity, business: d.business, kind: "billing.pause", connector: d.connector }));
 
 	// The owner stop a billing pause is made for: the earliest in force that covers it. None for a pause no stop made.
 	async function stopFor(d: DraftOf<"billing.pause">): Promise<HoldId | null> {
-		return (await stopsOver(pool, d))[0]?.id ?? null;
+		return over(await stopsInForce(pool), d)[0]?.id ?? null;
 	}
 
 	// The billing a stop paused, to restart (docs/spec/07-security.md#the-owner-stop): the restore each pause write's
@@ -269,7 +268,7 @@ export function authority(cfg: Config) {
 			[d.pause, d.business, d.connector],
 		);
 		if (!pause) return refuse("nothing_to_resume");
-		if ((await stopsOver(c, d)).length) return refuse("stop_in_force");
+		if (over(await stopsInForce(c), d).length) return refuse("stop_in_force");
 		if (await one(c, LIVE_RESUME, [d.pause])) return refuse("resume_open");
 		const target = (x: { operation: string; params: Readonly<Record<string, string>> }) => canonical({ operation: x.operation, params: x.params });
 		// What each earlier resume's run restored: its restores, less those its final receipt names. One never sent
@@ -882,9 +881,10 @@ export function authority(cfg: Config) {
 				[entity],
 			)
 		).rows;
+		const stops = await stopsInForce(c);
 		for (const p of pauses) {
 			const a = p.action as ActionOf<"billing.pause">;
-			if (!covers(lifted, { entity, business: a.business, kind: a.kind, connector: a.connector }) || (await stopsOver(c, a)).length) continue;
+			if (!covers(lifted, { entity, business: a.business, kind: a.kind, connector: a.connector }) || over(stops, a).length) continue;
 			const live = await one(c, LIVE_RESUME, [p.id]);
 			if (live && !(await expireResume(c, live.id as ActionRequestId, at))) continue;
 			await openResume(c, p.id as ActionRequestId, at);
