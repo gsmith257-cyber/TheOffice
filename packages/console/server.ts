@@ -46,6 +46,7 @@ const BODY_LIMIT = 256 * 1024;
 const STATIC: Record<string, [string, string]> = {
 	"/static/console.css": ["text/css; charset=utf-8", "console.css"],
 	"/static/console.js": ["text/javascript; charset=utf-8", "console.js"],
+	"/static/passkey.js": ["text/javascript; charset=utf-8", "passkey.js"],
 	"/static/timer.js": ["text/javascript; charset=utf-8", "timer.js"],
 };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";

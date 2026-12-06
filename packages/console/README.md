@@ -43,6 +43,7 @@
 |---|---|
 | `previewPolicy(state, current, raw, at)` in `preview.ts` | `parsePolicy(raw)`, then `derive()` under the current and the proposed policy, and under the proposed one after the next `treasury.reviewed`, or the review's rejection; and each open reservation whose approver's limit would no longer cover it ([treasury](../../docs/spec/05-treasury.md#recheck-before-execution)) |
 | `itemClock`, `clocks`, `minutesOf` in `static/timer.js` | the owner-minute count the batch page runs, below |
+| `enrollmentRecord(form, origin, rawId, publicKey)` in `static/passkey.js` | the passkey record `{ credential_id, entity, origin, public_key, rp_id }` the Passkey page's browser code builds from its enroll form, as canonical JSON. `passkey.unit.test.ts` builds one from the rendered page and checks that `parsePasskey` reads it with the console's entity. |
 | `verifyIdToken(token, keys, want)` in `entra.ts` | an RS256 ID token's signature, then `iss`, `aud`, `tid`, `nonce`, `exp`, `nbf` and `iat` |
 
 ## Sign-in and signatures

@@ -1,8 +1,8 @@
 // The console's browser code: the owner-minute clock on each batch item, and the owner's passkey, which signs a
 // document's digest inside the owner's authenticator. No key material passes through this page.
+import { b64url, enrollmentRecord } from "./passkey.js";
 import { clocks } from "./timer.js";
 
-const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const fromB64url = (s) => Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 
 // Each item's clock runs while its <details> is open, the tab is visible and the owner was active in the last minute.
@@ -92,8 +92,7 @@ function enroll() {
 					timeout: 120_000,
 				},
 			});
-			// The record's canonical JSON: its keys in order, each value a string.
-			const record = JSON.stringify({ credential_id: b64url(cred.rawId), entity: f.dataset.entity, origin: location.origin, public_key: btoa(String.fromCharCode(...new Uint8Array(cred.response.getPublicKey()))), rp_id: f.dataset.rpId });
+			const record = enrollmentRecord(f.dataset, location.origin, cred.rawId, cred.response.getPublicKey());
 			status.textContent = "Passkey created.";
 			const signed = document.querySelector("form[data-enroll-sign]");
 			if (signed) {
