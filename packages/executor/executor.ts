@@ -498,8 +498,9 @@ export function executor(cfg: Config) {
 	// key, which a read lists, then the item the write's making call named before the key was on it, by that id, as
 	// `seen` holds it when this process saw that answer, or else as its receipt records it. Nothing is searched for by any
 	// other property. Each call has its provider.called row first and a receipt that decides nothing, so a crash here
-	// repeats the cleanup on recovery. An owner stop keeps these calls too, and a call that is refused or gets no answer
-	// ends the cleanup, except a remove the provider answers 404, whose item is gone. What may remain goes on the final
+	// repeats the cleanup on recovery. An owner stop keeps these calls too. A remove that is refused or gets no answer
+	// ends the cleanup, except one the provider answers 404, whose item is gone; a lookup that does not complete still
+	// lets the removes by id go. What may remain goes on the final
 	// receipt: the calls that did not complete, and the item no answer named, when the making call may have made one.
 	async function discard(run: Running, seen?: { first: string; made: string | null; unnamed: number }): Promise<{ residue?: Residue }> {
 		const d = run.conn.adapter.discard;
@@ -533,18 +534,18 @@ export function executor(cfg: Config) {
 			if (refused === null) return got as { answer: unknown } | null;
 			return removes && refused === 404 ? { answer: null } : null;
 		};
+		const residue = (left: Call[]) => (left.length || unnamed ? { residue: { left, unnamed } } : {});
+		// A lookup that did not complete finds no keyed item, so it stays on the residue, and the removes by id still go.
 		const lookup = d.list(p.idempotency_key, a);
-		const plan: Call[] = [lookup];
-		const residue = (done: number) => (done < plan.length || unnamed ? { residue: { left: plan.slice(done), unnamed } } : {});
 		const listed = await once(lookup);
-		if (!listed) return residue(0);
-		const keyed = d.remove(listed.answer, a, p.idempotency_key);
+		const keyed = listed ? d.remove(listed.answer, a, p.idempotency_key) : [];
 		const planned = new Set(keyed.map(canonical));
 		const maker = d.made;
 		const byId = maker ? [...ids].map((id) => maker.remove(id, a)).filter((c) => !planned.has(canonical(c))) : [];
-		plan.push(...keyed, ...byId);
-		for (const [i, call] of plan.entries()) if (i > 0 && !(await once(call, true))) return residue(i);
-		return residue(plan.length);
+		const plan = [...keyed, ...byId];
+		const unlisted = listed ? [] : [lookup];
+		for (const [i, call] of plan.entries()) if (!(await once(call, true))) return residue([...unlisted, ...plan.slice(i)]);
+		return residue(unlisted);
 	}
 
 	// A runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,

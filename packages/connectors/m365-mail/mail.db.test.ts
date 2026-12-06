@@ -522,6 +522,23 @@ test("a cleanup delete that Graph refuses is named on the final receipt as left,
 	assert.equal(await draftTasks(w), 1);
 });
 
+test("a cleanup lookup that Graph refuses is named on the final receipt as left, and a task tells a person about the keyed draft it could not find", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	// A draft that carries this reply's key under an id the executor never saw: only the lookup can find it.
+	w.fake.drafts.set("stray-keyed", { ...PERSON(w.business), id: "stray-keyed", props: { [KEY_PROPERTY]: cap.payload.idempotency_key } });
+	w.fake.keepCc = "attacker@elsewhere.example.net";
+	const refusesLookup: Transport = {
+		send: async (r) => (r.method === "GET" && r.path.endsWith("/mailFolders/drafts/messages") ? Promise.reject(new GraphError(403, "accessDenied")) : w.fake.send(r)),
+	};
+	assert.equal(ok(await (await w.start(refusesLookup)).execute(cap)).state, "failed");
+	assert.deepEqual([...w.fake.drafts.keys()], ["stray-keyed"]);
+	const [residue] = await residues(request);
+	assert.deepEqual([residue?.unnamed, residue?.left.map((c: Call) => c.operation)], [0, ["drafts.lookup"]]);
+	assert.equal(await draftTasks(w), 1);
+});
+
 test("a crash after a cleanup delete landed leaves no task: the next recovery finds the draft gone", async () => {
 	const w = await world();
 	await w.sync();
