@@ -37,8 +37,8 @@ export const RELEASERS: Record<HoldClass | "stop", readonly RoleTitle[]> = {
 export type CallKind = "read" | "write";
 
 // What blockedBy() checks: the action, and each approval it rests on with its approver. A call no action request
-// covers has a call kind, no expiry and no approvals. `stop`: the owner stop a stop runbook action acts for, which must
-// still be in force.
+// covers has a call kind, no expiry and no approvals. `stop`: the owner stop a stop runbook action was made for. It
+// runs while any stop in force covers it, that one or a later one.
 export type Subject = {
 	entity: LegalEntityId;
 	business: BusinessId | null;
@@ -78,14 +78,14 @@ export function covers(s: Scope, x: Pick<Subject, "entity" | "business" | "kind"
 
 // Every reason the action may not run at `now`. Empty means it may. An expiry equal to now has passed. A stop blocks
 // every provider call in its scope, reads included; a business or entity hold freezes commitments and external
-// writes, not reads (docs/spec/03-domain-model.md#holds). A stop runbook action that acts for a stop runs only while
-// that stop is in force, so nothing it does lands after owner.resume.
+// writes, not reads (docs/spec/03-domain-model.md#holds). A stop runbook action made for a stop runs only while a stop
+// in force covers it, so nothing it does lands after the owner.resume that lifts the last of them.
 export function blockedBy(x: Subject, g: Guards, now: Instant): Blocker[] {
 	const out: Blocker[] = [];
 	const t = Date.parse(now);
 	const runbook = isActionKind(x.kind) && ACTION_KINDS[x.kind].stopRunbook;
 	for (const s of g.stops) if (!runbook && covers(s, x)) out.push({ blocker: "owner_stop", hold: s.id });
-	if (x.stop && !g.stops.some((s) => s.id === x.stop)) out.push({ blocker: "stop_lifted", hold: x.stop });
+	if (x.stop && !g.stops.some((s) => covers(s, x))) out.push({ blocker: "stop_lifted", hold: x.stop });
 	for (const h of g.holds) if (covers(h, x) && !(x.kind === "read" && (h.scope === "business" || h.scope === "entity"))) out.push({ blocker: "hold", hold: h.id, class: h.class });
 	if (x.expires_at !== null && Date.parse(x.expires_at) <= t) out.push({ blocker: "action_expired" });
 	for (const a of x.approvals) {
