@@ -349,6 +349,19 @@ test("a reply that ends unsent deletes the draft whose id createReply answered, 
 		assert.deepEqual(gone.map((c) => c.path.split("/").at(-1)), [made], `${label}: one delete, by the draft's id`);
 		assert.equal((await s.admin.query("select count(*)::int as n from receipt where action_request = $1 and result ? 'residue'", [request])).rows[0].n, 0, label);
 	}
+	// The adapter refuses the update once createReply answered, before that answer is recorded: the approved body has
+	// gone. The executor still holds the draft's id, and deletes the draft by it.
+	const { request, cap } = await w.approved();
+	const goneAfterDraft: Transport = {
+		async send(r: Request) {
+			const answer = await w.fake.send(r);
+			if (r.path.endsWith("/createReply")) await s.admin.query("delete from mail_body where sha256 = $1", [sha256(BODY)]);
+			return answer;
+		},
+	};
+	assert.equal(ok(await (await w.start(goneAfterDraft)).execute(cap)).state, "failed");
+	assert.deepEqual([...w.fake.drafts.keys()], ["person-draft"], "the draft whose update was refused is deleted by its id");
+	assert.equal((await s.admin.query("select count(*)::int as n from receipt where action_request = $1 and result ? 'residue'", [request])).rows[0].n, 0);
 	assert.equal(w.fake.sent.length, 0);
 });
 
