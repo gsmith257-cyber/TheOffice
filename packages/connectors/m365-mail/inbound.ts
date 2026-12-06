@@ -22,7 +22,7 @@ import type { Manifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, Disallowed } from "../../executor/connector.ts";
 import { callFromLink } from "./link.ts";
-import { ADDRESS, type Cursor, type InboundMessage, PROVIDER, sha256 } from "./mail.ts";
+import { ADDRESS, type Cursor, type InboundMessage, PROVIDER, sha256, storableTime } from "./mail.ts";
 
 // One subscription per mailbox folder. The clientState is a secret: only its SHA-256 is stored.
 export type Subscription = { id: string; mailbox: string; folder: string; expires_at: Instant; client_state_sha256: string };
@@ -135,29 +135,33 @@ export const renewSubscription = (g: Graph, s: Subscription, at: Instant): Promi
 export const dueForRenewal = (s: Subscription, at: Instant): boolean => Date.parse(s.expires_at) - Date.parse(at) <= RENEW_BEFORE_MINUTES * 60_000;
 
 const instant = (v: unknown): Instant | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? (new Date(Date.parse(v)).toISOString() as Instant) : null);
+const storable = (t: Instant | null): Instant | null => (t && storableTime(t) ? t : null);
 
 // Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a message without an id. A
-// sender or Reply-To that is not one mail address is dropped, so `from` may be null. A message without a usable
-// receivedDateTime takes its sentDateTime, or else `at`, the time of the round. So one odd message never stops the
-// round.
+// sender or Reply-To that is not one mail address is dropped, so `from` may be null. The subject, body and Internet
+// message id lose every NUL, which Postgres text cannot hold. A message whose receivedDateTime is missing, unreadable or
+// outside the years Postgres stores takes its sentDateTime. When neither is storable but one is a time, it keeps that
+// time and recordRound sets the message aside; when neither is a time, it takes `at`, the time of the round. So one odd
+// message never stops the round.
 export function parseMessage(raw: unknown, mailbox: string, folder: string, at: Instant): InboundMessage | null {
 	const m = raw as Record<string, unknown> & { from?: { emailAddress?: { address?: unknown } }; body?: { content?: unknown }; replyTo?: { emailAddress?: { address?: unknown } }[] };
 	if (typeof m !== "object" || m === null || "@removed" in m) return null;
 	const id = m.id;
 	if (typeof id !== "string" || !id) return null;
 	const address = (v: unknown): string | null => (typeof v === "string" && ADDRESS.test(v) ? v.toLowerCase() : null);
-	const body = typeof m.body?.content === "string" ? m.body.content : "";
+	const text = (v: unknown): string | null => (typeof v === "string" ? v.replaceAll("\u0000", "") : null);
+	const body = text(m.body?.content) ?? "";
 	return {
 		graph_id: id,
-		internet_message_id: typeof m.internetMessageId === "string" ? m.internetMessageId : id,
+		internet_message_id: text(m.internetMessageId) ?? id,
 		mailbox,
 		folder,
 		from: address(m.from?.emailAddress?.address),
 		reply_to: (m.replyTo ?? []).flatMap((r) => address(r.emailAddress?.address) ?? []),
-		subject: typeof m.subject === "string" ? m.subject : "",
+		subject: text(m.subject) ?? "",
 		body,
 		body_sha256: sha256(body),
-		received_at: instant(m.receivedDateTime) ?? instant(m.sentDateTime) ?? at,
+		received_at: storable(instant(m.receivedDateTime)) ?? storable(instant(m.sentDateTime)) ?? instant(m.receivedDateTime) ?? instant(m.sentDateTime) ?? at,
 		label: "untrusted",
 	};
 }

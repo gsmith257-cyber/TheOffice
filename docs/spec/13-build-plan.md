@@ -29,10 +29,11 @@ The source plan built the whole back office before any money could move, and its
 | PR-08 | Executor: capability checks, recheck, receipts, ambiguous results, stop mode | PR-07 | `packages/executor/`, `packages/core/connector/`, `packages/control/treasury/` | yes |
 | PR-09 | Console v0: approvals, the owner's weekly batch, standing authorizations, stop and resume, policy editor | PR-07a | `packages/console/`, `packages/control/authority/authority.ts`, `packages/control/authority/authority.db.test.ts`, `packages/control/authority/start.ts`, `packages/control/authority/passkey.ts`, `packages/control/authority/README.md`, `packages/control/treasury/treasury.ts`, `packages/executor/executor.db.test.ts`, `packages/core/authority/owner-key.ts`, `packages/core/authority/owner-key.test.ts`, `packages/core/authority/soft-passkey.ts`, `packages/core/authority/signed.ts`, `packages/core/authority/owner-decisions.ts`, `packages/core/authority/evidence.test.ts`, `packages/core/treasury/signed-policy.ts`, `packages/core/treasury/policy.test.ts`, `packages/core/treasury/mutations.ts`, `packages/db/migrations/0012_console.sql`, `packages/db/grants.json`, `packages/db/grants.sql`, `pnpm-lock.yaml`, `.github/CODEOWNERS`, `docs/spec/plan.json`, `docs/spec/13-build-plan.md` | yes |
 | PR-09b | Infrastructure change plans and the review board | PR-07, PR-09 | `packages/core/infra/`, `packages/control/infra/` | yes |
-| PR-09a | Loop cycles, the mail subscription cycle and the mail connector's public endpoints, watchdog and dead-man's switch | PR-06, PR-09, PR-11 | `packages/control/loop/`, `packages/db/`, `infra/deadman/` | yes |
+| PR-09a | Loop cycles, the mail subscription cycle, the executor entry for the mail connector's inbound calls and its public endpoints, watchdog and dead-man's switch | PR-06, PR-09, PR-10, PR-11 | `packages/control/loop/`, `packages/db/`, `infra/deadman/`, `packages/executor/` | yes |
 | PR-09c | Audit job: segments, verification, provider reconciliation, the transcript store and its purge | PR-09a, PR-08, PR-12, PR-10, PR-12d, PR-14 | `packages/audit/`, `infra/audit/`, `packages/db/`, `packages/console/audit/` | yes |
 | PR-10 | Merchant processor connector in test mode, with holdbacks | PR-08, PR-06 | `packages/connectors/processor/`, `packages/core/connector/`, `packages/executor/`, `packages/control/ledger/`, `packages/control/authority/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.github/CODEOWNERS`, `docs/spec/02-architecture.md`, `docs/spec/05-treasury.md`, `docs/spec/07-security.md`, `docs/spec/08-connectors.md`, `docs/spec/13-build-plan.md`, `docs/spec/15-gates.md`, `docs/spec/17-audit-and-transcripts.md`, `docs/spec/plan.json`, `docs/spec/README.md`, `packages/core/authority/`, `docs/spec/14-operating-loop.md` | yes |
 | PR-11 | Microsoft 365 mail connector and the isolation test | PR-08 | `packages/connectors/m365-mail/`, `docs/runbooks/m365-bootstrap.md`, `packages/core/authority/action.ts`, `packages/executor/`, `packages/control/authority/`, `packages/db/`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `packages/control/ledger/mutations.ts` | yes |
+| PR-11a | SendGrid new-message sender, including G-23's confirmation link | PR-08, PR-11 | `packages/connectors/sendgrid/`, `packages/control/authority/` | yes |
 | PR-12 | Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner, and schedules the processor backfill in the feed cycle | PR-07 | `packages/runner/`, `packages/control/tools/`, `roles/`, `evals/` | no |
 | PR-12a | Task-type registry and the automation ladder | PR-12 | `packages/core/tasks/`, `packages/control/tasks/`, `task-types/`, `packages/db/` | no |
 | PR-12b | Scheduler: priority classes, briefings, off-peak work, caps | PR-12a | `packages/runner/scheduler/`, `packages/control/briefings/` | no |
@@ -64,7 +65,7 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 5 | PR-07 |
 | 6 | PR-07a, PR-08, PR-12 |
 | 7 | PR-09, PR-10, PR-11, PR-12a, PR-13 |
-| 8 | PR-09a, PR-09b, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
+| 8 | PR-09a, PR-09b, PR-11a, PR-12b, PR-12c, PR-12d, PR-14, PR-15, PR-16 |
 | 9 | PR-09c, PR-12f, PR-12g, PR-12h, PR-15a, PR-15b, PR-15c |
 | 10 | PR-12e, PR-13a |
 | 11 | PR-17 |
@@ -220,9 +221,9 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## PR-09a: Loop cycles, watchdog and dead-man's switch
 
-- [ ] Depends on: PR-06, PR-09, PR-11.
-- [ ] Files: `packages/control/loop/`, `packages/db/migrations/`, `infra/deadman/`.
-- [ ] Change: `cycle_run` rows and the schedule from the [operating loop](14-operating-loop.md#cycles), the watchdog checks, the heartbeats, the external dead-man's switch, and the daily money invariant check. The mail connector's two public HTTPS endpoints, served together on one host: PR-11's change-notification `webhook` at each subscription's notification URL, and its `unsubscribeEndpoint` at the base the adapter's `Config.unsubscribe` names, which writes `mail_suppression` as `office_control`. The mail subscription cycle: it asks for a delta round on each webhook wake, a renewal once `dueForRenewal` says so, and a new subscription for a removed one. The executor makes each of those calls and records each first (G-70), through an entry no build plan entry owns yet, as G-70's row says. The cycle also runs the weekly mailbox isolation test (G-27).
+- [ ] Depends on: PR-06, PR-09, PR-10, PR-11.
+- [ ] Files: `packages/control/loop/`, `packages/db/migrations/`, `infra/deadman/`; the executor entry for the mail connector's inbound calls in `packages/executor/`.
+- [ ] Change: `cycle_run` rows and the schedule from the [operating loop](14-operating-loop.md#cycles), the watchdog checks, the heartbeats, the external dead-man's switch, and the daily money invariant check. The mail connector's two public HTTPS endpoints, served together on one host: PR-11's change-notification `webhook` at each subscription's notification URL, and its `unsubscribeEndpoint` at the base the adapter's `Config.unsubscribe` names, which writes `mail_suppression` as `office_control`. The mail subscription cycle: it asks for a delta round on each webhook wake, a renewal once `dueForRenewal` says so, and a new subscription for a removed one. The executor entry that makes each of those calls and records each first (G-70): it hands PR-11's `deltaRound`, `createSubscription` and `renewSubscription` a `Graph` whose `record` commits the call's `provider.called` row before its `send`, runs the delta reads through PR-10's `call()`, and gives the two subscription writes a `writesWithoutCapability` entry, with a migration that drops their `capability_operation` rows from 0014. The cycle also runs the weekly mailbox isolation test (G-27).
 - [ ] Result: the console shows each cycle's last run and the open alerts.
 - [ ] Unit: a cycle past its deadline records `cycle.missed` and alerts the cycle owner's supervisor. A second miss in a week alerts the owner. A planted invariant break places a treasury hold. Each watchdog check fires on a fixture that trips it and stays silent on one that does not.
 - [ ] Live: stop the control plane in `dev`. The dead-man's switch emails the owner within 2 hours and 15 minutes. Record the email's timestamp. Price the chosen Azure service from its pricing page and record it in the `price` field of the Azure resources connector manifest.
@@ -258,6 +259,16 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Result: mail to the business's shared mailbox opens a task, and an approved reply sends.
 - [ ] Unit: a reply to a recipient outside the data-flow table is rejected before the provider call.
 - [ ] Live: in the real tenant, business A's app reads A's mailbox, and is denied B's mailbox, the owner mailbox and the recovery mailbox. Record the commands and outputs. Run it at least 2 hours after the last scope change, because app permission changes take up to 2 hours to apply.
+- [ ] Perf: none.
+
+## PR-11a: SendGrid new-message sender
+
+- [ ] Depends on: PR-08, PR-11.
+- [ ] Files: `packages/connectors/sendgrid/`; the `no_sender` refusal in `packages/control/authority/`.
+- [ ] Change: the SendGrid connector from [connectors](08-connectors.md#microsoft-365-mail) that sends new messages, transactional and marketing, from the business's authenticated domain, including the confirmation link G-23 sends to a new `customer_contact`'s old address. It never sets a suppression bypass flag (G-50), and it carries PR-11's footer and one-click unsubscribe link. Control stops refusing customer mail with `no_sender` for a business once this connector is live for it.
+- [ ] Result: a new message to a customer sends through SendGrid, and a new contact's confirmation link reaches the old address.
+- [ ] Unit: a send that sets any suppression bypass flag is refused before the provider call. A message to a `pending` contact other than its confirmation link is refused. A body without the footer or the unsubscribe link is refused.
+- [ ] Live: in SendGrid's sandbox mode, send one message and one confirmation link, and record the request and the answer.
 - [ ] Perf: none.
 
 ## PR-12: Runner and model gateway

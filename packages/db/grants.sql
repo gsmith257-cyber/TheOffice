@@ -147,6 +147,9 @@ grant select, insert, update (deltatoken, skiptoken, updated_at) on table mail_c
 grant select on table mail_message to office_console;
 grant select, update (task) on table mail_message to office_control;
 grant select, insert on table mail_message to office_executor;
+grant select on table mail_set_aside to office_console;
+grant select on table mail_set_aside to office_control;
+grant select, insert on table mail_set_aside to office_executor;
 grant select on table mail_subscription to office_console;
 grant select, insert, update (expires_at) on table mail_subscription to office_executor;
 grant select on table mail_suppression to office_console;

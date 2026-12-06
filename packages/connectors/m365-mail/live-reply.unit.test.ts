@@ -6,6 +6,7 @@ import type { Request } from "../../executor/connector.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { FakeGraph } from "./fake.ts";
 import { liveReply } from "./live-reply.ts";
+import { KEY_PROPERTY } from "./mail.ts";
 
 const A = "support@a.example.com";
 const TOKEN = "fixture-token-a";
@@ -22,8 +23,19 @@ const opts = { mailbox: A, message: "test-1", to: SENDER, key: "live-test-1", to
 test("the live reply goes to the sender alone, and the lookup finds it by its key", async () => {
 	const fake = tenant();
 	const r = await liveReply((q) => fake.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
-	assert.deepEqual(r, { calls: ["message.createReply", "draft.update", "draft.send", "sent.lookup"], found_after_seconds: 0, sent_to: [SENDER], sent_cc: [], sent_bcc: [], error: null, code: 0 });
+	assert.deepEqual(r, { calls: ["message.createReply", "drafts.lookup", "draft.update", "draft.send", "sent.lookup"], found_after_seconds: 0, sent_to: [SENDER], sent_cc: [], sent_bcc: [], error: null, code: 0 });
 	assert.deepEqual(fake.sent.map((s) => [s.to, s.cc, s.bcc]), [[[SENDER], [], []]]);
+});
+
+test("each run signs its reply's unsubscribe link with a fresh throwaway key, so the link unsubscribes nobody", async () => {
+	const links = [];
+	for (let i = 0; i < 2; i++) {
+		const fake = tenant();
+		await liveReply((q) => fake.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
+		links.push(/https:\/\/example\.com\/unsubscribe\/\S+/.exec(fake.sent[0]?.content ?? "")?.[0]);
+	}
+	assert.ok(links[0] && links[1], "the reply carries the link");
+	assert.notEqual(links[0], links[1], "two runs, same time and recipient: a fixed key would sign the same link");
 });
 
 test("the report measures the landing time, and fails a reply that never lands or reached anyone else", async () => {
@@ -70,10 +82,27 @@ test("a refused draft or an HTTP error ends in the JSON report with code 1, not 
 	const widened = tenant();
 	widened.keepCc = REPLY_TO;
 	const refused = await liveReply((q) => widened.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
-	assert.deepEqual([refused.calls, refused.code], [["message.createReply", "draft.update"], 1]);
+	assert.deepEqual([refused.calls, refused.code], [["message.createReply", "drafts.lookup", "draft.update", "drafts.lookup", "draft.delete"], 1]);
 	assert.match(refused.error ?? "", /the draft goes to/);
 	assert.equal(widened.sent.length, 0);
+	assert.equal(widened.drafts.size, 0, "the refused draft, keyed, is deleted");
+
+	// A tenant that drops the key createReply stamps fails the test, and the draft goes by its id.
+	const dropped = tenant();
+	dropped.dropCreateProps = true;
+	const unkeyed = await liveReply((q) => dropped.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
+	assert.deepEqual([unkeyed.calls, unkeyed.code], [["message.createReply", "drafts.lookup", "drafts.lookup", "draft.delete"], 1]);
+	assert.match(unkeyed.error ?? "", /kept the key on 0 drafts/);
+	assert.deepEqual([dropped.sent.length, dropped.drafts.size], [0, 0]);
+
+	// Another draft that carries the same key, such as one left by an earlier run with it, fails the test too.
+	const twice = tenant();
+	twice.drafts.set("stale", { mailbox: A, id: "stale", inReplyTo: "test-1", to: [REPLY_TO], cc: [], bcc: [], content: "c", props: { [KEY_PROPERTY]: opts.key } });
+	const several = await liveReply((q) => twice.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
+	assert.equal(several.code, 1);
+	assert.match(several.error ?? "", /kept the key on 2 drafts/);
+	assert.deepEqual([twice.sent.length, twice.drafts.size], [0, 0]);
 
 	const missing = await liveReply((q) => tenant().send(q), { ...opts, message: "no-such-message" }, virtualClock("2026-12-04T12:00:00.000Z"));
-	assert.deepEqual([missing.calls, missing.error, missing.code], [["message.createReply"], "404 ErrorItemNotFound", 1]);
+	assert.deepEqual([missing.calls, missing.error, missing.code], [["message.createReply", "drafts.lookup"], "404 ErrorItemNotFound", 1]);
 });

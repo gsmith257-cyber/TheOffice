@@ -8,8 +8,8 @@ import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, Disallowed, NoResponse, requestFor } from "../../executor/connector.ts";
 import { FakeGraph, GRAPH, GraphError } from "./fake.ts";
-import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, renewSubscription, type Subscription, webhook } from "./inbound.ts";
-import { ADDRESS, type Footer, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
+import { createSubscription, deltaRound, dueForRenewal, notifications, ON_LIFECYCLE, parseMessage, renewSubscription, type Subscription, webhook } from "./inbound.ts";
+import { ADDRESS, type Footer, KEY_PROPERTY, MANIFEST, m365Mail, missingParts, render, sha256 } from "./mail.ts";
 import { unsubscribeLink, verifyToken } from "./unsubscribe.ts";
 
 const A = "support@a.example.com";
@@ -120,6 +120,7 @@ test("a reply reaches only the resolved recipient: never the Reply-To, a Cc, a B
 		v.fake.calls.map((c) => `${c.method} ${c.path.replace(/^.*\/messages\//, "")}`),
 		["POST msg-1/createReply", "PATCH createReply-1", "POST createReply-1/send"],
 	);
+	assert.deepEqual(v.fake.calls[0]?.body, { message: { singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: "key-1" }] } }, "createReply stamps the key, so a lost answer leaves no unkeyed draft");
 	assert.equal(v.adapter.read(call, answer), "unknown", "a 202 with no body is not an effect, and not no effect: the lookup decides");
 	assert.equal(v.adapter.read(call, { status: 202 }), "unknown");
 
@@ -176,6 +177,29 @@ test("G-16: a reply whose send answer was lost is found by its key in Sent Items
 	await assert.rejects(drive(d, reply(), "key-9"), NoResponse);
 	const l = d.adapter.lookup("key-9", reply());
 	assert.equal(d.adapter.read(l, await d.send(l)), null);
+	// The draft update stamps the key again, so a sent reply is found by it even where createReply dropped the stamp.
+	const u = world();
+	u.fake.dropCreateProps = true;
+	await drive(u, reply(), "key-10");
+	const found = u.adapter.lookup("key-10", reply());
+	assert.deepEqual(u.adapter.read(found, await u.send(found)), { provider_ref: "sent:key-10", amount_cents: 0 });
+});
+
+test("discard deletes only the drafts whose answer shows this reply's key, never a person's draft", async () => {
+	const { fake, adapter, send } = world();
+	const key = "key-discard-1";
+	const keyed = { [KEY_PROPERTY]: key };
+	const draft = (id: string, props: Record<string, string>) => fake.drafts.set(id, { mailbox: A, id, inReplyTo: "msg-1", to: ["pat@sender.example.net"], cc: [], bcc: [], content: "c", props });
+	draft("ours", keyed);
+	draft("person", {});
+	draft("other-run", { [KEY_PROPERTY]: "key-discard-2" });
+	const list = adapter.discard!.list(key, reply());
+	assert.equal(list.query.$expand, `singleValueExtendedProperties($filter=id eq '${KEY_PROPERTY}')`);
+	assert.deepEqual(adapter.discard!.remove(await send(list), reply(), key).map((c) => c.params.message), ["ours"]);
+	// Even when an answer lists a draft without the key, as a filter Graph ignored would, nothing but the keyed draft goes.
+	const all = { value: [...fake.drafts.values()].map((d) => ({ id: d.id, ...(d.props[KEY_PROPERTY] ? { singleValueExtendedProperties: [{ id: KEY_PROPERTY.toLowerCase(), value: d.props[KEY_PROPERTY] }] } : {}) })) };
+	assert.deepEqual(adapter.discard!.remove(all, reply(), key).map((c) => c.params.message), ["ours"]);
+	assert.deepEqual(adapter.discard!.remove({ value: [{ id: "person" }, { id: "ours", singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: "key-discard-10" }] }] }, reply(), key), []);
 });
 
 test("delta rounds page by nextLink, end at a deltaLink, and resume from the stored $deltatoken", async () => {
@@ -403,6 +427,44 @@ test("a gone token never stops a folder: the failed call spends no page, and a r
 	assert.deepEqual([r.messages.map((m) => m.graph_id), r.cursor.skiptoken], [["msg-2", "msg-3", "msg-1", "msg-2"], "2"]);
 });
 
+test("a round restarts as a full sync once: a token gone again in that sync fails the round, for the next to retry", async () => {
+	const w = world();
+	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: "s", body: "b", receivedDateTime: AT });
+	// Graph loses the token three times in a row; only a round that restarts more than once would get past it.
+	const gone = new GraphError(410, "syncStateNotFound");
+	let lost = 0;
+	const send = (c: Call) => {
+		if (Object.keys(c.query).length && lost < 3) {
+			lost++;
+			throw gone;
+		}
+		return w.send(c);
+	};
+	await assert.rejects(deltaRound(w.adapter.parsed, { ...w.io, send }, { mailbox: A, folder: "inbox", deltatoken: "1", skiptoken: null }, AT, 10), (e) => e === gone);
+	assert.equal(lost, 2, "the stored token, then the full sync's $skiptoken: no second restart");
+});
+
+test("a Reply-To that is not one mail address is dropped, and one that is is lowercased", async () => {
+	const w = world();
+	for (const [i, replyTo] of ["undisclosed recipients", "Pat <pat@x.example.net>", "", "Pat@X.Example.NET"].entries())
+		w.fake.deliver(A, { id: `rt-${i}`, internetMessageId: `<rt${i}@x.example.net>`, from: "pat@x.example.net", replyTo, subject: "s", body: "b", receivedDateTime: AT });
+	const r = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
+	assert.deepEqual(
+		r.messages.slice(1).map((m) => [m.graph_id, m.reply_to]),
+		[
+			["rt-0", []],
+			["rt-1", []],
+			["rt-2", []],
+			["rt-3", ["pat@x.example.net"]],
+		],
+	);
+});
+
+test("a message without a Graph id is skipped, since nothing could reply to it or record it twice", () => {
+	for (const id of ["", undefined, null, 7]) assert.equal(parseMessage({ id, from: { emailAddress: { address: "pat@x.example.net" } }, subject: "s", body: { content: "b" } }, A, "inbox", AT), null, String(id));
+	assert.equal(parseMessage({ id: "m", subject: "s" }, A, "inbox", AT)?.graph_id, "m");
+});
+
 test("a sender that is not one mail address is recorded with no sender, and never stops the round", async () => {
 	const w = world();
 	for (const [i, from] of ["/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS/CN=PAT", "undisclosed", "", "Pat <pat@x.example.net>"].entries())
@@ -430,6 +492,28 @@ test("a sender on an internationalized top-level domain, written as its xn-- lab
 	const r = await deltaRound(w.adapter.parsed, w.io, { mailbox: A, folder: "inbox", deltatoken: null, skiptoken: null }, AT);
 	assert.deepEqual(r.messages.map((m) => [m.graph_id, m.from]).at(-1), ["idn", at("xn--0zwm56d")]);
 	for (const bad of ["xn--", "x1"].map(at)) assert.equal(ADDRESS.test(bad), false, bad);
+});
+
+test("an address with a bidi control is not one mail address, so it is never stored as a sender", () => {
+	for (const c of ["\u061c", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"]) {
+		assert.equal(ADDRESS.test(`pat${c}@x.example.net`), false, c.codePointAt(0)?.toString(16));
+		assert.equal(ADDRESS.test(`pat@x${c}.example.net`), false, c.codePointAt(0)?.toString(16));
+		assert.equal(parseMessage({ id: "m", from: { emailAddress: { address: `pat${c}@x.example.net` } } }, A, "inbox", AT)?.from, null);
+	}
+	assert.equal(ADDRESS.test("pat@x.example.net"), true);
+});
+
+test("a received time Postgres cannot store falls back to the sent time, and with neither the message keeps it to be set aside", () => {
+	const received = (receivedDateTime: unknown, sentDateTime?: unknown) => parseMessage({ id: "m", receivedDateTime, sentDateTime }, A, "inbox", AT)?.received_at;
+	const SENT = "2026-12-01T10:00:00.000Z";
+	for (const out of ["0000-01-01T00:00:00Z", "-271821-04-20T00:00:00Z", "+275760-09-13T00:00:00Z", "+010000-01-01T00:00:00Z"]) {
+		assert.equal(received(out, SENT), SENT, out);
+		assert.equal(received(out), new Date(Date.parse(out)).toISOString(), out);
+	}
+	assert.equal(received("garbage", SENT), SENT);
+	assert.equal(received("garbage"), AT);
+	assert.equal(received("0001-01-01T00:00:00Z", SENT), "0001-01-01T00:00:00.000Z");
+	assert.equal(received("9999-12-31T23:59:59Z", SENT), "9999-12-31T23:59:59.000Z");
 });
 
 test("the webhook refuses a validation token that holds markup or control characters, or is over 1024 characters", () => {
