@@ -678,6 +678,23 @@ test("Rows nobody signed in owner_passkey never block the owner's signed enrollm
 	]);
 });
 
+// control replays owner_passkey in seq order, so the order the rows were written in must be the order they are read in.
+// A copy of a signed removal placed before the enrollments it followed would withdraw the passkey that signed them.
+test("A copied removal cannot hide a passkey: control cannot choose a row's seq, and a copy at the end changes nothing", async () => {
+	const w = await world();
+	const [a, b] = [softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173")];
+	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
+	ok(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey)));
+	ok(await w.a.enrollPasskey(by(a, b.record)));
+	const removeA = signDocument({ credential_id: a.passkey.credentialId, removed_at: T1 }, owner.privateKey);
+	ok(await w.a.removePasskey(removeA));
+	assert.deepEqual(await w.a.passkeys(), [b.passkey.credentialId]);
+	await assert.rejects(s.control.query("insert into owner_passkey (seq, entity, credential_id, act, document) values (-1, $1, $2, 'removed', $3)", [w.entity, a.passkey.credentialId, removeA]), { code: "42501" });
+	await assert.rejects(s.control.query("insert into owner_passkey (seq, entity, credential_id, act, document) overriding system value values (-1, $1, $2, 'removed', $3)", [w.entity, a.passkey.credentialId, removeA]), { code: "42501" });
+	await s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', $3)", [w.entity, a.passkey.credentialId, removeA]);
+	assert.deepEqual(await w.a.passkeys(), [b.passkey.credentialId], "a copy appended after the original hides nothing");
+});
+
 // Each owner command takes the chain heads before it reads owner_passkey, so two at once run one after the other. The
 // test holds the heads while both start: in series the second sees the first's row and replays it; without the heads
 // both read an empty table, both insert, and both record an enrollment.
