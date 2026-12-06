@@ -623,22 +623,26 @@ export function executor(cfg: Config) {
 			)
 		).rows;
 		const out: { capability: CapabilityId; outcome: Outcome }[] = [];
+		// One capability that throws stops none after it: each is recovered, and those that threw are reported together
+		// at the end, still open for the next recover().
+		const threw: Error[] = [];
 		for (const r of rows) {
 			const p = r.payload as CapabilityPayload;
 			const a = r.action as Action;
 			const conn = connectorFor(a);
 			if (!conn) continue;
 			const run = { p, a, conn };
-			// The process died with the write in flight: its result is unknown until a lookup finds it. The receipt names
-			// the action's kind, since the write's call may no longer build, such as a reply whose approved body has gone.
-			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
-			const deadline = Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000;
-			if (ACTION_KINDS[a.kind].runbook) {
-				out.push({ capability: p.capability, outcome: await runbook(run, { claimed: true, ambiguous: true, deadline }) });
-				continue;
+			try {
+				// The process died with the write in flight: its result is unknown until a lookup finds it. The receipt names
+				// the action's kind, since the write's call may no longer build, such as a reply whose approved body has gone.
+				if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
+				const deadline = Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000;
+				out.push({ capability: p.capability, outcome: await (ACTION_KINDS[a.kind].runbook ? runbook(run, { claimed: true, ambiguous: true, deadline }) : resolve(run, deadline)) });
+			} catch (err) {
+				threw.push(new Error(`${p.capability}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }));
 			}
-			out.push({ capability: p.capability, outcome: await resolve(run, deadline) });
 		}
+		if (threw.length) throw new AggregateError(threw, `recover: ${threw.map((e) => e.message).join("; ")}`);
 		return out;
 	}
 

@@ -901,7 +901,9 @@ test("Billing resume: two direct submits at once for a pause with none live open
 	try {
 		await gate.query("begin");
 		await gate.query("select lock_chain_heads()");
-		const both = Promise.all([directResume(w, pause.request, task), directResume(w, pause.request, task)]);
+		// Both resubmit the returned one as its requester, the only submit a returned resume lets through.
+		const resubmit = () => w.a.submit({ requester: w.role.compliance, task, draft: { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: pause.request, expires_at: WEEK }, at: T1, resubmits: fresh?.id as ActionRequestId });
+		const both = Promise.all([resubmit(), resubmit()]);
 		const waiting = "select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'";
 		// Read outside the gate's transaction, which would keep its first snapshot of pg_stat_activity.
 		for (let i = 0; (await s.admin.query(waiting)).rows[0].n < 2; i++) {

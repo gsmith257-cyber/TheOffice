@@ -142,7 +142,7 @@ export class FakeStripe implements Transport {
 		}
 		const one = /^GET \/v1\/refunds\/([^/]+)$/.exec(route);
 		if (one) return this.refunds.find((x) => x.id === one[1]) ?? { error: { type: "invalid_request_error", code: "resource_missing" } };
-		if (route === "GET /v1/events") return this.list(this.events.filter((e) => !q.type || e.type === q.type), q);
+		if (route === "GET /v1/events") return this.list(this.events.filter((e) => (!q.type || e.type === q.type) && e.created >= Number(q["created[gte]"] ?? 0)), q);
 		if (route === "GET /v1/payouts") return this.list([...this.payouts.values()] as { id: string }[], q);
 		if (route === "POST /v1/checkout/sessions") {
 			const id = this.id("cs_test");

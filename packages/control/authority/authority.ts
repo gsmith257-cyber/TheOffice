@@ -6,7 +6,7 @@
 // transactions with the same order, so reserve() calls it between two of ours, never inside one.
 import { type KeyObject, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, type Restore, RETURNABLE_FIELDS, type ReturnableField } from "../../core/authority/action.ts";
+import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
 import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
 import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
@@ -84,6 +84,7 @@ export type Refusal =
 	| "nothing_to_resume"
 	| "resume_open"
 	| "resume_rejected"
+	| "resume_returned"
 	| "stop_in_force"
 	| StandingRefusal;
 
@@ -263,8 +264,9 @@ export function authority(cfg: Config) {
 	// of the pause whose run ended keeps only the restores its final receipt names as left or unknown. The adapter sends
 	// a restore only where the subscription is still as the pause left it. A pause no stop made, one a stop in force
 	// still covers, one with a resume that may still run, one whose resume the owner rejected, or one with nothing left
-	// to restore, resolves to none.
-	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">): Promise<ActionOf<"billing.resume">> {
+	// to restore, resolves to none. While a resume the owner returned waits, with nothing resubmitting it, a submit
+	// (`asked`) resolves only when it resubmits that one and comes from its requester.
+	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">, asked?: { requester: RoleId; resubmits?: ActionRequestId }): Promise<ActionOf<"billing.resume">> {
 		const provider = await liveProvider(c, d);
 		const pause = await one(
 			c,
@@ -275,6 +277,16 @@ export function authority(cfg: Config) {
 		if (over(await stopsInForce(c), d).length) return refuse("stop_in_force");
 		if (await one(c, LIVE_RESUME, [d.pause])) return refuse("resume_open");
 		if (await one(c, "select from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state = 'rejected'", [d.pause])) return refuse("resume_rejected");
+		if (
+			asked &&
+			(await one(
+				c,
+				`select from action_request q where q.action ->> 'kind' = 'billing.resume' and q.action ->> 'pause' = $1 and q.state = 'returned'
+				and not exists (select from action_request x where x.resubmits = q.id) and (q.id is distinct from $2 or q.requester <> $3)`,
+				[d.pause, asked.resubmits ?? null, asked.requester],
+			))
+		)
+			return refuse("resume_returned");
 		const target = (x: { operation: string; params: Readonly<Record<string, string>> }) => canonical({ operation: x.operation, params: x.params });
 		// What each earlier resume's run restored: its restores, less those its final receipt names. One never sent
 		// restored nothing.
@@ -287,7 +299,7 @@ export function authority(cfg: Config) {
 				)
 			).rows.flatMap((e) => {
 				const open = new Set([...(e.result.left ?? []), ...(e.result.unknown ?? [])].map(target));
-				return (e.restores as Restore[]).map(target).filter((t) => !open.has(t));
+				return (e.restores as StoredRestore[]).map(target).filter((t) => !open.has(t));
 			}),
 		);
 		const rows = (
@@ -299,7 +311,7 @@ export function authority(cfg: Config) {
 				[d.pause],
 			)
 		)
-			.rows.map((r) => r.restore as Restore)
+			.rows.map((r) => r.restore as StoredRestore)
 			.filter((x) => !done.has(target(x)));
 		if (!rows.length) return refuse("nothing_to_resume");
 		const restores = rows.sort((x, y) => (target(x) < target(y) ? -1 : 1));
@@ -424,7 +436,7 @@ export function authority(cfg: Config) {
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
 		// A billing.resume resolves again in the transaction that records it, which lock_chain_heads() runs one at a time
 		// with every other authority transaction, so two resumes of one pause never open at once.
-		return run(async (c) => record(c, { ...r, action: d.kind === "billing.resume" ? await resolveResume(c, d) : action, routed }));
+		return run(async (c) => record(c, { ...r, action: d.kind === "billing.resume" ? await resolveResume(c, d, r) : action, routed }));
 	}
 
 	// Record a resolved, routed request: the request, its first hop and their events.

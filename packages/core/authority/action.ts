@@ -56,6 +56,9 @@ export type Restore = {
 	key: null;
 	expect: Readonly<Record<string, unknown>>;
 };
+// A restore as a provider.called row stored it. Main's pause at 79dda82 stored each with no `expect`, so a resume run
+// cannot tell that target is still as the write left it, and leaves it.
+export type StoredRestore = Omit<Restore, "expect"> & { expect?: Restore["expect"] };
 
 // What control adds when it resolves a draft. Every value comes from a registry no agent can write.
 export type Resolved = {
@@ -79,7 +82,7 @@ export type Resolved = {
 	"venture.wind_down": Record<never, never>;
 	// The restores of the pause's writes that landed or whose answer was lost, one per target, and whether the pause
 	// voided invoices: what the owner approves restarting.
-	"billing.resume": { provider: string; void_open_invoices: boolean; restores: readonly Restore[] };
+	"billing.resume": { provider: string; void_open_invoices: boolean; restores: readonly StoredRestore[] };
 };
 
 export type DraftOf<K extends ActionKind> = Drafts[K];

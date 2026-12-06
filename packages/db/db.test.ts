@@ -317,10 +317,11 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 	}
 });
 
-test("G-21: office_executor reads only suspense events, and every other reader of event reads every row", () => {
+test("G-21: office_executor reads only suspense events and the backfill.truncated rows it appends, and every other reader of event reads every row", () => {
 	seed();
 	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created"]) ok(sql(appendSql(type), as("office_control")));
 	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
+	ok(sql(appendSql("backfill.truncated"), as("office_executor")));
 	const seen = (role: string, columns = "type") =>
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
 	const all = seen("");
@@ -331,9 +332,9 @@ test("G-21: office_executor reads only suspense events, and every other reader o
 	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
 		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
 		else refused(sql("select from event;", as(role)), "42501", /permission denied for table event/);
-	const suspense = all.types.filter((t) => t.startsWith("suspense."));
-	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared');"));
-	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: suspense, rows });
+	const readable = all.types.filter((t) => t.startsWith("suspense.") || t === "backfill.truncated");
+	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared', 'backfill.truncated');"));
+	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: readable, rows });
 });
 
 test("G-21: as office_runner, inserting an approval.decided event fails, and office_control succeeds", () => {
@@ -382,6 +383,7 @@ test("append_event picks the chain as chainFor does for every event type, and as
 	}
 	refused(sql(appendSql("task.created", ", p_role_id => 'gm'"), as("office_control")), "22023", /gm is not a role id/);
 	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
+	ok(sql(appendSql("backfill.truncated"), as("office_executor")));
 	const rows = json<(Event & { fresh: boolean })[]>(sql(`select json_agg(event_json(e) || jsonb_build_object('fresh', e.at > now() - interval '5 minutes') order by chain, seq) from event e;`));
 	for (const chain of ["accounting", "general"]) {
 		const log = rows.filter((e) => e.chain === chain);

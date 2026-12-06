@@ -1,7 +1,7 @@
 // The Stripe adapter (build plan PR-10): the calls each action maps to, and how to read Stripe's answers. Every call
 // is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
 import { readFileSync } from "node:fs";
-import type { Action, Restore } from "@theoffice/core/authority/action.ts";
+import type { Action, StoredRestore } from "@theoffice/core/authority/action.ts";
 import { canonical } from "@theoffice/core/authority/digest.ts";
 import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type Step } from "@theoffice/executor/connector.ts";
@@ -197,9 +197,9 @@ function shapeOf(s: Record<string, unknown>): Record<string, unknown> {
 // owner.resume's billing restore (docs/spec/07-security.md#the-owner-stop), for each restore the owner approved, from
 // the subscription as Stripe lists it now. One still as the pause left it, its pause_collection and what shapeOf reads
 // both, gets its restore, which resumes collection when its own resumes_at has passed. One already restored needs
-// nothing. One canceled, changed since the pause, or that the pause never reached is left as it is. Voided invoices
-// stay void.
-export function resumeCalls(subscriptions: readonly Record<string, unknown>[], restores: readonly Restore[], voidOpen: boolean, key: string, now: number): Step[] {
+// nothing. One canceled, changed since the pause, that the pause never reached, or whose restore was stored with no
+// `expect`, as main's pause stored them, is left as it is. Voided invoices stay void.
+export function resumeCalls(subscriptions: readonly Record<string, unknown>[], restores: readonly StoredRestore[], voidOpen: boolean, key: string, now: number): Step[] {
 	const listed = new Map(subscriptions.map((s) => [s.id, s]));
 	return restores.flatMap(({ expect, ...r }): Step[] => {
 		const id = r.params.subscription;
@@ -212,6 +212,7 @@ export function resumeCalls(subscriptions: readonly Record<string, unknown>[], r
 		const asPaused =
 			r.operation === "pause" &&
 			current !== undefined &&
+			expect !== undefined &&
 			sameCollection(collection, { behavior: had?.behavior ?? pausedTo(voidOpen), resumes_at: null }) &&
 			canonical(shapeOf(current)) === canonical(expect);
 		return [asPaused ? call : { ...call, left: true }];
