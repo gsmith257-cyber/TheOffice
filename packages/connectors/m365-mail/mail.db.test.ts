@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../../db/db-test.ts";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";

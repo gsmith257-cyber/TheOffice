@@ -35,7 +35,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `agent_run` | `runner`, only `id`, `task` and `role`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |
 | `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |
-| `owner_passkey` | `control`, on the owner's console command, with the signature of the owner key or an enrolled passkey | nobody. A removal is a new row. |
+| `owner_passkey` | `control`, only `entity`, `credential_id`, `act` and `document`, on the owner's console command, with the signature of the owner key or an enrolled passkey. The database numbers each row in `seq`, so control reads the rows in the order it wrote them, and a copy of a signed removal lands after the original. | nobody. A removal is a new row. |
 | `decision` | `control`, with the approver's signature | nobody |
 | `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |
 | `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents` and `limit_cents`, as reservations draw on it and release it, and when its cap is set again. A new tranche or cap is a new row. |
@@ -121,6 +121,7 @@ Policy versions, delegations, standing authorizations, the owner decision record
 - A record keeps verifying while the passkey that signed it stays enrolled, so adding a passkey changes no record signed before it.
 - Removing a lost or compromised passkey is an owner-signed record, signed by the owner key or any enrolled passkey. From then on the removed passkey verifies nothing, including records it signed before, and it never returns. `control` checks the owner decision record again at start, so the owner signs that record again with another passkey before removing the one that signed it. Policy versions and standing authorizations that `control` already recorded stay in force.
 - `control` stores each enrollment and removal in `owner_passkey` with its event, and checks every signature in that table again whenever it reads it. A row nobody signed counts for nothing: it adds or hides no passkey, and never stops a signed enrollment or removal from taking effect.
+- The owner's passkeys belong to one entity, as `owner_passkey` keeps them. An enrollment is `{ credential_id, entity, origin, public_key, rp_id }` and a removal is `{ credential_id, entity, removed_at }`. `control` refuses one that names another entity, and a copy of one in another entity's rows adds or hides no passkey there. A document stored before documents named their entity counts for nothing. Only development databases hold such documents, and the owner enrolls the passkey again the way the first is enrolled. A removal stored then counts for nothing too, so the owner key can enroll the passkey it removed again, and the owner removes that passkey again with a removal that names the entity.
 
 ## Secrets and payment data
 

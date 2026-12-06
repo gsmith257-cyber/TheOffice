@@ -55,7 +55,7 @@ The dead-man's switch is the one part that runs outside this database. It is an 
 | Component | Launch choice |
 |---|---|
 | Processes | Azure Container Apps from PR-18, one app per process, each with its own managed identity |
-| Database | Postgres. Docker in development, CI and the nightly rehearsal. In production from PR-18, the first option in [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) that passes its check. |
+| Database | Postgres. Docker in development, CI and the nightly rehearsal. In production from PR-18, the first option in [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) that passes its check. Migrations need no superuser: Azure Database for PostgreSQL Flexible Server's server admin runs them, with only LOGIN, CREATEDB, CREATEROLE and membership in `azure_pg_admin`, as Microsoft Learn's [user management](https://learn.microsoft.com/azure/postgresql/security/security-manage-database-users) page says (read 6 December 2026). That admin creates the database and runs the first migration, so it holds ADMIN OPTION on the roles it creates. `packages/db/db.test.ts` runs every migration as a role with only those rights. |
 | Secrets | Azure Key Vault, one secret scope per business, RBAC per identity |
 | Mail | Exchange Online shared mailboxes in the owner's tenant |
 | Audit store | two storage accounts in their own resource group, outside every change plan: one for the trail and the Activity Log export under locked retention, one for agent transcripts with 30-day retention per version. See [audit](17-audit-and-transcripts.md). |
@@ -64,6 +64,13 @@ The dead-man's switch is the one part that runs outside this database. It is an 
 | Development | Docker Compose locally and in CI, with an ephemeral Postgres. No cloud cost. |
 
 Container Apps gives each process its own identity. One VM would not, because every process on a VM can request tokens for every identity attached to it.
+
+`packages/db/migrate.ts` applies the migrations. These rules hold for it:
+
+- It connects straight to the server, on port 5432, never through PgBouncer. One run holds a session-level advisory lock for its whole length, and transaction pooling, the default of Flexible Server's built-in PgBouncer on port 6432, hands that session's connection to other clients between transactions. Microsoft Learn's [PgBouncer](https://learn.microsoft.com/azure/postgresql/connectivity/concepts-pgbouncer) and [connection pooling strategy](https://learn.microsoft.com/azure/postgresql/connectivity/concepts-connection-pooling-best-practices) pages give the port and the default mode (read 6 December 2026).
+- An applied migration does not change. `migrate.ts` refuses one whose SHA-256 differs from the one its database recorded. A change to an applied migration must leave the same database as the version it replaces once `grants.sql` has run, and it adds that version's SHA-256 to `EARLIER` in `migrate.ts` in the same pull request, paired with the new version's, so databases migrated before it keep migrating. Such a database counts the migration as applied only while the file is still the new version, so a later edit fails there as it does on any other. 0001 and 0002 changed this way when migrations stopped needing a superuser.
+- A run takes back every membership in or of `office_owner` and the process roles, ADMIN OPTION included, but the migrating role's own, and prints each one it takes back. That includes the ADMIN OPTION that PostgreSQL 16 gives a role with CREATEROLE on a role it creates, which it records as granted by the bootstrap superuser, so a role that created an office role before the first migration loses it. No other role can grant itself `office_owner`. A superuser's run takes the server admin's back too. Flexible Server has no such run, because only Microsoft is a superuser there, as Learn's [user management](https://learn.microsoft.com/azure/postgresql/security/security-manage-database-users) page says (read 6 December 2026). On a cluster where a superuser migrates, it grants the admin its ADMIN OPTION again before the admin's next run.
+- Only the grantor, or a role with its privileges, can revoke a grant, so the admin's run stops at a grant another role made, a superuser's included. Its message names the `revoke`, the grantor, and the `pg_auth_members` query that lists that grantor's grants. It does not say to run anything as the superuser, which on Flexible Server only Microsoft is.
 
 ## Hosting cost
 

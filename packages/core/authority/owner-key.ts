@@ -72,17 +72,19 @@ function verifyAssertion(body: string, encoded: string, passkeys: readonly Passk
 }
 
 // The keys of the two owner-signed documents that change the owner's passkeys: an enrollment, which is the record
-// parsePasskey reads, and a removal.
-export const ENROLLMENT_KEYS = ["credential_id", "origin", "public_key", "rp_id"] as const;
-export const REMOVAL_KEYS = ["credential_id", "removed_at"] as const;
+// parsePasskey reads, and a removal. owner_passkey keeps each entity's passkeys apart, so each document names the
+// entity it belongs to, and one copied into another entity's rows counts for nothing there (passkeysOf in signed.ts).
+export const ENROLLMENT_KEYS = ["credential_id", "entity", "origin", "public_key", "rp_id"] as const;
+export const REMOVAL_KEYS = ["credential_id", "entity", "removed_at"] as const;
 
-// The record the console's passkey page makes once the owner creates a passkey: { credential_id, public_key, rp_id,
-// origin }. public_key is the SPKI DER, base64. The owner key or an enrolled passkey signs it to enroll it.
+// The record the console's passkey page makes once the owner creates a passkey: { credential_id, entity, origin,
+// public_key, rp_id }. public_key is the SPKI DER, base64. The owner key or an enrolled passkey signs it to enroll it.
 export function parsePasskey(raw: unknown): Parsed<Passkey> {
 	const no = (why: string): Parsed<never> => ({ ok: false, errors: [why] });
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return no("the passkey record must be an object");
 	const r = raw as Record<string, unknown>;
-	if (Object.keys(r).sort().join() !== "credential_id,origin,public_key,rp_id") return no("the passkey record must hold exactly credential_id, origin, public_key and rp_id");
+	if (Object.keys(r).sort().join() !== ENROLLMENT_KEYS.join()) return no(`the passkey record must hold exactly ${ENROLLMENT_KEYS.join(", ")}`);
+	if (typeof r.entity !== "string" || !r.entity) return no("entity must name the legal entity the passkey signs for");
 	if (typeof r.credential_id !== "string" || !base64url(r.credential_id)) return no("credential_id must be base64url");
 	if (typeof r.rp_id !== "string" || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(r.rp_id)) return no("rp_id must be a lowercase host name");
 	let origin: URL;

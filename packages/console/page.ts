@@ -228,13 +228,13 @@ ${errors ? h`<div class="banner refused" role="alert"><strong>Refused. This reco
 // enrolled passkey signs its record, or for the first one the operator signs it with the owner key. Each enrolled
 // passkey has a removal that another passkey signs, or, when the owner lost it, the operator with the owner key,
 // offline. No private key leaves the owner's authenticator or the operator's machine.
-export function passkeyPage(signer: Signer, owner: string, csrf: string, at: string): Html {
+export function passkeyPage(signer: Signer, owner: string, entity: string, csrf: string, at: string): Html {
 	const n = signer.credentials.length;
 	const ids = signer.credentials.join(" ");
-	const removal = (id: string) => JSON.stringify({ credential_id: id, removed_at: at });
+	const removal = (id: string) => JSON.stringify({ credential_id: id, entity, removed_at: at });
 	return h`<section class="panel"><p>Policy versions, standing authorizations and the owner decision record carry your passkey's signature. The passkey lives in your device or security key; the console never sees a private key.</p>
 ${n ? h`<h2>Enrolled passkeys</h2><p class="meta">A record keeps its signature while the passkey that signed it stays enrolled. Removing one withdraws it from every record it signed: if it signed the owner decision record in force, sign that record again with another passkey first, or production will not start.</p><ul class="passkeys">${signer.credentials.map((id) => h`<li><code>${id}</code>${signForm("/passkey/remove", removal(id), csrf, signer, "Remove", "danger")}</li>`)}</ul>` : h`<p class="meta">No passkey is enrolled yet.</p>`}
-<form data-enroll data-rp-id="${signer.rpId}" data-owner="${owner}" data-credentials="${ids}"><button class="primary">${n ? "Add a passkey" : "Create a passkey"}</button> <span class="signer-status" role="status"></span><p class="meta">${n ? "An enrolled passkey signs the new one's record, so it takes effect at once." : "The operator then signs its record with the owner key."}</p></form>
+<form data-enroll data-rp-id="${signer.rpId}" data-owner="${owner}" data-credentials="${ids}" data-entity="${entity}"><button class="primary">${n ? "Add a passkey" : "Create a passkey"}</button> <span class="signer-status" role="status"></span><p class="meta">${n ? "An enrolled passkey signs the new one's record, so it takes effect at once." : "The operator then signs its record with the owner key."}</p></form>
 ${n ? h`<form method="post" action="/passkey/enroll" data-enroll-sign data-rp-id="${signer.rpId}" data-credentials="${ids}" hidden>${csrfField(csrf)}<input type="hidden" name="body" value=""><input type="hidden" name="signature" value=""></form>
 <h2>Lost a passkey?</h2><p class="meta">Remove it with the owner key. Give the operator its removal record below; the operator signs it offline, <code>node packages/control/authority/passkey.ts record.json owner-key.pem</code>, and gives back the signed record to paste here. With no passkey left, this page then creates a new one, which the operator signs the same way.</p>
 <ul class="passkeys">${signer.credentials.map((id) => h`<li><code>${id}</code><pre class="doc" data-removal="${id}">${removal(id)}</pre></li>`)}</ul>

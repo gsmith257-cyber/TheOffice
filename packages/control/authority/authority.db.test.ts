@@ -6,7 +6,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../../db/db-test.ts";
 import pg from "pg";
 import { verifyCapability } from "../../core/authority/capability.ts";
 import type { Claim } from "../../core/authority/citation.ts";
@@ -613,7 +614,7 @@ test("An owner decision record takes effect after the latest one: a replayed ear
 test("The owner replaces a passkey: the new one takes effect once the owner key or an enrolled passkey signs it, and records the old one signed keep verifying until the owner removes it", async () => {
 	const w = await world();
 	const today = "2026-12-01" as IsoDay;
-	const [a, b, stranger] = [softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173")];
+	const [a, b, stranger] = [softPasskey("localhost", "http://localhost:5173", w.entity), softPasskey("localhost", "http://localhost:5173", w.entity), softPasskey("localhost", "http://localhost:5173", w.entity)];
 	const session = { id: "sess-1", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };
 	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
 	assert.equal(reason(await w.a.enrollPasskey(by(a, a.record), session)), "owner_signature_required", "a passkey cannot enroll itself");
@@ -633,7 +634,7 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	assert.equal(ok(await w.a.enrollPasskey(by(a, b.record), session)), b.passkey.credentialId, "a replay changes nothing");
 	assert.deepEqual(await w.a.startRefusals("production", today), [], "the record A signed still verifies after B is enrolled");
 	ok(await w.a.publishPolicy(by(b, { editor: "owner", effective_at: T1, policy: vectors.policy }), session));
-	const removeA = { credential_id: a.passkey.credentialId, removed_at: T1 };
+	const removeA = { credential_id: a.passkey.credentialId, entity: w.entity, removed_at: T1 };
 	assert.equal(reason(await w.a.removePasskey(by(stranger, removeA), session)), "owner_signature_required");
 	ok(await w.a.removePasskey(by(b, removeA), session));
 	assert.equal(reason(await w.a.removePasskey(by(b, removeA), session)), "wrong_state", "a second removal of the same passkey is refused, not an error");
@@ -652,9 +653,26 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	for (const sql of ["update owner_passkey set document = '{}'", "delete from owner_passkey"]) await assert.rejects(s.control.query(`${sql} where entity is not null`), { code: "42501" }, sql);
 });
 
+test("The operator's step signs an enrollment or a removal with exactly its keys, and nothing else", () => {
+	const dir = mkdtempSync(join(tmpdir(), "passkey-"));
+	writeFileSync(join(dir, "owner.pem"), owner.privateKey.export({ type: "pkcs8", format: "pem" }));
+	const step = (record: Record<string, unknown>) => {
+		writeFileSync(join(dir, "record.json"), JSON.stringify(record));
+		return spawnSync(process.execPath, [new URL("passkey.ts", import.meta.url).pathname, join(dir, "record.json"), join(dir, "owner.pem")], { encoding: "utf8" });
+	};
+	const removal = { credential_id: "AAAA", entity: "ent_1", removed_at: T1 };
+	assert.equal(step(removal).status, 0);
+	for (const bad of [{ ...removal, extra: "x" }, { credential_id: "AAAA", removed_at: T1 }, { ...removal, origin: "https://example.com" }]) {
+		const r = step(bad);
+		assert.notEqual(r.status, 0, JSON.stringify(bad));
+		assert.match(r.stderr, /the record must hold exactly credential_id, entity, origin, public_key, rp_id, or credential_id, entity, removed_at/);
+		assert.equal(r.stdout, "", "it prints no signed record");
+	}
+});
+
 test("Rows nobody signed in owner_passkey never block the owner's signed enrollment or removal", async () => {
 	const w = await world();
-	const [a, b] = [softPasskey("localhost", "http://localhost:5173"), softPasskey("localhost", "http://localhost:5173")];
+	const [a, b] = [softPasskey("localhost", "http://localhost:5173", w.entity), softPasskey("localhost", "http://localhost:5173", w.entity)];
 	const forge = (p: typeof a, act: string) => s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, $3, '{}')", [w.entity, p.passkey.credentialId, act]);
 	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
 	await forge(a, "removed");
@@ -664,7 +682,7 @@ test("Rows nobody signed in owner_passkey never block the owner's signed enrollm
 	assert.equal(ok(await w.a.enrollPasskey(by(a, b.record))), b.passkey.credentialId);
 	assert.deepEqual(await w.a.passkeys(), [a.passkey.credentialId, b.passkey.credentialId], "a forged enrollment does not stand in for a signed one");
 	await forge(b, "removed");
-	const removeA = signDocument({ credential_id: a.passkey.credentialId, removed_at: T1 }, owner.privateKey);
+	const removeA = signDocument({ credential_id: a.passkey.credentialId, entity: w.entity, removed_at: T1 }, owner.privateKey);
 	ok(await w.a.removePasskey(removeA));
 	assert.equal(reason(await w.a.removePasskey(removeA)), "wrong_state");
 	await forge(a, "enrolled");
@@ -676,6 +694,100 @@ test("Rows nobody signed in owner_passkey never block the owner's signed enrollm
 		["owner.passkey_enrolled", b.passkey.credentialId],
 		["owner.passkey_removed", a.passkey.credentialId],
 	]);
+});
+
+// control replays owner_passkey in seq order, so the order the rows were written in must be the order they are read in.
+// A copy of a signed removal placed before the enrollments it followed would withdraw the passkey that signed them.
+test("A copied removal cannot hide a passkey: control cannot choose a row's seq, and a copy at the end changes nothing", async () => {
+	const w = await world();
+	const [a, b] = [softPasskey("localhost", "http://localhost:5173", w.entity), softPasskey("localhost", "http://localhost:5173", w.entity)];
+	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
+	ok(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey)));
+	ok(await w.a.enrollPasskey(by(a, b.record)));
+	const removeA = signDocument({ credential_id: a.passkey.credentialId, entity: w.entity, removed_at: T1 }, owner.privateKey);
+	ok(await w.a.removePasskey(removeA));
+	assert.deepEqual(await w.a.passkeys(), [b.passkey.credentialId]);
+	await assert.rejects(s.control.query("insert into owner_passkey (seq, entity, credential_id, act, document) values (-1, $1, $2, 'removed', $3)", [w.entity, a.passkey.credentialId, removeA]), { code: "42501" });
+	await assert.rejects(s.control.query("insert into owner_passkey (seq, entity, credential_id, act, document) overriding system value values (-1, $1, $2, 'removed', $3)", [w.entity, a.passkey.credentialId, removeA]), { code: "42501" });
+	await s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', $3)", [w.entity, a.passkey.credentialId, removeA]);
+	assert.deepEqual(await w.a.passkeys(), [b.passkey.credentialId], "a copy appended after the original hides nothing");
+});
+
+// Each owner command takes the chain heads before it reads owner_passkey, so two at once run one after the other. The
+// test holds the heads while both start: in series the second sees the first's row and replays it; without the heads
+// both read an empty table, both insert, and both record an enrollment.
+test("Two enrollments of one passkey at once give the serial result: one row and one event, and both return it", async () => {
+	const w = await world();
+	const a = softPasskey("localhost", "http://localhost:5173", w.entity);
+	const signed = signDocument(a.record, owner.privateKey);
+	const gate = await s.admin.connect();
+	try {
+		await gate.query("begin");
+		await gate.query("select lock_chain_heads()");
+		const both = [w.a.enrollPasskey(signed), w.a.enrollPasskey(signed)];
+		const waiting = "select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'";
+		for (let i = 0; i < 300 && (await count(waiting)) < 2; i++) await new Promise((r) => setTimeout(r, 20));
+		assert.equal(await count(waiting), 2, "both enrollments wait on the chain heads");
+		await gate.query("commit");
+		assert.deepEqual((await Promise.all(both)).map(ok), [a.passkey.credentialId, a.passkey.credentialId]);
+	} finally {
+		gate.release();
+	}
+	assert.equal(await count("select count(*)::int as n from owner_passkey where entity = $1", [w.entity]), 1);
+	assert.equal(await count("select count(*)::int as n from event where entity = $1 and type = 'owner.passkey_enrolled'", [w.entity]), 1);
+	assert.deepEqual(await w.a.passkeys(), [a.passkey.credentialId]);
+});
+
+// owner_passkey keeps each entity's passkeys, so each enrollment and removal names its entity. The owner's passkey A is
+// enrolled for two entities; B only for the first, by A.
+test("An enrollment or removal signed for one entity is refused by another, and a copy in its rows adds or hides nothing", async () => {
+	const [w, v] = [await world(), await world()];
+	const [a, b] = [softPasskey("localhost", "http://localhost:5173", w.entity), softPasskey("localhost", "http://localhost:5173", w.entity)];
+	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
+	ok(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey)));
+	ok(await v.a.enrollPasskey(signDocument({ ...a.record, entity: v.entity }, owner.privateKey)));
+	const enrollB = by(a, b.record);
+	ok(await w.a.enrollPasskey(enrollB));
+	const removeA = signDocument({ credential_id: a.passkey.credentialId, entity: w.entity, removed_at: T1 }, owner.privateKey);
+	ok(await w.a.removePasskey(removeA));
+	assert.equal(reason(await v.a.enrollPasskey(enrollB)), "wrong_entity");
+	assert.equal(reason(await v.a.removePasskey(removeA)), "wrong_entity");
+	const copy = (act: string, p: typeof a, document: string) => s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, $3, $4)", [v.entity, p.passkey.credentialId, act, document]);
+	await copy("enrolled", b, enrollB);
+	await copy("removed", a, removeA);
+	assert.deepEqual(await v.a.passkeys(), [a.passkey.credentialId], "the copies add and hide nothing in the other entity");
+	assert.deepEqual(await w.a.passkeys(), [b.passkey.credentialId]);
+	const events = async (entity: string) => (await s.admin.query("select type from event where entity = $1 and type like 'owner.passkey_%' order by chain, seq", [entity])).rows.map((e) => e.type);
+	assert.deepEqual(await events(v.entity), ["owner.passkey_enrolled"], "a refused document records nothing");
+});
+
+// Before documents named their entity, an enrollment held credential_id, origin, public_key and rp_id, and a removal
+// credential_id and removed_at. A database that stored them, which only development ones did, keeps them as rows that
+// count for nothing: the owner's passkey page offers Create again, and the operator signs the new record.
+test("An enrollment or removal stored before documents named their entity counts for nothing, and the owner enrolls the passkey again", async () => {
+	const w = await world();
+	const a = softPasskey("localhost", "http://localhost:5173", w.entity);
+	const { entity: _, ...unbound } = a.record;
+	const store = (act: string, document: string) => s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, $3, $4)", [w.entity, a.passkey.credentialId, act, document]);
+	await store("enrolled", signDocument(unbound, owner.privateKey));
+	assert.deepEqual(await w.a.passkeys(), []);
+	assert.equal(reason(await w.a.enrollPasskey(signDocument(unbound, owner.privateKey))), "owner_signature_required", "a record without its entity is not one control accepts");
+	assert.equal(ok(await w.a.enrollPasskey(signDocument(a.record, owner.privateKey))), a.passkey.credentialId);
+	await store("removed", signDocument({ credential_id: a.passkey.credentialId, removed_at: T1 }, owner.privateKey));
+	assert.deepEqual(await w.a.passkeys(), [a.passkey.credentialId], "an old removal hides nothing either");
+});
+
+// Rows written out of seq order: B's enrollment, which A signed, lies on disk before A's. Read in seq order, A is enrolled
+// first and binds B; read in disk order, B's comes first and binds nothing.
+test("control reads owner_passkey in seq order, not in the order its rows lie on disk", async () => {
+	const w = await world();
+	const [a, b] = [softPasskey("localhost", "http://localhost:5173", w.entity), softPasskey("localhost", "http://localhost:5173", w.entity)];
+	const by = (p: typeof a, body: Record<string, unknown>) => canonical({ ...body, signature: p.sign(canonical(body)) });
+	const seq = 1_000_000_000 + Math.floor(Math.random() * 1_000_000);
+	const write = (n: number, p: typeof a, document: string) => s.admin.query("insert into owner_passkey (seq, entity, credential_id, act, document) values ($1, $2, $3, 'enrolled', $4)", [n, w.entity, p.passkey.credentialId, document]);
+	await write(seq + 1, b, by(a, b.record));
+	await write(seq, a, signDocument(a.record, owner.privateKey));
+	assert.deepEqual(await w.a.passkeys(), [a.passkey.credentialId, b.passkey.credentialId]);
 });
 
 test("The owner releases by hand only an open one-off reservation the policy in force would not approve: never one it approves, a subscription's month or a claimed one (05-treasury)", async () => {

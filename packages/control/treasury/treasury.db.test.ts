@@ -1,7 +1,8 @@
 // Treasury on Postgres (build plan PR-05). Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/treasury/treasury.db.test.ts
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../../db/db-test.ts";
 import pg from "pg";
 import { newId, type BusinessId, type CeilingId, type ExperimentId, type ReservationId, type SubscriptionId } from "../../core/ids.ts";
 import type { Parsed } from "../../core/parse.ts";

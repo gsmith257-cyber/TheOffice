@@ -3,7 +3,9 @@
 // reservations (05-treasury), the passkey pages, and the session, cookie, sign-in and banner rules.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/owner.db.test.ts
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { readFileSync } from "node:fs";
+import { after, before } from "node:test";
+import { test } from "../db/db-test.ts";
 import { canonical } from "../core/authority/digest.ts";
 import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import { signDocument } from "../core/authority/signed.ts";
@@ -224,10 +226,13 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 	assert.match(page.html, /data-enroll data-rp-id="localhost"/);
 	assert.match(page.html, new RegExp(`<li><code>${w.authenticator.passkey.credentialId}</code>`));
 	assert.equal((await c.get("/key")).status, 404);
-	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js"]) {
+	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js", "/static/passkey.js"]) {
 		const html = (await c.get(path)).html;
 		assert.doesNotMatch(html, /pkcs8|importKey|name="(private|key)"/i, path);
 	}
+	const module = await c.get("/static/passkey.js");
+	assert.equal(module.status, 200, "console.js imports ./passkey.js, so the console serves it");
+	assert.equal(module.html, readFileSync(new URL("./static/passkey.js", import.meta.url), "utf8"));
 });
 
 test("The owner enrolls a first passkey through the operator's step, adds a second that the first signs, and removes the first; a record the first signed stays in force until then", async () => {
@@ -246,7 +251,7 @@ test("The owner enrolls a first passkey through the operator's step, adds a seco
 		assert.match((await c.post("/decisions/sign", { body, signature: a.sign(body) })).html, /Signed\./);
 		const today = "2026-12-05" as never;
 		assert.deepEqual(await h.a.startRefusals("production", today), []);
-		const b = softPasskey("localhost", h.base);
+		const b = softPasskey("localhost", h.base, h.entity);
 		const one = await c.get("/passkey");
 		assert.match(one.html, new RegExp(`data-enroll data-rp-id="localhost" data-owner="[^"]*" data-credentials="${a.passkey.credentialId}"`), "the enrolled passkey signs the next one");
 		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: b.sign(canonical(b.record)) })).html, /Control refused: owner signature required\./);
@@ -255,7 +260,9 @@ test("The owner enrolls a first passkey through the operator's step, adds a seco
 		const two = await c.get("/passkey");
 		assert.match(two.html, new RegExp(`data-credentials="${a.passkey.credentialId} ${b.passkey.credentialId}"`));
 		const removal = field(two.html, "body");
-		assert.deepEqual(Object.keys(JSON.parse(removal)), ["credential_id", "removed_at"]);
+		assert.deepEqual(Object.keys(JSON.parse(removal)), ["credential_id", "entity", "removed_at"]);
+		assert.equal(JSON.parse(removal).entity, h.entity, "the removal names the console's entity");
+		assert.match(two.html, new RegExp(`data-enroll [^>]*data-entity="${h.entity}"`), "and so does the record the browser builds for a new passkey");
 		assert.equal(JSON.parse(removal).credential_id, a.passkey.credentialId);
 		assert.match((await c.post("/passkey/remove", { body: removal, signature: b.sign(removal) })).html, /Removed\./);
 		assert.doesNotMatch((await c.get("/passkey")).html, new RegExp(`data-credentials="[^"]*${a.passkey.credentialId}`));
@@ -276,7 +283,7 @@ test("The owner who lost the only passkey removes it with the owner key from the
 		const page = (await c.get("/passkey")).html;
 		const shown = new RegExp(`<pre class="doc" data-removal="${a}">([^<]*)</pre>`).exec(page)?.[1] ?? "";
 		const record = shown.replace(/&(quot|#39|lt|gt|amp);/g, (_, e: string) => ({ quot: '"', "#39": "'", lt: "<", gt: ">", amp: "&" })[e] as string);
-		assert.deepEqual(Object.keys(JSON.parse(record || "{}")), ["credential_id", "removed_at"], "the page shows the removal record's canonical body for the operator");
+		assert.deepEqual(Object.keys(JSON.parse(record || "{}")), ["credential_id", "entity", "removed_at"], "the page shows the removal record's canonical body for the operator");
 		assert.equal(record, canonical(JSON.parse(record)));
 		assert.match(page, /<form method="post" action="\/passkey\/remove" class="editor">.*<textarea id="document" name="document"/s, "and a box for the record the operator signs with the owner key");
 		assert.doesNotMatch(page, /pkcs8|importKey|name="(private|key)"/i, "the page never asks for a private key");
@@ -286,7 +293,7 @@ test("The owner who lost the only passkey removes it with the owner key from the
 		assert.deepEqual([again.status, /Control refused: wrong state\./.test(again.html)], [200, true], "a second removal of the same passkey is refused, not an error");
 		const none = (await c.get("/passkey")).html;
 		assert.match(none, /No passkey is enrolled yet/);
-		const b = softPasskey("localhost", h.base);
+		const b = softPasskey("localhost", h.base, h.entity);
 		assert.match((await c.post("/passkey/enroll", { document: h.operatorSigns(b.record) })).html, /Enrolled\./);
 		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
 		const body = field((await c.post("/decisions/preview", { document: JSON.stringify(decisions) })).html, "body");
@@ -306,20 +313,20 @@ test("The passkey page lists the passkeys control verifies, not the owner_passke
 		const a = h.authenticator.passkey.credentialId;
 		const credentials = async () => (/data-enroll data-rp-id="localhost" data-owner="[^"]*" data-credentials="([^"]*)"/.exec((await c.get("/passkey")).html)?.[1] ?? "").split(" ").filter(Boolean);
 		// office_control inserts rows that the owner key and no enrolled passkey signed.
-		const forged = softPasskey("localhost", h.base);
+		const forged = softPasskey("localhost", h.base, h.entity);
 		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [h.entity, forged.passkey.credentialId, canonical({ ...forged.record, signature: forged.sign(canonical(forged.record)) })]);
 		assert.deepEqual(await credentials(), [a], "a forged enrollment is not listed");
 		// The owner loses the only real passkey: with the forged row left, the page offers Create again.
-		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: a, removed_at: new Date().toISOString() }) })).html, /Removed\./);
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: a, entity: h.entity, removed_at: new Date().toISOString() }) })).html, /Removed\./);
 		const none = (await c.get("/passkey")).html;
 		assert.match(none, /No passkey is enrolled yet/);
 		assert.match(none, /<button class="primary">Create a passkey<\/button>/);
 		assert.doesNotMatch(none, /action="\/passkey\/remove"/);
-		const b = softPasskey("localhost", h.base);
+		const b = softPasskey("localhost", h.base, h.entity);
 		assert.match((await c.post("/passkey/enroll", { document: h.operatorSigns(b.record) })).html, /Enrolled\./);
 		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', '{}')", [h.entity, b.passkey.credentialId]);
 		assert.deepEqual(await credentials(), [b.passkey.credentialId], "a forged removal hides no passkey control still accepts");
-		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: b.passkey.credentialId, removed_at: new Date().toISOString() }) })).html, /Removed\./, "nor blocks the owner's signed removal");
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: b.passkey.credentialId, entity: h.entity, removed_at: new Date().toISOString() }) })).html, /Removed\./, "nor blocks the owner's signed removal");
 		assert.deepEqual(await credentials(), []);
 	} finally {
 		await h.close();
@@ -332,7 +339,7 @@ test("When the start check would refuse the owner decision record, the decisions
 		const c = client(h.base);
 		await c.signIn();
 		const a = h.authenticator;
-		const b = softPasskey("localhost", h.base);
+		const b = softPasskey("localhost", h.base, h.entity);
 		assert.match((await c.post("/passkey/enroll", { body: canonical(b.record), signature: a.sign(canonical(b.record)) })).html, /Enrolled\./);
 		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: "x", decided_on: "2026-11-30", review_on: "2027-11-30" }]));
 		const sign = async (d: unknown, by: typeof b) => {
@@ -343,7 +350,7 @@ test("When the start check would refuse the owner decision record, the decisions
 		const today = new Date().toISOString().slice(0, 10) as never;
 		assert.deepEqual(await h.a.startRefusals("production", today), []);
 		assert.match((await c.get("/decisions")).html, /Version 1 is in force\./);
-		const removal = canonical({ credential_id: a.passkey.credentialId, removed_at: new Date().toISOString() });
+		const removal = canonical({ credential_id: a.passkey.credentialId, entity: h.entity, removed_at: new Date().toISOString() });
 		assert.match((await c.post("/passkey/remove", { body: removal, signature: b.sign(removal) })).html, /Removed\./);
 		assert.equal((await h.a.startRefusals("production", today)).length, OWNER_DECISION_IDS.length, "start refuses the record the removed passkey signed");
 		const refused = (await c.get("/decisions")).html;
