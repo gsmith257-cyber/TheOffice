@@ -550,7 +550,8 @@ test("a crash after a cleanup delete landed leaves no task: the next recovery fi
 	const diesAfterUpdate: Transport = { send: async (r) => { const a = await w.fake.send(r); if (r.method === "PATCH") throw new Crash("died after the update"); return a; } };
 	const diesAfterDelete: Transport = { send: async (r) => { const a = await w.fake.send(r); if (r.method === "DELETE") throw new Crash("died after the delete"); return a; } };
 	await assert.rejects((await w.start(diesAfterUpdate)).execute(cap), Crash);
-	await assert.rejects((await w.start(diesAfterDelete)).recover(), Crash);
+	// recover() finishes every other capability first, then reports each that threw in one AggregateError.
+	await assert.rejects((await w.start(diesAfterDelete)).recover(), (e: unknown) => e instanceof AggregateError && e.errors.length === 1 && e.errors[0].cause instanceof Crash);
 	assert.deepEqual([...w.fake.drafts.keys()], ["person-draft"]);
 	assert.deepEqual((await (await w.start()).recover()).map((o) => o.outcome.state), ["failed"]);
 	assert.deepEqual([await residues(request), await draftTasks(w)], [[], 0]);
