@@ -876,6 +876,21 @@ test("Sent Items lookups that never answer leave the reply ambiguous, delete not
 	}
 });
 
+test("residue receipts of one reply that pile up before control looks open one task, which names the first", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	w.fake.refuseUpdate = new GraphError(503, "serviceUnavailable");
+	const never: Transport = { send: async (r) => (r.method === "GET" && r.path.endsWith("/sentitems/messages") ? Promise.reject(new GraphError(503, "serviceUnavailable")) : w.fake.send(r)) };
+	assert.deepEqual(ok(await (await w.start(never)).execute(cap)), { state: "ambiguous", why: "no_answer" });
+	for (const run of [1, 2]) assert.deepEqual((await (await w.start(never)).recover()).map((o) => o.outcome.state), ["ambiguous"], `recovery ${run}`);
+	const first = (await s.admin.query("select id from receipt where action_request = $1 and result ? 'residue' order by recorded_at, id", [request])).rows.map((r) => r.id);
+	assert.equal(first.length, 3);
+	await openTasks(s.control, w.entity);
+	const named = (await s.admin.query("select e.payload ->> 'receipt' as receipt from event e where e.type = 'task.created' and e.payload ->> 'task_type' = 'mail.draft_left' and e.business = $1", [w.business])).rows.map((r) => r.receipt);
+	assert.deepEqual(named, [first[0]]);
+});
+
 test("an update Graph answers with 500 is looked up like a lost answer; one it refuses with 400 ends the reply with the status on its receipt", async () => {
 	for (const status of [500, 400]) {
 		const w = await world();
