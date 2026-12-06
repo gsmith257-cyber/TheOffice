@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { type ExchangeRows, exchangeChecks, GRAPH_APP_ID, type Rbac, rbacChecks } from "./isolation.ts";
+import { type ExchangeRows, exchangeChecks, GRAPH_APP_ID, type Rbac, rbacChecks, readsMail } from "./isolation.ts";
 
 // The Office 365 Exchange Online resource, whose application roles include EWS's full_access_as_app, with its
 // application id and role id as Learn gives them (Authenticate an EWS application by using OAuth).
@@ -18,8 +18,21 @@ const MANAGE_AS_APP = "dc50a0fb-09a3-484d-be87-e023b12c6440";
 // Graph's AppRoleAssignment.ReadWrite.All, with its id from the Microsoft Graph permissions reference.
 const GRANT_ROLES = "06b708a9-e830-4db3-a914-8e69da51d44f";
 // Graph application roles that let an app grant itself, or act as, an app that reads mail, with their ids from the
-// Microsoft Graph permissions reference (https://learn.microsoft.com/graph/permissions-reference, read 5 December 2026).
+// Microsoft Graph permissions reference (https://learn.microsoft.com/graph/permissions-reference, read 5 and
+// 6 December 2026).
 const ESCALATING: [string, string][] = [
+	["AppRoleAssignment.ReadWrite.All", GRANT_ROLES],
+	["Directory.ReadWrite.All", "19dbc75e-c2e2-444c-a770-ec69d8559fc7"],
+	["EntitlementManagement.ReadWrite.All", "9acd699f-1e81-4958-b001-93b1d2506e19"],
+	["PrivilegedAccess.ReadWrite.AzureAD", "854d9ab1-6657-4ec8-be45-823027bcd009"], // gitleaks:allow, a public permission id
+	["PrivilegedAccess.ReadWrite.AzureADGroup", "2f6817f8-7b12-4f0f-bc18-eeaf60705a9e"], // gitleaks:allow, a public permission id
+	["PrivilegedAssignmentSchedule.ReadWrite.AzureADGroup", "41202f2c-f7ab-45be-b001-85c9728b9d69"],
+	["PrivilegedEligibilitySchedule.ReadWrite.AzureADGroup", "618b6020-bca8-4de6-99f6-ef445fa4d857"],
+	["RoleManagement-Authorization.ReadWrite.All", "7c4d6288-8d2f-40e0-82ce-efa72265e9fb"],
+	["AgentIdentityBlueprint.AddRemoveCreds.All", "0510736e-bdfb-4b37-9a1f-89b4a074763a"], // gitleaks:allow, a public permission id
+	["AgentIdentityBlueprint.ReadWrite.All", "7fddd33b-d884-4ec0-8696-72cff90ff825"],
+	["ConsentRequest.ReadWrite.All", "9f1b81a7-0223-4428-bfa4-0bcb5535f27d"],
+	["Policy.ReadWrite.PermissionGrant", "a402ca1c-2696-4531-972d-6e5ee4aa11ea"],
 	["RoleManagement.ReadWrite.Directory", "9e3f62cf-ca93-4989-b6ce-bf83c28f9fe8"],
 	["RoleManagement.ReadWrite.Exchange", "025d3225-3f02-4882-b4c0-cd5b541a4e80"],
 	["Application.ReadWrite.All", "1bfefb4e-e0b5-418b-a88f-73c46d2cc8e9"],
@@ -40,7 +53,7 @@ const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
 const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { graphRoles: [] as { id: string; value: string }[], reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[] };
+const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[] };
 
 let server: Server;
 let base: string;
@@ -62,9 +75,19 @@ before(async () => {
 		}
 		if (token !== "fixture-scan") return json(401, { error: { code: "InvalidAuthenticationToken" } });
 		if (url.pathname === "/v1.0/servicePrincipals" && url.searchParams.get("$filter") === `appId eq '${GRAPH_APP_ID}'`)
-			return json(200, { value: tenant.graphMissing ? [] : [{ id: "graph-sp", appRoles: [{ id: MAIL_READ, value: "Mail.Read" }, { id: "df021288-bdef-4463-88db-98f22de89214", value: "User.Read.All" }, { id: GRANT_ROLES, value: "AppRoleAssignment.ReadWrite.All" }, ...OTHER_READERS.map((value) => ({ id: `role-${value}`, value })), ...tenant.graphRoles] }] });
+			return json(200, { value: tenant.graphMissing ? [] : [{ id: "graph-sp", appRoles: [{ id: MAIL_READ, value: "Mail.Read" }, { id: "df021288-bdef-4463-88db-98f22de89214", value: "User.Read.All" }, ...OTHER_READERS.map((value) => ({ id: `role-${value}`, value })), ...tenant.graphRoles] }] });
 		if (url.pathname === "/v1.0/servicePrincipals" && url.searchParams.get("$filter") === `appId eq '${EXCHANGE_APP_ID}'`)
-			return json(200, { value: [{ id: "exo-sp", appRoles: [{ id: EWS_ROLE, value: "full_access_as_app" }, { id: MANAGE_AS_APP, value: "Exchange.ManageAsApp" }] }] });
+			return json(200, { value: [{ id: "exo-sp", appRoles: [{ id: EWS_ROLE, value: "full_access_as_app" }, ...tenant.exoRoles] }] });
+		if (url.pathname === "/v1.0/roleManagement/directory/roleDefinitions")
+			return tenant.roleStatus === 200
+				? json(200, { value: [...Object.entries(BUILT_IN).map(([displayName, id]) => ({ id, templateId: id, displayName, isBuiltIn: true })), { id: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b", templateId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b", displayName: "Directory Readers", isBuiltIn: true }, ...tenant.roleDefs] })
+				: json(tenant.roleStatus, { error: { code: "serviceUnavailable" } });
+		if (url.pathname === "/v1.0/roleManagement/directory/roleAssignments") return json(200, { value: tenant.roleAssignments });
+		const sp = /^\/v1\.0\/servicePrincipals\/([^/]+)$/.exec(url.pathname)?.[1];
+		if (sp) {
+			const name = tenant.sps.get(decodeURIComponent(sp));
+			return name ? json(200, { id: sp, displayName: name }) : json(404, { error: { code: "Request_ResourceNotFound" } });
+		}
 		if (url.pathname === "/v1.0/servicePrincipals/exo-sp/appRoleAssignedTo") return tenant.exchangeStatus === 200 ? json(200, { value: tenant.exchangeGrants }) : json(tenant.exchangeStatus, { error: { code: "serviceUnavailable" } });
 		if (url.pathname === "/v1.0/servicePrincipals/graph-sp/appRoleAssignedTo") {
 			const page = Number(url.searchParams.get("page") ?? 0);
@@ -107,6 +130,27 @@ const row = (inScope: boolean, scopeType = "CustomRecipientScope") => ({ RoleNam
 const NOT_FOUND = { error: "The operation couldn't be performed because object couldn't be found" };
 const GOOD: ExchangeRows = { [A]: [row(true)], [B]: [row(false)], [OWNER]: NOT_FOUND, [RECOVERY]: NOT_FOUND };
 const SCAN = "graph: no app holds a tenant-wide grant that reads mail, or one that can grant it";
+const ROLES = "graph: no app holds an Entra role that reads mail or can grant it";
+// Entra built-in roles that read mail or can grant it, with their template ids from Learn's built-in roles page
+// (https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference, read 6 December 2026).
+const BUILT_IN: Record<string, string> = {
+	"Global Administrator": "62e90394-69f5-4237-9190-012177145e10",
+	"Privileged Role Administrator": "e8611ab8-c189-46e8-94e1-60213ab1f814",
+	"Privileged Authentication Administrator": "7be44c8a-adaf-4e2a-84d6-ab2649e08a13",
+	"Application Administrator": "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3",
+	"Cloud Application Administrator": "158c047a-c907-4556-b7ef-446551a6b5f7",
+	"Application Developer": "cf1c38e5-3621-4004-a7cb-879624dced7c",
+	"Exchange Administrator": "29232cdf-9323-42fd-ade2-1d097af3e4de",
+	"Exchange Recipient Administrator": "31392ffb-586c-42d1-9346-e59415a2cc4e",
+	"Agent ID Administrator": "db506228-d27e-4b7d-95e5-295956d6615f",
+	"AI Administrator": "d2562ede-74db-457e-a7b6-544e236ebb61",
+	"Directory Writers": "9360feb5-f418-4baa-8175-e2a00bac4301",
+	"Hybrid Identity Administrator": "8ac3fc64-6eca-42ea-9e69-59f4c7b60eb2",
+	"Identity Governance Administrator": "45d8d3c5-c802-45c6-b32a-1d70b5e1e86e",
+	"User Administrator": "fe930be7-5e62-47db-91af-98c3a49a38b1",
+	"Partner Tier1 Support": "4ba39ca4-527c-499a-b93d-d9b492c50246",
+	"Partner Tier2 Support": "e00e864a-17c5-4a4b-9c06-f5b95a8d5bd8",
+};
 
 // Exchange RBAC for Applications as the runbook's step 2 writes it: every role assignment to a service principal,
 // each service principal's Test-ServicePrincipalAuthorization rows against A's mailbox, the management scopes, and the
@@ -137,7 +181,7 @@ const GOOD_RBAC: Rbac = {
 test("a correctly scoped tenant passes: A's app reads A and is denied B, the owner and the recovery mailbox", async () => {
 	const r = await run(["--exchange", exchangeFile(GOOD)]);
 	assert.equal(r.code, 0, JSON.stringify(r.report));
-	assert.equal(r.report?.checks.length, 1 + 1 + 3 + 1 + 5 + 4);
+	assert.equal(r.report?.checks.length, 1 + 1 + 3 + 2 + 5 + 4);
 });
 
 test("an app that can read business B's mailbox fails", async () => {
@@ -267,38 +311,84 @@ test("G-27: an app with EWS's full_access_as_app on the Office 365 Exchange Onli
 	}
 });
 
-test("G-27: an app with Exchange.ManageAsApp or Graph's AppRoleAssignment.ReadWrite.All fails the scan, since either can grant itself mail", async () => {
-	for (const [list, appRoleId, name] of [
-		[tenant.exchangeGrants, MANAGE_AS_APP, "fixture Exchange admin app"],
-		[tenant.grants, GRANT_ROLES, "fixture role-granting app"],
-	] as const) {
-		list.push({ appRoleId, principalDisplayName: name });
-		try {
-			const r = await run();
-			assert.equal(r.code, 1, name);
-			assert.deepEqual(failed(r), [SCAN], name);
-			assert.match(JSON.stringify(r.report), new RegExp(name), name);
-		} finally {
-			list.pop();
-		}
-	}
-});
-
-test("G-27: an app with any Graph application role that can grant or take over mail fails the scan, matched by Learn's name or id", async () => {
-	for (const [value, id] of ESCALATING) {
+test("G-27: an app with any application role that can grant or take over mail fails the scan, matched by Learn's name or id", async () => {
+	const resources = [...ESCALATING.map(([value, id]) => [value, id, tenant.graphRoles, tenant.grants] as const), ["Exchange.ManageAsApp", MANAGE_AS_APP, tenant.exoRoles, tenant.exchangeGrants] as const];
+	for (const [value, id, roles, grants] of resources) {
 		for (const role of [{ id, value }, { id, value: `renamed ${value}` }, { id: `fixture-${value}`, value }]) {
-			tenant.graphRoles.push(role);
-			tenant.grants.push({ appRoleId: role.id, principalDisplayName: `fixture app with ${role.value}` });
+			roles.push(role);
+			grants.push({ appRoleId: role.id, principalDisplayName: `fixture app with ${role.value}` });
 			try {
 				const r = await run();
 				assert.equal(r.code, 1, JSON.stringify(role));
 				assert.deepEqual(failed(r), [SCAN], JSON.stringify(role));
 			} finally {
-				tenant.graphRoles.pop();
-				tenant.grants.pop();
+				roles.pop();
+				grants.pop();
 			}
 		}
 	}
+});
+
+test("G-27: an app with a tenant-wide MailboxSettings.ReadWrite fails the scan, since an Inbox rule can forward the mail", async () => {
+	tenant.graphRoles.push({ id: "6931bccd-447a-43d1-b442-00a195474933", value: "MailboxSettings.ReadWrite" });
+	tenant.grants.push({ appRoleId: "6931bccd-447a-43d1-b442-00a195474933", principalDisplayName: "fixture app with MailboxSettings.ReadWrite" });
+	try {
+		const r = await run();
+		assert.equal(r.code, 1);
+		assert.deepEqual(failed(r), [SCAN]);
+	} finally {
+		tenant.graphRoles.pop();
+		tenant.grants.pop();
+	}
+});
+
+test("G-27: a service principal that holds an Entra role that reads mail or can grant it fails, matched by name or id, and so does any custom role", async () => {
+	tenant.sps.set("sp-rogue", "fixture rogue app");
+	const cases: [string, { id: string; templateId?: string; displayName: string; isBuiltIn: boolean } | null, string][] = [
+		...Object.entries(BUILT_IN).map(([name, id]) => [name, null, id] as [string, null, string]),
+		...Object.entries(BUILT_IN).map(([name, id]) => [`${name} by name`, { id: `fixture-${id}`, displayName: name, isBuiltIn: true }, `fixture-${id}`] as [string, { id: string; displayName: string; isBuiltIn: boolean }, string]),
+		...Object.entries(BUILT_IN).map(([name, id]) => [`${name} renamed`, { id: `copy-${id}`, templateId: id, displayName: `renamed ${name}`, isBuiltIn: true }, `copy-${id}`] as [string, { id: string; templateId: string; displayName: string; isBuiltIn: boolean }, string]),
+		["a custom role", { id: "custom-1", displayName: "Mail helper", isBuiltIn: false }, "custom-1"],
+	];
+	try {
+		for (const [label, def, roleDefinitionId] of cases) {
+			if (def) tenant.roleDefs.push(def);
+			tenant.roleAssignments.push({ principalId: "sp-rogue", roleDefinitionId });
+			try {
+				const r = await run();
+				assert.equal(r.code, 1, label);
+				assert.deepEqual(failed(r), [ROLES], label);
+				assert.match(JSON.stringify(r.report), /fixture rogue app/, label);
+			} finally {
+				tenant.roleAssignments.pop();
+				if (def) tenant.roleDefs.pop();
+			}
+		}
+		// A user that holds Global Administrator, and an app that holds Directory Readers, pass.
+		tenant.roleAssignments.push({ principalId: "sp-reader", roleDefinitionId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b" });
+		assert.equal((await run()).code, 0);
+	} finally {
+		tenant.roleAssignments.splice(1);
+		tenant.sps.delete("sp-rogue");
+	}
+});
+
+test("a failed Entra role listing leaves the role check unknown", async () => {
+	tenant.roleStatus = 503;
+	try {
+		const r = await run();
+		assert.equal(r.code, 3);
+		assert.deepEqual(r.report?.checks.filter((c) => c.pass !== true).map((c) => c.check), [ROLES]);
+	} finally {
+		tenant.roleStatus = 200;
+	}
+});
+
+test("GrantedPermissions written as an array, not joined, still reads mail", () => {
+	assert.equal(readsMail(["Mail.Read"]), true);
+	assert.equal(readsMail(["Calendars.Read", "Mail.ReadWrite, Mail.Send"]), true);
+	assert.equal(readsMail(["Calendars.Read"]), false);
+	assert.deepEqual(exchangeChecks({ ...GOOD, [B]: [{ ...row(true), GrantedPermissions: ["Mail.Read"] as unknown as string }] }, A, [B], [OWNER, RECOVERY]).filter((c) => !c.pass).map((c) => c.check), [`exchange: mail roles out of scope for ${B}`]);
 });
 
 const RBAC_OTHERS = `exchange rbac: only ${APP_A} can read ${A}, and no app reads every mailbox`;
@@ -317,6 +407,10 @@ test("G-27: Exchange RBAC for Applications: another app that can read A's mailbo
 	assert.deepEqual(bad(withOther([grant("Application MailboxItem.Read", "MailboxItem.Read.All", "everyone in sales", true)])), [`${RBAC_OTHERS}=false`], "a scope that holds A");
 	assert.deepEqual(bad(withOther([grant("Application EWS.AccessAsApp", "EWS.AccessAsApp", "4d819ce9", true, "AdministrativeUnit")])), [`${RBAC_OTHERS}=false`], "an administrative unit that holds A");
 	assert.deepEqual(bad(withOther([grant("Application Mail.Read", "Mail.Read", "theoffice-biz_c", false)])), [], "an app scoped to another business");
+	assert.deepEqual(bad(withOther([grant("Application MailboxSettings.ReadWrite", "MailboxSettings.ReadWrite", "Organization", "True", "Organization")])), [`${RBAC_OTHERS}=false`], "another app's organization-wide MailboxSettings.ReadWrite");
+	assert.deepEqual(bad(own([grant("Application Mail.ReadWrite", "Mail.ReadWrite", SCOPE_A, true), grant("Application MailboxSettings.ReadWrite", "MailboxSettings.ReadWrite", "Organization", "True", "Organization")])), [`${RBAC_OWN}=false`], "A's own organization-wide MailboxSettings.ReadWrite");
+	const upper = { ...GOOD_RBAC, assignments: GOOD_RBAC.assignments.map((a) => ({ ...a, RoleAssigneeName: String(a.RoleAssigneeName).toUpperCase() })) };
+	assert.deepEqual(bad(upper), [], "Exchange spells an assignee in another case");
 	assert.deepEqual(bad(own([grant("Application Mail.ReadWrite", "Mail.ReadWrite", "theoffice-biz_b", true)])), [`${RBAC_OWN}=false`], "A's app through another scope");
 	assert.deepEqual(bad(own([grant("Application Mail.Read", "Mail.Read", "Organization", true, "Organization")])), [`${RBAC_OWN}=false`], "A's app organization-wide");
 	assert.deepEqual(bad(own([grant("Application Mail.ReadWrite", "Mail.ReadWrite", SCOPE_A, false)])), [`${RBAC_OWN}=false`], "A's app not in scope for A");

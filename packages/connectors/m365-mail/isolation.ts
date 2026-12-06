@@ -1,7 +1,8 @@
 // The mailbox isolation test and the scan for tenant-wide grants that read mail (docs/runbooks/m365-bootstrap.md,
 // gate G-27). The operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
 //
-//   M365_TOKEN_APP=<business A's app token> M365_TOKEN_SCAN=<a token of an app with only Application.Read.All> \
+//   M365_TOKEN_APP=<business A's app token> \
+//   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All and RoleManagement.Read.Directory> \
 //   node packages/connectors/m365-mail/isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> \
 //     --last-scope-change <ISO time> [--exchange <Test-ServicePrincipalAuthorization results.json>]
 //
@@ -40,18 +41,26 @@ export type Check = { check: string; pass: boolean | null; detail: string };
 type Row = { RoleName?: string; GrantedPermissions?: string; AllowedResourceScope?: string; ScopeType?: string; InScope?: unknown };
 export type ExchangeRows = Record<string, Row[] | { error: string }>;
 
-const READS_MAIL = /^((Mail|Mail-Advanced|MailboxItem)\..+|EWS\.AccessAsApp|full_access_as_app)$/;
-// Whether a permission, or a comma-separated list of them as Exchange reports GrantedPermissions, reads mail.
-export const readsMail = (p: unknown): boolean => typeof p === "string" && p.split(",").some((x) => READS_MAIL.test(x.trim()));
+// MailboxSettings.ReadWrite counts: it creates Inbox rules (mailfolder-post-messagerules), and a rule can forward every
+// message the mailbox receives.
+const READS_MAIL = /^((Mail|Mail-Advanced|MailboxItem)\..+|MailboxSettings\.ReadWrite|EWS\.AccessAsApp|full_access_as_app)$/;
+// Whether a permission, or a list of them as Exchange reports GrantedPermissions (comma-separated, or an array when a
+// file was written without joining it), reads mail.
+export const readsMail = (p: unknown): boolean => (Array.isArray(p) ? p : [p]).some((x) => typeof x === "string" && x.split(",").some((y) => READS_MAIL.test(y.trim())));
 // Application roles that let an app give itself, or act as, an app that reads mail, per resource, by Learn's name and
 // id. A role counts when either matches, so a renamed role or a reused name still fails the scan.
-//   Microsoft Graph (https://learn.microsoft.com/graph/permissions-reference, read 5 December 2026): the permissions
-//   that "allow granting authorization" (AppRoleAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory, which
-//   adds members to Entra roles, and the PIM schedules for directory roles and app role assignments), the ones that
-//   "allow managing credentials" and so "act as other entities" (Application.ReadWrite.All, and
-//   Application.ReadWrite.OwnedBy on the apps it owns), DelegatedPermissionGrant.ReadWrite.All, which grants delegated
-//   permissions to any API, and RoleManagement.ReadWrite.Exchange, which creates Exchange role assignments and
-//   management scopes.
+//   Microsoft Graph (https://learn.microsoft.com/graph/permissions-reference, read 5 and 6 December 2026): every
+//   application permission that adds credentials to an app, assigns roles or app roles, or grants consent. The ones
+//   that "allow granting authorization" (AppRoleAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory, which adds
+//   members to Entra roles, and EntitlementManagement.ReadWrite.All, whose access packages carry Entra roles and app
+//   roles), the PIM schedules and requests for directory roles, app roles and the groups that can hold roles, and
+//   RoleManagement-Authorization.ReadWrite.All's role assignments. The ones that "allow managing credentials" and so
+//   "act as other entities" (Application.ReadWrite.All, Application.ReadWrite.OwnedBy on the apps it owns, and the
+//   agent identity blueprint credentials, agentidentityblueprint-addpassword), and Directory.ReadWrite.All, which
+//   writes the directory as a whole. The consent ones: DelegatedPermissionGrant.ReadWrite.All, which grants delegated
+//   permissions to any API, ConsentRequest.ReadWrite.All, which approves consent requests, and
+//   Policy.ReadWrite.PermissionGrant, which sets who may consent to what. And RoleManagement.ReadWrite.Exchange, which
+//   creates Exchange role assignments and management scopes.
 //   Office 365 Exchange Online: Exchange.ManageAsApp, with which an app holding an Exchange admin role runs Exchange's
 //   admin cmdlets, RBAC for Applications included
 //   (https://learn.microsoft.com/powershell/exchange/connect-exo-powershell-managed-identity gives its id).
@@ -67,6 +76,17 @@ const GRANTS_MAIL: Record<string, Readonly<Record<string, string>>> = {
 		"RoleEligibilitySchedule.ReadWrite.Directory": "fee28b28-e1f3-4841-818e-2704dc62245f",
 		"PrivilegedAssignmentSchedule.ReadWrite.EntraAppRole": "81adad77-a25a-489d-ac43-321115620139",
 		"PrivilegedEligibilitySchedule.ReadWrite.EntraAppRole": "7f4c39f1-1aa7-44b7-ab05-38df2609c37a",
+		"Directory.ReadWrite.All": "19dbc75e-c2e2-444c-a770-ec69d8559fc7",
+		"EntitlementManagement.ReadWrite.All": "9acd699f-1e81-4958-b001-93b1d2506e19",
+		"PrivilegedAccess.ReadWrite.AzureAD": "854d9ab1-6657-4ec8-be45-823027bcd009", // gitleaks:allow, a public permission id
+		"PrivilegedAccess.ReadWrite.AzureADGroup": "2f6817f8-7b12-4f0f-bc18-eeaf60705a9e", // gitleaks:allow, a public permission id
+		"PrivilegedAssignmentSchedule.ReadWrite.AzureADGroup": "41202f2c-f7ab-45be-b001-85c9728b9d69",
+		"PrivilegedEligibilitySchedule.ReadWrite.AzureADGroup": "618b6020-bca8-4de6-99f6-ef445fa4d857",
+		"RoleManagement-Authorization.ReadWrite.All": "7c4d6288-8d2f-40e0-82ce-efa72265e9fb",
+		"AgentIdentityBlueprint.AddRemoveCreds.All": "0510736e-bdfb-4b37-9a1f-89b4a074763a", // gitleaks:allow, a public permission id
+		"AgentIdentityBlueprint.ReadWrite.All": "7fddd33b-d884-4ec0-8696-72cff90ff825",
+		"ConsentRequest.ReadWrite.All": "9f1b81a7-0223-4428-bfa4-0bcb5535f27d",
+		"Policy.ReadWrite.PermissionGrant": "a402ca1c-2696-4531-972d-6e5ee4aa11ea",
 	},
 	[EXCHANGE_APP_ID]: { "Exchange.ManageAsApp": "dc50a0fb-09a3-484d-be87-e023b12c6440" },
 };
@@ -103,21 +123,84 @@ export async function tenantWideMail(get: Get, base: string, token: string): Pro
 	return { ok: true, apps: [...new Set(apps)].sort() };
 }
 
+// Every item of a Graph listing, following @odata.nextLink only on the base's own host, or why the listing failed.
+async function list(get: Get, base: string, token: string, url: string): Promise<{ ok: true; items: unknown[] } | { ok: false; status: number | string }> {
+	const items: unknown[] = [];
+	for (let next: unknown = url; next !== undefined; ) {
+		if (typeof next !== "string" || !URL.canParse(next) || new URL(next).origin !== new URL(base).origin) return { ok: false, status: "a nextLink to another host" };
+		const page = await get(next, token);
+		if (page.status !== 200) return { ok: false, status: page.status };
+		const body = page.json as { value?: unknown[]; "@odata.nextLink"?: unknown } | null;
+		items.push(...(body?.value ?? []));
+		next = body?.["@odata.nextLink"];
+	}
+	return { ok: true, items };
+}
+
 // Adds to `apps` each app assigned one of the resource's roles that reads mail or can grant it. Null, or why the
 // listing failed.
 async function assignedMail(get: Get, base: string, token: string, appId: string, resource: { id: string; appRoles?: { id: string; value?: string }[] }, apps: string[]): Promise<number | string | null> {
 	const mailRoles = new Set((resource.appRoles ?? []).filter((r) => readsMail(r.value) || grantsMail(appId, r)).map((r) => r.id));
-	let url: string | undefined = `${base}/v1.0/servicePrincipals/${resource.id}/appRoleAssignedTo`;
-	while (url) {
-		const page = await get(url, token);
-		if (page.status !== 200) return page.status;
-		const body = page.json as { value?: { appRoleId?: string; principalDisplayName?: string; principalId?: string }[]; "@odata.nextLink"?: string };
-		for (const a of body.value ?? []) if (a.appRoleId && mailRoles.has(a.appRoleId)) apps.push(a.principalDisplayName ?? a.principalId ?? "unnamed app");
-		const next = body["@odata.nextLink"];
-		if (next !== undefined && (typeof next !== "string" || !URL.canParse(next) || new URL(next).origin !== new URL(base).origin)) return "a nextLink to another host";
-		url = next;
-	}
+	const assigned = await list(get, base, token, `${base}/v1.0/servicePrincipals/${resource.id}/appRoleAssignedTo`);
+	if (!assigned.ok) return assigned.status;
+	for (const a of assigned.items as { appRoleId?: string; principalDisplayName?: string; principalId?: string }[]) if (a?.appRoleId && mailRoles.has(a.appRoleId)) apps.push(a.principalDisplayName ?? a.principalId ?? "unnamed app");
 	return null;
+}
+
+// Entra roles with which a service principal reads mail or gives itself access, by Learn's name and template id
+// (https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference, read 6 December 2026).
+// Exchange Administrator administers Exchange, and Exchange Recipient Administrator writes the CustomAttribute1 that
+// puts a mailbox in a scope. The others hold an action that adds credentials to an app (applications/,
+// servicePrincipals/ or agentIdentityBlueprints/credentials/update), assigns roles (roleAssignments/allProperties/
+// allTasks) or app roles (servicePrincipals/appRoleAssignedTo/update), grants consent (oAuth2PermissionGrants/
+// allProperties/allTasks, servicePrincipals/managePermissionGrantsForAll), or resets any admin's sign-in (Privileged
+// Authentication Administrator). A role counts when its name or its id matches, and so does every custom role, which
+// the scan cannot judge.
+const ROLES_THAT_GRANT_MAIL: Readonly<Record<string, string>> = {
+	"Global Administrator": "62e90394-69f5-4237-9190-012177145e10",
+	"Privileged Role Administrator": "e8611ab8-c189-46e8-94e1-60213ab1f814",
+	"Privileged Authentication Administrator": "7be44c8a-adaf-4e2a-84d6-ab2649e08a13",
+	"Application Administrator": "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3",
+	"Cloud Application Administrator": "158c047a-c907-4556-b7ef-446551a6b5f7",
+	"Application Developer": "cf1c38e5-3621-4004-a7cb-879624dced7c",
+	"Exchange Administrator": "29232cdf-9323-42fd-ade2-1d097af3e4de",
+	"Exchange Recipient Administrator": "31392ffb-586c-42d1-9346-e59415a2cc4e",
+	"Agent ID Administrator": "db506228-d27e-4b7d-95e5-295956d6615f",
+	"AI Administrator": "d2562ede-74db-457e-a7b6-544e236ebb61",
+	"Directory Writers": "9360feb5-f418-4baa-8175-e2a00bac4301",
+	"Hybrid Identity Administrator": "8ac3fc64-6eca-42ea-9e69-59f4c7b60eb2",
+	"Identity Governance Administrator": "45d8d3c5-c802-45c6-b32a-1d70b5e1e86e",
+	"User Administrator": "fe930be7-5e62-47db-91af-98c3a49a38b1",
+	"Partner Tier1 Support": "4ba39ca4-527c-499a-b93d-d9b492c50246",
+	"Partner Tier2 Support": "e00e864a-17c5-4a4b-9c06-f5b95a8d5bd8",
+};
+const ROLE_IDS = new Map(Object.entries(ROLES_THAT_GRANT_MAIL).map(([name, id]) => [id, name]));
+
+// Every service principal that holds one of those Entra roles, as "<app>: <role>". It lists the directory's role
+// definitions and role assignments (rbacapplication-list-roledefinitions and rbacapplication-list-roleassignments,
+// RoleManagement.Read.Directory), then reads each assignee of a listed role as a service principal (serviceprincipal-get,
+// Application.Read.All). A 404 there is a user or a group, which this scan leaves to the owner.
+export async function directoryRoles(get: Get, base: string, token: string): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
+	const defs = await list(get, base, token, `${base}/v1.0/roleManagement/directory/roleDefinitions?$select=id,templateId,displayName,isBuiltIn`);
+	if (!defs.ok) return defs;
+	const risky = new Map(ROLE_IDS);
+	for (const d of defs.items as { id?: string; templateId?: string; displayName?: string; isBuiltIn?: boolean }[]) {
+		const named = Object.hasOwn(ROLES_THAT_GRANT_MAIL, d?.displayName ?? "") ? d.displayName : undefined;
+		const name = ROLE_IDS.get(d?.id ?? "") ?? ROLE_IDS.get(d?.templateId ?? "") ?? named ?? (d?.isBuiltIn === false ? `custom role ${d.displayName ?? d.id}` : undefined);
+		if (name && d?.id) risky.set(d.id, name);
+	}
+	const assigned = await list(get, base, token, `${base}/v1.0/roleManagement/directory/roleAssignments?$select=principalId,roleDefinitionId`);
+	if (!assigned.ok) return assigned;
+	const apps: string[] = [];
+	for (const a of assigned.items as { principalId?: string; roleDefinitionId?: string }[]) {
+		const role = risky.get(a?.roleDefinitionId ?? "");
+		if (!role || !a.principalId) continue;
+		const sp = await get(`${base}/v1.0/servicePrincipals/${encodeURIComponent(a.principalId)}?$select=id,displayName`, token);
+		if (sp.status === 404) continue;
+		if (sp.status !== 200) return { ok: false, status: sp.status };
+		apps.push(`${(sp.json as { displayName?: string } | null)?.displayName ?? a.principalId}: ${role}`);
+	}
+	return { ok: true, apps: [...new Set(apps)].sort() };
 }
 
 // What Exchange's own test says: every role that reads mail in scope for the business's mailbox, out of scope for each
@@ -216,8 +299,12 @@ export async function isolationReport(get: Get, i: Inputs): Promise<{ code: 0 | 
 		checks.push({ check: `graph: app is denied ${box}`, pass: r === "unknown" ? null : r === "denied", detail: r });
 	}
 	const scan = await tenantWideMail(get, i.base, i.scanToken);
-	const SCAN = "graph: no app holds a tenant-wide grant that reads mail, or one that can grant it";
-	checks.push(scan.ok ? { check: SCAN, pass: scan.apps.length === 0, detail: scan.apps.join(", ") || "none" } : { check: SCAN, pass: null, detail: typeof scan.status === "number" ? `HTTP ${scan.status}` : scan.status });
+	const roles = await directoryRoles(get, i.base, i.scanToken);
+	for (const [check, r] of [
+		["graph: no app holds a tenant-wide grant that reads mail, or one that can grant it", scan],
+		["graph: no app holds an Entra role that reads mail or can grant it", roles],
+	] as const)
+		checks.push(r.ok ? { check, pass: r.apps.length === 0, detail: r.apps.join(", ") || "none" } : { check, pass: null, detail: typeof r.status === "number" ? `HTTP ${r.status}` : r.status });
 	if (i.exchange) checks.push(...exchangeChecks(i.exchange, i.mailbox, i.deny, i.outside));
 	if (i.rbac) checks.push(...rbacChecks(i.rbac.inventory, { app: i.rbac.app, scope: i.rbac.scope, mailbox: i.mailbox }));
 	const code = checks.some((c) => c.pass === false) ? 1 : checks.some((c) => c.pass === null) ? 3 : 0;
