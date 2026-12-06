@@ -2,8 +2,8 @@
 // gate G-27). The operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
 //
 //   M365_TOKEN_APP=<business A's app token> \
-//   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All, RoleManagement.Read.Directory, Group.ReadBasic.All
-//   and Member.Read.Hidden> \
+//   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All, RoleManagement.Read.Directory, Group.ReadBasic.All,
+//   Member.Read.Hidden, GroupMember.Read.All and PrivilegedEligibilitySchedule.Read.AzureADGroup> \
 //   node packages/connectors/m365-mail/isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> \
 //     --last-scope-change <ISO time> --exchange <step 2's exchange.json> --app <A's application id> --scope <A's scope>
 //
@@ -38,16 +38,32 @@ export const SETTLE_HOURS = 2;
 export type Get = (url: string, token: string) => Promise<{ status: number; json: unknown }>;
 export type Check = { check: string; pass: boolean | null; detail: string };
 // The business's app's Test-ServicePrincipalAuthorization rows, keyed by the -Resource mailbox, as exchangeRowsFrom reads
-// them from step 2's file. A mailbox outside the tenant, such as the owner's, has the cmdlet's error in place of rows.
+// them from step 2's file. A mailbox outside the tenant, such as the owner's, has the cmdlet's error in place of rows,
+// and `conflicting` when another test of it answered with rows.
 type Row = { RoleName?: string; GrantedPermissions?: string; AllowedResourceScope?: string; ScopeType?: string; InScope?: unknown };
-export type ExchangeRows = Record<string, Row[] | { error: string }>;
+export type ExchangeRows = Record<string, Row[] | { error: string; conflicting?: true }>;
 
 // MailboxSettings.ReadWrite counts: it creates Inbox rules (mailfolder-post-messagerules), and a rule can forward every
 // message the mailbox receives.
 const READS_MAIL = /^((Mail|Mail-Advanced|MailboxItem)\..+|MailboxSettings\.ReadWrite|EWS\.AccessAsApp|full_access_as_app)$/;
-// Whether a permission, or a list of them as Exchange reports GrantedPermissions (comma-separated, or an array when a
-// file was written without joining it), reads mail.
-export const readsMail = (p: unknown): boolean => (Array.isArray(p) ? p : [p]).some((x) => typeof x === "string" && x.split(",").some((y) => READS_MAIL.test(y.trim())));
+// The permissions Exchange reports as GrantedPermissions (comma-separated, or an array when a file was written without
+// joining it), or null when it is anything but a list of permission names, such as a .NET type name: unknown.
+const PERMISSION = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/;
+export function permissionsOf(p: unknown): string[] | null {
+	const items = Array.isArray(p) ? p : [p];
+	if (!items.every((x) => typeof x === "string")) return null;
+	const names = items.flatMap((x: string) => x.split(",")).map((x) => x.trim());
+	return names.length && names.every((x) => PERMISSION.test(x)) ? names : null;
+}
+// Whether a permission, or a list of them as GrantedPermissions holds it, reads mail. An unreadable one reads none:
+// unreadable() makes its check unknown.
+export const readsMail = (p: unknown): boolean => (permissionsOf(p) ?? []).some((x) => READS_MAIL.test(x));
+const unreadable = (rows: readonly Row[]): boolean => rows.some((r) => permissionsOf(r.GrantedPermissions) === null);
+// A check's result: false when it failed, else null when a row it needed could not be read.
+const verdict = (pass: boolean, unknown: boolean): boolean | null => (!pass ? false : unknown ? null : true);
+// Test-ServicePrincipalAuthorization's InScope, documented as True or False: ConvertTo-Json writes the boolean, and a
+// string is taken only in that spelling. Anything else is neither.
+const scopeOf = (v: unknown): boolean | null => (v === true || v === "True" ? true : v === false || v === "False" ? false : null);
 // Application roles that let an app give itself, or act as, an app that reads mail, per resource, by Learn's name and
 // id. A role counts when either matches, so a renamed role or a reused name still fails the scan.
 //   Microsoft Graph (https://learn.microsoft.com/graph/permissions-reference, read 5 and 6 December 2026): every
@@ -69,6 +85,18 @@ export const readsMail = (p: unknown): boolean => (Array.isArray(p) ? p : [p]).s
 //   write a user's sign-in methods, so an app with one can take over an admin's account; and the TeamsAppInstallation
 //   permissions that "manage permission grants", which grant resource-specific consent to apps. Learn's list of RSC
 //   permissions holds none that reads mail today, so those count because they grant consent.
+//   Read 6 December 2026, same page and Update user (user-update): User.ReadUpdate.All, the least privileged
+//   permission that updates a user, and User.ReadWrite.All, which write onPremisesExtensionAttributes, "also known as
+//   Exchange custom attributes 1-15" (user resource), so either can set CustomAttribute1, the one property a business's
+//   scope filters on, and move a mailbox into another business's scope. User.ManageIdentities.All, which "controls the
+//   identities users can sign-in with". Domain.ReadWrite.All, which adds and verifies domains, and
+//   Domain-InternalFederation.ReadWrite.All, which federates one (domain-post-federationconfiguration lists both), so an
+//   app can sign in as a mailbox's user; Policy.ReadWrite.FedTokenValidation, which relaxes the policy that blocks
+//   cross-domain federated sign-in (strengthen-federated-sign-in-security); and IdentityProvider.ReadWrite.All, which
+//   writes the "identity (authentication) providers". AdministrativeUnit.ReadWrite.All and
+//   AdministrativeUnitMember.ReadWrite.All, which manage a unit's membership, and AdministrativeUnit.ReadWriteBasic.All,
+//   which updates its "basic" properties, which Learn does not list, so a dynamic unit's rule may be among them: each can
+//   move a mailbox under a grant or role scoped to a unit.
 //   Office 365 Exchange Online: Exchange.ManageAsApp, with which an app holding an Exchange admin role runs Exchange's
 //   admin cmdlets, RBAC for Applications included
 //   (https://learn.microsoft.com/powershell/exchange/connect-exo-powershell-managed-identity gives its id).
@@ -123,6 +151,16 @@ const GRANTS_MAIL: Record<string, Readonly<Record<string, string>>> = {
 		"UserAuthMethod-SoftwareOATH.ReadWrite.All": "787442d4-3c6e-4e99-aa95-8ccca20a48ff",
 		"UserAuthMethod-TAP.ReadWrite.All": "627169a8-8c15-451c-861a-5b80e383de5c",
 		"UserAuthMethod-WindowsHello.ReadWrite.All": "f14eee8a-713e-45aa-8223-2ab74632db1a",
+		"User.ReadWrite.All": "741f803b-c850-494e-b5df-cde7c675a1ca",
+		"User.ReadUpdate.All": "5639c449-cfd9-4088-bc48-3e16da108bf8",
+		"User.ManageIdentities.All": "c529cfca-c91b-489c-af2b-d92990b66ce6",
+		"Domain.ReadWrite.All": "7e05723c-0bb0-42da-be95-ae9f08a6e53c",
+		"Domain-InternalFederation.ReadWrite.All": "64d40371-8d58-4270-bc8a-b4a66de36b9a",
+		"Policy.ReadWrite.FedTokenValidation": "90bbca0b-227c-4cdc-8083-1c6cfb95bac6", // gitleaks:allow, a public permission id
+		"IdentityProvider.ReadWrite.All": "90db2b9a-d928-4d33-a4dd-8442ae3d41e4",
+		"AdministrativeUnit.ReadWrite.All": "5eb59dd3-1da2-4329-8733-9dabdc435916",
+		"AdministrativeUnit.ReadWriteBasic.All": "bfe74bc6-06ed-4349-9ba5-6596149bf69a",
+		"AdministrativeUnitMember.ReadWrite.All": "9205f977-63a7-4c23-9d0c-8051235b0e4c",
 	},
 	[EXCHANGE_APP_ID]: { "Exchange.ManageAsApp": "dc50a0fb-09a3-484d-be87-e023b12c6440" },
 };
@@ -196,8 +234,11 @@ async function assignedMail(get: Get, base: string, token: string, appId: string
 // servicePrincipals/ or agentIdentityBlueprints/credentials/update), assigns roles (roleAssignments/allProperties/
 // allTasks) or app roles (servicePrincipals/appRoleAssignedTo/update), grants consent (oAuth2PermissionGrants/
 // allProperties/allTasks, servicePrincipals/managePermissionGrantsForAll), or resets any admin's sign-in (Privileged
-// Authentication Administrator). A role counts when its name or its id matches, and so does every custom role, which
-// the scan cannot judge.
+// Authentication Administrator). Authentication Administrator and Intune Administrator hold users/basic/update, which
+// may write the CustomAttribute1 a scope filters on, and Domain Name Administrator (domains/allProperties/allTasks),
+// External Identity Provider Administrator and Security Administrator (domains/federation/update) federate a domain.
+// A role counts when its name or its id matches, whatever unit or app its assignment is scoped to, and so does every
+// custom role, which the scan cannot judge.
 const ROLES_THAT_GRANT_MAIL: Readonly<Record<string, string>> = {
 	"Global Administrator": "62e90394-69f5-4237-9190-012177145e10",
 	"Privileged Role Administrator": "e8611ab8-c189-46e8-94e1-60213ab1f814",
@@ -215,6 +256,11 @@ const ROLES_THAT_GRANT_MAIL: Readonly<Record<string, string>> = {
 	"User Administrator": "fe930be7-5e62-47db-91af-98c3a49a38b1",
 	"Partner Tier1 Support": "4ba39ca4-527c-499a-b93d-d9b492c50246",
 	"Partner Tier2 Support": "e00e864a-17c5-4a4b-9c06-f5b95a8d5bd8",
+	"Authentication Administrator": "c4e39bd9-1100-46d3-8c65-fb160da0071f",
+	"Intune Administrator": "3a2c62db-5318-420d-8d74-23affee5d9d5",
+	"Domain Name Administrator": "8329153b-31d0-4727-b945-745eb3bc5f31",
+	"External Identity Provider Administrator": "be2f45a1-457d-42af-a067-6ec1fa63bc45",
+	"Security Administrator": "194ae4cb-b126-40b2-bd5b-6091b380977d",
 };
 const ROLE_IDS = new Map(Object.entries(ROLES_THAT_GRANT_MAIL).map(([name, id]) => [id, name]));
 
@@ -234,8 +280,18 @@ export async function roleAssignableGroups(get: Get, base: string, token: string
 // eligibility schedules (rbacapplication-list-roledefinitions, -roleassignments and -roleeligibilityschedules, all
 // readable with RoleManagement.Read.Directory, read 6 December 2026). An assignee that is a role-assignable group has
 // its members listed (group-list-members, Group.ReadBasic.All, and Member.Read.Hidden for a group with hidden
-// membership); groups cannot be nested in one. Any other assignee is read as a service principal (serviceprincipal-get,
-// Application.Read.All), and a 404 there is a user, which this scan leaves to the owner.
+// membership); groups cannot be nested in one. A member that is not a user is an app: agentIdentity and
+// agentIdentityBlueprintPrincipal are servicePrincipal types of their own (agentidentity), and a type the scan does not
+// know, or none, counts too. Any other assignee is read as a service principal (serviceprincipal-get,
+// Application.Read.All), and only a 404 there is not an app; a 403 or any other answer leaves the scan unknown.
+//
+// An app that owns a role-assignable group can add itself as a member, and one eligible in PIM for Groups can activate
+// membership or ownership, so either fails the scan for every role-assignable group, which can be given a role at any
+// time. The group's owners (group-list-owners, GroupMember.Read.All) and its PIM for Groups eligibility
+// (privilegedaccessgroup-list-eligibilityschedules, which needs a groupId filter, PrivilegedEligibilitySchedule.Read.AzureADGroup)
+// are read for each, read 6 December 2026. The owners page says "service principals are not listed as group owners"
+// on v1.0 yet, so each service principal's owned objects are read too (serviceprincipal-list-ownedobjects,
+// Application.Read.All).
 export async function directoryRoles(get: Get, base: string, token: string, groups: ReadonlyMap<string, string>): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
 	const defs = await list(get, base, token, `${base}/v1.0/roleManagement/directory/roleDefinitions?$select=id,templateId,displayName,isBuiltIn`);
 	if (!defs.ok) return defs;
@@ -246,8 +302,17 @@ export async function directoryRoles(get: Get, base: string, token: string, grou
 		if (name && d?.id) risky.set(d.id, name);
 	}
 	const apps: string[] = [];
+	type Listed = { "@odata.type"?: string; id?: string; displayName?: string };
+	const notUsers = (items: unknown[]) => (items as Listed[]).filter((m) => m?.["@odata.type"] !== "#microsoft.graph.user").map((m) => m?.displayName ?? m?.id ?? "an unnamed member");
+	// A principal by id: its name when it is a service principal, null when Graph says it is none.
+	const principal = async (id: string): Promise<{ ok: true; app: string | null } | { ok: false; status: number }> => {
+		const sp = await get(`${base}/v1.0/servicePrincipals/${encodeURIComponent(id)}?$select=id,displayName`, token);
+		if (sp.status === 404) return { ok: true, app: null };
+		if (sp.status !== 200) return { ok: false, status: sp.status };
+		return { ok: true, app: (sp.json as { displayName?: string } | null)?.displayName ?? id };
+	};
 	// A group's members, read once however many roles it holds.
-	const members = new Map<string, unknown[]>();
+	const members = new Map<string, string[]>();
 	for (const [kind, how] of [["roleAssignments", ""], ["roleEligibilitySchedules", " (eligible)"]] as const) {
 		const held = await list(get, base, token, `${base}/v1.0/roleManagement/directory/${kind}?$select=principalId,roleDefinitionId`);
 		if (!held.ok) return held;
@@ -259,15 +324,39 @@ export async function directoryRoles(get: Get, base: string, token: string, grou
 				if (!members.has(a.principalId)) {
 					const listed = await list(get, base, token, `${base}/v1.0/groups/${encodeURIComponent(a.principalId)}/members`);
 					if (!listed.ok) return listed;
-					members.set(a.principalId, listed.items);
+					members.set(a.principalId, notUsers(listed.items));
 				}
-				for (const m of members.get(a.principalId) as { "@odata.type"?: string; id?: string; displayName?: string }[]) if (m?.["@odata.type"] === "#microsoft.graph.servicePrincipal") apps.push(`${m.displayName ?? m.id}: ${role}${how} through ${group}`);
+				for (const m of members.get(a.principalId) ?? []) apps.push(`${m}: ${role}${how} through ${group}`);
 				continue;
 			}
-			const sp = await get(`${base}/v1.0/servicePrincipals/${encodeURIComponent(a.principalId)}?$select=id,displayName`, token);
-			if (sp.status === 404) continue;
-			if (sp.status !== 200) return { ok: false, status: sp.status };
-			apps.push(`${(sp.json as { displayName?: string } | null)?.displayName ?? a.principalId}: ${role}${how}`);
+			const p = await principal(a.principalId);
+			if (!p.ok) return p;
+			if (p.app !== null) apps.push(`${p.app}: ${role}${how}`);
+		}
+	}
+	for (const [id, group] of groups) {
+		const owners = await list(get, base, token, `${base}/v1.0/groups/${encodeURIComponent(id)}/owners`);
+		if (!owners.ok) return owners;
+		for (const o of notUsers(owners.items)) apps.push(`${o}: owner of ${group}`);
+		const eligible = await list(get, base, token, `${base}/v1.0/identityGovernance/privilegedAccess/group/eligibilitySchedules?$filter=${encodeURIComponent(`groupId eq '${id}'`)}`);
+		if (!eligible.ok) return eligible;
+		for (const e of eligible.items as { principalId?: string; accessId?: string }[]) {
+			const p = e?.principalId ? await principal(e.principalId) : ({ ok: false, status: "an eligibility with no principal" } as const);
+			if (!p.ok) return p;
+			if (p.app !== null) apps.push(`${p.app}: eligible ${e.accessId ?? "member"} of ${group}`);
+		}
+	}
+	if (groups.size) {
+		const sps = await list(get, base, token, `${base}/v1.0/servicePrincipals?$select=id,displayName`);
+		if (!sps.ok) return sps;
+		for (const sp of sps.items as { id?: string; displayName?: string }[]) {
+			if (!sp?.id) continue;
+			const owned = await list(get, base, token, `${base}/v1.0/servicePrincipals/${encodeURIComponent(sp.id)}/ownedObjects?$select=id`);
+			if (!owned.ok) return owned;
+			for (const o of owned.items as { id?: string }[]) {
+				const group = groups.get(o?.id ?? "");
+				if (group !== undefined) apps.push(`${sp.displayName ?? sp.id}: owner of ${group}`);
+			}
 		}
 	}
 	return { ok: true, apps: [...new Set(apps)].sort() };
@@ -282,19 +371,22 @@ export function exchangeChecks(rows: ExchangeRows, mailbox: string, deny: readon
 		return Array.isArray(r) ? r : null;
 	};
 	const mail = (box: string) => (list(box) ?? []).filter((r) => readsMail(r.GrantedPermissions));
-	const own = mail(mailbox);
-	out.push({ check: `exchange: mail roles in scope for ${mailbox}`, pass: own.length > 0 && own.every((r) => r.InScope === true || r.InScope === "True"), detail: JSON.stringify(own.map((r) => [r.RoleName, r.InScope])) });
-	for (const box of deny) {
+	// Every mail role of a mailbox in the tenant has this InScope; a row the checker cannot read leaves it unknown.
+	const scoped = (box: string, want: boolean) => {
 		const rs = mail(box);
-		out.push({ check: `exchange: mail roles out of scope for ${box}`, pass: rs.length > 0 && rs.every((r) => r.InScope === false || r.InScope === "False"), detail: JSON.stringify(rs.map((r) => [r.RoleName, r.InScope])) });
-	}
+		const unknown = unreadable(list(box) ?? []);
+		return { pass: verdict((rs.length > 0 || unknown) && rs.every((r) => scopeOf(r.InScope) === want), unknown), detail: JSON.stringify(rs.map((r) => [r.RoleName, r.InScope])) };
+	};
+	out.push({ check: `exchange: mail roles in scope for ${mailbox}`, ...scoped(mailbox, true) });
+	for (const box of deny) out.push({ check: `exchange: mail roles out of scope for ${box}`, ...scoped(box, false) });
 	for (const box of outside) {
 		const r = rows[box];
-		const error = r && !Array.isArray(r) && typeof r.error === "string" ? r.error.trim() : "";
+		const error = r && !Array.isArray(r) && typeof r.error === "string" && !r.conflicting ? r.error.trim() : "";
 		out.push({ check: `exchange: ${box} is outside the tenant`, pass: error !== "", detail: error || JSON.stringify(r ?? null) });
 	}
-	const org = Object.values(rows).flatMap((r) => (Array.isArray(r) ? r : [])).filter((r) => readsMail(r.GrantedPermissions) && r.ScopeType === "Organization");
-	out.push({ check: "exchange: no mail role assigned organization-wide", pass: org.length === 0, detail: JSON.stringify(org.map((r) => r.RoleName)) });
+	const orgRows = Object.values(rows).flatMap((r) => (Array.isArray(r) ? r : [])).filter((r) => r.ScopeType === "Organization");
+	const org = orgRows.filter((r) => readsMail(r.GrantedPermissions));
+	out.push({ check: "exchange: no mail role assigned organization-wide", pass: verdict(org.length === 0, unreadable(orgRows)), detail: JSON.stringify(org.map((r) => r.RoleName)) });
 	return out;
 }
 
@@ -312,40 +404,49 @@ export type Rbac = {
 };
 type Principal = Rbac["principals"][number];
 
-const inScope = (v: unknown): boolean => v === true || v === "True";
-// The scope types that limit a grant. Any other, Organization or one the file did not spell, counts as every mailbox.
-const SCOPED = new Set(["CustomRecipientScope", "AdministrativeUnit"]);
 const array = <T>(v: unknown): T[] | null => (Array.isArray(v) ? (v as T[]) : null);
+// A management scope's filter that the checker can judge: CustomAttribute1 alone, which only the owner and the writers
+// the Graph scan fails on can set. Any other property may have a writer the scan does not know.
+const JUDGED_FILTER = /^CustomAttribute1 -eq '[^']*'$/;
 
 // Four checks on the RBAC inventory: every app that holds a role assignment was tested, and holds only application
 // roles (an Exchange management role lets it manage RBAC); no other app can read the business's mailbox or holds a mail
 // role organization-wide; the business's own app reads mail only through its own scope; and that scope's filter is the
-// runbook's and holds the business's mailbox alone. A PowerShell 5.1 file, whose arrays ConvertTo-Json wraps in an
-// object, fails every check.
+// runbook's and holds the business's mailbox alone. Another app's mail role passes only when Exchange says it is out of
+// scope for the mailbox, through a CustomRecipientScope the file lists once with a judged filter: an administrative
+// unit, which an admin can give the mailbox, or a scope the checker cannot judge, fails. A file whose arrays are
+// wrapped in an object fails every check.
 export function rbacChecks(r: Rbac, own: { app: string; scope: string; mailbox: string }): Check[] {
 	const principals = array<Principal>(r?.principals);
 	const assignments = array<Rbac["assignments"][number]>(r?.assignments);
+	const scopes = array<Rbac["scopes"][number]>(r?.scopes) ?? [];
 	const ids = (p: Principal) => [p.AppId, p.ObjectId, p.DisplayName].filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase());
 	const tested = new Set((principals ?? []).flatMap(ids));
 	const untested = (assignments ?? []).filter((a) => !tested.has(String(a.RoleAssigneeName ?? "").toLowerCase()) || !String(a.Role ?? "").startsWith("Application "));
-	const errored = (principals ?? []).filter((p) => typeof p.Error === "string" && p.Error.trim() !== "");
-	const mailRows = (p: Principal) => (array<Row>(p.Rows) ?? []).filter((x) => readsMail(x.GrantedPermissions));
+	const rowsOf = (p: Principal) => array<Row>(p.Rows) ?? [];
+	const errored = (principals ?? []).filter((p) => (typeof p.Error === "string" && p.Error.trim() !== "") || unreadable(rowsOf(p)));
+	const mailRows = (p: Principal) => rowsOf(p).filter((x) => readsMail(x.GrantedPermissions));
 	const app = own.app.toLowerCase();
 	const isOwn = (p: Principal) => String(p.AppId ?? "").toLowerCase() === app;
-	const others = (principals ?? []).filter((p) => !isOwn(p)).flatMap((p) => mailRows(p).filter((x) => inScope(x.InScope) || !SCOPED.has(String(x.ScopeType))).map((x) => [p.DisplayName ?? p.AppId, x.RoleName, x.AllowedResourceScope]));
+	const judged = (name: unknown) => {
+		const s = scopes.filter((x) => x.Name === name);
+		return s.length === 1 && JUDGED_FILTER.test(String(s[0]?.RecipientFilter));
+	};
+	const fenced = (x: Row) => scopeOf(x.InScope) === false && x.ScopeType === "CustomRecipientScope" && judged(x.AllowedResourceScope);
+	const others = (principals ?? []).filter((p) => !isOwn(p)).flatMap((p) => mailRows(p).filter((x) => !fenced(x)).map((x) => [p.DisplayName ?? p.AppId, x.RoleName, x.AllowedResourceScope, x.ScopeType, x.InScope]));
 	const mine = (principals ?? []).filter(isOwn).flatMap(mailRows);
-	const scope = (array<Rbac["scopes"][number]>(r?.scopes) ?? []).filter((x) => x.Name === own.scope);
+	const scope = scopes.filter((x) => x.Name === own.scope);
 	const boxes = (array<string>(r?.in_scope) ?? []).map((x) => String(x).toLowerCase());
 	return [
 		{
 			check: "exchange rbac: every app with a role assignment was tested",
 			pass: !principals || !assignments || untested.length ? false : errored.length ? null : true,
-			detail: JSON.stringify({ untested: untested.map((a) => [a.RoleAssigneeName, a.Role]), errored: errored.map((p) => [p.DisplayName ?? p.AppId, p.Error]) }),
+			detail: JSON.stringify({ untested: untested.map((a) => [a.RoleAssigneeName, a.Role]), errored: errored.map((p) => [p.DisplayName ?? p.AppId, p.Error || "a GrantedPermissions the checker cannot read"]) }),
 		},
 		{ check: `exchange rbac: only ${own.app} can read ${own.mailbox}, and no app reads every mailbox`, pass: principals !== null && others.length === 0, detail: JSON.stringify(others) },
 		{
 			check: `exchange rbac: ${own.app} reads mail only through ${own.scope}`,
-			pass: mine.length > 0 && mine.every((x) => x.ScopeType === "CustomRecipientScope" && x.AllowedResourceScope === own.scope && inScope(x.InScope)),
+			pass: mine.length > 0 && mine.every((x) => x.ScopeType === "CustomRecipientScope" && x.AllowedResourceScope === own.scope && scopeOf(x.InScope) === true),
 			detail: JSON.stringify(mine.map((x) => [x.RoleName, x.AllowedResourceScope, x.ScopeType, x.InScope])),
 		},
 		{
@@ -374,26 +475,46 @@ const text = (v: unknown): string => {
 };
 const same = (a: unknown, b: string) => text(a).toLowerCase() === b.toLowerCase();
 const rowOf = (x: Record<string, unknown>): Row => ({ RoleName: text(x?.RoleName), GrantedPermissions: x?.GrantedPermissions as string, AllowedResourceScope: text(x?.AllowedResourceScope), ScopeType: text(x?.ScopeType), InScope: x?.InScope });
-const rowsOf = (t: Test): Row[] | { error: string } => (text(t.Error).trim() ? { error: text(t.Error) } : ((array<Record<string, unknown>>(t.Rows) ?? []).map(rowOf)));
-
-// The business's app's tests, keyed by mailbox, for exchangeChecks.
-export function exchangeRowsFrom(inv: Inventory, app: string): ExchangeRows {
-	return Object.fromEntries((array<Test>(inv?.tests) ?? []).filter((t) => same(t?.AppId, app)).map((t) => [text(t.Resource), rowsOf(t)]));
+// Every test of one app against one mailbox, as one result no better than the worst of them: the rows of those that
+// answered, and the errors of those that failed.
+function merged(ts: readonly Test[]): { rows: Row[]; errors: string[] } {
+	const rows: Row[] = [];
+	const errors: string[] = [];
+	for (const t of ts) {
+		if (text(t.Error).trim()) errors.push(text(t.Error));
+		else rows.push(...(array<Record<string, unknown>>(t.Rows) ?? []).map(rowOf));
+	}
+	return { rows, errors };
 }
 
-// The RBAC inventory rbacChecks reads. A role assignment counts when its assignee is a service principal or its role is
-// an application role, in any case Exchange spells it. Each service principal carries its test against the business's
-// mailbox; one with none is unknown. Anything not an array, as PowerShell 5.1 writes one, passes through and fails.
+// The business's app's tests, keyed by mailbox, for exchangeChecks. Two tests of one mailbox merge: rows when none
+// failed, the error when all did, and the error marked conflicting when some did, which fails every check.
+export function exchangeRowsFrom(inv: Inventory, app: string): ExchangeRows {
+	const byBox = new Map<string, Test[]>();
+	for (const t of (array<Test>(inv?.tests) ?? []).filter((x) => same(x?.AppId, app))) byBox.set(text(t.Resource), [...(byBox.get(text(t.Resource)) ?? []), t]);
+	return Object.fromEntries(
+		[...byBox].map(([box, ts]) => {
+			const { rows, errors } = merged(ts);
+			return [box, !errors.length ? rows : errors.length < ts.length ? { error: errors.join("; "), conflicting: true as const } : { error: errors.join("; ") }];
+		}),
+	);
+}
+
+// The RBAC inventory rbacChecks reads. A role assignment counts when its assignee is a service principal, its role is
+// an application role, in any case Exchange spells them, or its assignee names a listed service principal. Each service
+// principal carries its tests against the business's mailbox, merged: every row they hold, and an error when one
+// failed or there is none. Anything not an array passes through and fails.
 export function rbacFrom(inv: Inventory, mailbox: string): Rbac {
 	const tests = array<Test>(inv?.tests);
 	const objects = (v: unknown) => array<Record<string, unknown>>(v)?.filter((x) => typeof x === "object" && x !== null);
+	const listed = new Set((objects(inv?.principals) ?? []).flatMap((p) => [p.AppId, p.ObjectId, p.DisplayName].map((x) => text(x).toLowerCase()).filter(Boolean)));
 	const assignments = objects(inv?.assignments)
-		?.filter((a) => same(a.RoleAssigneeType, "ServicePrincipal") || text(a.Role).toLowerCase().startsWith("application "))
+		?.filter((a) => same(a.RoleAssigneeType, "ServicePrincipal") || text(a.Role).toLowerCase().startsWith("application ") || listed.has(text(a.RoleAssigneeName).toLowerCase()))
 		.map((a) => ({ Name: text(a.Name), Role: text(a.Role), RoleAssigneeName: text(a.RoleAssigneeName), RoleAssigneeType: text(a.RoleAssigneeType) }));
 	const principals = objects(inv?.principals)?.map((p) => {
 		const t = (tests ?? []).filter((x) => same(x?.AppId, text(p.AppId)) && same(x?.Resource, mailbox));
-		const rows = t.length === 1 ? rowsOf(t[0] as Test) : { error: t.length ? "more than one Test-ServicePrincipalAuthorization result" : "no Test-ServicePrincipalAuthorization result" };
-		return { AppId: text(p.AppId), ObjectId: text(p.ObjectId), DisplayName: text(p.DisplayName), Rows: Array.isArray(rows) ? rows : [], Error: Array.isArray(rows) ? null : rows.error };
+		const { rows, errors } = merged(t);
+		return { AppId: text(p.AppId), ObjectId: text(p.ObjectId), DisplayName: text(p.DisplayName), Rows: rows, Error: t.length ? errors.join("; ") || null : "no Test-ServicePrincipalAuthorization result" };
 	});
 	const scopes = objects(inv?.scopes)?.map((x) => ({ Name: text(x.Name), RecipientFilter: text(x.RecipientFilter) }));
 	const inScopeBoxes = objects(inv?.recipients)?.map((x) => text(x.PrimarySmtpAddress));
