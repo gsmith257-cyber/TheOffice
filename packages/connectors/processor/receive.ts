@@ -132,17 +132,25 @@ export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_4
 // check and the append run under the chain heads, so deliveries and backfills at the same moment take turns.
 async function truncated(r: Receiver, payload: { list: string } & Record<string, unknown>, once: { event: string; payout: string } | null = null): Promise<void> {
 	const cut = { connector: r.connector, ...payload };
-	const c = await r.pool.connect();
-	try {
-		await c.query("begin");
-		await c.query("select lock_chain_heads()");
-		await c.query(
+	await underChainHeads(r, (c) =>
+		c.query(
 			`select append_event($1, 'backfill.truncated', b.entity, b.id, (select id from policy_version where entity = b.entity order by version desc limit 1), $3)
 			from connector k join business b on b.id = k.business where k.id = $2
 			and ($4::jsonb is null or not exists (select from event e where e.type = 'backfill.truncated' and e.entity = b.entity and e.payload @> $4))`,
 			[newId("event"), r.connector, cut, once && { connector: r.connector, list: cut.list, ...once }],
-		);
+		),
+	);
+}
+
+// One transaction under the chain heads, which every writer of the trail takes in turn.
+async function underChainHeads<T>(r: Receiver, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+	const c = await r.pool.connect();
+	try {
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		const out = await body(c);
 		await c.query("commit");
+		return out;
 	} catch (err) {
 		await c.query("rollback");
 		throw err;
@@ -166,11 +174,8 @@ async function store(r: Receiver, e: ProcessorEvent): Promise<Received> {
 		await truncated(r, { list: "balance_transactions", type: e.type, ...once, pages: err.pages }, once);
 		return { status: 200, stored: false, reason: ITEMS_CUT };
 	}
-	const c = await r.pool.connect();
-	try {
-		await c.query("begin");
-		await c.query("select lock_chain_heads()");
-		const stored = await c.query(
+	const stored = await underChainHeads(r, (c) =>
+		c.query(
 			`insert into processor_event (connector, id, entity, business, type, charge, payout, amount_cents, country, order_ref, occurred_at, arrival_on, items)
 			select k.id, $2, b.entity, b.id, $3, $4, $5, $6, $7, $8, $9, $10, $11 from connector k join business b on b.id = k.business where k.id = $1
 			on conflict do nothing`,
@@ -187,15 +192,9 @@ async function store(r: Receiver, e: ProcessorEvent): Promise<Received> {
 				payout ? payout.arrival_on : null,
 				items === null ? null : JSON.stringify(items),
 			],
-		);
-		await c.query("commit");
-		return { status: 200, stored: stored.rowCount === 1 };
-	} catch (err) {
-		await c.query("rollback");
-		throw err;
-	} finally {
-		c.release();
-	}
+		),
+	);
+	return { status: 200, stored: stored.rowCount === 1 };
 }
 
 // Hosted checkout for one order: the session's page on Stripe, where the customer pays. Nothing is stored until the
