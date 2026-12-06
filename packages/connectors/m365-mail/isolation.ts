@@ -2,7 +2,8 @@
 // gate G-27). The operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
 //
 //   M365_TOKEN_APP=<business A's app token> \
-//   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All and RoleManagement.Read.Directory> \
+//   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All, RoleManagement.Read.Directory, Group.ReadBasic.All
+//   and Member.Read.Hidden> \
 //   node packages/connectors/m365-mail/isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> \
 //     --last-scope-change <ISO time> [--exchange <Test-ServicePrincipalAuthorization results.json>]
 //
@@ -61,6 +62,13 @@ export const readsMail = (p: unknown): boolean => (Array.isArray(p) ? p : [p]).s
 //   permissions to any API, ConsentRequest.ReadWrite.All, which approves consent requests, and
 //   Policy.ReadWrite.PermissionGrant, which sets who may consent to what. And RoleManagement.ReadWrite.Exchange, which
 //   creates Exchange role assignments and management scopes.
+//   Read 6 December 2026, same page: DelegatedAdminRelationship.ReadWrite.All, which manages delegated admin
+//   relationships and their role assignments; RoleManagementPolicy.ReadWrite.*, which rewrites the PIM policies that
+//   guard activation of directory roles, groups and app roles; User-PasswordProfile.ReadWrite.All, which "reset[s]
+//   passwords for all users", and UserAuthenticationMethod.ReadWrite.All and every UserAuthMethod-*.ReadWrite.All, which
+//   write a user's sign-in methods, so an app with one can take over an admin's account; and the TeamsAppInstallation
+//   permissions that "manage permission grants", which grant resource-specific consent to apps. Learn's list of RSC
+//   permissions holds none that reads mail today, so those count because they grant consent.
 //   Office 365 Exchange Online: Exchange.ManageAsApp, with which an app holding an Exchange admin role runs Exchange's
 //   admin cmdlets, RBAC for Applications included
 //   (https://learn.microsoft.com/powershell/exchange/connect-exo-powershell-managed-identity gives its id).
@@ -87,13 +95,47 @@ const GRANTS_MAIL: Record<string, Readonly<Record<string, string>>> = {
 		"AgentIdentityBlueprint.ReadWrite.All": "7fddd33b-d884-4ec0-8696-72cff90ff825",
 		"ConsentRequest.ReadWrite.All": "9f1b81a7-0223-4428-bfa4-0bcb5535f27d",
 		"Policy.ReadWrite.PermissionGrant": "a402ca1c-2696-4531-972d-6e5ee4aa11ea",
+		"DelegatedAdminRelationship.ReadWrite.All": "cc13eba4-8cd8-44c6-b4d4-f93237adce58",
+		"RoleManagementPolicy.ReadWrite.AzureADGroup": "b38dcc4d-a239-4ed6-aa84-6c65b284f97c",
+		"RoleManagementPolicy.ReadWrite.Directory": "31e08e0a-d3f7-4ca2-ac39-7343fb83e8ad",
+		"RoleManagementPolicy.ReadWrite.EntraAppRole": "ec563bdb-80dc-47c0-81d3-bff47cc6ac06",
+		"TeamsAppInstallation.ManageSelectedForChat.All": "22b74aab-d9e4-46f7-9424-f24b42307227",
+		"TeamsAppInstallation.ManageSelectedForTeam.All": "b448d252-1f26-4227-b6ff-21ab510975a2",
+		"TeamsAppInstallation.ManageSelectedForUser.All": "e97a9235-5b3c-43c4-b37d-6786a173fae4",
+		"TeamsAppInstallation.ReadWriteAndConsentForChat.All": "6e74eff9-4a21-45d6-bc03-3a20f61f8281",
+		"TeamsAppInstallation.ReadWriteAndConsentForTeam.All": "b0c13be0-8e20-4bc5-8c55-963c23a39ce9",
+		"TeamsAppInstallation.ReadWriteAndConsentForUser.All": "32ca478f-f89e-41d0-aaf8-101deb7da510",
+		"TeamsAppInstallation.ReadWriteAndConsentSelfForChat.All": "ba1ba90b-2d8f-487e-9f16-80728d85bb5c",
+		"TeamsAppInstallation.ReadWriteAndConsentSelfForTeam.All": "1e4be56c-312e-42b8-a2c9-009600d732c0",
+		"TeamsAppInstallation.ReadWriteAndConsentSelfForUser.All": "a87076cf-6abd-4e56-8559-4dbdf41bef96",
+		"User-PasswordProfile.ReadWrite.All": "cc117bb9-00cf-4eb8-b580-ea2a878fe8f7",
+		"UserAuthenticationMethod.ReadWrite.All": "50483e42-d915-4231-9639-7fdb7fd190e5",
+		"UserAuthMethod-Email.ReadWrite.All": "e8ecb853-1435-4a49-95ba-ec5b31b11672",
+		"UserAuthMethod-External.ReadWrite.All": "c7a22c2e-5b01-4129-8159-6c8be2c78f16",
+		"UserAuthMethod-HardwareOATH.ReadWrite.All": "7e9ebcc1-90aa-4471-8051-e68d6b4e9c89",
+		"UserAuthMethod-MicrosoftAuthApp.ReadWrite.All": "c833c349-a1ab-4b6d-94a2-fa9a8674420c", // gitleaks:allow, a public permission id
+		"UserAuthMethod-Passkey.ReadWrite.All": "0400e371-7db1-4338-a269-96069eb65227", // gitleaks:allow, a public permission id
+		"UserAuthMethod-Password.ReadWrite.All": "f6d38dfd-ec08-4995-8f07-23e929df0936", // gitleaks:allow, a public permission id
+		"UserAuthMethod-Phone.ReadWrite.All": "6e85d483-7092-4375-babe-0a94a8213a58",
+		"UserAuthMethod-PlatformCred.ReadWrite.All": "1a87acf4-a9ca-4576-a974-452ea265d5f6",
+		"UserAuthMethod-QR.ReadWrite.All": "4869299f-18c3-40c8-98f2-222657e67db1",
+		"UserAuthMethod-ResourceKey.ReadWrite.All": "1bf7461f-222a-4525-9760-f7739228d0f4", // gitleaks:allow, a public permission id
+		"UserAuthMethod-SoftwareOATH.ReadWrite.All": "787442d4-3c6e-4e99-aa95-8ccca20a48ff",
+		"UserAuthMethod-TAP.ReadWrite.All": "627169a8-8c15-451c-861a-5b80e383de5c",
+		"UserAuthMethod-WindowsHello.ReadWrite.All": "f14eee8a-713e-45aa-8223-2ab74632db1a",
 	},
 	[EXCHANGE_APP_ID]: { "Exchange.ManageAsApp": "dc50a0fb-09a3-484d-be87-e023b12c6440" },
 };
-const grantsMail = (resource: string, r: { id: string; value?: string }): boolean => {
-	const known = GRANTS_MAIL[resource] ?? {};
-	return Object.hasOwn(known, r.value ?? "") || Object.values(known).includes(r.id);
+// Group.ReadWrite.All and GroupMember.ReadWrite.All write any group's members. Learn says managing a role-assignable
+// group's members also needs RoleManagement.ReadWrite.Directory, which the list above holds, but a group's owners can
+// manage it (https://learn.microsoft.com/entra/identity/role-based-access-control/groups-concept, read 6 December 2026),
+// so in a tenant that has a role-assignable group the scan fails closed on both.
+const GRANTS_MAIL_WITH_ROLE_GROUPS: Readonly<Record<string, string>> = {
+	"Group.ReadWrite.All": "62a82d76-70ea-41e2-9197-370581804d09",
+	"GroupMember.ReadWrite.All": "dbaae8cf-10b5-4b86-a4a1-f871c94c6695",
 };
+const matches = (known: Readonly<Record<string, string>>, r: { id: string; value?: string }): boolean => Object.hasOwn(known, r.value ?? "") || Object.values(known).includes(r.id);
+const grantsMail = (resource: string, r: { id: string; value?: string }, roleGroups: boolean): boolean => matches(GRANTS_MAIL[resource] ?? {}, r) || (roleGroups && resource === GRAPH_APP_ID && matches(GRANTS_MAIL_WITH_ROLE_GROUPS, r));
 
 // One mailbox read with the business app's token: 2xx is access, 401, 403 and 404 are denial, and anything else
 // (429, 5xx) leaves the result unknown.
@@ -106,8 +148,8 @@ async function read(get: Get, base: string, token: string, mailbox: string): Pro
 // Every app with an application permission that reads mail, on Microsoft Graph or on Office 365 Exchange Online. A
 // tenant always has Graph's service principal; one without Exchange Online's has no grant on it. Pages follow
 // @odata.nextLink only on the base's own host: a link to any other host leaves the scan unknown, and the scan token is
-// never sent there.
-export async function tenantWideMail(get: Get, base: string, token: string): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
+// never sent there. `roleGroups` says whether the tenant has a role-assignable group.
+export async function tenantWideMail(get: Get, base: string, token: string, roleGroups: boolean): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
 	const apps: string[] = [];
 	for (const appId of [GRAPH_APP_ID, EXCHANGE_APP_ID]) {
 		const sp = await get(`${base}/v1.0/servicePrincipals?$filter=${encodeURIComponent(`appId eq '${appId}'`)}&$select=id,appRoles`, token);
@@ -117,7 +159,7 @@ export async function tenantWideMail(get: Get, base: string, token: string): Pro
 			if (appId === GRAPH_APP_ID) return { ok: false, status: 404 };
 			continue;
 		}
-		const failed = await assignedMail(get, base, token, appId, resource, apps);
+		const failed = await assignedMail(get, base, token, appId, resource, apps, roleGroups);
 		if (failed !== null) return { ok: false, status: failed };
 	}
 	return { ok: true, apps: [...new Set(apps)].sort() };
@@ -139,8 +181,8 @@ async function list(get: Get, base: string, token: string, url: string): Promise
 
 // Adds to `apps` each app assigned one of the resource's roles that reads mail or can grant it. Null, or why the
 // listing failed.
-async function assignedMail(get: Get, base: string, token: string, appId: string, resource: { id: string; appRoles?: { id: string; value?: string }[] }, apps: string[]): Promise<number | string | null> {
-	const mailRoles = new Set((resource.appRoles ?? []).filter((r) => readsMail(r.value) || grantsMail(appId, r)).map((r) => r.id));
+async function assignedMail(get: Get, base: string, token: string, appId: string, resource: { id: string; appRoles?: { id: string; value?: string }[] }, apps: string[], roleGroups: boolean): Promise<number | string | null> {
+	const mailRoles = new Set((resource.appRoles ?? []).filter((r) => readsMail(r.value) || grantsMail(appId, r, roleGroups)).map((r) => r.id));
 	const assigned = await list(get, base, token, `${base}/v1.0/servicePrincipals/${resource.id}/appRoleAssignedTo`);
 	if (!assigned.ok) return assigned.status;
 	for (const a of assigned.items as { appRoleId?: string; principalDisplayName?: string; principalId?: string }[]) if (a?.appRoleId && mailRoles.has(a.appRoleId)) apps.push(a.principalDisplayName ?? a.principalId ?? "unnamed app");
@@ -176,11 +218,25 @@ const ROLES_THAT_GRANT_MAIL: Readonly<Record<string, string>> = {
 };
 const ROLE_IDS = new Map(Object.entries(ROLES_THAT_GRANT_MAIL).map(([name, id]) => [id, name]));
 
-// Every service principal that holds one of those Entra roles, as "<app>: <role>". It lists the directory's role
-// definitions and role assignments (rbacapplication-list-roledefinitions and rbacapplication-list-roleassignments,
-// RoleManagement.Read.Directory), then reads each assignee of a listed role as a service principal (serviceprincipal-get,
-// Application.Read.All). A 404 there is a user or a group, which this scan leaves to the owner.
-export async function directoryRoles(get: Get, base: string, token: string): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
+// The tenant's role-assignable groups by id, with their names: List groups with $filter=isAssignableToRole eq true
+// (group-list; Group.ReadBasic.All is the least privileged read permission it lists, read 6 December 2026). Only these
+// groups can hold an Entra role (entra/identity/role-based-access-control/groups-concept).
+export async function roleAssignableGroups(get: Get, base: string, token: string): Promise<{ ok: true; groups: Map<string, string> } | { ok: false; status: number | string }> {
+	const r = await list(get, base, token, `${base}/v1.0/groups?$filter=${encodeURIComponent("isAssignableToRole eq true")}&$select=id,displayName`);
+	if (!r.ok) return r;
+	const groups = new Map<string, string>();
+	for (const g of r.items as { id?: string; displayName?: string }[]) if (g?.id) groups.set(g.id, g.displayName ?? g.id);
+	return { ok: true, groups };
+}
+
+// Every service principal that holds one of those Entra roles, assigned or eligible in PIM, directly or through a
+// role-assignable group, as "<app>: <role>". It lists the directory's role definitions, role assignments and role
+// eligibility schedules (rbacapplication-list-roledefinitions, -roleassignments and -roleeligibilityschedules, all
+// readable with RoleManagement.Read.Directory, read 6 December 2026). An assignee that is a role-assignable group has
+// its members listed (group-list-members, Group.ReadBasic.All, and Member.Read.Hidden for a group with hidden
+// membership); groups cannot be nested in one. Any other assignee is read as a service principal (serviceprincipal-get,
+// Application.Read.All), and a 404 there is a user, which this scan leaves to the owner.
+export async function directoryRoles(get: Get, base: string, token: string, groups: ReadonlyMap<string, string>): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
 	const defs = await list(get, base, token, `${base}/v1.0/roleManagement/directory/roleDefinitions?$select=id,templateId,displayName,isBuiltIn`);
 	if (!defs.ok) return defs;
 	const risky = new Map(ROLE_IDS);
@@ -189,16 +245,25 @@ export async function directoryRoles(get: Get, base: string, token: string): Pro
 		const name = ROLE_IDS.get(d?.id ?? "") ?? ROLE_IDS.get(d?.templateId ?? "") ?? named ?? (d?.isBuiltIn === false ? `custom role ${d.displayName ?? d.id}` : undefined);
 		if (name && d?.id) risky.set(d.id, name);
 	}
-	const assigned = await list(get, base, token, `${base}/v1.0/roleManagement/directory/roleAssignments?$select=principalId,roleDefinitionId`);
-	if (!assigned.ok) return assigned;
 	const apps: string[] = [];
-	for (const a of assigned.items as { principalId?: string; roleDefinitionId?: string }[]) {
-		const role = risky.get(a?.roleDefinitionId ?? "");
-		if (!role || !a.principalId) continue;
-		const sp = await get(`${base}/v1.0/servicePrincipals/${encodeURIComponent(a.principalId)}?$select=id,displayName`, token);
-		if (sp.status === 404) continue;
-		if (sp.status !== 200) return { ok: false, status: sp.status };
-		apps.push(`${(sp.json as { displayName?: string } | null)?.displayName ?? a.principalId}: ${role}`);
+	for (const [kind, how] of [["roleAssignments", ""], ["roleEligibilitySchedules", " (eligible)"]] as const) {
+		const held = await list(get, base, token, `${base}/v1.0/roleManagement/directory/${kind}?$select=principalId,roleDefinitionId`);
+		if (!held.ok) return held;
+		for (const a of held.items as { principalId?: string; roleDefinitionId?: string }[]) {
+			const role = risky.get(a?.roleDefinitionId ?? "");
+			if (!role || !a.principalId) continue;
+			const group = groups.get(a.principalId);
+			if (group !== undefined) {
+				const members = await list(get, base, token, `${base}/v1.0/groups/${encodeURIComponent(a.principalId)}/members`);
+				if (!members.ok) return members;
+				for (const m of members.items as { "@odata.type"?: string; id?: string; displayName?: string }[]) if (m?.["@odata.type"] === "#microsoft.graph.servicePrincipal") apps.push(`${m.displayName ?? m.id}: ${role}${how} through ${group}`);
+				continue;
+			}
+			const sp = await get(`${base}/v1.0/servicePrincipals/${encodeURIComponent(a.principalId)}?$select=id,displayName`, token);
+			if (sp.status === 404) continue;
+			if (sp.status !== 200) return { ok: false, status: sp.status };
+			apps.push(`${(sp.json as { displayName?: string } | null)?.displayName ?? a.principalId}: ${role}${how}`);
+		}
 	}
 	return { ok: true, apps: [...new Set(apps)].sort() };
 }
@@ -298,8 +363,9 @@ export async function isolationReport(get: Get, i: Inputs): Promise<{ code: 0 | 
 		const r = await read(get, i.base, i.appToken, box);
 		checks.push({ check: `graph: app is denied ${box}`, pass: r === "unknown" ? null : r === "denied", detail: r });
 	}
-	const scan = await tenantWideMail(get, i.base, i.scanToken);
-	const roles = await directoryRoles(get, i.base, i.scanToken);
+	const groups = await roleAssignableGroups(get, i.base, i.scanToken);
+	const scan = groups.ok ? await tenantWideMail(get, i.base, i.scanToken, groups.groups.size > 0) : groups;
+	const roles = groups.ok ? await directoryRoles(get, i.base, i.scanToken, groups.groups) : groups;
 	for (const [check, r] of [
 		["graph: no app holds a tenant-wide grant that reads mail, or one that can grant it", scan],
 		["graph: no app holds an Entra role that reads mail or can grant it", roles],
