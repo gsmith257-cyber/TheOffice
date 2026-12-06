@@ -189,6 +189,34 @@ test("The owner releases by hand a one-off reservation the policy in force would
 	}
 });
 
+test("The policy page offers no Release for a flagged one-off whose capability an executor already claimed (05-treasury)", async () => {
+	const h = await harness("claimed");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const q = async (sql: string, values: unknown[] = []) => (await h.s.admin.query(sql, values)).rows;
+		const at = new Date().toISOString() as never;
+		const once = await h.submitOnce();
+		assert.ok((await h.a.decide({ request: once.request, approver: h.role.gm, outcome: { outcome: "approved", expires_at: h.purchase().expires_at as never }, at })).ok);
+		const reserved = await h.a.reserve({ request: once.request, at });
+		assert.ok(reserved.ok && reserved.value.reservation);
+		const one = reserved.value.reservation;
+		assert.ok((await h.a.issue({ request: once.request, at })).ok);
+		// The executor's claim: the capability's claimed_at, which control's release checks.
+		await q("update capability set claimed_at = now() where action_request = $1", [once.request]);
+		const policy = (await q("select document from policy_version where entity = $1 order by version desc limit 1", [h.entity]))[0].document;
+		const high = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
+		const body = field((await c.post("/policy/preview", { document: JSON.stringify(high) })).html, "body");
+		assert.match((await c.post("/policy/publish", { body, signature: h.signBody(body) })).html, /Published\./);
+		const row = new RegExp(`<tr data-reservation="${one}">.*?</tr>`).exec((await c.get("/policy")).html)?.[0] ?? "";
+		assert.match(row, /An executor claimed it/);
+		assert.doesNotMatch(row, /<form/);
+		assert.match((await c.post("/reservations/release", { reservation: one })).html, /Control refused: capability claimed\./);
+	} finally {
+		await h.close();
+	}
+});
+
 test("The passkey page enrolls the owner's passkey in the browser, and no page takes a private key", async () => {
 	const c = await signedIn();
 	const page = await c.get("/passkey");
@@ -265,6 +293,34 @@ test("The owner who lost the only passkey removes it with the owner key from the
 		assert.match((await c.post("/decisions/sign", { body, signature: h.authenticator.sign(body) })).html, /Control refused: owner signature required\./, "the lost passkey signs nothing");
 		assert.match((await c.post("/decisions/sign", { body, signature: b.sign(body) })).html, /Signed\. The owner decision record is version 1\./);
 		assert.deepEqual(await h.a.startRefusals("production", "2026-12-05" as never), []);
+	} finally {
+		await h.close();
+	}
+});
+
+test("The passkey page lists the passkeys control verifies, not the owner_passkey rows: a forged enrollment or removal row changes nothing", async () => {
+	const h = await harness("forged");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const a = h.authenticator.passkey.credentialId;
+		const credentials = async () => (/data-enroll data-rp-id="localhost" data-owner="[^"]*" data-credentials="([^"]*)"/.exec((await c.get("/passkey")).html)?.[1] ?? "").split(" ").filter(Boolean);
+		// office_control inserts rows that the owner key and no enrolled passkey signed.
+		const forged = softPasskey("localhost", h.base);
+		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [h.entity, forged.passkey.credentialId, canonical({ ...forged.record, signature: forged.sign(canonical(forged.record)) })]);
+		assert.deepEqual(await credentials(), [a], "a forged enrollment is not listed");
+		// The owner loses the only real passkey: with the forged row left, the page offers Create again.
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: a, removed_at: new Date().toISOString() }) })).html, /Removed\./);
+		const none = (await c.get("/passkey")).html;
+		assert.match(none, /No passkey is enrolled yet/);
+		assert.match(none, /<button class="primary">Create a passkey<\/button>/);
+		assert.doesNotMatch(none, /action="\/passkey\/remove"/);
+		const b = softPasskey("localhost", h.base);
+		assert.match((await c.post("/passkey/enroll", { document: h.operatorSigns(b.record) })).html, /Enrolled\./);
+		await h.s.control.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', '{}')", [h.entity, b.passkey.credentialId]);
+		assert.deepEqual(await credentials(), [b.passkey.credentialId], "a forged removal hides no passkey control still accepts");
+		assert.match((await c.post("/passkey/remove", { document: h.operatorSigns({ credential_id: b.passkey.credentialId, removed_at: new Date().toISOString() }) })).html, /Removed\./, "nor blocks the owner's signed removal");
+		assert.deepEqual(await credentials(), []);
 	} finally {
 		await h.close();
 	}

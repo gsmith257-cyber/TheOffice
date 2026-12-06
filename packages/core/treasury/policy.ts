@@ -97,3 +97,15 @@ export function parsePolicy(raw: unknown): Parsed<Policy> {
 	};
 	return errors.length ? { ok: false, errors } : { ok: true, value: deepFreeze(policy) };
 }
+
+// The dotted paths of the keys in a policy document that parsePolicy does not read. A new version may hold none
+// (G-08): the console's preview and control's publish refuse it, so the owner never signs a rule nothing enforces. A
+// stored version is read with parsePolicy alone, which leaves such keys out, so a version stored with one never stops
+// control from starting or reading it.
+export function unknownPolicyKeys(raw: unknown, policy: Policy): string[] {
+	const walk = (r: unknown, known: unknown, at: string): string[] =>
+		typeof r === "object" && r !== null && !Array.isArray(r)
+			? Object.keys(r).flatMap((k) => (Object.hasOwn(known as object, k) ? walk((r as Record<string, unknown>)[k], (known as Record<string, unknown>)[k], `${at}${k}.`) : [`${at}${k}`]))
+			: [];
+	return walk(raw, policy, "");
+}

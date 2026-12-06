@@ -16,8 +16,9 @@
 | `stops()` | `StopRow[]`: unreleased holds of class `stop` | `hold` |
 | `standing(now)` | `StandingRow[]`: every standing authorization, live or lapsed | `standing_authorization` |
 | `policy()`, `state(now)` | the latest policy version, and the treasury state with its policy | `policy_version`, treasury's loader |
+| `kept()` | the open reservations the owner cannot release by hand, and why: an executor claimed its capability, `capability_claimed`, or it is a subscription's month, `subscription_month`. The Policy page shows neither with a Release | `reservation`, `capability`, `business` |
 | `decisions()` | the latest owner decision record's version and decisions. Whether it is in force is control's own `startCheck`, which the page shows: a signature that no longer verifies, or a decision missing or past its review date, with the version to sign again | `owner_decision_record` |
-| `passkeys()` | the credential ids of the enrolled passkeys not removed, oldest first, for the browser's allowed credentials | `owner_passkey` |
+| control's `passkeys()` | the credential ids of the passkeys whose enrollment the owner key or an enrolled passkey signed and that no signed removal withdrew, oldest first: the passkey page's list, its Create and Remove, and the browser's allowed credentials. A row nobody signed adds or hides nothing | control's `passkeysOf` over `owner_passkey` |
 
 ### Commands: `server.ts`
 
@@ -30,7 +31,7 @@
 | Stop one action class of a business, one business, the entity or the whole portfolio | `stop` | the scope names no business, entity or kind that exists here: `unknown_target`; or a stop-runbook kind, which no stop blocks: `not_stoppable` |
 | Resume | `releaseHold` | an open reconciliation difference (G-10) |
 | Release a one-off reservation the Policy page flags under the policy in force | `releaseReservation`, which calls treasury's `releaseByHand` with the owner's session on `reservation.released` | an executor claimed its capability: `capability_claimed`; a subscription's month, which only cancelling the subscription ends: `subscription_month`; the policy in force still approves it: `not_flagged`; or treasury holds no such open reservation |
-| Sign a policy version | `publishPolicy` with the document the owner's key signed | the signature does not verify, `parsePolicy` refuses it (G-08), or its effective time is not after the latest version's: `stale_policy`. The console refuses a policy that fails `parsePolicy` before it offers a signature. |
+| Sign a policy version | `publishPolicy` with the document the owner's key signed | the signature does not verify, `parsePolicy` refuses it (G-08), or its effective time is not after the latest version's: `stale_policy`. A version with a key the policy does not define: `unknown_policy_key`. The console refuses a policy that fails `parsePolicy`, or holds such a key, before it offers a signature. |
 | Sign a standing authorization | `signStanding` | `parseStanding` refuses it: an excluded act, over 90 days, bad caps |
 | Add a passkey, or paste the operator's signed record for the first | `enrollPasskey` | neither the owner key nor an enrolled passkey signed the record, or the passkey was removed: `passkey_removed` |
 | Remove a passkey with another passkey, or paste the removal the operator signed with the owner key | `removePasskey` | the signature does not verify, or the passkey is not enrolled: `wrong_state` |

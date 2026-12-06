@@ -11,7 +11,8 @@ import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
 const name = `office_test_${process.pid}`;
-const url = Object.assign(new URL(admin), { pathname: `/${name}` }).toString();
+const at = (db: string) => Object.assign(new URL(admin), { pathname: `/${db}` }).toString();
+const url = at(name);
 
 const OWNER = "set role office_owner;";
 const as = (role: string) => `set session authorization ${role};`;
@@ -34,6 +35,16 @@ const sqlAsync = (body: string, prefix = "") =>
 	});
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const json = <T>(r: Result): T => (ok(r), JSON.parse(r.stdout));
+// A migrate run in its own process, as `node migrate.ts` runs it.
+const migrateProcess = (db: string) =>
+	new Promise<Result>((resolve) => {
+		const p = spawn(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, DATABASE_URL: at(db) } });
+		let stdout = "";
+		let stderr = "";
+		p.stdout.on("data", (d) => (stdout += d));
+		p.stderr.on("data", (d) => (stderr += d));
+		p.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
+	});
 
 const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(26, "0")}`;
 const E = id("ent", 1), B = id("biz", 1), P = id("pol", 1), REQUESTER = id("role", 1), APPROVER = id("role", 2), REQ = id("req", 1);
@@ -44,9 +55,9 @@ const appendSql = (type: string, extra = "", field = "chain", payload = '{"n": 1
 const B2 = id("biz", 2), OTHER_REQ = id("req", 3);
 const migrations = readdirSync(new URL("migrations", import.meta.url)).filter((f) => f.endsWith(".sql")).length;
 
-before(() => {
+before(async () => {
 	ok(psql(admin, `create database ${name};`));
-	migrate(url);
+	await migrate(url);
 });
 after(() => psql(admin, `drop database if exists ${name} with (force);`));
 
@@ -66,19 +77,109 @@ function seed() {
 	seeded = true;
 }
 
-test("the migration gives an empty schema, and a rerun applies nothing", () => {
+test("the migration gives an empty schema, and a rerun applies nothing", async () => {
 	const r = sql(`select string_agg(relname || '=' || n, ',' order by relname) from (
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
 	assert.equal(r.stdout.trim(), `account=16,action_kind=15,capability_operation=9,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
-	assert.deepEqual(migrate(url), []);
+	assert.deepEqual(await migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
 
-test("migrating a cluster where a process role could reach the owner leaves no login role that can", () => {
+// Roles belong to the cluster, so two migrate runs on two of its databases update the same pg_authid rows. Runner A
+// waits in 0001 on a table a test transaction holds, after its own alter role; runners B, on another new database,
+// and C, on A's database, start then. Without a lock for the whole run, B's alter role waits for A and then fails
+// with "tuple concurrently updated", and C applies 0001 a second time.
+test("migrate runs started together on one cluster, on two databases and on one, all succeed", async () => {
+	const dbs = [`${name}_a`, `${name}_b`];
+	ok(psql(admin, dbs.map((d) => `create database ${d};`).join("\n")));
+	const waiting = async (db: string, n: number) => {
+		for (let i = 0; i < 300; i++) {
+			if (Number(psql(admin, `select count(*) from pg_stat_activity where datname = '${db}' and wait_event_type = 'Lock';`).stdout) >= n) return;
+			await wait(50);
+		}
+		assert.fail(`no migrate run waits on ${db}`);
+	};
+	const blocker = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", at(dbs[0] as string)]);
+	const runs: Promise<Result>[] = [];
+	const start = (db: string) => runs.push(migrateProcess(db));
+	try {
+		blocker.stdin.write("begin;\ncreate table public.entity (id int);\n\\echo held\n");
+		await new Promise((resolve) => blocker.stdout.once("data", resolve));
+		start(dbs[0] as string);
+		await waiting(dbs[0] as string, 1);
+		start(dbs[1] as string);
+		await waiting(dbs[1] as string, 1);
+		start(dbs[0] as string);
+		await waiting(dbs[0] as string, 2);
+		blocker.stdin.end("rollback;\n");
+		const results = await Promise.all(runs);
+		for (const r of results) ok(r);
+		for (const d of dbs) assert.equal(psql(at(d), "select count(*) from schema_migration;").stdout.trim(), String(migrations), d);
+	} finally {
+		blocker.kill();
+		await Promise.all(runs);
+		psql(admin, dbs.map((d) => `drop database if exists ${d} with (force);`).join("\n"));
+	}
+});
+
+// The run's lock session sits idle in its transaction while psql applies the migrations, longer than this timeout.
+test("a migrate run succeeds on a database whose sessions time out when idle in a transaction", async () => {
+	const db = `${name}_idle`;
+	ok(psql(admin, `create database ${db};\nalter database ${db} set idle_in_transaction_session_timeout = '300ms';`));
+	try {
+		const r = await migrateProcess(db);
+		assert.equal(r.status, 0, r.stderr);
+		assert.doesNotMatch(r.stderr, /session ended/, "the lock is held for the whole run");
+		assert.equal(psql(at(db), "select count(*) from schema_migration;").stdout.trim(), String(migrations));
+	} finally {
+		psql(admin, `drop database if exists ${db} with (force);`);
+	}
+});
+
+// Ending the lock's session only ends the lock early. The run waits in 0001 on a table a test transaction holds while
+// the server ends that session, and goes on once the table is free.
+test("a migrate run whose lock session the server ends still applies every migration and succeeds", async () => {
+	const db = `${name}_ended`;
+	ok(psql(admin, `create database ${db};`));
+	const blocker = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", at(db)]);
+	try {
+		blocker.stdin.write("begin;\ncreate table public.entity (id int);\n\\echo held\n");
+		await new Promise((resolve) => blocker.stdout.once("data", resolve));
+		const run = migrateProcess(db);
+		const lockHolder = `select pid from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'pg_catalog.pg_authid'::regclass and l.mode = 'ShareUpdateExclusiveLock' and l.granted and a.datname = '${db}'`;
+		for (let i = 0; i < 300 && psql(admin, `select count(*) from pg_stat_activity where datname = '${db}' and wait_event_type = 'Lock';`).stdout.trim() === "0"; i++) await wait(50);
+		assert.equal(psql(admin, `select count(pg_terminate_backend(pid)) from (${lockHolder}) l;`).stdout.trim(), "1");
+		blocker.stdin.end("rollback;\n");
+		const r = await run;
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stderr, /the lock's session ended/);
+		assert.equal(psql(at(db), "select count(*) from schema_migration;").stdout.trim(), String(migrations));
+	} finally {
+		blocker.kill();
+		psql(admin, `drop database if exists ${db} with (force);`);
+	}
+});
+
+// In the process that called it: a failed run must give its lock back, or every later run on the cluster waits.
+test("a migrate run that fails releases the cluster lock, and the next run succeeds", async () => {
+	const [bad, good] = [`${name}_bad`, `${name}_good`];
+	ok(psql(admin, `create database ${bad};\ncreate database ${good};`));
+	try {
+		ok(psql(at(bad), "create table public.entity (id int);"));
+		await assert.rejects(migrate(at(bad)), /relation "entity" already exists/);
+		const held = psql(admin, `select count(*) from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'pg_catalog.pg_authid'::regclass and l.mode = 'ShareUpdateExclusiveLock' and a.datname = '${bad}';`);
+		assert.equal(held.stdout.trim(), "0", "the failed run still holds its lock");
+		assert.equal((await migrate(at(good))).length, migrations);
+	} finally {
+		psql(admin, `drop database if exists ${bad} with (force);\ndrop database if exists ${good} with (force);`);
+	}
+});
+
+test("migrating a cluster where a process role could reach the owner leaves no login role that can", async () => {
 	const other = `${name}_roles`;
-	const otherUrl = Object.assign(new URL(admin), { pathname: `/${other}` }).toString();
+	const otherUrl = at(other);
 	ok(psql(admin, `
 		grant office_owner to office_runner with admin option;
 		grant office_control to office_runner;
@@ -86,7 +187,7 @@ test("migrating a cluster where a process role could reach the owner leaves no l
 		alter role office_runner createrole bypassrls;
 		create database ${other};`));
 	try {
-		migrate(otherUrl);
+		await migrate(otherUrl);
 		const r = json<{ reach: string[]; members: string[]; attrs: string[] }>(psql(admin, `select json_build_object(
 			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
 			'members', (select coalesce(json_agg(a.rolname || '>' || b.rolname), '[]') from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member
@@ -148,17 +249,17 @@ test("no process role can create a temp table", () => {
 	for (const role of matrix.roles) refused(sql("create temp table posting (entry text, amount_cents bigint);", as(role)), "42501", /permission denied to create temporary tables/);
 });
 
-test("a migrate run with nothing pending takes TEMP back from PUBLIC and every process role, as a restored dump needs", () => {
+test("a migrate run with nothing pending takes TEMP back from PUBLIC and every process role, as a restored dump needs", async () => {
 	ok(sql(`do $$ begin execute format('grant temporary on database %I to public, office_runner', current_database()); end $$;`));
-	assert.deepEqual(migrate(url), []);
+	assert.deepEqual(await migrate(url), []);
 	const r = sql(`select string_agg(r, ' ') from unnest(array['public', ${matrix.roles.map((r) => `'${r}'`).join(", ")}]) r where has_database_privilege(r, current_database(), 'temporary');`);
 	ok(r);
 	assert.equal(r.stdout.trim(), "");
 });
 
-test("a migrate run with nothing pending takes back a function grant that grants.json does not give", () => {
+test("a migrate run with nothing pending takes back a function grant that grants.json does not give", async () => {
 	ok(sql("grant execute on function restore_events to office_control;"));
-	assert.deepEqual(migrate(url), []);
+	assert.deepEqual(await migrate(url), []);
 	assert.equal(sql("select has_function_privilege('office_control', 'restore_events'::regproc, 'execute');").stdout.trim(), "f");
 });
 

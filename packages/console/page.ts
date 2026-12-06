@@ -5,7 +5,7 @@ import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
-import type { BatchItem, BusinessRow, Cash, DecisionsRow, InboxRow, StandingRow, StopRow } from "./read.ts";
+import type { BatchItem, BusinessRow, Cash, DecisionsRow, InboxRow, KeptOpen, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
 const raw = (html: string): Html => ({ html });
@@ -153,25 +153,31 @@ const ROWS: [string, (d: Derived) => number][] = [
 export const PREVIEW_ROWS = ROWS.map(([label]) => label);
 
 // The open reservations a policy would not approve (05-treasury, recheck before execution), and what ends each. With
-// csrf, the policy is in force and a one-off has its Release; a subscription's month never has one.
-type Flagged = { rows: Unapproved[]; months: ReadonlySet<string>; businesses: { id: string; name: string }[] };
+// csrf, the policy is in force and a one-off has its Release; one control keeps open never has one.
+type Flagged = { rows: Unapproved[]; kept: ReadonlyMap<string, KeptOpen>; businesses: { id: string; name: string }[] };
+const KEPT: Record<KeptOpen, string> = {
+	subscription_month: "Cancel the subscription to end it",
+	capability_claimed: "An executor claimed it, so it stays reserved until that call finishes",
+};
 function flaggedTable(f: Flagged, csrf: string | null): Html {
 	const name = (id: string) => f.businesses.find((b) => b.id === id)?.name ?? id;
-	const end = (u: Unapproved) =>
-		f.months.has(u.reservation)
-			? "Cancel the subscription to end it"
+	const end = (u: Unapproved) => {
+		const kept = f.kept.get(u.reservation);
+		return kept
+			? KEPT[kept]
 			: csrf && h`<form method="post" action="/reservations/release">${csrfField(csrf)}<input type="hidden" name="reservation" value="${u.reservation}"><button class="danger">Release</button></form>`;
+	};
 	return h`<table class="num"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th><th scope="col"><span class="visually-hidden">Ends by</span></th></tr></thead><tbody>${f.rows.map((u) => h`<tr data-reservation="${u.reservation}"><td>${name(u.business)}</td><td>${u.vendor}</td><td class="n">${money(u.amount)}</td><td>${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td>${u.needs ? TITLE[u.needs] : "nobody's limit"}</td><td>${end(u)}</td></tr>`)}</tbody></table>`;
 }
 
 export function policyPage(document: unknown, version: number, csrf: string, errors: string[] | null, draft: string | null, inForce: Flagged | null = null): Html {
 	return h`<p class="meta">The current policy is version ${version}. Edit the JSON, then preview it against today's treasury state before you sign.</p>
 ${errors ? h`<div class="banner refused" role="alert"><strong>Refused. This policy cannot be loaded:</strong><ul>${errors.map((e) => h`<li>${e}</li>`)}</ul></div>` : ""}
-${inForce?.rows.length ? h`<section class="panel" aria-labelledby="flagged"><h2 id="flagged">Open reservations this policy would not approve</h2><p class="meta">A policy change cancels none of them. Releasing a one-off frees its money at once, and its request can no longer execute. A subscription's months stay reserved until the subscription is cancelled.</p>${flaggedTable(inForce, csrf)}</section>` : ""}
+${inForce?.rows.length ? h`<section class="panel" aria-labelledby="flagged"><h2 id="flagged">Open reservations this policy would not approve</h2><p class="meta">A policy change cancels none of them. Releasing a one-off frees its money at once, and its request can no longer execute. One an executor already claimed stays reserved until that call finishes, and a subscription's months until the subscription is cancelled.</p>${flaggedTable(inForce, csrf)}</section>` : ""}
 <form method="post" action="/policy/preview" class="editor">${csrfField(csrf)}<label for="document">Policy document</label><textarea id="document" name="document" rows="28" spellcheck="false">${draft ?? JSON.stringify(document, null, 2)}</textarea><button class="primary">Preview</button></form>`;
 }
 
-export function previewPage(p: Preview, businesses: { id: string; name: string }[], months: ReadonlySet<string>, csrf: string, body: string, signer: Signer): Html {
+export function previewPage(p: Preview, businesses: { id: string; name: string }[], kept: ReadonlyMap<string, KeptOpen>, csrf: string, body: string, signer: Signer): Html {
 	const reviewed = p.reviewed;
 	const cell = (d: Derived | null, f: (d: Derived) => number, base: number) => {
 		if (!d) return h`<td class="n muted">n/a</td>`;
@@ -183,7 +189,7 @@ export function previewPage(p: Preview, businesses: { id: string; name: string }
 ${ROWS.map(([label, f]) => h`<tr><td>${label}</td>${cell(p.current, f, f(p.current))}${cell(p.proposed, f, f(p.current))}${cell(reviewed.ok ? reviewed.value : null, f, f(p.current))}</tr>`)}</tbody></table></section>
 <section class="panel" aria-labelledby="unapproved"><h2 id="unapproved">Open reservations this policy would not approve</h2>${
 		p.unapproved.length
-			? h`<p class="meta">Publishing cancels none of them. Once this policy is in force, the Policy page lists each one, and you can release a one-off there: its money is free at once, and its request can no longer execute. A subscription's months stay reserved until the subscription is cancelled.</p>${flaggedTable({ rows: p.unapproved, months, businesses }, null)}`
+			? h`<p class="meta">Publishing cancels none of them. Once this policy is in force, the Policy page lists each one, and you can release a one-off there: its money is free at once, and its request can no longer execute. A subscription's months stay reserved until the subscription is cancelled.</p>${flaggedTable({ rows: p.unapproved, kept, businesses }, null)}`
 			: h`<p class="empty">No open reservation needs a higher approver under this policy.</p>`
 	}</section>
 ${signPanel("/policy/publish", body, csrf, "the policy version", signer)}`;
