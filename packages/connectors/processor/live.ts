@@ -27,7 +27,7 @@ import pg from "pg";
 import { importStatement } from "../../control/ledger/ledger.ts";
 import { postProcessorEvents } from "../../control/ledger/processor.ts";
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
-import { scratch } from "../../control/treasury/fixture.ts";
+import { close, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe } from "./fake.ts";
 import { list, openCheckout } from "./receive.ts";
 import { stripeTransport } from "./transport.ts";
@@ -142,6 +142,6 @@ try {
 } finally {
 	server.close();
 	w.db.release();
-	await execPool.end();
+	await close(execPool);
 	await s.drop();
 }

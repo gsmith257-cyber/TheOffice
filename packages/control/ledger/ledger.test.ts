@@ -12,6 +12,7 @@ import { type ActionRequestId, type BusinessId, type DecisionId, type JournalEnt
 import type { EventKey, Instant, SuspenseKey, VendorKey } from "@theoffice/core/treasury/keys.ts";
 import pg from "pg";
 import { DEFAULT_URL, migrate } from "../../db/migrate.ts";
+import { close } from "../treasury/fixture.ts";
 import { openTreasury, treasury, within } from "../treasury/treasury.ts";
 import { type AccountCode, CHART } from "./chart.ts";
 import { closePeriod, correctEntry, type Ctx, clearSuspense, type Draft, importStatement, openSuspense, postEntry, recordFinancing, Refused } from "./ledger.ts";
@@ -48,7 +49,7 @@ before(async () => {
 	control = new pg.Pool({ connectionString: urlAs("office_control") });
 });
 after(async () => {
-	await Promise.all([...clients.map((c) => c.end()), control.end()]);
+	await Promise.all([...clients.map((c) => c.end()), close(control)]);
 	await onAdmin(`drop database if exists ${name} with (force)`);
 });
 
