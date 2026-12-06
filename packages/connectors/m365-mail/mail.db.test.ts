@@ -869,6 +869,11 @@ test("Sent Items lookups that never answer leave the reply ambiguous, delete not
 	const [residue] = await residues(request);
 	assert.deepEqual([residue?.unnamed, residue?.left.map((c: Call) => c.operation)], [0, ["drafts.lookup", "draft.delete"]]);
 	assert.equal(await draftTasks(w), 1);
+	// Each recovery that still gets no answer names the same draft on a new receipt; the reply keeps its one task.
+	for (const run of [1, 2]) {
+		assert.deepEqual((await (await w.start(never)).recover()).map((o) => o.outcome), [{ state: "ambiguous", why: "no_answer" }], `recovery ${run}`);
+		assert.deepEqual([(await residues(request)).length, await draftTasks(w)], [1 + run, 1], `recovery ${run}`);
+	}
 });
 
 test("an update Graph answers with 500 is looked up like a lost answer; one it refuses with 400 ends the reply with the status on its receipt", async () => {
