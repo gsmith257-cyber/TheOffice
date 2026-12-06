@@ -229,6 +229,7 @@
 			"depends_on": [
 				"PR-06",
 				"PR-09",
+				"PR-10",
 				"PR-11"
 			],
 			"may_touch": [
@@ -316,7 +317,8 @@
 				"PR-11"
 			],
 			"may_touch": [
-				"packages/connectors/sendgrid/"
+				"packages/connectors/sendgrid/",
+				"packages/control/authority/"
 			],
 			"review_gated": true
 		},
