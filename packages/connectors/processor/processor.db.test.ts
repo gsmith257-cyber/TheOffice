@@ -1098,10 +1098,15 @@ test("Billing resume: a returned resume blocks fresh submits only for its own pa
 	const p2 = ok(await w.pauseRequest(true));
 	ok(await w.ex.execute(p2.cap));
 	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
-	const [[r1], [r2]] = [await w.resumeOf(p1.request), await w.resumeOf(p2.request)];
+	const [[r1], [timedOut]] = [await w.resumeOf(p1.request), await w.resumeOf(p2.request)];
 	ok(await w.a.decide({ request: r1?.id as never, approver: w.role.owner, outcome: { outcome: "returned", fields: ["expires_at"] }, at: T1 }));
 	const task = await taskOf(w);
 	const draft = (pause: string) => ({ kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause, expires_at: WEEK });
+	// p2's resume runs out at its reserve, and the fresh one control opens for p2 supersedes nothing of p1.
+	ok(await w.a.decide({ request: timedOut?.id as never, approver: w.role.owner, outcome: { outcome: "approved", expires_at: hoursAfter(T1, 24) }, at: T1 }));
+	assert.equal(reason(await w.a.reserve({ request: timedOut?.id as never, at: hoursAfter(T1, 25) })), "approval_expired");
+	const [, r2] = await w.resumeOf(p2.request);
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: draft(p1.request), at: T1 })), "resume_returned", "p1's return still stands");
 	// p2's resume runs and leaves sub_b1, which fell past due. p1's return does not stop anyone asking for it again.
 	Object.assign(w.fake.subscriptions.get("sub_b1") as object, { status: "past_due" });
 	assert.deepEqual(named(ok(await w.ex.execute(ok(await w.approveResume(String(r2?.id), T1)))), "left"), ["sub_b1"]);
@@ -1426,7 +1431,8 @@ test("Backfill: with no since it reads the last 30 days, and a payout whose reco
 test("Backfill: an events list out of newest-first order is read to its end, so no event after an older one is missed", async () => {
 	const w = await world();
 	const since = Math.floor(w.salesClock.t / 1000);
-	w.salesClock.t += DAY;
+	// The sales are 20 days after `since`, so the event listed among them is weeks older than its page.
+	w.salesClock.t += 20 * DAY;
 	for (let i = 0; i < 150; i++) w.fake.pay(100);
 	const oldest = w.fake.events[w.fake.events.length - 1] as { id: string; type: string; created: number };
 	// Listed after newer ones, and still inside the created[gte] window, so only reading to the end stores it.
