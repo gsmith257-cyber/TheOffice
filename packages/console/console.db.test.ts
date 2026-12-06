@@ -2,7 +2,8 @@
 // part of G-08, G-10 and G-70, and the Perf item. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../db/db-test.ts";
 import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { newId } from "../core/ids.ts";
 import { derive } from "../core/treasury/treasury.ts";

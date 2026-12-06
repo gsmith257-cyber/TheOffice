@@ -3,7 +3,8 @@
 // reservations (05-treasury), the passkey pages, and the session, cookie, sign-in and banner rules.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/owner.db.test.ts
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../db/db-test.ts";
 import { canonical } from "../core/authority/digest.ts";
 import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import { signDocument } from "../core/authority/signed.ts";
@@ -224,7 +225,7 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 	assert.match(page.html, /data-enroll data-rp-id="localhost"/);
 	assert.match(page.html, new RegExp(`<li><code>${w.authenticator.passkey.credentialId}</code>`));
 	assert.equal((await c.get("/key")).status, 404);
-	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js"]) {
+	for (const path of ["/", "/approvals", "/batch", "/standing", "/policy", "/decisions", "/passkey", "/static/console.js", "/static/passkey.js"]) {
 		const html = (await c.get(path)).html;
 		assert.doesNotMatch(html, /pkcs8|importKey|name="(private|key)"/i, path);
 	}

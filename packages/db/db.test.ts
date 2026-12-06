@@ -2,20 +2,17 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/db/db.test.ts
 // The URL's user must be a superuser: the tests act as each role, and they create a role that stands in for
 // Azure Database for PostgreSQL Flexible Server's admin, which is not one. Each run creates scratch databases and
-// drops them.
+// drops them. Each test fails after 30 s (db-test.ts).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { after, before, test as nodeTest } from "node:test";
+import { after, before } from "node:test";
+import { test } from "./db-test.ts";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
 import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES, schemaColumns } from "./grants.ts";
 import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
-
-// Each test fails after 30 s, so a hang names its test well inside the Database schema job's 5 minutes; the slowest
-// healthy one takes about 4 s. --test-force-exit in package.json ends the run though a hung test's processes remain.
-const test = (name: string, fn: () => unknown) => nodeTest(name, { timeout: 30_000 }, fn);
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
 const name = `office_test_${process.pid}`;

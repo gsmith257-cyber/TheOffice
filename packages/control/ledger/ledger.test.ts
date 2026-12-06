@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../../db/db-test.ts";
 import type { Cents } from "@theoffice/core/cents.ts";
 import { type ActionRequestId, type BusinessId, type DecisionId, type JournalEntryId, type LegalEntityId, newId, type ReservationId, type RoleId, type SubscriptionId } from "@theoffice/core/ids.ts";
 import type { EventKey, Instant, SuspenseKey, VendorKey } from "@theoffice/core/treasury/keys.ts";
