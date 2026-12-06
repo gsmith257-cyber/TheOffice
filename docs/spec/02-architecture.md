@@ -55,7 +55,7 @@ The dead-man's switch is the one part that runs outside this database. It is an 
 | Component | Launch choice |
 |---|---|
 | Processes | Azure Container Apps from PR-18, one app per process, each with its own managed identity |
-| Database | Postgres. Docker in development, CI and the nightly rehearsal. In production from PR-18, the first option in [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) that passes its check. |
+| Database | Postgres. Docker in development, CI and the nightly rehearsal. In production from PR-18, the first option in [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) that passes its check. Migrations need no superuser: Azure Database for PostgreSQL Flexible Server's server admin runs them, with only LOGIN, CREATEDB, CREATEROLE and membership in `azure_pg_admin`, as Microsoft Learn's [user management](https://learn.microsoft.com/azure/postgresql/security/security-manage-database-users) page says (read 6 December 2026). That admin creates the database and runs the first migration, so it holds ADMIN OPTION on the roles it creates. `packages/db/db.test.ts` runs every migration as a role with only those rights. |
 | Secrets | Azure Key Vault, one secret scope per business, RBAC per identity |
 | Mail | Exchange Online shared mailboxes in the owner's tenant |
 | Audit store | two storage accounts in their own resource group, outside every change plan: one for the trail and the Activity Log export under locked retention, one for agent transcripts with 30-day retention per version. See [audit](17-audit-and-transcripts.md). |

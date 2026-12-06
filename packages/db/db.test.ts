@@ -146,12 +146,12 @@ test("migrate runs started together on one cluster, on two databases and on one,
 	}
 });
 
-// The run's lock session sits idle in its transaction while psql applies the migrations, longer than this timeout.
-test("a migrate run succeeds on a database whose sessions time out when idle in a transaction", async () => {
+// The run's lock session sits idle while psql applies the migrations, longer than these timeouts.
+test("a migrate run succeeds where sessions time out when idle, in a transaction or not", async () => {
 	const db = `${name}_idle`;
-	ok(psql(admin, `create database ${db};\nalter database ${db} set idle_in_transaction_session_timeout = '300ms';`));
+	ok(psql(admin, `create database ${db};`));
 	try {
-		const r = await migrateProcess(db);
+		const r = await migrateProcess(db, { env: { PGOPTIONS: "-c idle_session_timeout=300ms -c idle_in_transaction_session_timeout=300ms" } });
 		assert.equal(r.status, 0, r.stderr);
 		assert.doesNotMatch(r.stderr, /session ended/, "the lock is held for the whole run");
 		assert.equal(psql(at(db), "select count(*) from schema_migration;").stdout.trim(), String(migrations));
@@ -170,7 +170,7 @@ test("a migrate run whose lock session the server ends still applies every migra
 		blocker.stdin.write("begin;\ncreate table public.entity (id int);\n\\echo held\n");
 		await new Promise((resolve) => blocker.stdout.once("data", resolve));
 		const run = migrateProcess(db);
-		const lockHolder = `select pid from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'pg_catalog.pg_authid'::regclass and l.mode = 'ShareUpdateExclusiveLock' and l.granted and a.datname = '${db}'`;
+		const lockHolder = `select pid from pg_locks l join pg_stat_activity a using (pid) where l.locktype = 'advisory' and l.granted and a.application_name = 'migrate ${db}'`;
 		for (let i = 0; i < 300 && psql(admin, `select count(*) from pg_stat_activity where datname = '${db}' and wait_event_type = 'Lock';`).stdout.trim() === "0"; i++) await wait(50);
 		assert.equal(psql(admin, `select count(pg_terminate_backend(pid)) from (${lockHolder}) l;`).stdout.trim(), "1");
 		blocker.stdin.end("rollback;\n");
@@ -191,7 +191,7 @@ test("a migrate run that fails releases the cluster lock, and the next run succe
 	try {
 		ok(psql(at(bad), "create table public.entity (id int);"));
 		await assert.rejects(migrate(at(bad)), /relation "entity" already exists/);
-		const held = psql(admin, `select count(*) from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'pg_catalog.pg_authid'::regclass and l.mode = 'ShareUpdateExclusiveLock' and a.datname = '${bad}';`);
+		const held = psql(admin, `select count(*) from pg_locks l join pg_stat_activity a using (pid) where l.locktype = 'advisory' and a.application_name = 'migrate ${bad}';`);
 		assert.equal(held.stdout.trim(), "0", "the failed run still holds its lock");
 		assert.equal((await migrate(at(good))).length, migrations);
 	} finally {
@@ -199,9 +199,10 @@ test("a migrate run that fails releases the cluster lock, and the next run succe
 	}
 });
 
-// What a migrate run leaves: owners, privileges, row policies and what each role may do in the database.
+// What a migrate run leaves: owners, privileges, row policies and what each role may do in the database. The migrating
+// role owns schema_migration, its own record.
 const outcome = (db: string) => json<unknown>(psql(at(db), `select json_build_object(
-	'tables', (select json_agg(relname || ' ' || pg_get_userbyid(relowner) || ' ' || coalesce(relacl::text, '') order by relname) from pg_class where relnamespace = 'public'::regnamespace),
+	'tables', (select json_agg(relname || ' ' || pg_get_userbyid(relowner) || ' ' || coalesce(relacl::text, '') order by relname) from pg_class where relnamespace = 'public'::regnamespace and relname not like 'schema\\_migration%'),
 	'columns', (select json_agg(c.relname || '.' || a.attname || ' ' || a.attacl::text order by c.relname, a.attname) from pg_attribute a join pg_class c on c.oid = a.attrelid where c.relnamespace = 'public'::regnamespace and a.attacl is not null),
 	'functions', (select json_agg(oid::regprocedure::text || ' ' || pg_get_userbyid(proowner) || ' ' || coalesce(proacl::text, '') order by oid::regprocedure::text) from pg_proc where pronamespace = 'public'::regnamespace),
 	'policies', (select json_agg(polname order by polname) from pg_policy),

@@ -9,11 +9,17 @@ begin
 		if not exists (select from pg_roles where rolname = r) then
 			execute format('create role %I', r);
 		end if;
-		execute format('alter role %I login nosuperuser nocreatedb nocreaterole noreplication nobypassrls noinherit', r);
+		execute format('alter role %I login nocreatedb nocreaterole noinherit', r);
+		-- Only a superuser may name these three, so a run names them only to take one away.
+		if exists (select from pg_roles where rolname = r and (rolsuper or rolreplication or rolbypassrls)) then
+			execute format('alter role %I nosuperuser noreplication nobypassrls', r);
+		end if;
 	end loop;
+	-- Every membership in or of these roles goes, but the migrating role's own: its ADMIN OPTION, and the membership
+	-- migrate.ts gives it for the run when it is not a superuser.
 	for m in select a.rolname as role, b.rolname as member, g.rolname as grantor
 		from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member join pg_roles g on g.oid = x.grantor
-		where a.rolname = any(roles || 'office_owner'::text) or b.rolname = any(roles || 'office_owner'::text) loop
+		where (a.rolname = any(roles || 'office_owner'::text) or b.rolname = any(roles || 'office_owner'::text)) and b.rolname <> current_user loop
 		execute format('revoke %I from %I granted by %I cascade', m.role, m.member, m.grantor);
 	end loop;
 end $$;

@@ -3,7 +3,11 @@ begin
 	if not exists (select from pg_roles where rolname = 'office_owner') then
 		create role office_owner;
 	end if;
-	alter role office_owner nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls noinherit;
+	alter role office_owner nologin nocreatedb nocreaterole noinherit;
+	-- Only a superuser may name these three, so a run names them only to take one away.
+	if exists (select from pg_roles where rolname = 'office_owner' and (rolsuper or rolreplication or rolbypassrls)) then
+		alter role office_owner nosuperuser noreplication nobypassrls;
+	end if;
 end $$;
 grant create on schema public to office_owner;
 set role office_owner;
