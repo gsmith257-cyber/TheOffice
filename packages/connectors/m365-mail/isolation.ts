@@ -2,8 +2,8 @@
 // gate G-27). The operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
 //
 //   M365_TOKEN_APP=<business A's app token> \
-//   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All, RoleManagement.Read.Directory, Group.ReadBasic.All,
-//   Member.Read.Hidden, GroupMember.Read.All and PrivilegedEligibilitySchedule.Read.AzureADGroup> \
+//   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All, RoleManagement.Read.Directory, Member.Read.Hidden,
+//   GroupMember.Read.All and PrivilegedEligibilitySchedule.Read.AzureADGroup> \
 //   node packages/connectors/m365-mail/isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> \
 //     --last-scope-change <ISO time> --exchange <step 2's exchange.json> --app <A's application id> --scope <A's scope>
 //
@@ -237,6 +237,9 @@ async function assignedMail(get: Get, base: string, token: string, appId: string
 // Authentication Administrator). Authentication Administrator and Intune Administrator hold users/basic/update, which
 // may write the CustomAttribute1 a scope filters on, and Domain Name Administrator (domains/allProperties/allTasks),
 // External Identity Provider Administrator and Security Administrator (domains/federation/update) federate a domain.
+// Helpdesk Administrator, Password Administrator, Security Operator and Entra SOC Identity Responder hold
+// users/password/update, "Reset passwords for all users", so an app with one can sign in as a person who owns an app or
+// holds a role that the scan counts (read 6 December 2026).
 // A role counts when its name or its id matches, whatever unit or app its assignment is scoped to, and so does every
 // custom role, which the scan cannot judge.
 const ROLES_THAT_GRANT_MAIL: Readonly<Record<string, string>> = {
@@ -261,11 +264,15 @@ const ROLES_THAT_GRANT_MAIL: Readonly<Record<string, string>> = {
 	"Domain Name Administrator": "8329153b-31d0-4727-b945-745eb3bc5f31",
 	"External Identity Provider Administrator": "be2f45a1-457d-42af-a067-6ec1fa63bc45",
 	"Security Administrator": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+	"Helpdesk Administrator": "729827e3-9c14-49f7-bb1b-9608f156bbb8",
+	"Password Administrator": "966707d0-3269-4727-9be2-8c3a10f19b9d", // gitleaks:allow, a public role template id
+	"Security Operator": "5f2222b1-57c3-48ba-8ad5-d4759f1fde6f",
+	"Entra SOC Identity Responder": "58f930cc-fcf4-4152-852c-1d7dbf502139",
 };
 const ROLE_IDS = new Map(Object.entries(ROLES_THAT_GRANT_MAIL).map(([name, id]) => [id, name]));
 
 // The tenant's role-assignable groups by id, with their names: List groups with $filter=isAssignableToRole eq true
-// (group-list; Group.ReadBasic.All is the least privileged read permission it lists, read 6 December 2026). Only these
+// (group-list, which GroupMember.Read.All may call, read 6 December 2026). Only these
 // groups can hold an Entra role (entra/identity/role-based-access-control/groups-concept).
 export async function roleAssignableGroups(get: Get, base: string, token: string): Promise<{ ok: true; groups: Map<string, string> } | { ok: false; status: number | string }> {
 	const r = await list(get, base, token, `${base}/v1.0/groups?$filter=${encodeURIComponent("isAssignableToRole eq true")}&$select=id,displayName`);
@@ -279,7 +286,7 @@ export async function roleAssignableGroups(get: Get, base: string, token: string
 // role-assignable group, as "<app>: <role>". It lists the directory's role definitions, role assignments and role
 // eligibility schedules (rbacapplication-list-roledefinitions, -roleassignments and -roleeligibilityschedules, all
 // readable with RoleManagement.Read.Directory, read 6 December 2026). An assignee that is a role-assignable group has
-// its members listed (group-list-members, Group.ReadBasic.All, and Member.Read.Hidden for a group with hidden
+// its members listed (group-list-members, GroupMember.Read.All, and Member.Read.Hidden for a group with hidden
 // membership); groups cannot be nested in one. A member that is not a user is an app: agentIdentity and
 // agentIdentityBlueprintPrincipal are servicePrincipal types of their own (agentidentity), and a type the scan does not
 // know, or none, counts too. Any other assignee is read as a service principal (serviceprincipal-get,
@@ -311,11 +318,16 @@ export async function directoryRoles(get: Get, base: string, token: string, grou
 		if (sp.status !== 200) return { ok: false, status: sp.status };
 		return { ok: true, app: (sp.json as { displayName?: string } | null)?.displayName ?? id };
 	};
+	// Learn documents no HTTP answer for a tenant without the PIM licence, only that PIM's API is then unavailable
+	// (entra/id-governance/licensing-fundamentals, read 6 December 2026), so a 403 on an eligibility listing stays unknown
+	// and says how to confirm the licence.
+	const pim = (r: { ok: false; status: number | string }) =>
+		r.status === 403 ? ({ ok: false, status: "HTTP 403 on a PIM eligibility listing; a tenant without Microsoft Entra ID P2 or Microsoft Entra ID Governance may answer so: confirm the licence as docs/runbooks/m365-bootstrap.md says" } as const) : r;
 	// A group's members, read once however many roles it holds.
 	const members = new Map<string, string[]>();
 	for (const [kind, how] of [["roleAssignments", ""], ["roleEligibilitySchedules", " (eligible)"]] as const) {
 		const held = await list(get, base, token, `${base}/v1.0/roleManagement/directory/${kind}?$select=principalId,roleDefinitionId`);
-		if (!held.ok) return held;
+		if (!held.ok) return kind === "roleEligibilitySchedules" ? pim(held) : held;
 		for (const a of held.items as { principalId?: string; roleDefinitionId?: string }[]) {
 			const role = risky.get(a?.roleDefinitionId ?? "");
 			if (!role || !a.principalId) continue;
@@ -339,7 +351,7 @@ export async function directoryRoles(get: Get, base: string, token: string, grou
 		if (!owners.ok) return owners;
 		for (const o of notUsers(owners.items)) apps.push(`${o}: owner of ${group}`);
 		const eligible = await list(get, base, token, `${base}/v1.0/identityGovernance/privilegedAccess/group/eligibilitySchedules?$filter=${encodeURIComponent(`groupId eq '${id}'`)}`);
-		if (!eligible.ok) return eligible;
+		if (!eligible.ok) return pim(eligible);
 		for (const e of eligible.items as { principalId?: string; accessId?: string }[]) {
 			const p = e?.principalId ? await principal(e.principalId) : ({ ok: false, status: "an eligibility with no principal" } as const);
 			if (!p.ok) return p;
