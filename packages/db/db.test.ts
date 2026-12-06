@@ -265,24 +265,27 @@ test("a migrate run that waits for another run past statement_timeout fails with
 	}
 });
 
-test("migrating a cluster where a process role could reach the owner leaves no login role that can", async () => {
+// On a new database 0001 and 0002 take these back, and on one with nothing pending grants.sql does.
+test("migrating a cluster where a process role could reach the owner leaves no login role that can, on a new database and on one with nothing pending", async () => {
 	const other = `${name}_roles`;
-	const otherUrl = at(other);
-	ok(psql(admin, `
-		grant office_owner to office_runner with admin option;
-		grant office_control to office_runner;
-		grant pg_write_all_data to office_executor;
-		alter role office_runner createrole bypassrls;
-		create database ${other};`));
+	ok(psql(admin, `create database ${other};`));
 	try {
-		await migrate(otherUrl);
-		const r = json<{ reach: string[]; members: string[]; attrs: string[] }>(psql(admin, `select json_build_object(
+		for (const [db, pending] of [[other, migrations], [name, 0]] as const) {
+			ok(psql(admin, `
+				grant office_owner to office_runner with admin option;
+				grant office_control to office_runner;
+				grant pg_write_all_data to office_executor;
+				alter role office_runner createrole bypassrls;
+				${pending ? "alter role office_owner replication;" : ""}`));
+			assert.equal((await migrate(at(db))).length, pending);
+			const r = json<{ reach: string[]; members: string[]; attrs: string[] }>(psql(admin, `select json_build_object(
 			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
 			'members', (select coalesce(json_agg(a.rolname || '>' || b.rolname), '[]') from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member
 				where a.rolname = 'office_owner' or b.rolname = 'office_owner' or a.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]) or b.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}])),
 			'attrs', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolname = any(array['office_owner', ${matrix.roles.map((r) => `'${r}'`)}])
 				and (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls or rolinherit or rolcanlogin = (rolname = 'office_owner'))));`));
-		assert.deepEqual(r, { reach: [], members: [], attrs: [] });
+			assert.deepEqual(r, { reach: [], members: [], attrs: [] }, db);
+		}
 	} finally {
 		psql(admin, `drop database if exists ${other} with (force);`);
 	}
