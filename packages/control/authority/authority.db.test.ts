@@ -906,6 +906,6 @@ test("A control transaction reads on its own connection: a resume and an approva
 		assert.ok(done, `pool of ${max}: a command waited for a second connection while it held the chain heads`);
 		assert.deepEqual(done.map(reason), done.map(() => "ok"), `pool of ${max}`);
 		for (const r of done.slice(2)) ok(await w.a.releaseHold({ hold: (r as { ok: true; value: never }).value, by: w.role.owner, at: T1 }));
-		await pool.end();
+		await close(pool);
 	}
 });
