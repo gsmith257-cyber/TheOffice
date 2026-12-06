@@ -67,6 +67,8 @@ async function itemsOf(r: Receiver, payout: string): Promise<Item[]> {
 }
 
 export type Received = { status: 200 | 400 | 503; stored: boolean; reason?: string };
+// The reason of a payout whose items ran past `maxPages`.
+const ITEMS_CUT = "items_truncated";
 
 // One delivery. A bad or stale signature, a live-mode event in development and a malformed body answer 400, and an
 // event type the ledger does not need answers 200 with nothing stored. A payout is stored once Stripe has reconciled
@@ -122,8 +124,6 @@ export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_4
 	}
 	return out;
 }
-
-const ITEMS_CUT = "items_truncated";
 
 // backfill.truncated, for the owner and the Controller, under the entity's latest policy. A payout's items cut names
 // its event and payout, and is recorded once for them, however often a delivery or a backfill meets it again.

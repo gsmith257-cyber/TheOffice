@@ -1152,10 +1152,11 @@ test("Billing resume: a restore main's pause stored with no expect is left as it
 	assert.deepEqual(restored(resumes[1]), ABC);
 });
 
-test("Billing resume: recover() finishes a crashed resume whose restores main's pause stored with no expect, and the refund crashed after it", async () => {
-	class Crash extends Error {}
+// A transport whose process dies right after the call `crash.on` matches reaches the fake.
+class Crash extends Error {}
+function crashing() {
 	const crash = { on: null as RegExp | null };
-	const w = await world((fake) => ({
+	const wrap = (fake: FakeStripe): Transport => ({
 		async send(r) {
 			const answer = await fake.send(r);
 			if (crash.on?.test(`${r.method} ${r.path}`)) {
@@ -1164,7 +1165,13 @@ test("Billing resume: recover() finishes a crashed resume whose restores main's 
 			}
 			return answer;
 		},
-	}));
+	});
+	return { crash, wrap };
+}
+
+test("Billing resume: recover() finishes a crashed resume whose restores main's pause stored with no expect, and the refund crashed after it", async () => {
+	const { crash, wrap } = crashing();
+	const w = await world(wrap);
 	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
 	const pause = ok(await w.pauseRequest(true));
@@ -1188,18 +1195,8 @@ test("Billing resume: recover() finishes a crashed resume whose restores main's 
 });
 
 test("Executor: recover() recovers every claimed capability of the entity when one of them throws, then reports the one that threw", async () => {
-	class Crash extends Error {}
-	const crash = { on: null as RegExp | null };
-	const w = await world((fake) => ({
-		async send(r) {
-			const answer = await fake.send(r);
-			if (crash.on?.test(`${r.method} ${r.path}`)) {
-				crash.on = null;
-				throw new Crash("the executor process died");
-			}
-			return answer;
-		},
-	}));
+	const { crash, wrap } = crashing();
+	const w = await world(wrap);
 	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
 	const pause = ok(await w.pauseRequest(true));
@@ -1382,13 +1379,7 @@ test("Backfill: an events list out of newest-first order is read to its end, so 
 });
 
 test("Backfill: a payout whose items run past maxPages is recorded as cut, not stored, and names its event and list; the rest of its type is kept", async () => {
-	// Balance transactions answer two to a page, so a payout of five sales and itself takes three pages.
-	const w = await world((fake) => ({
-		send(req) {
-			fake.pageSize = req.path === "/v1/balance_transactions" ? 2 : 100;
-			return fake.send(req);
-		},
-	}));
+	const w = await world(pairs);
 	const since = Math.floor(w.salesClock.t / 1000);
 	w.salesClock.t += 1000;
 	w.fake.pay(500);
