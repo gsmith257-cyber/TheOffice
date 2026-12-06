@@ -23,7 +23,7 @@ const opts = { mailbox: A, message: "test-1", to: SENDER, key: "live-test-1", to
 test("the live reply goes to the sender alone, and the lookup finds it by its key", async () => {
 	const fake = tenant();
 	const r = await liveReply((q) => fake.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
-	assert.deepEqual(r, { calls: ["message.createReply", "drafts.lookup", "draft.update", "draft.send", "sent.lookup"], found_after_seconds: 0, sent_to: [SENDER], sent_cc: [], sent_bcc: [], error: null, code: 0 });
+	assert.deepEqual(r, { calls: ["message.createReply", "draft.update", "drafts.lookup", "draft.send", "sent.lookup"], found_after_seconds: 0, sent_to: [SENDER], sent_cc: [], sent_bcc: [], error: null, code: 0 });
 	assert.deepEqual(fake.sent.map((s) => [s.to, s.cc, s.bcc]), [[[SENDER], [], []]]);
 });
 
@@ -82,16 +82,16 @@ test("a refused draft or an HTTP error ends in the JSON report with code 1, not 
 	const widened = tenant();
 	widened.keepCc = REPLY_TO;
 	const refused = await liveReply((q) => widened.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
-	assert.deepEqual([refused.calls, refused.code], [["message.createReply", "drafts.lookup", "draft.update", "drafts.lookup", "draft.delete"], 1]);
+	assert.deepEqual([refused.calls, refused.code], [["message.createReply", "draft.update", "drafts.lookup", "drafts.lookup", "draft.delete"], 1]);
 	assert.match(refused.error ?? "", /the draft goes to/);
 	assert.equal(widened.sent.length, 0);
 	assert.equal(widened.drafts.size, 0, "the refused draft, keyed, is deleted");
 
-	// A tenant that drops the key createReply stamps fails the test, and the draft goes by its id.
+	// A tenant that drops the key the draft update stamps fails the test, and the draft goes by its id.
 	const dropped = tenant();
-	dropped.dropCreateProps = true;
+	dropped.dropUpdateProps = true;
 	const unkeyed = await liveReply((q) => dropped.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
-	assert.deepEqual([unkeyed.calls, unkeyed.code], [["message.createReply", "drafts.lookup", "drafts.lookup", "draft.delete"], 1]);
+	assert.deepEqual([unkeyed.calls, unkeyed.code], [["message.createReply", "draft.update", "drafts.lookup", "drafts.lookup", "draft.delete"], 1]);
 	assert.match(unkeyed.error ?? "", /kept the key on 0 drafts/);
 	assert.deepEqual([dropped.sent.length, dropped.drafts.size], [0, 0]);
 
@@ -103,6 +103,34 @@ test("a refused draft or an HTTP error ends in the JSON report with code 1, not 
 	assert.match(several.error ?? "", /kept the key on 2 drafts/);
 	assert.deepEqual([twice.sent.length, twice.drafts.size], [0, 0]);
 
+	// One keyed draft is not enough: on a tenant that dropped the stamp, the one draft with the key is a stale one, not
+	// the reply's, so the test fails and sends nothing.
+	const stale = tenant();
+	stale.dropUpdateProps = true;
+	stale.drafts.set("stale", { mailbox: A, id: "stale", inReplyTo: "test-1", to: [REPLY_TO], cc: [], bcc: [], content: "c", props: { [KEY_PROPERTY]: opts.key } });
+	const elsewhere = await liveReply((q) => stale.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
+	assert.equal(elsewhere.code, 1);
+	assert.match(elsewhere.error ?? "", /kept the key on 1 drafts, not on the reply draft alone/);
+	assert.equal(elsewhere.calls.includes("draft.send"), false);
+	assert.deepEqual([stale.sent.length, stale.drafts.size], [0, 0]);
+
 	const missing = await liveReply((q) => tenant().send(q), { ...opts, message: "no-such-message" }, virtualClock("2026-12-04T12:00:00.000Z"));
-	assert.deepEqual([missing.calls, missing.error, missing.code], [["message.createReply", "drafts.lookup"], "404 ErrorItemNotFound", 1]);
+	assert.deepEqual([missing.calls, missing.error, missing.code], [["message.createReply", "drafts.lookup"], "404 ErrorItemNotFound", 1], "nothing to update, and no keyed draft to delete");
+});
+
+// Graph keeps no idempotency key, so a second createReply would make a second draft that no receipt names. The
+// transport sends each request once: an error answer or a lost one is the caller's to resolve, never a resend.
+test("the live transport sends a createReply or a send once, even when Graph answers 503", async () => {
+	const { fetchSend } = (await import("./live-reply.ts")) as { fetchSend?: (token: string, f: typeof fetch) => (r: Request) => Promise<unknown> };
+	assert.equal(typeof fetchSend, "function", "live-reply.ts exports its transport");
+	for (const path of [`/v1.0/users/${A}/messages/test-1/createReply`, `/v1.0/users/${A}/messages/draft-1/send`]) {
+		let calls = 0;
+		const unavailable = (async () => {
+			calls++;
+			return new Response('{"error":{"code":"serviceUnavailable"}}', { status: 503 });
+		}) as typeof fetch;
+		const r: Request = { method: "POST", host: "graph.microsoft.com", path, query: {}, body: null, key: null, credential: TOKEN };
+		await assert.rejects(fetchSend?.(TOKEN, unavailable)(r) ?? Promise.reject(new Error("none")), /HTTP 503/);
+		assert.equal(calls, 1, path);
+	}
 });

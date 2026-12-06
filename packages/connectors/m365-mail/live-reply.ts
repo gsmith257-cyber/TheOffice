@@ -5,10 +5,10 @@
 //     --mailbox <A> --message <Graph id of the test mail> --to <its sender> --key <a fresh key>
 //
 // It sends one reply to the test mail with the adapter's own calls (createReply, the draft update, send), then looks
-// the reply up in Sent Items by its key every 15 seconds until it lands. Right after createReply it lists the drafts by
-// the key and fails unless Graph kept the key createReply stamped on exactly that draft, which is what lets the
-// executor delete a draft whose createReply answer was lost. A run that ends before the send deletes every draft that
-// carries its key, as the executor's discard does. It prints one JSON report: each call, the
+// the reply up in Sent Items by its key every 15 seconds until it lands. Right after the draft update it lists the
+// drafts by the key and fails unless Graph kept the key the update stamped on exactly that draft, which is what lets the
+// executor find and delete a draft it did not send. A run that ends before the send deletes every draft that carries
+// its key, as the executor's discard does, and its own draft by id. It prints one JSON report: each call, the
 // recipients of the Sent Items copy as Graph reports them, and the seconds from the send to the lookup that found it.
 // Exit 0 when the copy was found and went to --to alone; 1 when it went to anyone else, never landed within the
 // manifest's landing bound, or a call failed or was refused, which the report's `error` names; 2 on a refused run.
@@ -71,8 +71,10 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 				if (call.operation === "message.createReply") {
 					const id = (answer as { id?: unknown })?.id;
 					if (typeof id === "string") draft = id;
+				}
+				if (call.operation === "draft.update") {
 					const drafts = ((await run(adapter.discard!.list(o.key, action))) as { value?: { id?: unknown }[] })?.value ?? [];
-					if (drafts.length !== 1 || drafts[0]?.id !== id) throw new Error(`Graph kept the key on ${drafts.length} drafts, not on the createReply draft alone`);
+					if (drafts.length !== 1 || drafts[0]?.id !== draft) throw new Error(`Graph kept the key on ${drafts.length} drafts, not on the reply draft alone`);
 				}
 				const next = (await adapter.next?.(call, answer, action)) ?? null;
 				if (!next) break;
@@ -108,10 +110,11 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 	}
 }
 
-const fetchSend =
-	(token: string) =>
+// The run's transport: one fetch per request and no retry, as the executor's Transport requires.
+export const fetchSend =
+	(token: string, fetchFn: typeof fetch = fetch) =>
 	async (r: Request): Promise<unknown> => {
-		const res = await fetch(urlOf(r), { method: r.method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(r.body === null ? {} : { body: JSON.stringify(r.body) }) });
+		const res = await fetchFn(urlOf(r), { method: r.method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(r.body === null ? {} : { body: JSON.stringify(r.body) }) });
 		const text = await res.text();
 		if (!res.ok) throw new Error(`${r.method} ${r.path}: HTTP ${res.status} ${text.slice(0, 200)}`);
 		return text ? JSON.parse(text) : undefined;
