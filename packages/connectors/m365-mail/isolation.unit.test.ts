@@ -150,7 +150,7 @@ const HOURS_AGO = (h: number) => new Date(Date.now() - h * 3_600_000).toISOStrin
 const SCRIPT = new URL("./isolation.ts", import.meta.url).pathname;
 
 function run(extra: string[] = [], env: Record<string, string> = {}): Promise<{ code: number; report: { checks: { check: string; pass: boolean | null }[] } | null; stderr: string }> {
-	const files = [...(extra.includes("--exchange") ? [] : ["--exchange", exchangeFile(GOOD)]), ...(extra.includes("--rbac") ? [] : ["--rbac", rbacFile(GOOD_RBAC)])];
+	const files = extra.includes("--exchange") ? [] : ["--exchange", inventoryFile(inventory())];
 	const args = [SCRIPT, "--graph-base", base, "--mailbox", A, "--deny", B, "--outside", OWNER, "--outside", RECOVERY, "--last-scope-change", HOURS_AGO(3), "--app", APP_A, "--scope", SCOPE_A, ...files, ...extra];
 	return new Promise((resolve) => {
 		execFile(process.execPath, args, { env: { ...process.env, M365_TOKEN_APP: "fixture-app-a", M365_TOKEN_SCAN: "fixture-scan", ...env } }, (err, stdout, stderr) => {
@@ -167,8 +167,7 @@ function jsonFile(name: string, v: unknown): string {
 	writeFileSync(f, JSON.stringify(v));
 	return f;
 }
-const exchangeFile = (rows: ExchangeRows) => jsonFile("exchange.json", rows);
-const rbacFile = (r: Rbac) => jsonFile("rbac.json", r);
+const inventoryFile = (i: Inventory) => jsonFile("exchange.json", i);
 const row = (inScope: boolean, scopeType = "CustomRecipientScope") => ({ RoleName: "Application Mail.Read", GrantedPermissions: "Mail.Read", ScopeType: scopeType, InScope: inScope ? "True" : "False" });
 // As the runbook's step 2 writes it: rows for each mailbox in the tenant, and the cmdlet's error for each outside it.
 const NOT_FOUND = { error: "The operation couldn't be performed because object couldn't be found" };
@@ -222,8 +221,32 @@ const GOOD_RBAC: Rbac = {
 	in_scope: [A.toUpperCase()],
 };
 
+// Step 2's file: the raw cmdlet objects as `ConvertTo-Json -Depth 6 -EnumsAsStrings` writes them, with the properties
+// Learn's RBAC for Applications examples and cmdlet pages show. Every role assignment (Get-ManagementRoleAssignment),
+// a role group's among them; every service principal (Get-ServicePrincipal); every scope (Get-ManagementScope); the
+// recipients A's scope selects (Get-Recipient); and each service principal's Test-ServicePrincipalAuthorization rows
+// against each mailbox, or the cmdlet's error as text. Business A's app is in scope for A and out of scope for B, and the
+// owner and recovery mailboxes are outside the tenant.
+type Inventory = { assignments: unknown; principals: unknown; scopes: unknown; recipients: unknown; tests: unknown };
+function inventory(r: Rbac = GOOD_RBAC): Inventory {
+	const tests = r.principals.flatMap((p) =>
+		[A, B, OWNER, RECOVERY].map((box) => {
+			const error = box === A ? (p.Error ?? "") : [OWNER, RECOVERY].includes(box) ? NOT_FOUND.error : "";
+			const rows = box === A ? (p.Rows ?? []) : p.AppId === APP_A ? [grant("Application Mail.ReadWrite", "Mail.ReadWrite", SCOPE_A, "False")] : [];
+			return { AppId: p.AppId, Resource: box, Rows: error ? [] : rows, Error: error };
+		}),
+	);
+	return {
+		assignments: [...r.assignments.map((a) => ({ ...a, AssignmentMethod: "Direct" })), { Name: "MailRecipients-Organization Management", Role: "Mail Recipients", RoleAssigneeName: "Organization Management", RoleAssigneeType: "RoleGroup", AssignmentMethod: "Direct" }],
+		principals: r.principals.map(({ AppId, ObjectId, DisplayName }) => ({ AppId, ObjectId, DisplayName, Identity: ObjectId })),
+		scopes: r.scopes.map((x) => ({ ...x, ScopeRestrictionType: "RecipientScope", Exclusive: false, RecipientRoot: null })),
+		recipients: r.in_scope.map((PrimarySmtpAddress) => ({ Name: PrimarySmtpAddress.split("@")[0], RecipientType: "UserMailbox", PrimarySmtpAddress })),
+		tests,
+	};
+}
+
 test("a correctly scoped tenant passes: A's app reads A and is denied B, the owner and the recovery mailbox", async () => {
-	const r = await run(["--exchange", exchangeFile(GOOD)]);
+	const r = await run();
 	assert.equal(r.code, 0, JSON.stringify(r.report));
 	assert.equal(r.report?.checks.length, 1 + 1 + 3 + 2 + 5 + 4);
 });
@@ -483,12 +506,12 @@ test("G-27: Exchange RBAC for Applications: another app that can read A's mailbo
 	assert.deepEqual(bad({ value: GOOD_RBAC.principals, Count: 3 } as unknown as Rbac), [`${RBAC_TESTED}=false`, `${RBAC_OTHERS}=false`, `${RBAC_OWN}=false`, `${RBAC_SCOPE}=false`], "PowerShell 5.1's wrapped arrays");
 });
 
-test("G-27: the script fails a tenant whose Exchange RBAC lets another app read A's mailbox, and refuses to run without the RBAC file", async () => {
+test("G-27: the script fails a tenant whose Exchange RBAC lets another app read A's mailbox, and refuses to run without step 2's file", async () => {
 	const rogue = { ...GOOD_RBAC, principals: [...GOOD_RBAC.principals, { AppId: "44444444-4444-4444-8444-444444444444", ObjectId: "sp-x", DisplayName: "rogue", Rows: [grant("Application Mail.Read", "Mail.Read", "Organization", true, "Organization")], Error: null }] };
-	const r = await run(["--rbac", rbacFile(rogue)]);
+	const r = await run(["--exchange", inventoryFile(inventory(rogue))]);
 	assert.equal(r.code, 1);
 	assert.deepEqual(failed(r), [RBAC_OTHERS]);
-	const args = [SCRIPT, "--graph-base", base, "--mailbox", A, "--deny", B, "--last-scope-change", HOURS_AGO(3), "--app", APP_A, "--scope", SCOPE_A, "--exchange", exchangeFile(GOOD)];
+	const args = [SCRIPT, "--graph-base", base, "--mailbox", A, "--deny", B, "--last-scope-change", HOURS_AGO(3), "--app", APP_A, "--scope", SCOPE_A];
 	const code = await new Promise<number>((resolve) => execFile(process.execPath, args, { env: { ...process.env, M365_TOKEN_APP: "fixture-app-a", M365_TOKEN_SCAN: "fixture-scan" } }, (err) => resolve(err ? ((err as { code?: number }).code ?? 1) : 0)));
 	assert.equal(code, 2);
 });
@@ -577,4 +600,42 @@ test("a failed listing of role-assignable groups, PIM eligibility or a group's m
 		tenant.roleGroups.length = 0;
 		tenant.members.clear();
 	}
+});
+
+test("G-27: the script reads step 2's raw cmdlet output and makes each decision the runbook's PowerShell used to make", async () => {
+	const inv = inventory();
+	const runWith = (i: Inventory) => run(["--exchange", inventoryFile(i)]);
+	const list = (v: unknown) => v as Record<string, unknown>[];
+	const ROGUE = "44444444-4444-4444-8444-444444444444";
+	const withRogue = (tests: Record<string, unknown>[]) => ({ ...inv, principals: [...list(inv.principals), { AppId: ROGUE, ObjectId: "sp-x", DisplayName: "rogue" }], tests: [...list(inv.tests), ...tests] });
+	assert.equal((await runWith(inv)).code, 0, "a role group's management role assignment is not an app's");
+
+	// A management role assigned to an app fails, with the Role serialized as an object and the type in another case.
+	const admin = { ...inv, assignments: [...list(inv.assignments), { Name: "app admin", Role: { Name: "Role Management", DistinguishedName: "CN=Role Management,CN=Roles" }, RoleAssigneeName: APP_B, RoleAssigneeType: "servicePrincipal", AssignmentMethod: "Direct" }] };
+	let r = await runWith(admin);
+	assert.deepEqual([r.code, failed(r)], [1, [RBAC_TESTED]], "an Exchange management role held by an app");
+
+	// Another app's organization-wide Mail.Read, its GrantedPermissions an array and its InScope a boolean, fails.
+	r = await runWith(withRogue([{ AppId: ROGUE, Resource: A, Rows: [{ RoleName: "Application Mail.Read", GrantedPermissions: ["Calendars.Read", "Mail.Read"], AllowedResourceScope: "Organization", ScopeType: "Organization", InScope: true }], Error: "" }]));
+	assert.deepEqual([r.code, failed(r)], [1, [RBAC_OTHERS]], "another app reads every mailbox");
+
+	// An app whose test against A errored, or that has no test against A, leaves the run unknown.
+	r = await runWith(withRogue([{ AppId: ROGUE, Resource: A, Rows: [], Error: "The operation couldn't be performed because object couldn't be found" }]));
+	assert.deepEqual([r.code, r.report?.checks.filter((c) => c.pass === null).map((c) => c.check)], [3, [RBAC_TESTED]], "a test that errored");
+	r = await runWith(withRogue([{ AppId: ROGUE, Resource: B, Rows: [], Error: "" }]));
+	assert.deepEqual([r.code, r.report?.checks.filter((c) => c.pass === null).map((c) => c.check)], [3, [RBAC_TESTED]], "an app never tested against A");
+
+	// A's scope selecting a second recipient fails; so does a group mailbox Get-Recipient lists on its second run.
+	r = await runWith({ ...inv, recipients: [...list(inv.recipients), { Name: "team", RecipientType: "MailUniversalDistributionGroup", RecipientTypeDetails: "GroupMailbox", PrimarySmtpAddress: "team@a.example.com" }] });
+	assert.deepEqual([r.code, failed(r)], [1, [RBAC_SCOPE]], "the scope holds a group mailbox too");
+
+	// A's app tested against B in scope fails the Exchange check, read from the same file.
+	const inB = { ...inv, tests: list(inv.tests).map((t) => (t.AppId === APP_A && t.Resource === B ? { ...t, Rows: [grant("Application Mail.ReadWrite", "Mail.ReadWrite", SCOPE_A, true)] } : t)) };
+	r = await runWith(inB);
+	assert.deepEqual([r.code, failed(r)], [1, [`exchange: mail roles out of scope for ${B}`]], "A's app reaches B");
+
+	// Windows PowerShell 5.1 wraps arrays in an object: A's own test and every RBAC check fail.
+	r = await runWith(Object.fromEntries(Object.entries(inv).map(([k, v]) => [k, { value: v, Count: list(v).length }])) as Inventory);
+	assert.equal(r.code, 1);
+	assert.deepEqual(failed(r).filter((c) => c.startsWith("exchange rbac") || c === `exchange: mail roles in scope for ${A}`), [`exchange: mail roles in scope for ${A}`, RBAC_TESTED, RBAC_OTHERS, RBAC_OWN, RBAC_SCOPE], "PowerShell 5.1's wrapped arrays");
 });
