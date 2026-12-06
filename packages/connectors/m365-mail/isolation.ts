@@ -398,11 +398,12 @@ export function exchangeRowsFrom(inv: Inventory, app: string): ExchangeRows {
 export function rbacFrom(inv: Inventory, mailbox: string): Rbac {
 	const tests = array<Test>(inv?.tests);
 	const objects = (v: unknown) => array<Record<string, unknown>>(v)?.filter((x) => typeof x === "object" && x !== null);
-	const listed = new Set((objects(inv?.principals) ?? []).flatMap((p) => [p.AppId, p.ObjectId, p.DisplayName].map((x) => text(x).toLowerCase()).filter(Boolean)));
+	const inventoried = objects(inv?.principals);
+	const listed = new Set((inventoried ?? []).flatMap((p) => [p.AppId, p.ObjectId, p.DisplayName].map((x) => text(x).toLowerCase()).filter(Boolean)));
 	const assignments = objects(inv?.assignments)
 		?.filter((a) => same(a.RoleAssigneeType, "ServicePrincipal") || text(a.Role).toLowerCase().startsWith("application ") || listed.has(text(a.RoleAssigneeName).toLowerCase()))
 		.map((a) => ({ Name: text(a.Name), Role: text(a.Role), RoleAssigneeName: text(a.RoleAssigneeName), RoleAssigneeType: text(a.RoleAssigneeType) }));
-	const principals = objects(inv?.principals)?.map((p) => {
+	const principals = inventoried?.map((p) => {
 		const t = (tests ?? []).filter((x) => same(x?.AppId, text(p.AppId)) && same(x?.Resource, mailbox));
 		const { rows, errors } = merged(t);
 		return { AppId: text(p.AppId), ObjectId: text(p.ObjectId), DisplayName: text(p.DisplayName), Rows: rows, Error: t.length ? errors.join("; ") || null : "no Test-ServicePrincipalAuthorization result" };
