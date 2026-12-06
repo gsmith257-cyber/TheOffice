@@ -142,10 +142,11 @@ const ENDED = "'effect_confirmed', 'effect_found', 'no_effect_confirmed', 'no_ef
 const LIVE_RESUME = `select q.id from action_request q where q.action ->> 'kind' = 'billing.resume' and q.action ->> 'pause' = $1
 	and q.state not in ('rejected', 'returned', 'expired', 'failed')
 	and not exists (select from receipt r where r.action_request = q.id and r.result ->> 'trigger' in (${ENDED}))`;
-// A returned billing.resume of a pause that still stands: neither its requester resubmitted it nor the owner's
-// owner.resume superseded it with a fresh one, whose action.requested names it.
+// A returned billing.resume of a pause that still stands: neither its requester resubmitted it, with a billing.resume
+// of the same pause, nor the owner's owner.resume superseded it with a fresh one, whose action.requested names it.
 const STANDING_RETURN = `select q.id from action_request q where q.action ->> 'kind' = 'billing.resume' and q.action ->> 'pause' = $1 and q.state = 'returned'
-	and not exists (select from action_request x where x.resubmits = q.id)
+	and not exists (select from action_request x where x.resubmits = q.id and x.requester = q.requester
+		and x.action ->> 'kind' = 'billing.resume' and x.action ->> 'pause' = q.action ->> 'pause')
 	and not exists (select from event e where e.type = 'action.requested' and e.payload -> 'supersedes' ? q.id)`;
 
 export function authority(cfg: Config) {

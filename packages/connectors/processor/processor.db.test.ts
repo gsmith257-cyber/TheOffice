@@ -1184,6 +1184,48 @@ test("Billing resume: while a returned resume waits, a submit for its pause is r
 	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["returned", "pending_approval"]);
 });
 
+// Only a billing.resume of the same pause from the returned one's requester answers a return. resubmits is a field any
+// submitter sets, so a request of another kind, or for another pause, that names the return leaves it standing.
+for (const [who, title] of [["its requester", "compliance"], ["a role that never asked for it", "worker"]] as const) {
+	test(`Billing resume: a billing.pause from ${who} whose resubmits names a returned resume leaves the return standing`, async () => {
+		const w = await world();
+		w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+		const stop = ok(await businessStop(w));
+		const pause = ok(await w.pauseRequest(true));
+		ok(await w.ex.execute(pause.cap));
+		ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+		const [first] = await w.resumeOf(pause.request);
+		ok(await w.a.decide({ request: first?.id as never, approver: w.role.owner, outcome: { outcome: "returned", fields: ["expires_at"] }, at: T1 }));
+		const task = await taskOf(w);
+		const pauseDraft = { kind: "billing.pause", entity: w.entity, business: w.business, connector: w.connector, void_open_invoices: false, expires_at: WEEK };
+		ok(await w.a.submit({ requester: w.role[title], task, draft: pauseDraft, at: T1, resubmits: first?.id as ActionRequestId }));
+		const draft = { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: pause.request, expires_at: WEEK };
+		assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft, at: T1 })), "resume_returned");
+	});
+}
+
+test("Billing resume: a billing.resume for another pause whose resubmits names a returned resume leaves that return standing", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const p1 = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(p1.cap));
+	w.fake.subscriptions.set("sub_b1", { status: "active", paused: null });
+	const p2 = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(p2.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [[r1], [r2]] = [await w.resumeOf(p1.request), await w.resumeOf(p2.request)];
+	ok(await w.a.decide({ request: r1?.id as never, approver: w.role.owner, outcome: { outcome: "returned", fields: ["expires_at"] }, at: T1 }));
+	// p2's resume runs and leaves sub_b1, which fell past due, so a fresh submit for p2 resolves.
+	Object.assign(w.fake.subscriptions.get("sub_b1") as object, { status: "past_due" });
+	ok(await w.ex.execute(ok(await w.approveResume(String(r2?.id), T1))));
+	Object.assign(w.fake.subscriptions.get("sub_b1") as object, { status: "active" });
+	const task = await taskOf(w);
+	const draft = (pause: string) => ({ kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause, expires_at: WEEK });
+	ok(await w.a.submit({ requester: w.role.compliance, task, draft: draft(p2.request), at: T1, resubmits: r1?.id as ActionRequestId }));
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: draft(p1.request), at: T1 })), "resume_returned");
+});
+
 test("Billing resume: a submit records only the fields a submitter may set, so a supersedes, reason or other field it carries records nothing and a return still blocks a fresh submit", async () => {
 	const w = await world();
 	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
