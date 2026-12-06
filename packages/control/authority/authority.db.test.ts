@@ -678,6 +678,31 @@ test("Rows nobody signed in owner_passkey never block the owner's signed enrollm
 	]);
 });
 
+// Each owner command takes the chain heads before it reads owner_passkey, so two at once run one after the other. The
+// test holds the heads while both start: in series the second sees the first's row and replays it; without the heads
+// both read an empty table, both insert, and both record an enrollment.
+test("Two enrollments of one passkey at once give the serial result: one row and one event, and both return it", async () => {
+	const w = await world();
+	const a = softPasskey("localhost", "http://localhost:5173");
+	const signed = signDocument(a.record, owner.privateKey);
+	const gate = await s.admin.connect();
+	try {
+		await gate.query("begin");
+		await gate.query("select lock_chain_heads()");
+		const both = [w.a.enrollPasskey(signed), w.a.enrollPasskey(signed)];
+		const waiting = "select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'";
+		for (let i = 0; i < 300 && (await count(waiting)) < 2; i++) await new Promise((r) => setTimeout(r, 20));
+		assert.equal(await count(waiting), 2, "both enrollments wait on the chain heads");
+		await gate.query("commit");
+		assert.deepEqual((await Promise.all(both)).map(ok), [a.passkey.credentialId, a.passkey.credentialId]);
+	} finally {
+		gate.release();
+	}
+	assert.equal(await count("select count(*)::int as n from owner_passkey where entity = $1", [w.entity]), 1);
+	assert.equal(await count("select count(*)::int as n from event where entity = $1 and type = 'owner.passkey_enrolled'", [w.entity]), 1);
+	assert.deepEqual(await w.a.passkeys(), [a.passkey.credentialId]);
+});
+
 test("The owner releases by hand only an open one-off reservation the policy in force would not approve: never one it approves, a subscription's month or a claimed one (05-treasury)", async () => {
 	const w = await world();
 	const session = { id: "sess-r", oid: "00000000-0000-4000-8000-0000000000aa", signed_in_at: T0 };
