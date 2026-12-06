@@ -14,9 +14,10 @@
 // Graph throttled or failed so the result is unknown. Behavior relied on, read on Microsoft Learn on 1 December 2026:
 //   - app permission changes take 30 minutes to 2 hours to apply, and Test-ServicePrincipalAuthorization bypasses
 //     that cache (https://learn.microsoft.com/exchange/permissions-exo/application-rbac#limitations)
-//   - Entra grants and RBAC grants are a union, so a tenant-wide grant that reads mail defeats the scope (same page,
-//     FAQ). The permissions that read mail in every mailbox are those of the supported application roles that read
-//     mail: Mail.*, Mail-Advanced.*, MailboxItem.* and EWS.AccessAsApp (same page, Supported Application Roles).
+//   - Entra grants and RBAC grants are a union, so a tenant-wide grant defeats the scope (same page, FAQ). Every one of
+//     the 24 supported application roles reaches mailbox content "in all mailboxes" when unscoped, calendars, contacts,
+//     mailbox settings, folders and configuration items as well as mail (same page, Supported Application Roles, read
+//     6 December 2026), so every Exchange RBAC row counts.
 //   - EWS's full_access_as_app is an application role of the Office 365 Exchange Online resource, application id
 //     00000002-0000-0ff1-ce00-000000000000, not of Microsoft Graph
 //     (https://learn.microsoft.com/exchange/client-developer/exchange-web-services/how-to-authenticate-an-ews-application-by-using-oauth,
@@ -28,11 +29,13 @@
 //     (https://learn.microsoft.com/graph/migrate-azure-ad-graph-overview, read 6 December 2026); the scan skips it.
 //
 // The scan denies by default. The tenant is dedicated to the portfolio, and the owner and recovery mailboxes live
-// outside it, so no app has a reason to change anything in it. An application permission on Microsoft Graph or Office
-// 365 Exchange Online passes only when it is a read that does not read mail, and no service principal may hold or be
-// eligible for any Entra role. Three rounds of blocklists each missed a permission or role that could move a mailbox
-// into another business's scope, the last being Lifecycle Workflows, whose "Update user attributes" task writes
-// extensionAttribute1, Exchange's CustomAttribute1 (lifecycle-workflow-tasks, read 6 December 2026).
+// outside it. An application permission on Microsoft Graph or Office 365 Exchange Online passes only when its id is on
+// ALLOWED, the scan app's six reads, and no service principal may hold or be eligible for any Entra role. Each name
+// rule missed a member of a class: three rounds of blocklists missed writes that could move a mailbox into another
+// business's scope, the last being Lifecycle Workflows, whose "Update user attributes" task writes extensionAttribute1,
+// Exchange's CustomAttribute1 (lifecycle-workflow-tasks, read 6 December 2026), and a rule that passed any read let
+// through reads of another business's message metadata and mailbox content, such as ExchangeMessageTrace.Read.All and
+// Calendars.Read.
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
@@ -48,21 +51,31 @@ export type Check = { check: string; pass: boolean | null; detail: string };
 type Row = { RoleName?: string; GrantedPermissions?: string; AllowedResourceScope?: string; ScopeType?: string; InScope?: unknown };
 export type ExchangeRows = Record<string, Row[] | { error: string; conflicting?: true }>;
 
-// MailboxSettings.ReadWrite counts: it creates Inbox rules (mailfolder-post-messagerules), and a rule can forward every
-// message the mailbox receives.
-const READS_MAIL = /^((Mail|Mail-Advanced|MailboxItem)\..+|MailboxSettings\.ReadWrite|EWS\.AccessAsApp|full_access_as_app)$/;
+// The only application permissions an app may hold on Microsoft Graph: the scan app's six reads, by their ids in the
+// Graph permissions reference (https://learn.microsoft.com/graph/permissions-reference, read 6 December 2026). No other
+// app the runbook sets up needs one: a business's app gets its mail roles from Exchange RBAC for Applications, scoped
+// to its own mailbox (docs/runbooks/m365-bootstrap.md, step 1). Nothing is allowed on Office 365 Exchange Online.
+const SCAN_PERMISSIONS: ReadonlySet<string> = new Set([
+	"9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30", // Application.Read.All
+	"483bed4a-2ad3-4361-a73b-c83ccdbdc53c", // RoleManagement.Read.Directory
+	"658aa5d8-239f-45c4-aa12-864f4fc7e490", // Member.Read.Hidden
+	"98830695-27a2-44f7-8c18-0c3ebc9698f6", // GroupMember.Read.All
+	"edb419d6-7edc-42a3-9345-509bfdf5d87c", // PrivilegedEligibilitySchedule.Read.AzureADGroup
+	"e2f98668-2877-4f38-a2f4-8202e0717aa1", // LicenseAssignment.Read.All
+]);
+const ALLOWED = new Map<string, ReadonlySet<string>>([
+	[GRAPH_APP_ID, SCAN_PERMISSIONS],
+	[EXCHANGE_APP_ID, new Set()],
+]);
 // The permissions Exchange reports as GrantedPermissions (comma-separated, or an array when a file was written without
 // joining it), or null when it is anything but a list of permission names, such as a .NET type name: unknown.
 const PERMISSION = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/;
-export function permissionsOf(p: unknown): string[] | null {
+function permissionsOf(p: unknown): string[] | null {
 	const items = Array.isArray(p) ? p : [p];
 	if (!items.every((x) => typeof x === "string")) return null;
 	const names = items.flatMap((x: string) => x.split(",")).map((x) => x.trim());
 	return names.length && names.every((x) => PERMISSION.test(x)) ? names : null;
 }
-// Whether a permission, or a list of them as GrantedPermissions holds it, reads mail. An unreadable one reads none:
-// unreadable() makes its check unknown.
-export const readsMail = (p: unknown): boolean => (permissionsOf(p) ?? []).some((x) => READS_MAIL.test(x));
 const unreadable = (rows: readonly Row[]): boolean => rows.some((r) => permissionsOf(r.GrantedPermissions) === null);
 // A check's result: false when it failed, else null when a row it needed could not be read.
 const verdict = (pass: boolean, unknown: boolean): boolean | null => (!pass ? false : unknown ? null : true);
@@ -78,19 +91,13 @@ async function read(get: Get, base: string, token: string, mailbox: string): Pro
 	return [401, 403, 404].includes(status) ? "denied" : "unknown";
 }
 
-// A read permission: `<name>.Read` or `<name>.ReadBasic`, with at most one qualifier such as `.All`, `.Directory` or
-// `.Hidden`. Every other shape, ReadWrite, ReadUpdate, Write, Manage, Activate, Send, Create, AsApp and
-// full_access_as_app among them, may change something, and fails.
-const READ_ONLY = /^[A-Za-z][A-Za-z0-9-]*\.(Read|ReadBasic)(\.[A-Za-z0-9]+)?$/;
-const allowed = (value: string | undefined): boolean => READ_ONLY.test(value ?? "") && !readsMail(value);
-
-// Every app with an application permission on Microsoft Graph or on Office 365 Exchange Online that is not a read
-// that does not read mail, as "<app>: <permission>". A tenant always has Graph's service principal; one without
-// Exchange Online's has no grant on it. Pages follow @odata.nextLink only on the base's own host: a link to any other
-// host leaves the scan unknown, and the scan token is never sent there.
-export async function tenantWideMail(get: Get, base: string, token: string): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
+// Every app with an application permission on Microsoft Graph or on Office 365 Exchange Online that ALLOWED does not
+// list, as "<app>: <permission>". A tenant always has Graph's service principal; one without Exchange Online's has no
+// grant on it. Pages follow @odata.nextLink only on the base's own host: a link to any other host leaves the scan
+// unknown, and the scan token is never sent there.
+export async function applicationPermissions(get: Get, base: string, token: string): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
 	const apps: string[] = [];
-	for (const appId of [GRAPH_APP_ID, EXCHANGE_APP_ID]) {
+	for (const [appId, allowed] of ALLOWED) {
 		const sp = await get(`${base}/v1.0/servicePrincipals?$filter=${encodeURIComponent(`appId eq '${appId}'`)}&$select=id,appRoles`, token);
 		if (sp.status !== 200) return { ok: false, status: sp.status };
 		const resource = (sp.json as { value?: { id: string; appRoles?: { id: string; value?: string }[] }[] }).value?.[0];
@@ -98,8 +105,12 @@ export async function tenantWideMail(get: Get, base: string, token: string): Pro
 			if (appId === GRAPH_APP_ID) return { ok: false, status: 404 };
 			continue;
 		}
-		const failed = await assigned(get, base, token, resource, apps);
-		if (failed !== null) return { ok: false, status: failed };
+		// Each assignment is judged by its id alone; the name the resource gives that id is only reported.
+		const roles = new Map((resource.appRoles ?? []).map((r) => [r.id, r.value]));
+		const listed = await list(get, base, token, `${base}/v1.0/servicePrincipals/${resource.id}/appRoleAssignedTo`);
+		if (!listed.ok) return listed;
+		for (const a of listed.items as { appRoleId?: string; principalDisplayName?: string; principalId?: string }[])
+			if (!allowed.has(a?.appRoleId ?? "")) apps.push(`${a?.principalDisplayName ?? a?.principalId ?? "unnamed app"}: ${roles.get(a?.appRoleId ?? "") ?? `role ${a?.appRoleId} its resource does not list`}`);
 	}
 	return { ok: true, apps: [...new Set(apps)].sort() };
 }
@@ -116,21 +127,6 @@ async function list(get: Get, base: string, token: string, url: string): Promise
 		next = body?.["@odata.nextLink"];
 	}
 	return { ok: true, items };
-}
-
-// Adds to `apps` each app assigned one of the resource's roles that `allowed` refuses. Each assignment is judged by the
-// role its id names in the resource's own appRoles, so a renamed role counts by what the resource calls it now. An id
-// the resource does not list cannot be judged: null, or why the scan is unknown.
-async function assigned(get: Get, base: string, token: string, resource: { id: string; appRoles?: { id: string; value?: string }[] }, apps: string[]): Promise<number | string | null> {
-	const roles = new Map((resource.appRoles ?? []).map((r) => [r.id, r.value]));
-	const listed = await list(get, base, token, `${base}/v1.0/servicePrincipals/${resource.id}/appRoleAssignedTo`);
-	if (!listed.ok) return listed.status;
-	for (const a of listed.items as { appRoleId?: string; principalDisplayName?: string; principalId?: string }[]) {
-		if (!roles.has(a?.appRoleId ?? "")) return `an app role assignment whose id ${a?.appRoleId} its resource does not list`;
-		const value = roles.get(a.appRoleId as string);
-		if (!allowed(value)) apps.push(`${a.principalDisplayName ?? a.principalId ?? "unnamed app"}: ${value}`);
-	}
-	return null;
 }
 
 // The tenant's role-assignable groups by id, with their names: List groups with $filter=isAssignableToRole eq true
@@ -151,12 +147,13 @@ const PIM_PLANS = new Set(["eec0eb4f-6444-4f95-aba0-50c24d67f998", "e866a266-3cf
 // Whether the tenant may have PIM: true when a subscription in any capabilityStatus but LockedOut, which "indicates that
 // the customer canceled their subscription", includes either plan (subscribedsku-list, LicenseAssignment.Read.All, and
 // the subscribedSku resource, read 6 December 2026); null when the read failed or a subscription's plans cannot be read.
+// A GUID names the same plan in any letter case, and Graph's lower case is not documented as a promise.
 async function pimLicensed(get: Get, base: string, token: string): Promise<boolean | null> {
 	const r = await list(get, base, token, `${base}/v1.0/subscribedSkus?$select=capabilityStatus,servicePlans`);
 	if (!r.ok) return null;
 	const skus = r.items as { capabilityStatus?: unknown; servicePlans?: unknown }[];
 	if (!skus.every((s) => Array.isArray(s?.servicePlans))) return null;
-	return skus.some((s) => s.capabilityStatus !== "LockedOut" && (s.servicePlans as { servicePlanId?: string }[]).some((p) => PIM_PLANS.has(p?.servicePlanId ?? "")));
+	return skus.some((s) => s.capabilityStatus !== "LockedOut" && (s.servicePlans as { servicePlanId?: string }[]).some((p) => PIM_PLANS.has(String(p?.servicePlanId ?? "").toLowerCase())));
 }
 
 // Every service principal that holds or is eligible in PIM for any Entra role, built-in or custom, at any scope, directly
@@ -257,19 +254,19 @@ export async function directoryRoles(get: Get, base: string, token: string, grou
 	return { ok: true, apps: [...new Set(apps)].sort() };
 }
 
-// What Exchange's own test says: every role that reads mail in scope for the business's mailbox, out of scope for each
-// denied one in the tenant, an error for each mailbox outside it, and none assigned organization-wide.
+// What Exchange's own test says: every role, each of which reaches mailbox content, in scope for the business's
+// mailbox, out of scope for each denied one in the tenant, an error for each mailbox outside it, and none assigned
+// organization-wide.
 export function exchangeChecks(rows: ExchangeRows, mailbox: string, deny: readonly string[], outside: readonly string[] = []): Check[] {
 	const out: Check[] = [];
 	const list = (box: string): Row[] | null => {
 		const r = rows[box];
 		return Array.isArray(r) ? r : null;
 	};
-	const mail = (box: string) => (list(box) ?? []).filter((r) => readsMail(r.GrantedPermissions));
-	// Every mail role of a mailbox in the tenant has this InScope; a row the checker cannot read leaves it unknown.
+	// Every role of a mailbox in the tenant has this InScope; a row the checker cannot read leaves it unknown.
 	const scoped = (box: string, want: boolean) => {
-		const rs = mail(box);
-		const unknown = unreadable(list(box) ?? []);
+		const rs = list(box) ?? [];
+		const unknown = unreadable(rs);
 		return { pass: verdict((rs.length > 0 || unknown) && rs.every((r) => scopeOf(r.InScope) === want), unknown), detail: JSON.stringify(rs.map((r) => [r.RoleName, r.InScope])) };
 	};
 	out.push({ check: `exchange: mail roles in scope for ${mailbox}`, ...scoped(mailbox, true) });
@@ -280,8 +277,7 @@ export function exchangeChecks(rows: ExchangeRows, mailbox: string, deny: readon
 		out.push({ check: `exchange: ${box} is outside the tenant`, pass: error !== "", detail: error || JSON.stringify(r ?? null) });
 	}
 	const orgRows = Object.values(rows).flatMap((r) => (Array.isArray(r) ? r : [])).filter((r) => r.ScopeType === "Organization");
-	const org = orgRows.filter((r) => readsMail(r.GrantedPermissions));
-	out.push({ check: "exchange: no mail role assigned organization-wide", pass: verdict(org.length === 0, unreadable(orgRows)), detail: JSON.stringify(org.map((r) => r.RoleName)) });
+	out.push({ check: "exchange: no mail role assigned organization-wide", pass: verdict(orgRows.length === 0, unreadable(orgRows)), detail: JSON.stringify(orgRows.map((r) => r.RoleName)) });
 	return out;
 }
 
@@ -305,12 +301,13 @@ const array = <T>(v: unknown): T[] | null => (Array.isArray(v) ? (v as T[]) : nu
 const JUDGED_FILTER = /^CustomAttribute1 -eq '[^']*'$/;
 
 // Four checks on the RBAC inventory: every app that holds a role assignment was tested, and holds only application
-// roles (an Exchange management role lets it manage RBAC); no other app can read the business's mailbox or holds a mail
-// role organization-wide; the business's own app reads mail only through its own scope; and that scope's filter is the
-// runbook's and holds the business's mailbox alone. Another app's mail role passes only when Exchange says it is out of
-// scope for the mailbox, through a CustomRecipientScope the file lists once with a judged filter: an administrative
-// unit, which an admin can give the mailbox, or a scope the checker cannot judge, fails. A file whose arrays are
-// wrapped in an object fails every check.
+// roles (an Exchange management role lets it manage RBAC); no other app can reach the business's mailbox or holds an
+// application role organization-wide; the business's own app reaches mailboxes only through its own scope; and that
+// scope's filter is the runbook's and holds the business's mailbox alone. Every application role reaches mailbox
+// content, mail or not (Supported Application Roles), so each counts. Another app's role passes only when Exchange says
+// it is out of scope for the mailbox, through a CustomRecipientScope the file lists once with a judged filter: an
+// administrative unit, which an admin can give the mailbox, or a scope the checker cannot judge, fails. A file whose
+// arrays are wrapped in an object fails every check.
 export function rbacChecks(r: Rbac, own: { app: string; scope: string; mailbox: string }): Check[] {
 	const principals = array<Principal>(r?.principals);
 	const assignments = array<Rbac["assignments"][number]>(r?.assignments);
@@ -320,7 +317,6 @@ export function rbacChecks(r: Rbac, own: { app: string; scope: string; mailbox: 
 	const untested = (assignments ?? []).filter((a) => !tested.has(String(a.RoleAssigneeName ?? "").toLowerCase()) || !String(a.Role ?? "").startsWith("Application "));
 	const rowsOf = (p: Principal) => array<Row>(p.Rows) ?? [];
 	const errored = (principals ?? []).filter((p) => (typeof p.Error === "string" && p.Error.trim() !== "") || unreadable(rowsOf(p)));
-	const mailRows = (p: Principal) => rowsOf(p).filter((x) => readsMail(x.GrantedPermissions));
 	const app = own.app.toLowerCase();
 	const isOwn = (p: Principal) => String(p.AppId ?? "").toLowerCase() === app;
 	const judged = (name: unknown) => {
@@ -328,8 +324,8 @@ export function rbacChecks(r: Rbac, own: { app: string; scope: string; mailbox: 
 		return s.length === 1 && JUDGED_FILTER.test(String(s[0]?.RecipientFilter));
 	};
 	const fenced = (x: Row) => scopeOf(x.InScope) === false && x.ScopeType === "CustomRecipientScope" && judged(x.AllowedResourceScope);
-	const others = (principals ?? []).filter((p) => !isOwn(p)).flatMap((p) => mailRows(p).filter((x) => !fenced(x)).map((x) => [p.DisplayName ?? p.AppId, x.RoleName, x.AllowedResourceScope, x.ScopeType, x.InScope]));
-	const mine = (principals ?? []).filter(isOwn).flatMap(mailRows);
+	const others = (principals ?? []).filter((p) => !isOwn(p)).flatMap((p) => rowsOf(p).filter((x) => !fenced(x)).map((x) => [p.DisplayName ?? p.AppId, x.RoleName, x.AllowedResourceScope, x.ScopeType, x.InScope]));
+	const mine = (principals ?? []).filter(isOwn).flatMap(rowsOf);
 	const scope = scopes.filter((x) => x.Name === own.scope);
 	const boxes = (array<string>(r?.in_scope) ?? []).map((x) => String(x).toLowerCase());
 	return [
@@ -430,11 +426,11 @@ export async function isolationReport(get: Get, i: Inputs): Promise<{ code: 0 | 
 		const r = await read(get, i.base, i.appToken, box);
 		checks.push({ check: `graph: app is denied ${box}`, pass: r === "unknown" ? null : r === "denied", detail: r });
 	}
-	const scan = await tenantWideMail(get, i.base, i.scanToken);
+	const scan = await applicationPermissions(get, i.base, i.scanToken);
 	const groups = await roleAssignableGroups(get, i.base, i.scanToken);
 	const roles = groups.ok ? await directoryRoles(get, i.base, i.scanToken, groups.groups) : groups;
 	for (const [check, r] of [
-		["graph: no app holds an application permission but a read that does not read mail", scan],
+		["graph: no app holds an application permission but the scan app's six reads", scan],
 		["graph: no service principal holds or is eligible for an Entra role", roles],
 	] as const)
 		checks.push(r.ok ? { check, pass: r.apps.length === 0, detail: r.apps.join(", ") || "none" } : { check, pass: null, detail: typeof r.status === "number" ? `HTTP ${r.status}` : r.status });

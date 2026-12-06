@@ -245,7 +245,7 @@ const row = (inScope: boolean, scopeType = "CustomRecipientScope") => ({ RoleNam
 // As exchangeRowsFrom reads step 2's file: rows for each mailbox in the tenant, and the cmdlet's error for each outside it.
 const NOT_FOUND = { error: "The operation couldn't be performed because object couldn't be found" };
 const GOOD: ExchangeRows = { [A]: [row(true)], [B]: [row(false)], [OWNER]: NOT_FOUND, [RECOVERY]: NOT_FOUND };
-const SCAN = "graph: no app holds an application permission but a read that does not read mail";
+const SCAN = "graph: no app holds an application permission but the scan app's six reads";
 const ROLES = "graph: no service principal holds or is eligible for an Entra role";
 // Entra built-in roles that read mail or can grant it, with their template ids from Learn's built-in roles page
 // (https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference, read 6 December 2026).
@@ -945,10 +945,13 @@ test("G-27: another app's Exchange grant fails unless its InScope is a documente
 
 test("G-27: a GrantedPermissions the checker cannot read leaves the result unknown", () => {
 	const typeName = "Microsoft.Exchange.Data.MultiValuedProperty`1[System.String]";
-	const rbac = { ...GOOD_RBAC, principals: [...GOOD_RBAC.principals, { AppId: "44444444-4444-4444-8444-444444444444", ObjectId: "sp-x", DisplayName: "rogue", Rows: [grant("Application Mail.Read", typeName, "Organization", true, "Organization")], Error: null }] };
-	assert.deepEqual(rbacChecks(rbac, { app: APP_A, scope: SCOPE_A, mailbox: A }).filter((c) => c.pass !== true).map((c) => `${c.check}=${c.pass}`), [`${RBAC_TESTED}=null`]);
+	const rogue = (row: ReturnType<typeof grant>) => ({ ...GOOD_RBAC, principals: [...GOOD_RBAC.principals, { AppId: "44444444-4444-4444-8444-444444444444", ObjectId: "sp-x", DisplayName: "rogue", Rows: [row], Error: null }] });
+	const notTrue = (rbac: Rbac) => rbacChecks(rbac, { app: APP_A, scope: SCOPE_A, mailbox: A }).filter((c) => c.pass !== true).map((c) => `${c.check}=${c.pass}`);
+	assert.deepEqual(notTrue(rogue(grant("Application Mail.Read", typeName, "theoffice-biz_b", "False"))), [`${RBAC_TESTED}=null`]);
+	// Every role reaches mailbox content, so one held organization-wide fails whatever its permissions say.
+	assert.deepEqual(notTrue(rogue(grant("Application Mail.Read", typeName, "Organization", true, "Organization"))), [`${RBAC_TESTED}=null`, `${RBAC_OTHERS}=false`]);
 	for (const perms of [typeName, "", 7, null, { Count: 1 }, ["Mail.Read", 3]]) {
-		const rows: ExchangeRows = { ...GOOD, [B]: [row(false), { ...row(true), GrantedPermissions: perms as string }] };
+		const rows: ExchangeRows = { ...GOOD, [B]: [row(false), { ...row(false), GrantedPermissions: perms as string }] };
 		assert.deepEqual(exchangeChecks(rows, A, [B], [OWNER, RECOVERY]).filter((c) => c.pass !== true).map((c) => `${c.check}=${c.pass}`), [`exchange: mail roles out of scope for ${B}=null`], JSON.stringify(perms));
 	}
 });

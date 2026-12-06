@@ -106,8 +106,9 @@ export async function cursorOf(pool: pg.Pool, connector: ConnectorId, mailbox: s
 // lost: the executor's final receipt names it in `residue`, and a person deletes it from Drafts.
 export const DRAFT_TASK_TYPE = "mail.draft_left";
 
-// As office_control: a task for each inbound message of the entity that has none, and one for each final reply
-// receipt with a residue that no task names yet.
+// As office_control: a task for each inbound message of the entity that has none, and one for each reply whose
+// receipts name a residue and that has no such task yet. Each recovery of a reply that stays ambiguous names the same
+// drafts on a new receipt, so the task is the reply's, keyed by its capability, and names its first such receipt.
 export async function openTasks(pool: pg.Pool, entity: LegalEntityId): Promise<TaskId[]> {
 	return tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
@@ -139,12 +140,13 @@ export async function openTasks(pool: pg.Pool, entity: LegalEntityId): Promise<T
 			await c.query("update mail_message set task = $3 where connector = $1 and graph_id = $2", [m.connector, m.graph_id, task]);
 			out.push(task);
 		}
-		// The chain heads, taken above, serialize this with every other task.created, so a receipt gets one task.
+		// The chain heads, taken above, serialize this with every other task.created, so a reply gets one task.
 		const left = (
 			await c.query(
-				`select r.id, r.recorded_at, q.action ->> 'business' as business from receipt r join action_request q on q.id = r.action_request join business b on b.id = q.action ->> 'business'
+				`select * from (select distinct on (r.capability) r.id, r.recorded_at, q.action ->> 'business' as business from receipt r join action_request q on q.id = r.action_request join business b on b.id = q.action ->> 'business'
 				where b.entity = $1 and q.action ->> 'kind' = 'mail.send' and r.result ? 'residue'
-				and not exists (select from event e where e.type = 'task.created' and e.payload ->> 'receipt' = r.id) order by r.recorded_at, r.id`,
+				and not exists (select from event e join receipt t on t.id = e.payload ->> 'receipt' where e.type = 'task.created' and t.capability = r.capability)
+				order by r.capability, r.recorded_at, r.id) first order by recorded_at, id`,
 				[entity],
 			)
 		).rows;
