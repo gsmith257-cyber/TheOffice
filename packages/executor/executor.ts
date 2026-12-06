@@ -512,12 +512,10 @@ export function executor(cfg: Config) {
 			// sent again: only then does its one receipt, or the lack of one, say what it made.
 			const rows = (await pool.query("select result ->> 'made' as made from receipt where capability = $1 and result ->> 'operation' = $2", [p.capability, d.made.operation])).rows;
 			if ((seen && seen.first !== d.made.operation) || rows.length > 1) throw new Error(`${run.conn.provider}: discard.made names ${d.made.operation}, which must be the write's first call, sent once`);
-			if (seen) {
-				if (seen.made) ids.add(seen.made);
-				unnamed = seen.unnamed;
-			} else if (rows[0]?.made) ids.add(String(rows[0].made));
-			// Recovering, or resolving a lost answer: no recorded answer named the item the making call may have made.
-			else unnamed = 1;
+			// Recovering, or resolving a lost answer, only the making call's receipt can name what it made.
+			const made = seen ? seen.made : (rows[0]?.made ?? null);
+			if (made) ids.add(String(made));
+			unnamed = seen ? seen.unnamed : made ? 0 : 1;
 		}
 		const once = async (call: Call, removes = false): Promise<{ answer: unknown } | null> => {
 			const req = request(run.conn, call);
