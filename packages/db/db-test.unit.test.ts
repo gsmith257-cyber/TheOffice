@@ -10,7 +10,14 @@ import { fileURLToPath } from "node:url";
 const helper = fileURLToPath(new URL("db-test.ts", import.meta.url));
 const packages = resolve(dirname(helper), "..");
 
-// Each package's test:db script names its files, by name or by a pattern such as "*.db.test.ts".
+// A package's files, as paths relative to it, subfolders included.
+function filesIn(pkg: string, sub = ""): string[] {
+	return readdirSync(join(pkg, sub), { withFileTypes: true })
+		.filter((e) => e.name !== "node_modules")
+		.flatMap((e) => (e.isDirectory() ? filesIn(pkg, join(sub, e.name)) : [join(sub, e.name)]));
+}
+
+// Each package's test:db script names its files, by path or by a pattern such as "*.db.test.ts" or "**/*.db.test.ts".
 function dbTestFiles(dir: string): string[] {
 	const out: string[] = [];
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -23,20 +30,46 @@ function dbTestFiles(dir: string): string[] {
 			continue;
 		}
 		for (const arg of script.split(" ").map((a) => a.replaceAll('"', "")).filter((a) => a.endsWith(".ts"))) {
-			const pattern = new RegExp(`^${arg.replaceAll(".", "\\.").replaceAll("*", ".*")}$`);
-			out.push(...readdirSync(pkg).filter((f) => pattern.test(f)).map((f) => join(pkg, f)));
+			const glob = arg.replaceAll(".", "\\.").replaceAll("**/", "\0").replaceAll("*", "[^/]*").replaceAll("\0", "(?:.*/)?");
+			const found = filesIn(pkg).filter((f) => new RegExp(`^${glob}$`).test(f));
+			assert.ok(found.length, `${json}: test:db names ${arg}, which matches no file`);
+			out.push(...found.map((f) => join(pkg, f)));
 		}
 	}
 	return out;
 }
 
-test("every package's DB test file takes test from db-test.ts", () => {
+// node:test's test reaches a file through any import of node:test but one that names only other exports.
+function nodeTestLeaks(source: string): string[] {
+	const imports = [...source.matchAll(/import\s+([^;]*?)\s+from\s+["']node:test["']/g)].map((m) => m[1] as string);
+	const mentions = source.match(/["']node:test["']/g)?.length ?? 0;
+	const leaks = imports.filter((what) => !/^\{[^}]*\}$/.test(what) || /(^|[{,])\s*test\b/.test(what));
+	return mentions > imports.length ? [...leaks, "node:test outside an import statement"] : leaks;
+}
+
+test("every package's DB test file takes test from db-test.ts, and node:test's test reaches it no other way", () => {
 	const files = dbTestFiles(packages);
 	assert.ok(files.length >= 10, `found only ${files.join(", ")}`);
 	for (const file of files) {
-		const from = /^import \{ test \} from "([^"]+)";$/m.exec(readFileSync(file, "utf8"))?.[1];
+		const source = readFileSync(file, "utf8");
+		const from = /^import \{ test \} from "([^"]+)";$/m.exec(source)?.[1];
 		assert.equal(from && resolve(dirname(file), from), helper, `${file} takes test from ${from ?? "elsewhere"}`);
+		assert.deepEqual(nodeTestLeaks(source), [], `${file} imports node:test's test`);
 	}
+});
+
+test("the check finds node:test's test however a file imports it", () => {
+	const named = 'import { after, before } from "node:test";\n';
+	assert.deepEqual(nodeTestLeaks(named), []);
+	for (const leak of [
+		'import { after, before, test as nodeTest } from "node:test";',
+		"import {\n\tafter,\n\ttest,\n} from 'node:test';",
+		'import nt, { after } from "node:test";',
+		'import * as nt from "node:test";',
+		'import nt from "node:test";',
+		'const nt = await import("node:test");',
+	])
+		assert.notDeepEqual(nodeTestLeaks(named + leak), [], leak);
 });
 
 test("a test that hangs fails after 30 s, by name, and the file's next test still runs", () => {
