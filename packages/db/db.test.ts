@@ -336,13 +336,18 @@ test("a migrate run that cannot use the server's postgres database says what to 
 	}
 });
 
-// The admin's membership in office_owner for the run is the run's to take back. The run fails in 0001 on a table a
-// test transaction created, and the admin may no longer log in, so the run's end cannot connect.
-test("a migrate run whose end fails too reports its own failure first, then the end's", async () => {
-	const db = `${name}_leave`;
+// The admin's membership in office_owner for the run is the run's to take back, also when the run fails. Each run here
+// fails in 0001 on a table the test created. In the second the admin may no longer log in by then, so the run's end
+// cannot connect.
+test("a failed migrate run takes back the admin's membership, and one whose end fails too reports its own failure first", async () => {
+	const [failed, db] = [`${name}_failed`, `${name}_leave`];
+	flexDb(failed);
 	flexDb(db);
 	const blocker = await holdEntity(db);
 	try {
+		ok(psql(at(failed), "create table public.entity (id int);"));
+		assert.equal((await migrateProcess(failed, { user: FLEX })).status, 1);
+		assert.equal(psql(admin, `select pg_has_role('${FLEX}', 'office_owner', 'usage');`).stdout.trim(), "f", "the failed run took its membership back");
 		const run = migrateProcess(db, { user: FLEX });
 		await waiter(`datname = '${db}'`);
 		ok(psql(admin, `alter role ${FLEX} nologin;`));
@@ -352,7 +357,7 @@ test("a migrate run whose end fails too reports its own failure first, then the 
 		assert.match(r.stderr, /entity\b.* already exists[^]*\nThe run's end failed too, so the migrating role may stay a member of office_owner until a later run ends: .*not permitted to log in/);
 	} finally {
 		blocker.kill();
-		psql(admin, `alter role ${FLEX} login;\nrevoke office_owner from ${FLEX} granted by ${FLEX};\ndrop database if exists ${db} with (force);`);
+		for (const s of [`alter role ${FLEX} login;`, `revoke office_owner from ${FLEX} granted by ${FLEX};`, `drop database if exists ${db} with (force);`, `drop database if exists ${failed} with (force);`]) psql(admin, s);
 	}
 });
 
