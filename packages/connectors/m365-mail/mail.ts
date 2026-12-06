@@ -87,6 +87,12 @@ export function lookupFilter(key: string): string {
 	if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) throw new Disallowed(`${PROVIDER}: an idempotency key must be letters, digits, _ or -`);
 	return `singleValueExtendedProperties/Any(ep: ep/id eq '${KEY_PROPERTY}' and ep/value eq '${key}')`;
 }
+// Asks Graph to return the key's property with each message, so a listed draft shows whether it carries the key.
+const EXPAND_KEY = `singleValueExtendedProperties($filter=id eq '${KEY_PROPERTY}')`;
+// Whether a Graph message carries this key in its expanded property. Graph may spell the property id's GUID in
+// another case.
+const carries = (m: { singleValueExtendedProperties?: unknown } | null | undefined, key: string): boolean =>
+	Array.isArray(m?.singleValueExtendedProperties) && m.singleValueExtendedProperties.some((p: { id?: unknown; value?: unknown } | null) => typeof p?.id === "string" && p.id.toLowerCase() === KEY_PROPERTY.toLowerCase() && p.value === key);
 
 export type Config = {
 	// The approved body by its hash, from `mail_body` (store.ts). The digest covers the hash, so a different body is
@@ -198,13 +204,15 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 			return null;
 		},
 		// A reply that ends without its effect can leave its draft in the shared mailbox's Drafts folder: refused for its
-		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed and deleted, so a
-		// person's draft is never touched. createReply stamps the key, so a draft whose createReply answer was lost goes too.
+		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed, and each is
+		// deleted only when the answer shows the key on it, so a person's draft is never touched even if Graph's filter
+		// let one through. createReply stamps the key, so a draft whose createReply answer was lost goes too, as long as
+		// the tenant keeps the stamp, which the live reply test proves before launch.
 		discard: {
-			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key) }, body: null, key: null }),
-			remove: (answer, action) => {
+			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key), $expand: EXPAND_KEY }, body: null, key: null }),
+			remove: (answer, action, key) => {
 				const { mailbox } = reply(action).thread;
-				return ((answer as { value?: { id?: unknown }[] })?.value ?? []).flatMap((m) => (typeof m?.id === "string" && m.id ? [{ operation: "draft.delete", params: { mailbox, message: m.id }, query: {}, body: null, key: null }] : []));
+				return ((answer as { value?: { id?: unknown; singleValueExtendedProperties?: unknown }[] })?.value ?? []).flatMap((m) => (typeof m?.id === "string" && m.id && carries(m, key) ? [{ operation: "draft.delete", params: { mailbox, message: m.id }, query: {}, body: null, key: null }] : []));
 			},
 		},
 	};

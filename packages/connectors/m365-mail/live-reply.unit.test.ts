@@ -6,6 +6,7 @@ import type { Request } from "../../executor/connector.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { FakeGraph } from "./fake.ts";
 import { liveReply } from "./live-reply.ts";
+import { KEY_PROPERTY } from "./mail.ts";
 
 const A = "support@a.example.com";
 const TOKEN = "fixture-token-a";
@@ -93,6 +94,14 @@ test("a refused draft or an HTTP error ends in the JSON report with code 1, not 
 	assert.deepEqual([unkeyed.calls, unkeyed.code], [["message.createReply", "drafts.lookup", "drafts.lookup", "draft.delete"], 1]);
 	assert.match(unkeyed.error ?? "", /kept the key on 0 drafts/);
 	assert.deepEqual([dropped.sent.length, dropped.drafts.size], [0, 0]);
+
+	// Another draft that carries the same key, such as one left by an earlier run with it, fails the test too.
+	const twice = tenant();
+	twice.drafts.set("stale", { mailbox: A, id: "stale", inReplyTo: "test-1", to: [REPLY_TO], cc: [], bcc: [], content: "c", props: { [KEY_PROPERTY]: opts.key } });
+	const several = await liveReply((q) => twice.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
+	assert.equal(several.code, 1);
+	assert.match(several.error ?? "", /kept the key on 2 drafts/);
+	assert.deepEqual([twice.sent.length, twice.drafts.size], [0, 0]);
 
 	const missing = await liveReply((q) => tenant().send(q), { ...opts, message: "no-such-message" }, virtualClock("2026-12-04T12:00:00.000Z"));
 	assert.deepEqual([missing.calls, missing.error, missing.code], [["message.createReply", "drafts.lookup"], "404 ErrorItemNotFound", 1]);

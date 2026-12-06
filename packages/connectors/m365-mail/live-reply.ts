@@ -50,13 +50,14 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		calls.push(c.operation);
 		return send(requestFor(adapter.parsed, c, o.token));
 	};
-	// Deletes every draft that carries the key, and the createReply draft by its id when Graph dropped the key, so no
-	// test draft stays addressed to the Reply-To. A failed cleanup is added to the error the report names.
+	// Deletes every draft that carries the key, and this run's own createReply draft by the id Graph answered with when
+	// Graph dropped the key, so no test draft stays addressed to the Reply-To. A failed cleanup is added to the error the
+	// report names.
 	let draft: string | null = null;
 	const discard = async (e: unknown) => {
 		try {
-			const keyed = adapter.discard!.remove(await run(adapter.discard!.list(o.key, action)), action);
-			const byId = draft && !keyed.some((c) => c.params.message === draft) ? adapter.discard!.remove({ value: [{ id: draft }] }, action) : [];
+			const keyed = adapter.discard!.remove(await run(adapter.discard!.list(o.key, action)), action, o.key);
+			const byId: Call[] = draft && !keyed.some((c) => c.params.message === draft) ? [{ operation: "draft.delete", params: { mailbox: o.mailbox, message: draft }, query: {}, body: null, key: null }] : [];
 			for (const c of [...keyed, ...byId]) await run(c);
 		} catch (d) {
 			if (e instanceof Error) e.message += `; and the draft cleanup failed: ${d instanceof Error ? d.message : String(d)}`;

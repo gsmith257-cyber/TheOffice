@@ -473,7 +473,7 @@ export function executor(cfg: Config) {
 			return got;
 		};
 		const listed = await once(d.list(run.p.idempotency_key, run.a));
-		for (const call of listed ? d.remove(listed.answer, run.a) : []) if (!(await once(call))) return;
+		for (const call of listed ? d.remove(listed.answer, run.a, run.p.idempotency_key) : []) if (!(await once(call))) return;
 	}
 
 	// A runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,

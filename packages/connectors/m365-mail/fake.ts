@@ -104,7 +104,10 @@ export class FakeGraph implements Transport {
 			const f = /^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/.exec(r.query.$filter ?? "");
 			if (!f) throw new GraphError(400, "BadRequest");
 			const has = (s: Sent) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2];
-			if (m[2] === "drafts") return { value: [...this.drafts.values()].filter(has).map((d) => this.message(d, true)) };
+			// $expand=singleValueExtendedProperties($filter=id eq '<id>') returns that property with each message.
+			const expand = /^singleValueExtendedProperties\(\$filter=id eq '([^']*)'\)$/.exec(r.query.$expand ?? "")?.[1];
+			const withProps = (d: Draft) => ({ ...(this.message(d, true) as object), ...(expand && Object.hasOwn(d.props, expand) ? { singleValueExtendedProperties: [{ id: expand, value: d.props[expand] }] } : {}) });
+			if (m[2] === "drafts") return { value: [...this.drafts.values()].filter(has).map(withProps) };
 			return { value: this.sent.filter((s) => has(s) && this.landed(s)).map((s) => this.message(s, false)) };
 		}
 		if (r.method === "DELETE" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/drafts\/messages\/([^/]+)$/.exec(path))) {

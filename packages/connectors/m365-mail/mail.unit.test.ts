@@ -185,6 +185,23 @@ test("G-16: a reply whose send answer was lost is found by its key in Sent Items
 	assert.deepEqual(u.adapter.read(found, await u.send(found)), { provider_ref: "sent:key-10", amount_cents: 0 });
 });
 
+test("discard deletes only the drafts whose answer shows this reply's key, never a person's draft", async () => {
+	const { fake, adapter, send } = world();
+	const key = "key-discard-1";
+	const keyed = { [KEY_PROPERTY]: key };
+	const draft = (id: string, props: Record<string, string>) => fake.drafts.set(id, { mailbox: A, id, inReplyTo: "msg-1", to: ["pat@sender.example.net"], cc: [], bcc: [], content: "c", props });
+	draft("ours", keyed);
+	draft("person", {});
+	draft("other-run", { [KEY_PROPERTY]: "key-discard-2" });
+	const list = adapter.discard!.list(key, reply());
+	assert.equal(list.query.$expand, `singleValueExtendedProperties($filter=id eq '${KEY_PROPERTY}')`);
+	assert.deepEqual(adapter.discard!.remove(await send(list), reply(), key).map((c) => c.params.message), ["ours"]);
+	// Even when an answer lists a draft without the key, as a filter Graph ignored would, nothing but the keyed draft goes.
+	const all = { value: [...fake.drafts.values()].map((d) => ({ id: d.id, ...(d.props[KEY_PROPERTY] ? { singleValueExtendedProperties: [{ id: KEY_PROPERTY.toLowerCase(), value: d.props[KEY_PROPERTY] }] } : {}) })) };
+	assert.deepEqual(adapter.discard!.remove(all, reply(), key).map((c) => c.params.message), ["ours"]);
+	assert.deepEqual(adapter.discard!.remove({ value: [{ id: "person" }, { id: "ours", singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: "key-discard-10" }] }] }, reply(), key), []);
+});
+
 test("delta rounds page by nextLink, end at a deltaLink, and resume from the stored $deltatoken", async () => {
 	const w = world();
 	for (let i = 2; i <= 5; i++) w.fake.deliver(A, { id: `msg-${i}`, internetMessageId: `<${i}@x.example.net>`, from: `p${i}@x.example.net`, subject: `s${i}`, body: `b${i}`, receivedDateTime: AT });

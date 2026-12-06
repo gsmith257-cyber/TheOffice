@@ -25,8 +25,9 @@ export interface Adapter {
 	// Disallowed when the answer shows the write must not go on, and the executor then records no effect.
 	next?(call: Call, answer: unknown, action: Action): Call | null | Promise<Call | null>;
 	// For a write that can leave something at the provider when it ends without its effect, such as a reply draft: the
-	// read that lists what carries the write's key, and the calls that remove each item that answer names.
-	discard?: { list(key: string, action: Action): Call; remove(answer: unknown, action: Action): Call[] };
+	// read that lists what carries the write's key, and the calls that remove each item that answer names and shows
+	// carrying that key.
+	discard?: { list(key: string, action: Action): Call; remove(answer: unknown, action: Action, key: string): Call[] };
 	// The read that finds the write's effect by its idempotency key, with the action for the route it names (a mail
 	// reply's mailbox).
 	lookup(key: string, action: Action): Call;
