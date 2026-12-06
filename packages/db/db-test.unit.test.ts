@@ -39,17 +39,22 @@ function dbTestFiles(dir: string): string[] {
 	return out;
 }
 
-// The hooks a DB test file may take from node:test. Anything else, such as test, its alias it or the default export,
-// which are all one function, reaches the file only from db-test.ts.
-const HOOKS = new Set(["after", "afterEach", "before", "beforeEach"]);
+// The node:test exports that create tests. A DB test file takes them only through db-test.ts, so each test gets its
+// timeout. It may take anything else from node:test, such as hooks and mock.
+const MAKES_TESTS = new Set(["default", "describe", "it", "only", "skip", "suite", "test", "todo"]);
 
-// node:test's test reaches a file through any import of node:test but one that names only hooks, and through any
-// mention of node:test outside an import statement, such as a dynamic import or a re-export.
+// The source with its comments blanked and its strings kept, so a comment that names node:test is not a use.
+const code = (source: string) =>
+	source.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_, str?: string) => str ?? " ");
+
+// A test-creating export reaches a file through any import of node:test but a braced one that names none of them, and
+// through any mention of node:test outside an import statement, such as a dynamic import or a re-export.
 function nodeTestLeaks(source: string): string[] {
-	const imports = [...source.matchAll(/import\s+([^;]*?)\s+from\s+["']node:test["']/g)].map((m) => m[1] as string);
-	const mentions = source.match(/["'`]node:test["'`]/g)?.length ?? 0;
-	const named = (what: string) => what.slice(1, -1).split(",").map((n) => n.trim().split(/\s+as\s+/)[0] as string).filter(Boolean);
-	const leaks = imports.filter((what) => !/^\{[^}]*\}$/.test(what) || named(what).some((n) => !HOOKS.has(n)));
+	const src = code(source);
+	const imports = [...src.matchAll(/import\s+([^;]*?)\s+from\s+["']node:test["']/g)].map((m) => m[1] as string);
+	const mentions = src.match(/["'`]node:test["'`]/g)?.length ?? 0;
+	const named = (what: string) => what.slice(1, -1).split(",").map((n) => n.trim().split(/\s+as\s+/)[0]!.replace(/^(["'])(.*)\1$/, "$2"));
+	const leaks = imports.filter((what) => !/^\{[^}]*\}$/.test(what) || named(what).some((n) => MAKES_TESTS.has(n)));
 	return mentions > imports.length ? [...leaks, "node:test outside an import statement"] : leaks;
 }
 
@@ -72,14 +77,22 @@ test("every package's DB test file takes test from db-test.ts, and node:test's t
 		const source = readFileSync(file, "utf8");
 		const from = /^import \{ test \} from "([^"]+)";$/m.exec(source)?.[1];
 		assert.equal(from && resolve(dirname(file), from), helper, `${file} takes test from ${from ?? "elsewhere"}`);
-		assert.deepEqual(nodeTestLeaks(source), [], `${file} imports node:test's test`);
+		assert.deepEqual(nodeTestLeaks(source), [], `${file} takes a test-creating export from node:test`);
 		assert.deepEqual(leaksThroughImports(file), [], `${file} reaches node:test's test through a local module`);
 	}
 });
 
 test("the check finds node:test's test however a file imports it", () => {
 	const named = 'import { after, before } from "node:test";\n';
-	assert.deepEqual(nodeTestLeaks(named), []);
+	for (const ok of [
+		"",
+		'import { mock } from "node:test";',
+		"import { afterEach as ae, beforeEach, mock } from 'node:test';",
+		"// The executor never imports `node:test`.",
+		'/* No "node:test" here,\n   nor `node:test`. */',
+		'const url = "https://example.com/"; // `node:test`',
+	])
+		assert.deepEqual(nodeTestLeaks(named + ok), [], ok);
 	for (const leak of [
 		'import { after, before, test as nodeTest } from "node:test";',
 		"import {\n\tafter,\n\ttest,\n} from 'node:test';",
@@ -91,6 +104,11 @@ test("the check finds node:test's test however a file imports it", () => {
 		'import { after, default as nt } from "node:test";',
 		"import { after, \"test\" as nt } from 'node:test';",
 		"const nt = (await import(`node:test`)).test;",
+		"// A comment before it.\nconst nt = (await import(`node:test`)).test; // and after it",
+		'const url = "https://example.com/"; const nt = await import("node:test");',
+		'import { describe, mock } from "node:test";',
+		'import { suite } from "node:test";',
+		'import { only } from "node:test";',
 	])
 		assert.notDeepEqual(nodeTestLeaks(named + leak), [], leak);
 });
@@ -102,9 +120,12 @@ test("the check follows a DB test file's local imports, so a module that hands o
 		writeFileSync(file, `import { after } from "node:test";\nimport { test } from ${JSON.stringify(helper)};\nimport { t2 } from "./sub/t2.ts";\n`);
 		writeFileSync(join(dir, "plain.ts"), "export const one = 1;\n");
 		mkdirSync(join(dir, "sub"));
-		writeFileSync(join(dir, "sub", "t2.ts"), 'import { one } from "../plain.ts";\nexport { test as t2 } from "node:test";\n');
-		assert.equal(leaksThroughImports(file).length, 1);
-		writeFileSync(join(dir, "sub", "t2.ts"), 'import { one } from "../plain.ts";\nexport const t2 = one;\n');
+		// The leak is two imports away: x.db.test.ts takes t2 from t2.ts, which takes it from t3.ts.
+		const t3 = join(dir, "sub", "t3.ts");
+		writeFileSync(join(dir, "sub", "t2.ts"), 'import { one } from "../plain.ts";\nexport { t3 as t2 } from "./t3.ts";\n');
+		writeFileSync(t3, 'export { test as t3 } from "node:test";\n');
+		assert.deepEqual(leaksThroughImports(file), [`${t3}: node:test outside an import statement`]);
+		writeFileSync(t3, 'import { one } from "../plain.ts";\nexport const t3 = one;\n');
 		assert.deepEqual(leaksThroughImports(file), []);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
