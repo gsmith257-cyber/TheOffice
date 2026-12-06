@@ -258,13 +258,12 @@ export function authority(cfg: Config) {
 	// target, in one order. So a write in flight when the owner resumed is restored too. An earlier resume of the pause
 	// whose run ended keeps only the restores its final receipt names as left or unknown. The adapter sends a restore
 	// only where the subscription is still as the pause left it. A pause no stop made, one a stop in force still covers,
-	// one with a resume that may still run, or one with nothing left to restore, resolves to none. In a transaction it
-	// locks the pause, so two resumes of one pause never open at once.
+	// one with a resume that may still run, or one with nothing left to restore, resolves to none.
 	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">): Promise<ActionOf<"billing.resume">> {
 		const provider = await liveProvider(c, d);
 		const pause = await one(
 			c,
-			"select action from action_request where id = $1 and action ->> 'kind' = 'billing.pause' and action ->> 'business' = $2 and action ->> 'connector' = $3 and action ->> 'stop' is not null for update",
+			"select action from action_request where id = $1 and action ->> 'kind' = 'billing.pause' and action ->> 'business' = $2 and action ->> 'connector' = $3 and action ->> 'stop' is not null",
 			[d.pause, d.business, d.connector],
 		);
 		if (!pause) return refuse("nothing_to_resume");
@@ -417,7 +416,8 @@ export function authority(cfg: Config) {
 		}
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
-		// A billing.resume resolves again under the lock on its pause, in the transaction that records it.
+		// A billing.resume resolves again in the transaction that records it, which lock_chain_heads() runs one at a time
+		// with every other authority transaction, so two resumes of one pause never open at once.
 		return run(async (c) => record(c, { ...r, action: d.kind === "billing.resume" ? await resolveResume(c, d) : action, routed }));
 	}
 
@@ -881,10 +881,10 @@ export function authority(cfg: Config) {
 				[entity],
 			)
 		).rows;
-		const stops = await stopsInForce(c);
 		for (const p of pauses) {
 			const a = p.action as ActionOf<"billing.pause">;
-			if (!covers(lifted, { entity, business: a.business, kind: a.kind, connector: a.connector }) || over(stops, a).length) continue;
+			// resolveResume opens none while a stop in force still covers the pause.
+			if (!covers(lifted, { entity, business: a.business, kind: a.kind, connector: a.connector })) continue;
 			const live = await one(c, LIVE_RESUME, [p.id]);
 			if (live && !(await expireResume(c, live.id as ActionRequestId, at))) continue;
 			await openResume(c, p.id as ActionRequestId, at);
