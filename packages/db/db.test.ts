@@ -5,7 +5,9 @@
 // drops them.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { after, before, test as nodeTest } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
 import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES, schemaColumns } from "./grants.ts";
@@ -53,11 +55,11 @@ const flexDb = (db: string) => {
 	ok(psql(flex("postgres"), `create database ${db};`));
 	ok(psql(at(db), "alter schema public owner to azure_pg_admin;"));
 };
-// A migrate run in its own process, as `node migrate.ts` runs it.
-const migrateProcess = (db: string, o: { user?: string; env?: Record<string, string> } = {}) =>
+// A migrate run in its own process, as `node migrate.ts` runs it, from this package or from a copy of it.
+const migrateProcess = (db: string, o: { user?: string; env?: Record<string, string>; from?: string } = {}) =>
 	new Promise<Result>((resolve) => {
 		const target = o.user ? Object.assign(new URL(at(db)), { username: o.user }).toString() : at(db);
-		const p = spawn(process.execPath, [new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, ...o.env, DATABASE_URL: target } });
+		const p = spawn(process.execPath, [o.from ? join(o.from, "migrate.ts") : new URL("migrate.ts", import.meta.url).pathname], { env: { ...process.env, ...o.env, DATABASE_URL: target } });
 		let stdout = "";
 		let stderr = "";
 		p.stdout.on("data", (d) => (stdout += d));
@@ -271,12 +273,14 @@ test("on a cluster with no office roles, Flexible Server's admin creates them an
 });
 
 // The server cancels a statement for statement_timeout or an operator's pg_cancel_backend, both 57014, or for
-// lock_timeout, 55P03. A migration waits here on a table a test transaction holds.
+// lock_timeout, 55P03, and ends the session for pg_terminate_backend, 57P01. A migration waits here on a table a test
+// transaction holds.
 test("a migration the server cancels fails with a message that says why, names the migration and says what to do", async () => {
 	const cases = [
 		{ setting: "statement_timeout = '500ms'", message: /^migrate: 0001_schema\.sql ran longer than statement_timeout \(500ms\) and was rolled back.*PGOPTIONS='-c statement_timeout=0'/m },
 		{ setting: "lock_timeout = '500ms'", message: /^migrate: 0001_schema\.sql waited longer than lock_timeout \(500ms\) for a lock and was rolled back.*PGOPTIONS='-c lock_timeout=0'/m },
-		{ setting: "statement_timeout = '10min'", cancel: true, message: /^migrate: 0001_schema\.sql was cancelled by an operator and rolled back; the steps before it are applied\./m },
+		{ setting: "statement_timeout = '10min'", stop: "pg_cancel_backend", message: /^migrate: 0001_schema\.sql was cancelled by an operator and rolled back; the steps before it are applied\./m },
+		{ setting: "statement_timeout = '10min'", stop: "pg_terminate_backend", message: /^migrate: 0001_schema\.sql was rolled back when the server ended its session, for an operator's pg_terminate_backend or a shutdown; the steps before it are applied\. Run migrate again once the server is up\./m },
 	];
 	for (const [i, c] of cases.entries()) {
 		const db = `${name}_cancel_${i}`;
@@ -284,10 +288,10 @@ test("a migration the server cancels fails with a message that says why, names t
 		const blocker = await holdEntity(db);
 		try {
 			const run = migrateProcess(db);
-			if (c.cancel) assert.equal(psql(admin, `select pg_cancel_backend(${await waiter(`datname = '${db}'`)});`).stdout.trim(), "t");
+			if (c.stop) assert.equal(psql(admin, `select ${c.stop}(${await waiter(`datname = '${db}'`)});`).stdout.trim(), "t");
 			const r = await run;
 			cleanFailure(r, c.message);
-			if (c.cancel) assert.doesNotMatch(r.stderr, /timeout/, "an operator's cancel is no timeout");
+			if (c.stop) assert.doesNotMatch(r.stderr, /timeout/, "an operator's cancel is no timeout");
 		} finally {
 			blocker.stdin.end("rollback;\n");
 			psql(admin, `drop database if exists ${db} with (force);`);
@@ -361,25 +365,51 @@ test("a failed migrate run takes back the admin's membership, and one whose end 
 	}
 });
 
+// A copy of this package whose migration `file` ends with `line`: a later edit to an applied migration.
+const edited = (file: string, line: string) => {
+	const copy = mkdtempSync(join(tmpdir(), "office-db-"));
+	const here = new URL(".", import.meta.url).pathname;
+	cpSync(here, copy, { recursive: true, filter: (f) => basename(f) !== "node_modules" });
+	symlinkSync(join(here, "node_modules"), join(copy, "node_modules"));
+	appendFileSync(join(copy, "migrations", file), `${line}\n`);
+	return copy;
+};
+
 // 0001 and 0002 changed after main applied them (EARLIER in migrate.ts). A database migrated before carries their
-// earlier checksums.
-test("a database that recorded the earlier 0001 and 0002 migrates forward, and any other change to an applied migration fails", async () => {
-	const db = `${name}_earlier`;
-	ok(psql(admin, `create database ${db};`));
+// earlier checksums, which count only while the files stay as they are now: a third edit fails there as it does on a
+// database this version built.
+test("a database that recorded the earlier 0001 and 0002 migrates forward, and any other change to an applied migration fails, there as on one this version built", async () => {
+	const [early, built] = [`${name}_earlier`, `${name}_built`];
+	ok(psql(admin, `create database ${early};\ncreate database ${built};`));
+	const copies: string[] = [];
 	try {
-		await migrate(at(db));
-		const record = (version: string, sha: string) => ok(psql(at(db), `update schema_migration set sha256 = '${sha}' where version = '${version}';`));
+		await migrate(at(early));
+		await migrate(at(built));
+		const record = (version: string, sha: string) => ok(psql(at(early), `update schema_migration set sha256 = '${sha}' where version = '${version}';`));
 		const EARLIER = { "0001_schema": "d17cfffc338afb47d814accb8c7a3b2b1153f6d87cf35e534ceca0e3c5b3fc3d", "0002_grants": "7149dac0c587136aa54b6582ddbee2b0f4afb4482b28eb010f58fa902487b33b" };
 		for (const [version, sha] of Object.entries(EARLIER)) record(version, sha);
-		assert.deepEqual(await migrate(at(db)), []);
-		assert.deepEqual(outcome(db), outcome(name));
+		assert.deepEqual(await migrate(at(early)), []);
+		assert.deepEqual(outcome(early), outcome(name));
+		for (const file of ["0001_schema.sql", "0002_grants.sql"]) {
+			for (const line of ["-- a third edit", "create table public.drift (x int);"]) {
+				const from = edited(file, line);
+				copies.push(from);
+				for (const db of [early, built]) {
+					const r = await migrateProcess(db, { from });
+					assert.equal(r.status, 1, `${file} + ${line} on ${db}: ${r.stdout}`);
+					assert.match(r.stderr, new RegExp(`${file.replace(".", "\\.")} changed after it was applied`));
+					assert.equal(psql(at(db), "select to_regclass('public.drift') is null;").stdout.trim(), "t");
+				}
+			}
+		}
 		record("0002_grants", EARLIER["0001_schema"]);
-		await assert.rejects(migrate(at(db)), /0002_grants\.sql changed after it was applied/, "an earlier checksum counts only for its own migration");
+		await assert.rejects(migrate(at(early)), /0002_grants\.sql changed after it was applied/, "an earlier checksum counts only for its own migration");
 		record("0002_grants", EARLIER["0002_grants"]);
 		record("0003_chain_lock_order", "0".repeat(64));
-		await assert.rejects(migrate(at(db)), /0003_chain_lock_order\.sql changed after it was applied/);
+		await assert.rejects(migrate(at(early)), /0003_chain_lock_order\.sql changed after it was applied/);
 	} finally {
-		psql(admin, `drop database if exists ${db} with (force);`);
+		for (const c of copies) rmSync(c, { recursive: true, force: true });
+		psql(admin, `drop database if exists ${early} with (force);\ndrop database if exists ${built} with (force);`);
 	}
 });
 
@@ -420,6 +450,47 @@ test("migrating a cluster where a process role could reach the owner leaves no l
 		}
 	} finally {
 		psql(admin, `drop database if exists ${other} with (force);`);
+	}
+});
+
+// ADMIN OPTION alone on office_owner lets a role grant itself office_owner. PostgreSQL 16 gives it to an admin that
+// creates a role, recorded as granted by the bootstrap superuser with no INHERIT and no SET; FLEX holds that grant. A run
+// keeps only that one, held by a role with CREATEROLE, and the migrating role's own.
+test("a migrate run takes back every ADMIN OPTION on office_owner but the migrating role's and the one an admin got by creating it", async () => {
+	const [plain, other] = [`office_plain_${process.pid}`, `office_other_${process.pid}`];
+	ok(psql(admin, `create role ${plain} login;\ncreate role ${other} login createrole;`));
+	try {
+		ok(psql(admin, `
+			grant office_owner to ${plain} with admin option, inherit false, set false;
+			grant office_owner to office_runner with admin option, inherit false, set false;
+			grant office_owner to ${other} with admin option, inherit false, set false granted by ${FLEX};`));
+		assert.deepEqual(await migrate(url), []);
+		const held = psql(admin, "select string_agg(member::regrole::text, ' ' order by member::regrole::text) from pg_auth_members where roleid = 'office_owner'::regrole;");
+		assert.equal(held.stdout.trim(), FLEX);
+		refused(psql(Object.assign(new URL(url), { username: plain }).toString(), `\\set VERBOSITY verbose\ngrant office_owner to ${plain};`), "42501", /permission denied to grant role "office_owner"/);
+	} finally {
+		psql(admin, `drop role if exists ${plain};\ndrop role if exists ${other};`);
+	}
+});
+
+// Only the grantor, or a role with its privileges, may revoke a grant, so one a superuser made stops the admin's run.
+// On Flexible Server no superuser grants, so this happens only on a server a superuser also migrates.
+test("an admin's migrate run that must take back a superuser's grant names the statement to run, and who may run it", async () => {
+	const db = `${name}_grantor`;
+	const superuser = new URL(admin).username;
+	flexDb(db);
+	try {
+		assert.equal((await migrate(flex(db))).length, migrations);
+		ok(psql(admin, "grant office_owner to office_runner with admin option, inherit false, set false;"));
+		cleanFailure(
+			await migrateProcess(db, { user: FLEX }),
+			new RegExp(`^migrate: grants\\.sql cannot take back a grant that ${superuser} made: only ${superuser}, or a role with its privileges, may\\. Run this as ${superuser}, then migrate again: revoke office_owner from office_runner granted by ${superuser} cascade;$`, "m"),
+		);
+		assert.equal(psql(admin, `select pg_has_role('${FLEX}', 'office_owner', 'usage');`).stdout.trim(), "f", "the failed run took its membership back");
+		ok(psql(admin, `revoke office_owner from office_runner granted by ${superuser} cascade;`));
+		ok(await migrateProcess(db, { user: FLEX }));
+	} finally {
+		psql(admin, `revoke office_owner from office_runner;\ndrop database if exists ${db} with (force);`);
 	}
 });
 

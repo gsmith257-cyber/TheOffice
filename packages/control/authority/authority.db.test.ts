@@ -652,6 +652,23 @@ test("The owner replaces a passkey: the new one takes effect once the owner key 
 	for (const sql of ["update owner_passkey set document = '{}'", "delete from owner_passkey"]) await assert.rejects(s.control.query(`${sql} where entity is not null`), { code: "42501" }, sql);
 });
 
+test("The operator's step signs an enrollment or a removal with exactly its keys, and nothing else", () => {
+	const dir = mkdtempSync(join(tmpdir(), "passkey-"));
+	writeFileSync(join(dir, "owner.pem"), owner.privateKey.export({ type: "pkcs8", format: "pem" }));
+	const step = (record: Record<string, unknown>) => {
+		writeFileSync(join(dir, "record.json"), JSON.stringify(record));
+		return spawnSync(process.execPath, [new URL("passkey.ts", import.meta.url).pathname, join(dir, "record.json"), join(dir, "owner.pem")], { encoding: "utf8" });
+	};
+	const removal = { credential_id: "AAAA", entity: "ent_1", removed_at: T1 };
+	assert.equal(step(removal).status, 0);
+	for (const bad of [{ ...removal, extra: "x" }, { credential_id: "AAAA", removed_at: T1 }, { ...removal, origin: "https://example.com" }]) {
+		const r = step(bad);
+		assert.notEqual(r.status, 0, JSON.stringify(bad));
+		assert.match(r.stderr, /the record must hold exactly credential_id, entity, origin, public_key, rp_id, or credential_id, entity, removed_at/);
+		assert.equal(r.stdout, "", "it prints no signed record");
+	}
+});
+
 test("Rows nobody signed in owner_passkey never block the owner's signed enrollment or removal", async () => {
 	const w = await world();
 	const [a, b] = [softPasskey("localhost", "http://localhost:5173", w.entity), softPasskey("localhost", "http://localhost:5173", w.entity)];
