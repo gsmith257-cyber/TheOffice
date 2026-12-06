@@ -993,11 +993,11 @@ test("Backfill: after a stop longer than Stripe's webhook retries, the sales and
 	const payout = w.fake.payout(2);
 	assert.deepEqual(await w.deliver(payout), { status: 503, stored: false, reason: "blocked" });
 	const sent = w.fake.received.length;
-	assert.deepEqual(await backfill(w.receiver, since), { stored: 0, refused: "blocked" }, "nothing is read under the stop");
+	assert.deepEqual(await backfill(w.receiver, since), { stored: 0, refused: "blocked", truncated: [] }, "nothing is read under the stop");
 	assert.equal(w.fake.received.length, sent);
 	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
 	// Stripe gave up on both webhooks during the stop. The backfill finds them.
-	assert.deepEqual(await backfill(w.receiver, since), { stored: 2, refused: null });
+	assert.deepEqual(await backfill(w.receiver, since), { stored: 2, refused: null, truncated: [] });
 	const rows = async () => (await s.admin.query("select type, charge, payout from processor_event where connector = $1 order by type", [w.connector])).rows.map((x) => `${x.type} ${x.charge ?? x.payout}`);
 	assert.deepEqual(await rows(), [`charge.succeeded ${first.charge}`, `charge.succeeded ${sale.charge}`, `payout.paid ${payout.payout}`].sort());
 	// A late webhook, which Stripe signs anew, and a second backfill, store nothing more.
@@ -1007,8 +1007,38 @@ test("Backfill: after a stop longer than Stripe's webhook retries, the sales and
 	};
 	assert.deepEqual(await w.deliver(late(sale)), { status: 200, stored: false });
 	assert.deepEqual(await w.deliver(late(payout)), { status: 200, stored: false });
-	assert.deepEqual(await backfill(w.receiver, since), { stored: 0, refused: null });
+	assert.deepEqual(await backfill(w.receiver, since), { stored: 0, refused: null, truncated: [] });
 	assert.equal(await calledRows(w), w.fake.received.length, "every read has its provider.called row");
+});
+
+test("Backfill: each event type is read on its own, payouts first, and stored as read; a type past maxPages keeps what it read and records backfill.truncated, and the others still run", async () => {
+	const w = await world();
+	const since = Math.floor(w.salesClock.t / 1000);
+	w.salesClock.t += 1000;
+	w.fake.pay(500);
+	const payout = w.fake.payout(2);
+	for (let i = 0; i < 250; i++) w.fake.pay(100);
+	const reads = w.fake.received.length;
+	assert.deepEqual(await backfill({ ...w.receiver, maxPages: 2 }, since), { stored: 201, refused: null, truncated: ["charge.succeeded"] });
+	const types = w.fake.received.slice(reads).filter((r) => r.path === "/v1/events").map((r) => r.query.type);
+	assert.deepEqual([...new Set(types)], ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"]);
+	assert.equal((await s.admin.query("select count(*)::int as n from processor_event where connector = $1 and type = 'charge.succeeded'", [w.connector])).rows[0].n, 200);
+	assert.equal((await s.admin.query("select count(*)::int as n from processor_event where connector = $1 and payout = $2", [w.connector, payout.payout])).rows[0].n, 1);
+	const gaps = (await s.admin.query("select business, payload from event where type = 'backfill.truncated'")).rows;
+	assert.deepEqual(gaps, [{ business: w.business, payload: { connector: w.connector, type: "charge.succeeded", since: new Date(since * 1000).toISOString(), pages: 2 } }]);
+});
+
+test("Backfill: with no since it reads the last 30 days, and a payout whose reconciliation only payout.reconciliation_completed reports is stored", async () => {
+	const w = await world();
+	w.fake.pay(700);
+	w.salesClock.t += 20 * DAY;
+	const recent = w.fake.pay(800);
+	const payout = w.fake.payout(2, false);
+	w.fake.reconcile(payout.payout);
+	w.salesClock.t += 11 * DAY;
+	assert.deepEqual(await backfill(w.receiver), { stored: 2, refused: null, truncated: [] });
+	const rows = (await s.admin.query("select type, charge, payout from processor_event where connector = $1 order by type", [w.connector])).rows.map((x) => `${x.type} ${x.charge ?? x.payout}`);
+	assert.deepEqual(rows, [`charge.succeeded ${recent.charge}`, `payout.reconciliation_completed ${payout.payout}`]);
 });
 
 // Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout, at 4fca6c3 and now.
