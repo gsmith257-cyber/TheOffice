@@ -29,16 +29,36 @@ export function psql(url: string, sql: string): Result {
 // A failure that says what happened and what to do. `node migrate.ts` prints its message alone.
 class Stopped extends Error {}
 
-const LIFT = "Run migrate again with PGOPTIONS='-c statement_timeout=0' to lift the timeout for that run only.";
+// 0001 and 0002 changed after main applied them at 79dda82: a role that is not a superuser may not name nosuperuser,
+// noreplication or nobypassrls, so they now name them only to take one away. grants.sql, which every run applies, leaves
+// the same roles and memberships after either version, so a database that recorded these checksums counts them as
+// applied. Any other change to an applied migration is an error (docs/spec/02-architecture.md).
+export const EARLIER: Readonly<Record<string, string>> = {
+	"0001_schema": "d17cfffc338afb47d814accb8c7a3b2b1153f6d87cf35e534ceca0e3c5b3fc3d",
+	"0002_grants": "7149dac0c587136aa54b6582ddbee2b0f4afb4482b28eb010f58fa902487b33b",
+};
 
-// statement_timeout, which a server, database or role may set, cancels a statement with 57014 and rolls its
-// transaction back. Each step runs in a transaction of its own, so the steps before it stay applied.
+// The server cancels a statement, and rolls its transaction back, for statement_timeout or an operator's
+// pg_cancel_backend, both 57014, or for lock_timeout, 55P03. Only its message tells them apart. A server, database or
+// role may set either timeout. A server that writes its messages in another language gives its own error instead.
+const TIMEOUTS = new Map([
+	["canceling statement due to statement timeout", "statement_timeout"],
+	["canceling statement due to lock timeout", "lock_timeout"],
+]);
+const OPERATOR = "canceling statement due to user request";
+const lift = (setting: string) => `Run migrate again with PGOPTIONS='-c ${setting}=0' to lift the timeout for that run only.`;
+
+// Each step runs in a transaction of its own, so the steps before a cancelled one stay applied.
 function run(url: string, step: string, sql: string): string {
 	const r = psql(url, `\\set VERBOSITY verbose\n${sql}`);
 	if (r.status === 0) return r.stdout;
-	const timeout = /ERROR: {2}57014:/.test(r.stderr) ? psql(url, "show statement_timeout;").stdout.trim() : "0";
-	if (timeout !== "0") throw new Stopped(`${step} ran longer than statement_timeout (${timeout}) and was rolled back; the steps before it are applied. ${LIFT} Or run it once nothing holds the tables it changes.`);
-	throw new Error(r.stderr.trim());
+	const message = /ERROR: {2}(?:57014|55P03): (.*)/.exec(r.stderr)?.[1] ?? "";
+	if (message === OPERATOR) throw new Stopped(`${step} was cancelled by an operator and rolled back; the steps before it are applied. Run migrate again when you are ready.`);
+	const setting = TIMEOUTS.get(message);
+	if (!setting) throw new Error(r.stderr.trim());
+	const value = psql(url, `show ${setting};`).stdout.trim();
+	const how = setting === "lock_timeout" ? `waited longer than lock_timeout (${value}) for a lock` : `ran longer than statement_timeout (${value})`;
+	throw new Stopped(`${step} ${how} and was rolled back; the steps before it are applied. ${lift(setting)} Or run it once nothing holds the tables it changes.`);
 }
 
 // One run at a time per cluster. Two runs at once, even on two databases, update the same pg_authid rows and one fails
@@ -54,15 +74,25 @@ export async function migrate(url: string): Promise<string[]> {
 	const [, server, db = "", query] = m;
 	const lock = new pg.Client({ connectionString: `${server}/postgres${query}`, application_name: `migrate ${decodeURIComponent(db)}` });
 	lock.on("error", (e) => console.error(`migrate: the lock's session ended: ${e.message}`));
-	await lock.connect();
+	try {
+		await lock.connect();
+	} catch (e) {
+		const code = (e as { code?: string }).code;
+		if (code === "3D000") throw new Stopped("the server has no postgres database, where migrate takes its run lock. Create it: create database postgres;");
+		if (code === "42501") throw new Stopped(`${lock.user} may not connect to the server's postgres database, where migrate takes its run lock. Grant it: grant connect on database postgres to ${lock.user};`);
+		throw e;
+	}
 	try {
 		await lock.query("set idle_session_timeout = 0");
 		try {
 			await lock.query("select pg_advisory_lock(hashtext('theoffice migrate'))");
 		} catch (e) {
-			if ((e as { code?: string }).code !== "57014") throw e;
-			const timeout = (await lock.query("show statement_timeout")).rows[0].statement_timeout;
-			throw new Stopped(`waited longer than statement_timeout (${timeout}) for another migrate run on this server, and applied nothing. ${LIFT} Or run it once the other run ends.`);
+			const message = (e as Error).message;
+			if (message === OPERATOR) throw new Stopped("was cancelled by an operator while it waited for another migrate run on this server, and applied nothing.");
+			const setting = TIMEOUTS.get(message);
+			if (!setting) throw e;
+			const value = (await lock.query(`show ${setting}`)).rows[0][setting];
+			throw new Stopped(`waited longer than ${setting} (${value}) for another migrate run on this server, and applied nothing. ${lift(setting)} Or run it once the other run ends.`);
 		}
 		return apply(url);
 	} finally {
@@ -82,25 +112,39 @@ end $$;`;
 
 function apply(url: string): string[] {
 	run(url, "the run's start", ENTER);
+	let done: string[];
 	try {
-		run(url, "schema_migration", "create table if not exists schema_migration (version text primary key, sha256 text not null, applied_at timestamptz not null default now());");
-		const applied = new Map(run(url, "schema_migration", "select version, sha256 from schema_migration;").split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]));
-		const done: string[] = [];
-		for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
-			const version = file.slice(0, -4);
-			const sql = readFileSync(join(dir, file), "utf8");
-			const sha = createHash("sha256").update(sql).digest("hex");
-			const was = applied.get(version);
-			if (was === sha) continue;
-			if (was) throw new Error(`${file} changed after it was applied`);
-			run(url, file, `begin;\n${sql}\nreset role;\ninsert into schema_migration (version, sha256) values ('${version}', '${sha}');\ncommit;\n`);
-			done.push(version);
+		done = pending(url);
+	} catch (e) {
+		try {
+			run(url, "the run's end", LEAVE);
+		} catch (end) {
+			// The run's own failure first, then the end's on a line of its own.
+			const both = `${(e as Error).message}\nThe run's end failed too, so the migrating role may stay a member of office_owner until a later run ends: ${(end as Error).message}`;
+			throw e instanceof Stopped ? new Stopped(both) : new Error(both, { cause: e });
 		}
-		run(url, "grants.sql", `begin;\n${readFileSync(join(dir, "../grants.sql"), "utf8")}\ncommit;\n`);
-		return done;
-	} finally {
-		run(url, "the run's end", LEAVE);
+		throw e;
 	}
+	run(url, "the run's end", LEAVE);
+	return done;
+}
+
+function pending(url: string): string[] {
+	run(url, "schema_migration", "create table if not exists schema_migration (version text primary key, sha256 text not null, applied_at timestamptz not null default now());");
+	const applied = new Map(run(url, "schema_migration", "select version, sha256 from schema_migration;").split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]));
+	const done: string[] = [];
+	for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
+		const version = file.slice(0, -4);
+		const sql = readFileSync(join(dir, file), "utf8");
+		const sha = createHash("sha256").update(sql).digest("hex");
+		const was = applied.get(version);
+		if (was === sha || (was && was === EARLIER[version])) continue;
+		if (was) throw new Error(`${file} changed after it was applied`);
+		run(url, file, `begin;\n${sql}\nreset role;\ninsert into schema_migration (version, sha256) values ('${version}', '${sha}');\ncommit;\n`);
+		done.push(version);
+	}
+	run(url, "grants.sql", `begin;\n${readFileSync(join(dir, "../grants.sql"), "utf8")}\ncommit;\n`);
+	return done;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -65,6 +65,11 @@ The dead-man's switch is the one part that runs outside this database. It is an 
 
 Container Apps gives each process its own identity. One VM would not, because every process on a VM can request tokens for every identity attached to it.
 
+`packages/db/migrate.ts` applies the migrations. Two rules hold for it:
+
+- It connects straight to the server, on port 5432, never through PgBouncer. One run holds a session-level advisory lock for its whole length, and transaction pooling, the default of Flexible Server's built-in PgBouncer on port 6432, hands that session's connection to other clients between transactions. Microsoft Learn's [PgBouncer](https://learn.microsoft.com/azure/postgresql/connectivity/concepts-pgbouncer) and [connection pooling strategy](https://learn.microsoft.com/azure/postgresql/connectivity/concepts-connection-pooling-best-practices) pages give the port and the default mode (read 6 December 2026).
+- An applied migration does not change. `migrate.ts` refuses one whose SHA-256 differs from the one its database recorded. A change to an applied migration must leave the same database as the version it replaces once `grants.sql` has run, and it adds that version's SHA-256 to `EARLIER` in `migrate.ts` in the same pull request, so databases migrated before it keep migrating. 0001 and 0002 changed this way when migrations stopped needing a superuser.
+
 ## Hosting cost
 
 Nothing runs in production before build plan PR-18, except the dead-man's switch. The live tests in PR-09b, PR-09c and PR-12h run in a small Azure `dev` subscription, a build cost the owner pays. Development, CI and the nightly rehearsal use Docker. [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) gives the database options and their list prices: managed Postgres is about $16 a month. Container Apps includes a free monthly grant per subscription of 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests. Past the grant, five always-on replicas cost roughly $28 to $93 a month, so every process that can scale to zero does, and `control` runs at one small replica. Key Vault costs $0.03 per 10,000 operations. These prices were read from the Azure Retail Prices API and the Container Apps billing page on 29 November 2026. Record each item's dated price in the `price` field of the Azure resources connector manifest.

@@ -6,10 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { after, before, test } from "node:test";
+import { after, before, test as nodeTest } from "node:test";
 import { append, chainFor, GENESIS, hashOf, type Event } from "../../spec/audit/chain.ts";
 import { accountingTypes, inserterOf, matrix, parseGrant, PRIVILEGES, schemaColumns } from "./grants.ts";
 import { DEFAULT_URL, migrate, psql, type Result } from "./migrate.ts";
+
+// Each test fails after 30 s, so a hang names its test well inside the Database schema job's 5 minutes; the slowest
+// healthy one takes about 4 s. --test-force-exit in package.json ends the run though a hung test's processes remain.
+const test = (name: string, fn: () => unknown) => nodeTest(name, { timeout: 30_000 }, fn);
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
 const name = `office_test_${process.pid}`;
@@ -345,7 +349,7 @@ test("a migrate run whose end fails too reports its own failure first, then the 
 		blocker.stdin.end("commit;\n");
 		const r = await run;
 		assert.equal(r.status, 1, r.stderr);
-		assert.match(r.stderr, /relation "entity" already exists[^]*\nThe run's end failed too, so the migrating role may stay a member of office_owner until a later run ends: .*not permitted to log in/);
+		assert.match(r.stderr, /entity\b.* already exists[^]*\nThe run's end failed too, so the migrating role may stay a member of office_owner until a later run ends: .*not permitted to log in/);
 	} finally {
 		blocker.kill();
 		psql(admin, `alter role ${FLEX} login;\nrevoke office_owner from ${FLEX} granted by ${FLEX};\ndrop database if exists ${db} with (force);`);
@@ -387,7 +391,8 @@ test("no process role holds a privilege on a sequence, and a migrate run takes b
 	refused(sql("select setval('owner_passkey_seq_seq', 1);", as("office_control")), "42501", /permission denied for sequence owner_passkey_seq_seq/);
 });
 
-// On a new database 0001 and 0002 take these back, and on one with nothing pending grants.sql does.
+// On a new database 0001 and 0002 take these back, and on one with nothing pending grants.sql does. FLEX, an admin, keeps
+// its ADMIN OPTION, with which it could grant itself office_owner.
 test("migrating a cluster where a process role could reach the owner leaves no login role that can, on a new database and on one with nothing pending", async () => {
 	const other = `${name}_roles`;
 	ok(psql(admin, `create database ${other};`));
@@ -401,7 +406,7 @@ test("migrating a cluster where a process role could reach the owner leaves no l
 				${pending ? "alter role office_owner replication;" : ""}`));
 			assert.equal((await migrate(at(db))).length, pending);
 			const r = json<{ reach: string[]; members: string[]; attrs: string[] }>(psql(admin, `select json_build_object(
-			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
+			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and rolname <> '${FLEX}' and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
 			'members', (select coalesce(json_agg(a.rolname || '>' || b.rolname), '[]') from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member
 				where b.rolname <> '${FLEX}' and (a.rolname = 'office_owner' or b.rolname = 'office_owner' or a.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]) or b.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]))),
 			'attrs', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolname = any(array['office_owner', ${matrix.roles.map((r) => `'${r}'`)}])

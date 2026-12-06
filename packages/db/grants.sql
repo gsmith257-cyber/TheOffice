@@ -16,16 +16,20 @@ begin
 		end if;
 	end loop;
 	-- Every membership in or of these roles goes, but the migrating role's own: its ADMIN OPTION, and the membership
-	-- migrate.ts gives it for the run when it is not a superuser.
+	-- migrate.ts gives it for the run when it is not a superuser. Another role's ADMIN OPTION alone stays too: a migrating
+	-- admin, such as Flexible Server's, holds the roles it created that way. It holds none of their privileges until it
+	-- grants itself one, and the next run takes that back.
 	for m in select a.rolname as role, b.rolname as member, g.rolname as grantor
 		from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member join pg_roles g on g.oid = x.grantor
-		where (a.rolname = any(roles || 'office_owner'::text) or b.rolname = any(roles || 'office_owner'::text)) and b.rolname <> current_user loop
+		where (a.rolname = any(roles || 'office_owner'::text) or b.rolname = any(roles || 'office_owner'::text)) and b.rolname <> current_user
+		and not (x.admin_option and not x.inherit_option and not x.set_option and b.rolname <> all(roles || 'office_owner'::text)) loop
 		execute format('revoke %I from %I granted by %I cascade', m.role, m.member, m.grantor);
 	end loop;
 end $$;
 revoke create on schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
 revoke all on all tables in schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
 revoke all on all functions in schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
+revoke all on all sequences in schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
 do $$ begin execute format('revoke temporary on database %I from public, office_audit, office_console, office_control, office_executor, office_runner', current_database()); end $$;
 grant execute on function is_id, canonical_json, event_json, event_hash to public;
 grant select on table account to office_audit;
