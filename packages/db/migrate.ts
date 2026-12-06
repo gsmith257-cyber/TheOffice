@@ -33,7 +33,7 @@ class Stopped extends Error {}
 // noreplication or nobypassrls, so they now name them only to take one away. grants.sql, which every run applies, leaves
 // the same roles and memberships after either version, so a database that recorded these checksums counts them as
 // applied. Any other change to an applied migration is an error (docs/spec/02-architecture.md).
-export const EARLIER: Readonly<Record<string, string>> = {
+const EARLIER: Record<string, string> = {
 	"0001_schema": "d17cfffc338afb47d814accb8c7a3b2b1153f6d87cf35e534ceca0e3c5b3fc3d",
 	"0002_grants": "7149dac0c587136aa54b6582ddbee2b0f4afb4482b28eb010f58fa902487b33b",
 };

@@ -48,9 +48,9 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	const T0 = new Date(Date.now() - 3_600_000).toISOString() as Instant;
 	const port = await freePort();
 	const base = `http://localhost:${port}`;
+	const entity = newId("legal_entity") as LegalEntityId;
 	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script. The operator's
 	// step enrolls it with the owner key unless `enrolled` is false.
-	const entity = newId("legal_entity") as LegalEntityId;
 	const authenticator = softPasskey("localhost", base, entity);
 	// The console's clock. A test moves it forward to expire a session.
 	let skewMs = 0;
