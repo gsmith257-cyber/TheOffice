@@ -42,6 +42,41 @@ const ESCALATING: [string, string][] = [
 	["RoleEligibilitySchedule.ReadWrite.Directory", "fee28b28-e1f3-4841-818e-2704dc62245f"],
 	["PrivilegedAssignmentSchedule.ReadWrite.EntraAppRole", "81adad77-a25a-489d-ac43-321115620139"],
 	["PrivilegedEligibilitySchedule.ReadWrite.EntraAppRole", "7f4c39f1-1aa7-44b7-ab05-38df2609c37a"],
+	// Delegated admin relationships, PIM policy writes, password and authentication-method writes, and the Teams
+	// permissions that grant resource-specific consent (read 6 December 2026).
+	["DelegatedAdminRelationship.ReadWrite.All", "cc13eba4-8cd8-44c6-b4d4-f93237adce58"],
+	["RoleManagementPolicy.ReadWrite.AzureADGroup", "b38dcc4d-a239-4ed6-aa84-6c65b284f97c"],
+	["RoleManagementPolicy.ReadWrite.Directory", "31e08e0a-d3f7-4ca2-ac39-7343fb83e8ad"],
+	["RoleManagementPolicy.ReadWrite.EntraAppRole", "ec563bdb-80dc-47c0-81d3-bff47cc6ac06"],
+	["TeamsAppInstallation.ManageSelectedForChat.All", "22b74aab-d9e4-46f7-9424-f24b42307227"],
+	["TeamsAppInstallation.ManageSelectedForTeam.All", "b448d252-1f26-4227-b6ff-21ab510975a2"],
+	["TeamsAppInstallation.ManageSelectedForUser.All", "e97a9235-5b3c-43c4-b37d-6786a173fae4"],
+	["TeamsAppInstallation.ReadWriteAndConsentForChat.All", "6e74eff9-4a21-45d6-bc03-3a20f61f8281"],
+	["TeamsAppInstallation.ReadWriteAndConsentForTeam.All", "b0c13be0-8e20-4bc5-8c55-963c23a39ce9"],
+	["TeamsAppInstallation.ReadWriteAndConsentForUser.All", "32ca478f-f89e-41d0-aaf8-101deb7da510"],
+	["TeamsAppInstallation.ReadWriteAndConsentSelfForChat.All", "ba1ba90b-2d8f-487e-9f16-80728d85bb5c"],
+	["TeamsAppInstallation.ReadWriteAndConsentSelfForTeam.All", "1e4be56c-312e-42b8-a2c9-009600d732c0"],
+	["TeamsAppInstallation.ReadWriteAndConsentSelfForUser.All", "a87076cf-6abd-4e56-8559-4dbdf41bef96"],
+	["User-PasswordProfile.ReadWrite.All", "cc117bb9-00cf-4eb8-b580-ea2a878fe8f7"],
+	["UserAuthenticationMethod.ReadWrite.All", "50483e42-d915-4231-9639-7fdb7fd190e5"],
+	["UserAuthMethod-Email.ReadWrite.All", "e8ecb853-1435-4a49-95ba-ec5b31b11672"],
+	["UserAuthMethod-External.ReadWrite.All", "c7a22c2e-5b01-4129-8159-6c8be2c78f16"],
+	["UserAuthMethod-HardwareOATH.ReadWrite.All", "7e9ebcc1-90aa-4471-8051-e68d6b4e9c89"],
+	["UserAuthMethod-MicrosoftAuthApp.ReadWrite.All", "c833c349-a1ab-4b6d-94a2-fa9a8674420c"], // gitleaks:allow, a public permission id
+	["UserAuthMethod-Passkey.ReadWrite.All", "0400e371-7db1-4338-a269-96069eb65227"], // gitleaks:allow, a public permission id
+	["UserAuthMethod-Password.ReadWrite.All", "f6d38dfd-ec08-4995-8f07-23e929df0936"], // gitleaks:allow, a public permission id
+	["UserAuthMethod-Phone.ReadWrite.All", "6e85d483-7092-4375-babe-0a94a8213a58"],
+	["UserAuthMethod-PlatformCred.ReadWrite.All", "1a87acf4-a9ca-4576-a974-452ea265d5f6"],
+	["UserAuthMethod-QR.ReadWrite.All", "4869299f-18c3-40c8-98f2-222657e67db1"],
+	["UserAuthMethod-ResourceKey.ReadWrite.All", "1bf7461f-222a-4525-9760-f7739228d0f4"], // gitleaks:allow, a public permission id
+	["UserAuthMethod-SoftwareOATH.ReadWrite.All", "787442d4-3c6e-4e99-aa95-8ccca20a48ff"],
+	["UserAuthMethod-TAP.ReadWrite.All", "627169a8-8c15-451c-861a-5b80e383de5c"],
+	["UserAuthMethod-WindowsHello.ReadWrite.All", "f14eee8a-713e-45aa-8223-2ab74632db1a"],
+];
+// Graph's Group.ReadWrite.All and GroupMember.ReadWrite.All, which count only in a tenant that has role-assignable groups.
+const GROUP_WRITERS: [string, string][] = [
+	["Group.ReadWrite.All", "62a82d76-70ea-41e2-9197-370581804d09"],
+	["GroupMember.ReadWrite.All", "dbaae8cf-10b5-4b86-a4a1-f871c94c6695"],
 ];
 
 const A = "support@a.example.com";
@@ -53,7 +88,7 @@ const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
 const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), spDown: new Set<string>(), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[] };
+const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), spDown: new Set<string>(), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[], roleGroups: [] as { id: string; displayName: string }[], members: new Map<string, { "@odata.type": string; id: string; displayName?: string }[]>(), eligible: [] as { principalId: string; roleDefinitionId: string }[], groupsStatus: 200, eligibleStatus: 200, membersStatus: 200 };
 
 let server: Server;
 let base: string;
@@ -83,6 +118,14 @@ before(async () => {
 				? json(200, { value: [...Object.entries(BUILT_IN).map(([displayName, id]) => ({ id, templateId: id, displayName, isBuiltIn: true })), { id: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b", templateId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b", displayName: "Directory Readers", isBuiltIn: true }, ...tenant.roleDefs] })
 				: json(tenant.roleStatus, { error: { code: "serviceUnavailable" } });
 		if (url.pathname === "/v1.0/roleManagement/directory/roleAssignments") return json(200, { value: tenant.roleAssignments });
+		if (url.pathname === "/v1.0/roleManagement/directory/roleEligibilitySchedules") return tenant.eligibleStatus === 200 ? json(200, { value: tenant.eligible }) : json(tenant.eligibleStatus, { error: { code: "serviceUnavailable" } });
+		if (url.pathname === "/v1.0/groups" && url.searchParams.get("$filter") === "isAssignableToRole eq true") return tenant.groupsStatus === 200 ? json(200, { value: tenant.roleGroups }) : json(tenant.groupsStatus, { error: { code: "serviceUnavailable" } });
+		const group = /^\/v1\.0\/groups\/([^/]+)\/members$/.exec(url.pathname)?.[1];
+		if (group) {
+			if (tenant.membersStatus !== 200) return json(tenant.membersStatus, { error: { code: "serviceUnavailable" } });
+			const m = tenant.members.get(decodeURIComponent(group));
+			return m ? json(200, { value: m }) : json(404, { error: { code: "Request_ResourceNotFound" } });
+		}
 		const sp = /^\/v1\.0\/servicePrincipals\/([^/]+)$/.exec(url.pathname)?.[1];
 		if (sp) {
 			if (tenant.spDown.has(decodeURIComponent(sp))) return json(503, { error: { code: "serviceUnavailable" } });
@@ -448,4 +491,90 @@ test("G-27: the script fails a tenant whose Exchange RBAC lets another app read 
 	const args = [SCRIPT, "--graph-base", base, "--mailbox", A, "--deny", B, "--last-scope-change", HOURS_AGO(3), "--app", APP_A, "--scope", SCOPE_A, "--exchange", exchangeFile(GOOD)];
 	const code = await new Promise<number>((resolve) => execFile(process.execPath, args, { env: { ...process.env, M365_TOKEN_APP: "fixture-app-a", M365_TOKEN_SCAN: "fixture-scan" } }, (err) => resolve(err ? ((err as { code?: number }).code ?? 1) : 0)));
 	assert.equal(code, 2);
+});
+
+test("G-27: Group.ReadWrite.All or GroupMember.ReadWrite.All fails the scan in a tenant with a role-assignable group, by name or id", async () => {
+	for (const [value, id] of GROUP_WRITERS) {
+		for (const role of [{ id, value }, { id, value: `renamed ${value}` }, { id: `fixture-${value}`, value }]) {
+			tenant.graphRoles.push(role);
+			tenant.grants.push({ appRoleId: role.id, principalDisplayName: `fixture app with ${role.value}` });
+			try {
+				assert.equal((await run()).code, 0, `no role-assignable group: ${JSON.stringify(role)}`);
+				tenant.roleGroups.push({ id: "rag-1", displayName: "helpdesk admins" });
+				const r = await run();
+				assert.equal(r.code, 1, JSON.stringify(role));
+				assert.deepEqual(failed(r), [SCAN], JSON.stringify(role));
+			} finally {
+				tenant.roleGroups.length = 0;
+				tenant.graphRoles.pop();
+				tenant.grants.pop();
+			}
+		}
+	}
+});
+
+test("G-27: a service principal eligible in PIM for a role that reads mail or can grant it fails, and one eligible for Directory Readers passes", async () => {
+	tenant.sps.set("sp-rogue", "fixture rogue app");
+	try {
+		tenant.eligible.push({ principalId: "sp-rogue", roleDefinitionId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b" });
+		assert.equal((await run()).code, 0);
+		tenant.eligible.push({ principalId: "sp-rogue", roleDefinitionId: BUILT_IN["Exchange Administrator"] as string });
+		const r = await run();
+		assert.equal(r.code, 1);
+		assert.deepEqual(failed(r), [ROLES]);
+		assert.match(JSON.stringify(r.report), /fixture rogue app: Exchange Administrator \(eligible\)/);
+	} finally {
+		tenant.eligible.length = 0;
+		tenant.sps.delete("sp-rogue");
+	}
+});
+
+test("G-27: a service principal that holds a role through a role-assignable group fails, assigned or eligible, and a group of users passes", async () => {
+	tenant.roleGroups.push({ id: "rag-1", displayName: "helpdesk admins" });
+	tenant.members.set("rag-1", [{ "@odata.type": "#microsoft.graph.user", id: "user-1", displayName: "a person" }]);
+	try {
+		for (const list of [tenant.roleAssignments, tenant.eligible]) {
+			list.push({ principalId: "rag-1", roleDefinitionId: BUILT_IN["Privileged Role Administrator"] as string });
+			try {
+				assert.equal((await run()).code, 0, "only users in the group");
+				tenant.members.get("rag-1")?.push({ "@odata.type": "#microsoft.graph.servicePrincipal", id: "sp-in-group", displayName: "fixture app in the group" });
+				const r = await run();
+				assert.equal(r.code, 1);
+				assert.deepEqual(failed(r), [ROLES]);
+				assert.match(JSON.stringify(r.report), /fixture app in the group: Privileged Role Administrator.* through helpdesk admins/);
+			} finally {
+				list.pop();
+				tenant.members.get("rag-1")?.splice(1);
+			}
+		}
+	} finally {
+		tenant.roleGroups.length = 0;
+		tenant.members.clear();
+	}
+});
+
+test("a failed listing of role-assignable groups, PIM eligibility or a group's members leaves the scan unknown", async () => {
+	tenant.roleGroups.push({ id: "rag-1", displayName: "helpdesk admins" });
+	tenant.members.set("rag-1", []);
+	tenant.roleAssignments.push({ principalId: "rag-1", roleDefinitionId: BUILT_IN["Global Administrator"] as string });
+	try {
+		for (const [name, set, reset, unknown] of [
+			["groups", () => (tenant.groupsStatus = 503), () => (tenant.groupsStatus = 200), [SCAN, ROLES]],
+			["eligibility", () => (tenant.eligibleStatus = 503), () => (tenant.eligibleStatus = 200), [ROLES]],
+			["members", () => (tenant.membersStatus = 503), () => (tenant.membersStatus = 200), [ROLES]],
+		] as const) {
+			set();
+			try {
+				const r = await run();
+				assert.equal(r.code, 3, name);
+				assert.deepEqual(r.report?.checks.filter((c) => c.pass !== true).map((c) => c.check), unknown, name);
+			} finally {
+				reset();
+			}
+		}
+	} finally {
+		tenant.roleAssignments.splice(1);
+		tenant.roleGroups.length = 0;
+		tenant.members.clear();
+	}
 });
