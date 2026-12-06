@@ -170,7 +170,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/decisions":
 					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
-					return show("Passkey", passkeyPage(await signer(), session.owner.name, session.csrf, at));
+					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
 			}
 			return send(404, "text/plain", "not found");
 		}

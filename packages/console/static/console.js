@@ -93,7 +93,7 @@ function enroll() {
 				},
 			});
 			// The record's canonical JSON: its keys in order, each value a string.
-			const record = JSON.stringify({ credential_id: b64url(cred.rawId), origin: location.origin, public_key: btoa(String.fromCharCode(...new Uint8Array(cred.response.getPublicKey()))), rp_id: f.dataset.rpId });
+			const record = JSON.stringify({ credential_id: b64url(cred.rawId), entity: f.dataset.entity, origin: location.origin, public_key: btoa(String.fromCharCode(...new Uint8Array(cred.response.getPublicKey()))), rp_id: f.dataset.rpId });
 			status.textContent = "Passkey created.";
 			const signed = document.querySelector("form[data-enroll-sign]");
 			if (signed) {

@@ -50,12 +50,12 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	const base = `http://localhost:${port}`;
 	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script. The operator's
 	// step enrolls it with the owner key unless `enrolled` is false.
-	const authenticator = softPasskey("localhost", base);
+	const entity = newId("legal_entity") as LegalEntityId;
+	const authenticator = softPasskey("localhost", base, entity);
 	// The console's clock. A test moves it forward to expire a session.
 	let skewMs = 0;
 	const now = opts.now ?? (() => new Date(Date.now() + skewMs).toISOString() as Instant);
 
-	const entity = newId("legal_entity") as LegalEntityId;
 	const names = ["Ledgerline Templates", "Quiet Hours Audio"];
 	const businesses = names.map(() => newId("business") as BusinessId);
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);

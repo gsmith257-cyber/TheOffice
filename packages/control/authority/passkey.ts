@@ -1,6 +1,6 @@
 // The operator's step for the owner's first passkey (docs/spec/07-security.md#the-owners-signature): sign the record
 // the console's Passkey page shows with the owner key, and print the signed record for the owner to paste back. The
-// same step signs the removal the page shows for a lost passkey, { credential_id, removed_at }.
+// same step signs the removal the page shows for a lost passkey, { credential_id, entity, removed_at }.
 //   node packages/control/authority/passkey.ts <record.json> <owner private key PEM>
 // It reads no database and sends nothing. control checks the signature when the console sends the record.
 import { createPrivateKey } from "node:crypto";
