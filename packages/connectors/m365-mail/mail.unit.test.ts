@@ -477,6 +477,28 @@ test("a sender on an internationalized top-level domain, written as its xn-- lab
 	for (const bad of ["xn--", "x1"].map(at)) assert.equal(ADDRESS.test(bad), false, bad);
 });
 
+test("an address with a bidi control is not one mail address, so it is never stored as a sender", () => {
+	for (const c of ["\u061c", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"]) {
+		assert.equal(ADDRESS.test(`pat${c}@x.example.net`), false, c.codePointAt(0)?.toString(16));
+		assert.equal(ADDRESS.test(`pat@x${c}.example.net`), false, c.codePointAt(0)?.toString(16));
+		assert.equal(parseMessage({ id: "m", from: { emailAddress: { address: `pat${c}@x.example.net` } } }, A, "inbox", AT)?.from, null);
+	}
+	assert.equal(ADDRESS.test("pat@x.example.net"), true);
+});
+
+test("a received time Postgres cannot store falls back to the sent time, and with neither the message keeps it to be set aside", () => {
+	const received = (receivedDateTime: unknown, sentDateTime?: unknown) => parseMessage({ id: "m", receivedDateTime, sentDateTime }, A, "inbox", AT)?.received_at;
+	const SENT = "2026-12-01T10:00:00.000Z";
+	for (const out of ["0000-01-01T00:00:00Z", "-271821-04-20T00:00:00Z", "+275760-09-13T00:00:00Z", "+010000-01-01T00:00:00Z"]) {
+		assert.equal(received(out, SENT), SENT, out);
+		assert.equal(received(out), new Date(Date.parse(out)).toISOString(), out);
+	}
+	assert.equal(received("garbage", SENT), SENT);
+	assert.equal(received("garbage"), AT);
+	assert.equal(received("0001-01-01T00:00:00Z", SENT), "0001-01-01T00:00:00.000Z");
+	assert.equal(received("9999-12-31T23:59:59Z", SENT), "9999-12-31T23:59:59.000Z");
+});
+
 test("the webhook refuses a validation token that holds markup or control characters, or is over 1024 characters", () => {
 	const subs = new Map<string, Subscription>();
 	const echo = (token: string) => webhook({ method: "POST", url: `/hooks/m365?validationToken=${encodeURIComponent(token)}`, body: "" }, subs);

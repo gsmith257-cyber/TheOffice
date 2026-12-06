@@ -2,7 +2,7 @@
 // an approved reply sends with the outbound footer through control and the executor. Also G-23, G-27 and G-50.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/m365-mail/mail.db.test.ts
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import pg from "pg";
@@ -498,19 +498,19 @@ test("a message whose sender is no mail address is recorded, the cursor moves on
 
 test("a NUL in a subject, body or sender never stops a folder: each field is stored without it, and the cursor moves on", async () => {
 	for (const [label, m] of [
-		["subject", { subject: "hi\u0000there", from: SENDER, body: "b" }],
-		["body", { subject: "s", from: SENDER, body: "b\u0000b" }],
+		["subject", { subject: "hi\u0000the\u0000re", from: SENDER, body: "b" }],
+		["body", { subject: "s", from: SENDER, body: "b\u0000b\u0000" }],
 		["sender", { subject: "s", from: "pat\u0000@sender.example.net", body: "b" }],
 		["sender control character", { subject: "s", from: "pat\u0007@sender.example.net", body: "b" }],
 	] as const) {
 		const w = await world();
 		const id = `nul-${w.business}`;
-		w.fake.deliver(A, { id, internetMessageId: "<nul\u0000@sender.example.net>", ...m, receivedDateTime: T0 });
+		w.fake.deliver(A, { id, internetMessageId: "<nul\u0000@sender\u0000.example.net>", ...m, receivedDateTime: T0 });
 		assert.equal(await w.sync(), 2, label);
 		assert.equal((await cursorOf(execPool, w.connector, A, "inbox")).deltatoken, "2", label);
 		const row = (await s.admin.query("select from_address, subject, body, body_sha256, internet_message_id from mail_message where graph_id = $1", [id])).rows[0];
-		const body = m.body.replace("\u0000", "");
-		assert.deepEqual(row, { from_address: label.startsWith("sender") ? null : SENDER, subject: m.subject.replace("\u0000", ""), body, body_sha256: sha256(body), internet_message_id: "<nul@sender.example.net>" }, label);
+		const body = m.body.replaceAll("\u0000", "");
+		assert.deepEqual(row, { from_address: label.startsWith("sender") ? null : SENDER, subject: m.subject.replaceAll("\u0000", ""), body, body_sha256: sha256(body), internet_message_id: "<nul@sender.example.net>" }, label);
 	}
 });
 
@@ -532,4 +532,33 @@ test("a message Postgres cannot store is set aside with why, the rest of its rou
 	assert.equal(await record(bad as typeof round.messages), 0, "a repeat adds nothing");
 	assert.equal((await s.admin.query("select count(*)::int as n from mail_set_aside where connector = $1", [w.connector])).rows[0].n, 2);
 	assert.equal((await openTasks(s.control, w.entity)).length, 1, "only the stored message opens a task");
+});
+
+test("a Graph id too long for an index, a lone surrogate or a time Postgres cannot store is set aside, and the cursor moves on", async () => {
+	const w = await world();
+	const round = await deltaRound(w.adapter.parsed, w.io, await cursorOf(execPool, w.connector, A, "inbox"), T0);
+	const [good] = round.messages;
+	assert.ok(good);
+	const long = randomBytes(2250).toString("base64");
+	const bad = [
+		{ ...good, graph_id: long },
+		{ ...good, graph_id: `sur\ud800id-${w.business}` },
+		{ ...good, graph_id: `sur-subject-${w.business}`, subject: "x\udc00y" },
+		{ ...good, graph_id: `sur-from-${w.business}`, from: "pat\ud800@sender.example.net" },
+		{ ...good, graph_id: `old-${w.business}`, received_at: new Date(Date.UTC(-1, 0, 1)).toISOString() },
+	] as typeof round.messages;
+	const record = (messages: typeof round.messages) => recordRound(execPool, { connector: w.connector, business: w.business, messages, cursor: round.cursor, at: T0 });
+	assert.equal(await record([...bad, good]), 1);
+	assert.equal((await cursorOf(execPool, w.connector, A, "inbox")).deltatoken, "1");
+	const aside = new Map((await s.admin.query("select graph_id, graph_id_sha256, reason from mail_set_aside where connector = $1", [w.connector])).rows.map((r) => [r.graph_id, r]));
+	assert.equal(aside.size, 5);
+	assert.match(aside.get(long)?.reason ?? "", /^54000: /);
+	assert.equal(aside.get(long)?.graph_id_sha256, sha256(long));
+	assert.equal(aside.get(`sur\\ud800id-${w.business}`)?.reason, "the graph_id holds a lone surrogate");
+	assert.equal(aside.get(`sur-subject-${w.business}`)?.reason, "the subject holds a lone surrogate");
+	assert.equal(aside.get(`sur-from-${w.business}`)?.reason, "the from holds a lone surrogate");
+	assert.match(aside.get(`old-${w.business}`)?.reason ?? "", /^received_at -000001-01-01T00:00:00\.000Z is outside the years 1 to 9999$/);
+	assert.equal(await record(bad), 0, "a repeat adds nothing");
+	assert.equal((await s.admin.query("select count(*)::int as n from mail_set_aside where connector = $1", [w.connector])).rows[0].n, 5);
+	assert.equal((await s.admin.query("select count(*)::int as n from mail_message where connector = $1 and from_address like '%\uFFFD%'", [w.connector])).rows[0].n, 0, "no U+FFFD stands in for a surrogate");
 });

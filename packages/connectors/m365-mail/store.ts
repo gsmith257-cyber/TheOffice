@@ -7,7 +7,7 @@ import type pg from "pg";
 import type { BusinessId, ConnectorId, LegalEntityId, TaskId } from "../../core/ids.ts";
 import { newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import type { Cursor, InboundMessage } from "./mail.ts";
+import { type Cursor, type InboundMessage, sha256 } from "./mail.ts";
 
 export const TASK_TYPE = "mail.inbound";
 export const TASK_DUE_HOURS = 24;
@@ -28,21 +28,42 @@ export async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T
 	}
 }
 
-// Whether Postgres refused one message's own data: a data exception (class 22, such as a NUL in text) or a failed check.
-// Any other error, such as a missing connector row, would refuse every message, and fails the round.
+// Whether Postgres refused one message's own data: a data exception (class 22, such as a NUL in text), a null or a
+// failed check, or a value too large for its index (54000, such as a Graph id of some 3000 bytes). Any other error,
+// such as a missing connector row, would refuse every message, and fails the round.
+const DATA_CODES = new Set(["23502", "23514", "54000"]);
 const refusedData = (e: unknown): e is { code: string; message: string } => {
 	const code = (e as { code?: unknown } | null)?.code;
-	return typeof code === "string" && (code.startsWith("22") || code === "23514");
+	return typeof code === "string" && (code.startsWith("22") || DATA_CODES.has(code));
 };
 
-// As office_executor. Returns how many messages were new. A message Postgres refuses is set aside in mail_set_aside
-// with the reason, under its Graph id with control characters escaped, so the rest of the round and its cursor are
-// stored and the folder moves on.
+// Why a message is refused before Postgres sees it, or null. node-postgres would send a lone surrogate as U+FFFD and
+// store another text than Graph's, and a timestamptz takes an ISO time only in the years 1 to 9999.
+function refusal(m: InboundMessage): string | null {
+	const text = { graph_id: m.graph_id, internet_message_id: m.internet_message_id, from: m.from ?? "", reply_to: m.reply_to.join(","), subject: m.subject, body: m.body };
+	for (const [field, v] of Object.entries(text)) if (/\p{Cs}/u.test(v)) return `the ${field} holds a lone surrogate`;
+	if (!/^\d{4}-/.test(m.received_at) || m.received_at.startsWith("0000")) return `received_at ${m.received_at} is outside the years 1 to 9999`;
+	return null;
+}
+
+// As office_executor. Returns how many messages were new. A message refused, before Postgres or by it, is set aside in
+// mail_set_aside with the reason, under its Graph id with control characters and lone surrogates escaped and keyed by
+// that escaped id's SHA-256, so no id is too long for the key. The rest of the round and its cursor are stored and the
+// folder moves on.
 export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; business: BusinessId; messages: readonly InboundMessage[]; cursor: Cursor; at: Instant }): Promise<number> {
 	return tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
 		let added = 0;
+		const setAside = (m: InboundMessage, reason: string) => {
+			const id = JSON.stringify(m.graph_id).slice(1, -1);
+			return c.query("insert into mail_set_aside (connector, mailbox, folder, graph_id, graph_id_sha256, reason, recorded_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [r.connector, m.mailbox, m.folder, id, sha256(id), reason, r.at]);
+		};
 		for (const m of r.messages) {
+			const why = refusal(m);
+			if (why) {
+				await setAside(m, why);
+				continue;
+			}
 			await c.query("savepoint message");
 			try {
 				added +=
@@ -56,14 +77,7 @@ export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; bu
 			} catch (e) {
 				if (!refusedData(e)) throw e;
 				await c.query("rollback to savepoint message");
-				await c.query("insert into mail_set_aside (connector, mailbox, folder, graph_id, reason, recorded_at) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [
-					r.connector,
-					m.mailbox,
-					m.folder,
-					JSON.stringify(m.graph_id).slice(1, -1),
-					`${e.code}: ${e.message}`,
-					r.at,
-				]);
+				await setAside(m, `${e.code}: ${e.message}`);
 			}
 		}
 		if (r.cursor.deltatoken !== null || r.cursor.skiptoken !== null)

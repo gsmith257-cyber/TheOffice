@@ -135,11 +135,15 @@ export const renewSubscription = (g: Graph, s: Subscription, at: Instant): Promi
 export const dueForRenewal = (s: Subscription, at: Instant): boolean => Date.parse(s.expires_at) - Date.parse(at) <= RENEW_BEFORE_MINUTES * 60_000;
 
 const instant = (v: unknown): Instant | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? (new Date(Date.parse(v)).toISOString() as Instant) : null);
+// A time Postgres stores: an ISO time in the years 1 to 9999. Others print as year 0, or with a sign and six digits.
+const storable = (t: Instant | null): Instant | null => (t && /^\d{4}-/.test(t) && !t.startsWith("0000") ? t : null);
 
 // Parse one Graph message into the inbound record. Null for a deletion (`@removed`) or a message without an id. A
 // sender or Reply-To that is not one mail address is dropped, so `from` may be null. The subject, body and Internet
-// message id lose any NUL, which Postgres text cannot hold. A message without a usable receivedDateTime takes its
-// sentDateTime, or else `at`, the time of the round. So one odd message never stops the round.
+// message id lose every NUL, which Postgres text cannot hold. A message whose receivedDateTime is missing, unreadable or
+// outside the years Postgres stores takes its sentDateTime. When neither is storable but one is a time, it keeps that
+// time and recordRound sets the message aside; when neither is a time, it takes `at`, the time of the round. So one odd
+// message never stops the round.
 export function parseMessage(raw: unknown, mailbox: string, folder: string, at: Instant): InboundMessage | null {
 	const m = raw as Record<string, unknown> & { from?: { emailAddress?: { address?: unknown } }; body?: { content?: unknown }; replyTo?: { emailAddress?: { address?: unknown } }[] };
 	if (typeof m !== "object" || m === null || "@removed" in m) return null;
@@ -158,7 +162,7 @@ export function parseMessage(raw: unknown, mailbox: string, folder: string, at: 
 		subject: text(m.subject) ?? "",
 		body,
 		body_sha256: sha256(body),
-		received_at: instant(m.receivedDateTime) ?? instant(m.sentDateTime) ?? at,
+		received_at: storable(instant(m.receivedDateTime)) ?? storable(instant(m.sentDateTime)) ?? instant(m.receivedDateTime) ?? instant(m.sentDateTime) ?? at,
 		label: "untrusted",
 	};
 }

@@ -66,9 +66,11 @@ const MAY_RECEIVE: Record<"lead" | "customer", readonly DataClass[]> = {
 	customer: ["public", "business_internal", "customer_personal"],
 };
 // One address: no space, control character, angle bracket, quote, comma or semicolon, which a mail client reads as a
-// list or a display name, and Postgres cannot store a NUL. The top-level domain is letters, or an internationalized one
-// as its xn-- label. No `u` flag: with it, `i` would let [a-z] match non-ASCII letters that fold to ASCII.
-export const ADDRESS = /^[^\s\x00-\x1f\x7f-\x9f@<>",;]+@[^\s\x00-\x1f\x7f-\x9f@<>",;]+\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i;
+// list or a display name, and Postgres cannot store a NUL. No bidi control (U+061C, U+200E, U+200F, U+202A to U+202E,
+// U+2066 to U+2069), which would show a person another address than the one stored. The top-level domain is letters,
+// or an internationalized one as its xn-- label. No `u` flag: with it, `i` would let [a-z] match non-ASCII letters that
+// fold to ASCII.
+export const ADDRESS = /^[^\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069@<>",;]+@[^\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069@<>",;]+\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i;
 
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";
