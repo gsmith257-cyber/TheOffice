@@ -681,7 +681,7 @@ test("Billing resume: owner.resume while the stop's pause is still running stops
 	assert.deepEqual(stateOf(w), { sub_a1: ["active", null, null], sub_b1: ["active", null, null], sub_c1: ["active", null, null] });
 });
 
-test("Billing resume: a pause made outside any stop gets none, and a resume the owner rejected does not reopen at a later resume", async () => {
+test("Billing resume: a pause made outside any stop gets none, and after the owner rejects a resume only the owner's next owner.resume opens a fresh one", async () => {
 	const w = await world();
 	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
 	const own = ok(await w.pauseRequest(true));
@@ -700,7 +700,7 @@ test("Billing resume: a pause made outside any stop gets none, and a resume the 
 	assert.deepEqual(restored(resume), ["sub_b1"], "only what this stop paused");
 	ok(await w.a.decide({ request: resume?.id as never, approver: w.role.owner, outcome: { outcome: "rejected", reason: "keep paused" }, at: T1 }));
 	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: hoursAfter(T1, 8 * 24) }));
-	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["rejected"]);
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["rejected", "pending_approval"]);
 	assert.deepEqual(await w.resumeOf(own.request), []);
 });
 

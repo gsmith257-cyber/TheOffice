@@ -75,7 +75,9 @@ const ITEMS_CUT = "items_truncated";
 // it, with its items, from payout.paid or payout.reconciliation_completed, whichever says so first; before that its
 // delivery stores nothing. A payout whose items run past `maxPages` is not stored either, since a partial item list
 // is never stored: it records backfill.truncated, once per event and payout, and answers 200, since Stripe's retries
-// would only read the same pages again; the backfill reads its event again and stores it once its items fit. A second
+// would only read the same pages again. The payout stays out, so its bank line matches no payout and goes to suspense,
+// where the Controller explains it from the cut. A backfill stores it only if its items fit that backfill's
+// `maxPages`, such as a larger one, while its event is still in Stripe's events list. A second
 // delivery of a stored event or payout stores nothing. A call the executor refused answers 503. The row's entity and
 // business come from the connector's own row, never from the delivery.
 export async function receive(r: Receiver, header: string, body: string): Promise<Received> {
@@ -126,15 +128,27 @@ export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_4
 }
 
 // backfill.truncated, for the owner and the Controller, under the entity's latest policy. A payout's items cut names
-// its event and payout, and is recorded once for them, however often a delivery or a backfill meets it again.
+// its event and payout, and is recorded once for them, however often a delivery or a backfill meets it again: the
+// check and the append run under the chain heads, so deliveries and backfills at the same moment take turns.
 async function truncated(r: Receiver, payload: { list: string } & Record<string, unknown>, once: { event: string; payout: string } | null = null): Promise<void> {
 	const cut = { connector: r.connector, ...payload };
-	await r.pool.query(
-		`select append_event($1, 'backfill.truncated', b.entity, b.id, (select id from policy_version where entity = b.entity order by version desc limit 1), $3)
-		from connector k join business b on b.id = k.business where k.id = $2
-		and ($4::jsonb is null or not exists (select from event e where e.type = 'backfill.truncated' and e.entity = b.entity and e.payload @> $4))`,
-		[newId("event"), r.connector, cut, once && { connector: r.connector, list: cut.list, ...once }],
-	);
+	const c = await r.pool.connect();
+	try {
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		await c.query(
+			`select append_event($1, 'backfill.truncated', b.entity, b.id, (select id from policy_version where entity = b.entity order by version desc limit 1), $3)
+			from connector k join business b on b.id = k.business where k.id = $2
+			and ($4::jsonb is null or not exists (select from event e where e.type = 'backfill.truncated' and e.entity = b.entity and e.payload @> $4))`,
+			[newId("event"), r.connector, cut, once && { connector: r.connector, list: cut.list, ...once }],
+		);
+		await c.query("commit");
+	} catch (err) {
+		await c.query("rollback");
+		throw err;
+	} finally {
+		c.release();
+	}
 }
 
 // One typed event, stored once.
