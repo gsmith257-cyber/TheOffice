@@ -64,13 +64,12 @@ export class TooManyPages extends Error {
 
 // Every row of a list, page by page through nextPage, with `read` sending each call, and each page passed to `each` as
 // it arrives. A list longer than `maxPages` is refused, so a provider that never ends a list cannot keep the executor
-// reading. `until`: a row after whose page the list stops, such as one older than what a newest-first read needs.
+// reading.
 export async function pages(
 	m: Manifest,
 	first: Call,
 	read: (call: Call) => Promise<unknown>,
 	maxPages = 50,
-	until?: (row: Record<string, unknown>) => boolean,
 	each?: (rows: Record<string, unknown>[]) => Promise<void>,
 ): Promise<Record<string, unknown>[]> {
 	const out: Record<string, unknown>[] = [];
@@ -82,7 +81,7 @@ export async function pages(
 		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
 		out.push(...(data as Record<string, unknown>[]));
 		await each?.(data as Record<string, unknown>[]);
-		call = until && (data as Record<string, unknown>[]).some(until) ? null : nextPage(m, call, answer);
+		call = nextPage(m, call, answer);
 	}
 	return out;
 }
@@ -214,7 +213,6 @@ export function resumeCalls(subscriptions: readonly Record<string, unknown>[], r
 			r.operation === "pause" &&
 			current !== undefined &&
 			sameCollection(collection, { behavior: had?.behavior ?? pausedTo(voidOpen), resumes_at: null }) &&
-			expect !== undefined &&
 			canonical(shapeOf(current)) === canonical(expect);
 		return [asPaused ? call : { ...call, left: true }];
 	});

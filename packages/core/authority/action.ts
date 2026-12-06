@@ -54,7 +54,7 @@ export type Restore = {
 	query: Readonly<Record<string, string>>;
 	body: Readonly<Record<string, unknown>> | null;
 	key: null;
-	expect?: Readonly<Record<string, unknown>>;
+	expect: Readonly<Record<string, unknown>>;
 };
 
 // What control adds when it resolves a draft. Every value comes from a registry no agent can write.

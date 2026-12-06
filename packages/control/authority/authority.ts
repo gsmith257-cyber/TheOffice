@@ -83,6 +83,7 @@ export type Refusal =
 	| Kept
 	| "nothing_to_resume"
 	| "resume_open"
+	| "resume_rejected"
 	| "stop_in_force"
 	| StandingRefusal;
 
@@ -256,11 +257,13 @@ export function authority(cfg: Config) {
 	}
 
 	// The billing a stop paused, to restart (docs/spec/07-security.md#the-owner-stop): the restore each pause write's
-	// provider.called row recorded before it was sent, except a write Stripe answered as not landed, the first per
-	// target, in one order. So a write in flight when the owner resumed is restored too. An earlier resume of the pause
-	// whose run ended keeps only the restores its final receipt names as left or unknown. The adapter sends a restore
-	// only where the subscription is still as the pause left it. A pause no stop made, one a stop in force still covers,
-	// one with a resume that may still run, or one with nothing left to restore, resolves to none.
+	// provider.called row recorded before it was sent, except a write Stripe answered as not landed, in one order. So a
+	// write in flight when the owner resumed is restored too. Per target the latest wins: a write is sent again only
+	// when the one before did not land, so it holds what the target was before the stop changed it. An earlier resume
+	// of the pause whose run ended keeps only the restores its final receipt names as left or unknown. The adapter sends
+	// a restore only where the subscription is still as the pause left it. A pause no stop made, one a stop in force
+	// still covers, one with a resume that may still run, one whose resume the owner rejected, or one with nothing left
+	// to restore, resolves to none.
 	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">): Promise<ActionOf<"billing.resume">> {
 		const provider = await liveProvider(c, d);
 		const pause = await one(
@@ -271,6 +274,7 @@ export function authority(cfg: Config) {
 		if (!pause) return refuse("nothing_to_resume");
 		if (over(await stopsInForce(c), d).length) return refuse("stop_in_force");
 		if (await one(c, LIVE_RESUME, [d.pause])) return refuse("resume_open");
+		if (await one(c, "select from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state = 'rejected'", [d.pause])) return refuse("resume_rejected");
 		const target = (x: { operation: string; params: Readonly<Record<string, string>> }) => canonical({ operation: x.operation, params: x.params });
 		// What each earlier resume's run restored: its restores, less those its final receipt names. One never sent
 		// restored nothing.
@@ -291,7 +295,7 @@ export function authority(cfg: Config) {
 				`select distinct on (e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params') e.payload -> 'restore' as restore from event e
 				where e.type = 'provider.called' and e.payload ->> 'action_request' = $1 and e.payload ? 'restore'
 				and not exists (select from receipt r where r.action_request = $1 and r.result ->> 'call' = e.id and r.result ->> 'answer' = 'no_effect')
-				order by e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params', e.seq`,
+				order by e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params', e.seq desc`,
 				[d.pause],
 			)
 		)
@@ -871,14 +875,14 @@ export function authority(cfg: Config) {
 	// owner.resume makes sure the owner has a billing.resume for each billing pause a stop made that the lifted stop
 	// covered and that no stop in force still covers, so nobody has to remember it: it opens one where none may still
 	// run, for what is still paused, and replaces one whose window or approval ran out before it ran, such as one a
-	// later stop held. A pause whose resume the owner rejected or returned gets none. The pause's requester asks, and the
-	// owner approves.
+	// later stop held. A pause whose resume the owner returned gets none, and resolveResume refuses one whose resume the
+	// owner rejected. The pause's requester asks, and the owner approves.
 	async function openResumes(c: Db, lifted: Hold | OwnerStop, at: Instant): Promise<void> {
 		const pauses = (
 			await c.query(
 				`select q.id, q.action from action_request q
 				where q.action ->> 'kind' = 'billing.pause' and q.action ->> 'entity' = $1 and q.action ->> 'stop' is not null
-				and not exists (select from action_request x where x.action ->> 'kind' = 'billing.resume' and x.action ->> 'pause' = q.id and x.state in ('rejected', 'returned'))
+				and not exists (select from action_request x where x.action ->> 'kind' = 'billing.resume' and x.action ->> 'pause' = q.id and x.state = 'returned')
 				order by q.id`,
 				[entity],
 			)
