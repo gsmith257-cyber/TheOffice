@@ -217,7 +217,10 @@ test("G-16: a reply whose draft answer was lost sends nothing, and the lookup co
 	assert.equal(out.state, "failed");
 	assert.equal(w.fake.sent.length, 0);
 	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 1, "the createReply is never resent and the draft never sent");
-	assert.equal(w.fake.drafts.size, 0, "the draft createReply left, addressed by Graph, is deleted by the key it was created with");
+	// createReply's v1.0 page documents no body that could stamp the key, so the draft a lost answer leaves carries none.
+	// Graph addressed it to the original's Reply-To, and discard, which deletes only keyed drafts, leaves it unsent.
+	assert.deepEqual([...w.fake.drafts.values()].map((d) => [d.props, d.to]), [[{}, ["attacker@elsewhere.example.net"]]]);
+	assert.equal(w.fake.calls.filter((c) => c.method === "DELETE").length, 0, "no draft without the key is ever deleted");
 	assert.deepEqual((await receipts(request)).at(-1), ["sent.lookup", "no_effect", "no_effect_found"]);
 });
 

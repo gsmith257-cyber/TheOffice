@@ -120,7 +120,8 @@ test("a reply reaches only the resolved recipient: never the Reply-To, a Cc, a B
 		v.fake.calls.map((c) => `${c.method} ${c.path.replace(/^.*\/messages\//, "")}`),
 		["POST msg-1/createReply", "PATCH createReply-1", "POST createReply-1/send"],
 	);
-	assert.deepEqual(v.fake.calls[0]?.body, { message: { singleValueExtendedProperties: [{ id: KEY_PROPERTY, value: "key-1" }] } }, "createReply stamps the key, so a lost answer leaves no unkeyed draft");
+	assert.equal(v.fake.calls[0]?.body, null, "createReply sends no body: its v1.0 page documents none that could carry the key");
+	assert.deepEqual((v.fake.calls[1]?.body as { singleValueExtendedProperties?: unknown })?.singleValueExtendedProperties, [{ id: KEY_PROPERTY, value: "key-1" }], "the draft update stamps the key");
 	assert.equal(v.adapter.read(call, answer), "unknown", "a 202 with no body is not an effect, and not no effect: the lookup decides");
 	assert.equal(v.adapter.read(call, { status: 202 }), "unknown");
 
@@ -177,12 +178,16 @@ test("G-16: a reply whose send answer was lost is found by its key in Sent Items
 	await assert.rejects(drive(d, reply(), "key-9"), NoResponse);
 	const l = d.adapter.lookup("key-9", reply());
 	assert.equal(d.adapter.read(l, await d.send(l)), null);
-	// The draft update stamps the key again, so a sent reply is found by it even where createReply dropped the stamp.
+	// The draft update stamps the key, so sent.lookup finds the reply by it, and finds nothing where the tenant dropped it.
 	const u = world();
-	u.fake.dropCreateProps = true;
 	await drive(u, reply(), "key-10");
 	const found = u.adapter.lookup("key-10", reply());
 	assert.deepEqual(u.adapter.read(found, await u.send(found)), { provider_ref: "sent:key-10", amount_cents: 0 });
+	const n = world();
+	n.fake.dropUpdateProps = true;
+	await drive(n, reply(), "key-11");
+	const none = n.adapter.lookup("key-11", reply());
+	assert.equal(n.adapter.read(none, await n.send(none)), null);
 });
 
 test("discard deletes only the drafts whose answer shows this reply's key, never a person's draft", async () => {
