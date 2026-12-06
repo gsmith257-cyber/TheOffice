@@ -47,7 +47,7 @@ node spec/audit/check.ts               # the audit chain: tampering cases, golde
 node spec/audit/mutations.ts           # 19 broken audit rules, each must fail the check
 node spec/provisioning/check.ts        # launch and internal-tool plans: both examples pass, 28 broken plans are refused
 node spec/library/check.ts             # the company library: item checks, reuse before create, update tasks
-spec/treasury/tla/check.sh             # TLC model check. Needs Java. Not yet run.
+spec/treasury/tla/check.sh             # TLC model check of the reservation protocol. Needs Java. CI runs it.
 ```
 
 Node 22.18 or later runs the `.ts` files directly.
@@ -60,7 +60,7 @@ Node 22.18 or later runs the `.ts` files directly.
 | Audit trail | the hash chain, segments, verification and transcript retention are executable in `spec/audit/chain.ts`. The check catches 9 tampering cases and pins two golden hashes that a second implementation reproduced, and each of 19 mutations fails it. Azure's immutability behavior is from Microsoft's documentation, read on 29 November 2026, and PR-09c tests it in `dev`. |
 | Role skills | 24 skills, one per job, in [`roles/`](../../roles/README.md). `node spec/roles/lint.ts` checks each against the contract, and its self-test breaks a good skill 14 ways. No skill has run yet. Each gets its evaluation set with its task types in build plan PR-12a. |
 | Treasury rules | executable for the reserve, envelopes, ceilings, approval limits, velocity cap and recheck. The vectors pass, and each of the 64 mutations in `spec/treasury/mutations.ts` fails them. The model takes holdback and recurring-cost obligations as given events. PR-05 tests recurring costs, and PR-10 tests holdback amounts and release dates against the launch policy. |
-| Reservation protocol | modeled in TLA+. Not yet model-checked. |
+| Reservation protocol | modeled in TLA+ and model-checked by TLC v1.7.4 in CI. The safe configuration passes with 189 distinct states. Each unsafe variant breaks its named rule, at depth 5 and depth 6. |
 | Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |
 | Runtime inference | plan usage through Claude Code and Codex, by owner decision. The terms risk is recorded in [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
 | Legal citations in the launch gate | federal rules and the Utah statute read from official sources. ROSCA and California could not be reached. Counsel confirms all of them in build plan PR-14. |

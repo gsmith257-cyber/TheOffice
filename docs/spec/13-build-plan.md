@@ -104,7 +104,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 64 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
-- [ ] Not yet verified: `spec/treasury/tla/check.sh` has not run. PR-01 runs it.
+- [x] Verified in PR-01: CI runs `spec/treasury/tla/check.sh`. The safe configuration passes with 189 distinct states, and each unsafe variant breaks its named rule.
 
 ## PR-01: Continuous integration
 
@@ -461,7 +461,6 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 
 ## What stays unproven
 
-- The TLA+ model has not been run. PR-01 runs it.
 - Infrastructure prices were read on 29 November 2026 and change. Re-read them from the Azure Retail Prices API at PR-18. The OpenAI plan's usage limits are unverified. Measure them in PR-12.
 - The legal citations in the launch gate came from search summaries. PR-14 has counsel confirm them.
 - e-means' gains for IVF training come from secondary coverage of its paper. PR-13's benchmark measures them on this workload before any scope moves to IVF.

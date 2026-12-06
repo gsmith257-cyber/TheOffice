@@ -165,7 +165,7 @@ Seats that the owner pays for, such as the supplied subscriptions, are not commi
 - `read-then-write.cfg` reads the envelope and writes it in a second statement. It breaks `EveryCentInOneBucket`.
 - `no-inflight-wait.cfg` lets the reaper release, or a retry resend, while a provider request may still land. It breaks `NoChargeWithoutReservation`.
 
-The model has not been run yet. Build plan PR-01 runs it in CI.
+CI runs it on every pull request with TLC v1.7.4.
 
 ## Payment rails
 
