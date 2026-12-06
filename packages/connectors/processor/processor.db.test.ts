@@ -1180,6 +1180,56 @@ test("Billing resume: while a returned resume waits, a submit for its pause is r
 	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["returned", "pending_approval"]);
 });
 
+test("Billing resume: a submit records only the fields a submitter may set, so a supersedes, reason or other field it carries records nothing and a return still blocks a fresh submit", async () => {
+	const w = await world();
+	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [first] = await w.resumeOf(pause.request);
+	ok(await w.a.decide({ request: first?.id as never, approver: w.role.owner, outcome: { outcome: "returned", fields: ["expires_at"] }, at: T1 }));
+	const task = await taskOf(w);
+	// A runner that forwards an agent's JSON hands submit whatever fields the agent wrote.
+	const draft = { kind: "billing.pause", entity: w.entity, business: w.business, connector: w.connector, void_open_invoices: false, expires_at: WEEK };
+	const forged = { requester: w.role.compliance, task, draft, at: T1, supersedes: [first?.id], reason: "owner_resume", note: "forged" };
+	const sub = ok(await w.a.submit(forged as unknown as Parameters<typeof w.a.submit>[0]));
+	const requested = (await s.admin.query("select payload from event where type = 'action.requested' and payload ->> 'action_request' = $1", [sub.request])).rows[0]?.payload;
+	assert.deepEqual(Object.keys(requested).sort(), ["action_request", "digest", "kind", "requester"]);
+	assert.equal(reason(await w.a.submit({ requester: w.role.worker, task, draft: { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: pause.request, expires_at: WEEK }, at: T1 })), "resume_returned");
+});
+
+// A pause whose first resume the owner rejected, and the fresh one the owner's next owner.resume opened.
+async function rejectedThenFresh(w: Awaited<ReturnType<typeof world>>, subs: string[]) {
+	for (const id of subs) w.fake.subscriptions.set(id, { status: "active", paused: null });
+	const stop = ok(await businessStop(w));
+	const pause = ok(await w.pauseRequest(true));
+	ok(await w.ex.execute(pause.cap));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
+	const [first] = await w.resumeOf(pause.request);
+	ok(await w.a.decide({ request: first?.id as never, approver: w.role.owner, outcome: { outcome: "rejected", reason: "keep paused" }, at: T1 }));
+	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: T1 }));
+	const [, fresh] = await w.resumeOf(pause.request);
+	return { pause: pause.request, fresh: String(fresh?.id) };
+}
+
+test("Billing resume: after a rejection, a resubmit is refused too, also of the owner's fresh one that the owner then returned", async () => {
+	const w = await world();
+	const { pause, fresh } = await rejectedThenFresh(w, ["sub_a1"]);
+	ok(await w.a.decide({ request: fresh as never, approver: w.role.owner, outcome: { outcome: "returned", fields: ["expires_at"] }, at: T1 }));
+	const draft = { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause, expires_at: WEEK };
+	assert.equal(reason(await w.a.submit({ requester: w.role.compliance, task: await taskOf(w), draft, at: T1, resubmits: fresh as ActionRequestId })), "resume_rejected");
+});
+
+test("Billing resume: a rejection keeps blocking submits after the owner's fresh one ran and left a subscription", async () => {
+	const w = await world();
+	const { pause, fresh } = await rejectedThenFresh(w, ["sub_a1", "sub_b1"]);
+	Object.assign(w.fake.subscriptions.get("sub_b1") as object, { status: "past_due" });
+	assert.deepEqual(named(ok(await w.ex.execute(ok(await w.approveResume(fresh, T1)))), "left"), ["sub_b1"]);
+	Object.assign(w.fake.subscriptions.get("sub_b1") as object, { status: "active" });
+	assert.equal(reason(await directResume(w, pause)), "resume_rejected");
+});
+
 // Main's pause (79dda82) recorded each restore with no `expect`: the pause_collection the subscription had, here none.
 async function withMainRestores<T>(run: () => Promise<T>): Promise<T> {
 	const runbook = Stripe.prototype.runbook;
