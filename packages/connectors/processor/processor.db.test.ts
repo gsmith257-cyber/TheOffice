@@ -18,7 +18,7 @@ import pg from "pg";
 import { importStatement } from "../../control/ledger/ledger.ts";
 import { type OfferOf, postProcessorEvents, releaseHoldbacks } from "../../control/ledger/processor.ts";
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
-import { hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
+import { close, hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe, fee } from "./fake.ts";
 import { backfill, openCheckout, receive } from "./receive.ts";
 import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
@@ -46,7 +46,7 @@ afterEach(() => {
 	for (const c of clients.splice(0)) c.release();
 });
 after(async () => {
-	await execPool.end();
+	await close(execPool);
 	await s.drop();
 });
 

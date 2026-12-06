@@ -20,7 +20,7 @@ import { type ActionRequestId, type BusinessId, type LegalEntityId, type MemoryC
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { canonical } from "../../core/treasury/signed-policy.ts";
-import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
+import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { authority, type Authority } from "./authority.ts";
 
@@ -38,7 +38,7 @@ before(async () => {
 	executor = new pg.Pool({ connectionString: u.toString(), max: 2 });
 });
 after(async () => {
-	await executor.end();
+	await close(executor);
 	await s.drop();
 });
 
