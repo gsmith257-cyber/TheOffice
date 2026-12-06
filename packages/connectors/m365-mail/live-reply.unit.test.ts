@@ -117,3 +117,20 @@ test("a refused draft or an HTTP error ends in the JSON report with code 1, not 
 	const missing = await liveReply((q) => tenant().send(q), { ...opts, message: "no-such-message" }, virtualClock("2026-12-04T12:00:00.000Z"));
 	assert.deepEqual([missing.calls, missing.error, missing.code], [["message.createReply", "drafts.lookup"], "404 ErrorItemNotFound", 1], "nothing to update, and no keyed draft to delete");
 });
+
+// Graph keeps no idempotency key, so a second createReply would make a second draft that no receipt names. The
+// transport sends each request once: an error answer or a lost one is the caller's to resolve, never a resend.
+test("the live transport sends a createReply or a send once, even when Graph answers 503", async () => {
+	const { fetchSend } = (await import("./live-reply.ts")) as { fetchSend?: (token: string, f: typeof fetch) => (r: Request) => Promise<unknown> };
+	assert.equal(typeof fetchSend, "function", "live-reply.ts exports its transport");
+	for (const path of [`/v1.0/users/${A}/messages/test-1/createReply`, `/v1.0/users/${A}/messages/draft-1/send`]) {
+		let calls = 0;
+		const unavailable = (async () => {
+			calls++;
+			return new Response('{"error":{"code":"serviceUnavailable"}}', { status: 503 });
+		}) as typeof fetch;
+		const r: Request = { method: "POST", host: "graph.microsoft.com", path, query: {}, body: null, key: null, credential: TOKEN };
+		await assert.rejects(fetchSend?.(TOKEN, unavailable)(r) ?? Promise.reject(new Error("none")), /HTTP 503/);
+		assert.equal(calls, 1, path);
+	}
+});

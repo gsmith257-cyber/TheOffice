@@ -101,7 +101,7 @@ const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
 const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), spStatus: new Map<string, number>(), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[], roleGroups: [] as { id: string; displayName: string }[], members: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), eligible: [] as { principalId: string; roleDefinitionId: string }[], groupsStatus: 200, eligibleStatus: 200, membersStatus: 200, owners: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), ownersStatus: 200, groupEligible: [] as { groupId: string; principalId?: string; accessId: string }[], groupEligibleStatus: 200, owned: new Map<string, { "@odata.type": string; id: string }[]>(), ownedStatus: 200 };
+const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), spStatus: new Map<string, number>(), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[], roleGroups: [] as { id: string; displayName: string }[], members: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), eligible: [] as { principalId: string; roleDefinitionId: string }[], groupsStatus: 200, eligibleStatus: 200, membersStatus: 200, owners: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), ownersStatus: 200, groupEligible: [] as { groupId: string; principalId?: string; accessId: string }[], groupEligibleStatus: 200, owned: new Map<string, { "@odata.type": string; id: string }[]>(), ownedStatus: 200, skus: [{ capabilityStatus: "Enabled", servicePlans: [{ servicePlanId: "eec0eb4f-6444-4f95-aba0-50c24d67f998" }] }] as { capabilityStatus: string; servicePlans: { servicePlanId: string }[] }[], skusStatus: 200 };
 
 let server: Server;
 let base: string;
@@ -130,6 +130,8 @@ before(async () => {
 			return tenant.roleStatus === 200
 				? json(200, { value: [...Object.entries(BUILT_IN).map(([displayName, id]) => ({ id, templateId: id, displayName, isBuiltIn: true })), { id: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b", templateId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b", displayName: "Directory Readers", isBuiltIn: true }, ...tenant.roleDefs] })
 				: json(tenant.roleStatus, { error: { code: "serviceUnavailable" } });
+		// The tenant's subscriptions (subscribedsku-list), by default one that includes Microsoft Entra ID P2.
+		if (url.pathname === "/v1.0/subscribedSkus") return tenant.skusStatus === 200 ? json(200, { value: tenant.skus }) : json(tenant.skusStatus, { error: { code: "Authorization_RequestDenied" } });
 		if (url.pathname === "/v1.0/roleManagement/directory/roleAssignments") return json(200, { value: tenant.roleAssignments });
 		if (url.pathname === "/v1.0/roleManagement/directory/roleEligibilitySchedules") return tenant.eligibleStatus === 200 ? json(200, { value: tenant.eligible }) : json(tenant.eligibleStatus, { error: { code: "serviceUnavailable" } });
 		if (url.pathname === "/v1.0/groups" && url.searchParams.get("$filter") === "isAssignableToRole eq true") return tenant.groupsStatus === 200 ? json(200, { value: tenant.roleGroups }) : json(tenant.groupsStatus, { error: { code: "serviceUnavailable" } });
@@ -205,8 +207,8 @@ const row = (inScope: boolean, scopeType = "CustomRecipientScope") => ({ RoleNam
 // As exchangeRowsFrom reads step 2's file: rows for each mailbox in the tenant, and the cmdlet's error for each outside it.
 const NOT_FOUND = { error: "The operation couldn't be performed because object couldn't be found" };
 const GOOD: ExchangeRows = { [A]: [row(true)], [B]: [row(false)], [OWNER]: NOT_FOUND, [RECOVERY]: NOT_FOUND };
-const SCAN = "graph: no app holds a tenant-wide grant that reads mail, or one that can grant it";
-const ROLES = "graph: no app holds an Entra role that reads mail or can grant it";
+const SCAN = "graph: no app holds an application permission but a read that does not read mail";
+const ROLES = "graph: no service principal holds or is eligible for an Entra role";
 // Entra built-in roles that read mail or can grant it, with their template ids from Learn's built-in roles page
 // (https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference, read 6 December 2026).
 const BUILT_IN: Record<string, string> = {
@@ -475,9 +477,9 @@ test("G-27: a service principal that holds an Entra role that reads mail or can 
 				if (def) tenant.roleDefs.pop();
 			}
 		}
-		// A user that holds Global Administrator, and an app that holds Directory Readers, pass.
+		// A user that holds Global Administrator passes; an app that holds Directory Readers, a read-only role, fails too.
 		tenant.roleAssignments.push({ principalId: "sp-reader", roleDefinitionId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b" });
-		assert.equal((await run()).code, 0);
+		assert.equal((await run()).code, 1);
 	} finally {
 		tenant.roleAssignments.splice(1);
 		tenant.sps.delete("sp-rogue");
@@ -562,13 +564,13 @@ test("G-27: the script fails a tenant whose Exchange RBAC lets another app read 
 	assert.equal(code, 2);
 });
 
-test("G-27: Group.ReadWrite.All or GroupMember.ReadWrite.All fails the scan in a tenant with a role-assignable group, by name or id", async () => {
+test("G-27: Group.ReadWrite.All or GroupMember.ReadWrite.All fails the scan, with or without a role-assignable group, by name or id", async () => {
 	for (const [value, id] of GROUP_WRITERS) {
 		for (const role of [{ id, value }, { id, value: `renamed ${value}` }, { id: `fixture-${value}`, value }]) {
 			tenant.graphRoles.push(role);
 			tenant.grants.push({ appRoleId: role.id, principalDisplayName: `fixture app with ${role.value}` });
 			try {
-				assert.equal((await run()).code, 0, `no role-assignable group: ${JSON.stringify(role)}`);
+				assert.equal((await run()).code, 1, `no role-assignable group: ${JSON.stringify(role)}`);
 				tenant.roleGroups.push({ id: "rag-1", displayName: "helpdesk admins" });
 				const r = await run();
 				assert.equal(r.code, 1, JSON.stringify(role));
@@ -582,11 +584,11 @@ test("G-27: Group.ReadWrite.All or GroupMember.ReadWrite.All fails the scan in a
 	}
 });
 
-test("G-27: a service principal eligible in PIM for a role that reads mail or can grant it fails, and one eligible for Directory Readers passes", async () => {
+test("G-27: a service principal eligible in PIM for any role fails, Directory Readers included", async () => {
 	tenant.sps.set("sp-rogue", "fixture rogue app");
 	try {
 		tenant.eligible.push({ principalId: "sp-rogue", roleDefinitionId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b" });
-		assert.equal((await run()).code, 0);
+		assert.equal((await run()).code, 1, "Directory Readers");
 		tenant.eligible.push({ principalId: "sp-rogue", roleDefinitionId: BUILT_IN["Exchange Administrator"] as string });
 		const r = await run();
 		assert.equal(r.code, 1);
@@ -628,7 +630,7 @@ test("a failed listing of role-assignable groups, PIM eligibility or a group's m
 	tenant.roleAssignments.push({ principalId: "rag-1", roleDefinitionId: BUILT_IN["Global Administrator"] as string });
 	try {
 		for (const [name, set, reset, unknown] of [
-			["groups", () => (tenant.groupsStatus = 503), () => (tenant.groupsStatus = 200), [SCAN, ROLES]],
+			["groups", () => (tenant.groupsStatus = 503), () => (tenant.groupsStatus = 200), [ROLES]],
 			["eligibility", () => (tenant.eligibleStatus = 503), () => (tenant.eligibleStatus = 200), [ROLES]],
 			["members", () => (tenant.membersStatus = 503), () => (tenant.membersStatus = 200), [ROLES]],
 		] as const) {
@@ -951,4 +953,167 @@ test("G-27: two tests of one app against one mailbox resolve to the worse of the
 			const r = await run(["--exchange", inventoryFile({ ...inv, tests })]);
 			assert.deepEqual([r.code, failed(r)], [1, [check]], `${check}, ${mine.length} tests`);
 		}
+});
+
+// Deny by default: the tenant is dedicated to the portfolio, so no app holds any Graph or Exchange Online application
+// permission but a read that does not read mail, and no service principal holds or is eligible for any Entra role.
+// Lifecycle Workflows' "Update user attributes" task writes extensionAttribute1, Exchange's CustomAttribute1, so its
+// role and permissions can move a mailbox into another business's scope (lifecycle-workflow-tasks,
+// how-to-lifecycle-workflow-update-user-attributes; ids from the Graph permissions reference and Entra built-in roles,
+// read 6 December 2026).
+const LIFECYCLE: [string, string][] = [
+	["LifecycleWorkflows.ReadWrite.All", "5c505cf4-8424-4b8e-aa14-ee06e3bb23e3"],
+	["LifecycleWorkflows-Workflow.ReadWrite.All", "94c88098-1d9d-4c42-a356-4d5a95312554"],
+	["LifecycleWorkflows-Workflow.Activate", "3a87a643-13d2-47aa-8d6a-b0a8377cb03b"],
+];
+const LIFECYCLE_ADMIN = "59d46f88-662b-457b-bceb-5c3809e5908f";
+// The scan app's own application permissions, as the runbook lists them, ids from the Graph permissions reference.
+const SCAN_APP: [string, string][] = [
+	["Application.Read.All", "9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30"],
+	["RoleManagement.Read.Directory", "483bed4a-2ad3-4361-a73b-c83ccdbdc53c"],
+	["Member.Read.Hidden", "658aa5d8-239f-45c4-aa12-864f4fc7e490"],
+	["GroupMember.Read.All", "98830695-27a2-44f7-8c18-0c3ebc9698f6"],
+	["PrivilegedEligibilitySchedule.Read.AzureADGroup", "edb419d6-7edc-42a3-9345-509bfdf5d87c"],
+	["LicenseAssignment.Read.All", "e2f98668-2877-4f38-a2f4-8202e0717aa1"],
+];
+async function withGrants(roles: { id: string; value: string }[], grants: { appRoleId: string; principalDisplayName: string }[], body: () => Promise<void>) {
+	tenant.graphRoles.push(...roles);
+	tenant.grants.push(...grants);
+	try {
+		await body();
+	} finally {
+		tenant.graphRoles.splice(tenant.graphRoles.length - roles.length);
+		tenant.grants.splice(tenant.grants.length - grants.length);
+	}
+}
+
+test("G-27: deny by default: the Lifecycle Workflows permissions and role fail, assigned or eligible", async () => {
+	for (const [value, id] of LIFECYCLE)
+		await withGrants([{ id, value }], [{ appRoleId: id, principalDisplayName: `fixture app with ${value}` }], async () => {
+			const r = await run();
+			assert.deepEqual([r.code, failed(r)], [1, [SCAN]], value);
+		});
+	tenant.sps.set("sp-lcw", "fixture lifecycle app");
+	tenant.roleDefs.push({ id: LIFECYCLE_ADMIN, templateId: LIFECYCLE_ADMIN, displayName: "Lifecycle Workflows Administrator", isBuiltIn: true });
+	try {
+		for (const list of [tenant.roleAssignments, tenant.eligible]) {
+			list.push({ principalId: "sp-lcw", roleDefinitionId: LIFECYCLE_ADMIN });
+			try {
+				const r = await run();
+				assert.deepEqual([r.code, failed(r)], [1, [ROLES]]);
+				assert.match(JSON.stringify(r.report), /fixture lifecycle app: Lifecycle Workflows Administrator/);
+			} finally {
+				list.pop();
+			}
+		}
+	} finally {
+		tenant.roleDefs.pop();
+		tenant.sps.delete("sp-lcw");
+	}
+});
+
+test("G-27: deny by default: an unknown write permission, an unknown or read-only directory role and a custom role fail; a read that is not a mail read and the scan's own permissions pass", async () => {
+	for (const value of ["Widgets.Rewrite.All", "Widgets.ReadWrite.All", "Widgets.ReadUpdate.All", "Widgets.Write", "Widgets.Manage.All", "Widgets.Send", "Widgets.Create", "Widgets.Read.AsApp.Write", "Widgets.Export.All", "full_access_as_app"])
+		await withGrants([{ id: `fixture-${value}`, value }], [{ appRoleId: `fixture-${value}`, principalDisplayName: `fixture app with ${value}` }], async () => {
+			const r = await run();
+			assert.deepEqual([r.code, failed(r)], [1, [SCAN]], value);
+		});
+	const reads = [...SCAN_APP, ["Files.Read.All", "01d4889c-1287-42c6-ac1f-5d1e02578ef6"], ["User.ReadBasic.All", "97235f07-e226-4f63-ace3-39588e11d3a1"]] as [string, string][];
+	await withGrants(
+		reads.map(([value, id]) => ({ id, value })),
+		reads.map(([, id]) => ({ appRoleId: id, principalDisplayName: "theoffice-scan" })),
+		async () => {
+			const r = await run();
+			assert.equal(r.code, 0, JSON.stringify(r.report));
+		},
+	);
+	tenant.sps.set("sp-role", "fixture app with a role");
+	tenant.roleDefs.push({ id: "fixture-custom", displayName: "Fixture custom reader", isBuiltIn: false });
+	try {
+		// A template id no list names, Directory Readers, and a custom role.
+		for (const roleDefinitionId of ["0f0f0f0f-0000-4000-8000-000000000000", "88d8e3e3-8f55-4a1e-953a-9b9898b8876b", "fixture-custom"]) {
+			tenant.roleAssignments.push({ principalId: "sp-role", roleDefinitionId });
+			try {
+				const r = await run();
+				assert.deepEqual([r.code, failed(r)], [1, [ROLES]], roleDefinitionId);
+			} finally {
+				tenant.roleAssignments.pop();
+			}
+		}
+	} finally {
+		tenant.roleDefs.pop();
+		tenant.sps.delete("sp-role");
+	}
+});
+
+test("G-27: an app role assignment whose id the resource does not list leaves the scan unknown", async () => {
+	await withGrants([], [{ appRoleId: "fixture-unlisted-role", principalDisplayName: "fixture app with an unlisted role" }], async () => {
+		const r = await run();
+		assert.deepEqual([r.code, unknown(r)], [3, [SCAN]]);
+		assert.match(JSON.stringify(r.report), /fixture-unlisted-role/);
+	});
+});
+
+// The licence read: a tenant whose subscriptions include neither Microsoft Entra ID P2 nor Microsoft Entra ID Governance,
+// except in a LockedOut subscription, has no PIM, so a 403 on a PIM eligibility listing counts as no eligibilities
+// (subscribedsku-list, licensing-service-plan-reference, read 6 December 2026).
+test("G-27: a PIM 403 counts as no eligibilities only when subscribedSkus shows neither PIM plan", async () => {
+	const GOVERNANCE = "e866a266-3cff-43a3-acca-0c90a7e00c8b";
+	const P2 = "eec0eb4f-6444-4f95-aba0-50c24d67f998";
+	const E3 = { capabilityStatus: "Enabled", servicePlans: [{ servicePlanId: "efb87545-963c-4e0d-99df-69c6916d9eb0" }] };
+	const saved = tenant.skus;
+	const cases: [string, typeof tenant.skus, number, number][] = [
+		["no PIM plan", [E3], 200, 0],
+		["P2 only in a LockedOut subscription", [E3, { capabilityStatus: "LockedOut", servicePlans: [{ servicePlanId: P2 }] }], 200, 0],
+		["P2 enabled", [E3, { capabilityStatus: "Enabled", servicePlans: [{ servicePlanId: P2 }] }], 200, 3],
+		["Governance in a Warning subscription", [{ capabilityStatus: "Warning", servicePlans: [{ servicePlanId: GOVERNANCE }] }], 200, 3],
+		["Governance in a Suspended subscription", [{ capabilityStatus: "Suspended", servicePlans: [{ servicePlanId: GOVERNANCE }] }], 200, 3],
+		["the licence read refused", [E3], 403, 3],
+		["the licence read failed", [E3], 503, 3],
+	];
+	try {
+		for (const [name, skus, status, code] of cases)
+			for (const [where, set, reset] of [
+				["directory role eligibility", () => (tenant.eligibleStatus = 403), () => (tenant.eligibleStatus = 200)],
+				["PIM for Groups eligibility", () => (tenant.groupEligibleStatus = 403), () => (tenant.groupEligibleStatus = 200)],
+			] as const)
+				await withRoleGroup([], async () => {
+					tenant.skus = skus;
+					tenant.skusStatus = status;
+					set();
+					try {
+						const r = await run();
+						assert.equal(r.code, code, `${name}, ${where}: ${JSON.stringify(r.report)}`);
+						if (code === 3) assert.match((r.report?.checks.find((c) => c.check === ROLES) as { detail?: string } | undefined)?.detail ?? "", /HTTP 403 on a PIM eligibility listing/, name);
+					} finally {
+						reset();
+						tenant.skusStatus = 200;
+					}
+				});
+		// An unlicensed tenant's 403 hides nothing else: a role an app holds still fails.
+		tenant.skus = [E3];
+		tenant.eligibleStatus = 403;
+		tenant.sps.set("sp-rogue", "fixture rogue app");
+		tenant.roleAssignments.push({ principalId: "sp-rogue", roleDefinitionId: BUILT_IN["Exchange Administrator"] as string });
+		const r = await run();
+		assert.deepEqual([r.code, failed(r)], [1, [ROLES]]);
+	} finally {
+		tenant.skus = saved;
+		tenant.eligibleStatus = 200;
+		tenant.roleAssignments.splice(1);
+		tenant.sps.delete("sp-rogue");
+	}
+});
+
+test("G-27: a PIM eligibility listing that fails with anything but 403 is unknown with its status, never the licence detail", async () => {
+	for (const status of [401, 404, 500, 503]) {
+		tenant.eligibleStatus = status;
+		try {
+			const r = await run();
+			const detail = (r.report?.checks.find((c) => c.check === ROLES) as { detail?: string } | undefined)?.detail;
+			assert.deepEqual([r.code, detail], [3, `HTTP ${status}`], String(status));
+		} finally {
+			tenant.eligibleStatus = 200;
+		}
+	}
 });

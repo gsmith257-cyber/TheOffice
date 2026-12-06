@@ -835,3 +835,97 @@ test("a record that breaks a check or a not-null column is set aside too, whatev
 	const aside = (await s.admin.query("select graph_id, reason from mail_set_aside where connector = $1 order by graph_id", [w.connector])).rows;
 	assert.deepEqual(aside.map((r) => [r.graph_id, r.reason.slice(0, 6)]), [[`null-${w.business}`, "23502:"], [`upper-${w.business}`, "23514:"]]);
 });
+
+// A receipt's result fields, in the order they were recorded.
+const results = async (request: string) => (await s.admin.query("select result from receipt where action_request = $1 order by xmin::text::bigint", [request])).rows.map((r) => r.result);
+
+test("a Sent Items lookup Graph answers with a 5xx is looked up again like a lost answer, and the reply still ends with its final receipt", async () => {
+	const w = await world();
+	await w.sync();
+	w.fake.drafts.set("person-draft", PERSON(w.business));
+	const { request, cap } = await w.approved();
+	w.fake.refuseUpdate = new GraphError(503, "serviceUnavailable");
+	let refusals = 1;
+	const once: Transport = { send: async (r) => (r.method === "GET" && r.path.endsWith("/sentitems/messages") && refusals-- > 0 ? Promise.reject(new GraphError(503, "serviceUnavailable")) : w.fake.send(r)) };
+	assert.equal(ok(await (await w.start(once)).execute(cap)).state, "failed");
+	const all = await results(request);
+	const lookups = all.filter((r) => r.operation === "sent.lookup");
+	assert.deepEqual([lookups[0]?.answer, lookups[0]?.status, lookups[0]?.trigger], ["refused", 503, null]);
+	assert.equal(all.at(-1)?.trigger, "no_effect_found");
+	assert.deepEqual([...w.fake.drafts.keys()], ["person-draft"], "the draft is deleted by its id");
+	assert.deepEqual([await residues(request), await draftTasks(w)], [[], 0]);
+	assert.deepEqual(await (await w.start()).recover(), []);
+});
+
+test("Sent Items lookups that never answer leave the reply ambiguous, delete nothing, and a receipt names the draft so a task tells a person", async () => {
+	const w = await world();
+	await w.sync();
+	w.fake.drafts.set("person-draft", PERSON(w.business));
+	const { request, cap } = await w.approved();
+	w.fake.refuseUpdate = new GraphError(503, "serviceUnavailable");
+	const never: Transport = { send: async (r) => (r.method === "GET" && r.path.endsWith("/sentitems/messages") ? Promise.reject(new GraphError(503, "serviceUnavailable")) : w.fake.send(r)) };
+	assert.deepEqual(ok(await (await w.start(never)).execute(cap)), { state: "ambiguous", why: "no_answer" });
+	assert.equal(w.fake.calls.filter((c) => c.method === "DELETE").length, 0, "nothing is deleted while the send may have landed");
+	const [residue] = await residues(request);
+	assert.deepEqual([residue?.unnamed, residue?.left.map((c: Call) => c.operation)], [0, ["drafts.lookup", "draft.delete"]]);
+	assert.equal(await draftTasks(w), 1);
+});
+
+test("an update Graph answers with 500 is looked up like a lost answer; one it refuses with 400 ends the reply with the status on its receipt", async () => {
+	for (const status of [500, 400]) {
+		const w = await world();
+		await w.sync();
+		const { request, cap } = await w.approved();
+		w.fake.refuseUpdate = new GraphError(status, status === 500 ? "internalServerError" : "ErrorInvalidRecipients");
+		assert.equal(ok(await (await w.start()).execute(cap)).state, "failed");
+		const all = await results(request);
+		const update = all.find((r) => r.operation === "draft.update");
+		assert.deepEqual([update?.answer, update?.status, update?.trigger], ["refused", status, status === 500 ? "result_unknown" : "no_effect_confirmed"], String(status));
+		assert.equal(all.some((r) => r.operation === "sent.lookup"), status === 500, String(status));
+		assert.deepEqual([w.fake.drafts.size, await draftTasks(w)], [0, 0], String(status));
+	}
+});
+
+test("a cleanup lookup Graph answers with 404 found nothing: it stays on the residue, and a task tells a person", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	w.fake.refuseUpdate = new GraphError(400, "ErrorInvalidRecipients");
+	const missing: Transport = { send: async (r) => (r.method === "GET" && r.path.endsWith("/mailFolders/drafts/messages") ? Promise.reject(new GraphError(404, "ErrorItemNotFound")) : w.fake.send(r)) };
+	assert.equal(ok(await (await w.start(missing)).execute(cap)).state, "failed");
+	const [residue] = await residues(request);
+	assert.deepEqual([residue?.unnamed, residue?.left.map((c: Call) => c.operation)], [0, ["drafts.lookup"]]);
+	assert.equal(await draftTasks(w), 1);
+});
+
+test("receipts that show the making call sent twice stop the cleanup: the executor never guesses which draft it made", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	class Crash extends Error {}
+	const diesAfterUpdate: Transport = { send: async (r) => { const a = await w.fake.send(r); if (r.method === "PATCH") throw new Crash("died after the update"); return a; } };
+	await assert.rejects((await w.start(diesAfterUpdate)).execute(cap), Crash);
+	await s.admin.query(
+		"insert into receipt (id, action_request, capability, result, recorded_at) select $2, action_request, capability, result, recorded_at from receipt where action_request = $1 and result ->> 'operation' = 'message.createReply'",
+		[request, newId("receipt")],
+	);
+	await assert.rejects((await w.start()).recover(), /sent once/);
+});
+
+test("a createReply that Graph refuses with a 4xx sends no cleanup, so a crash cannot leave recovery a draft that never existed", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	class Crash extends Error {}
+	const t: Transport = {
+		async send(r: Request) {
+			if (r.path.endsWith("/createReply")) throw new GraphError(400, "ErrorInvalidRequest");
+			if (r.method === "GET" && r.path.endsWith("/mailFolders/drafts/messages")) throw new Crash("died in the cleanup");
+			return w.fake.send(r);
+		},
+	};
+	assert.equal(ok(await (await w.start(t)).execute(cap)).state, "failed");
+	assert.deepEqual((await results(request)).map((r) => [r.operation, r.answer, r.status]), [["message.createReply", "refused", 400]]);
+	assert.deepEqual(await (await w.start()).recover(), []);
+	assert.deepEqual([await residues(request), await draftTasks(w)], [[], 0]);
+});
