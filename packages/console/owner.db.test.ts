@@ -3,6 +3,7 @@
 // reservations (05-treasury), the passkey pages, and the session, cookie, sign-in and banner rules.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/owner.db.test.ts
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import { test } from "../db/db-test.ts";
 import { canonical } from "../core/authority/digest.ts";
@@ -229,6 +230,9 @@ test("The passkey page enrolls the owner's passkey in the browser, and no page t
 		const html = (await c.get(path)).html;
 		assert.doesNotMatch(html, /pkcs8|importKey|name="(private|key)"/i, path);
 	}
+	const module = await c.get("/static/passkey.js");
+	assert.equal(module.status, 200, "console.js imports ./passkey.js, so the console serves it");
+	assert.equal(module.html, readFileSync(new URL("./static/passkey.js", import.meta.url), "utf8"));
 });
 
 test("The owner enrolls a first passkey through the operator's step, adds a second that the first signs, and removes the first; a record the first signed stays in force until then", async () => {

@@ -28,3 +28,22 @@ test("the passkey record the browser builds from the Passkey page names the cons
 		assert.ok(parsed.ok, parsed.ok ? "" : parsed.errors.join("; "));
 	}
 });
+
+// console.js as the page runs it, with the browser's objects it uses faked: once the authenticator creates a passkey, the
+// page shows the record enrollmentRecord builds from the enroll form.
+test("once the authenticator creates a passkey, the Passkey page shows the record enrollmentRecord builds", async () => {
+	const form = enrollForm([]);
+	const rawId = randomBytes(16);
+	const publicKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "der" });
+	let submit = async (_: { preventDefault: () => void }) => {};
+	const shown = { textContent: "" };
+	const box = { hidden: true, querySelector: () => shown };
+	const enroll = { dataset: form, querySelector: () => ({ textContent: "" }), addEventListener: (_: string, f: typeof submit) => void (submit = f) };
+	const found: Record<string, object> = { "form[data-enroll]": enroll, "[data-record]": box };
+	Object.assign(globalThis, { document: { querySelectorAll: () => [], querySelector: (s: string) => found[s] ?? null }, location: { origin: "http://localhost:5173" } });
+	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { credentials: { create: async () => ({ rawId, response: { getPublicKey: () => publicKey } }) } } });
+	await import(new URL("./static/console.js", import.meta.url).href);
+	await submit({ preventDefault: () => {} });
+	assert.equal(shown.textContent, enrollmentRecord(form, "http://localhost:5173", rawId, publicKey));
+	assert.equal(box.hidden, false);
+});

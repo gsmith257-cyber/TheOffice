@@ -44,11 +44,12 @@ const json = <T>(r: Result): T => (ok(r), JSON.parse(r.stdout));
 // azure_pg_admin, which owns each database's public schema (Microsoft Learn: "Manage users in Azure Database for
 // PostgreSQL flexible server" and "Access management in Azure Database for PostgreSQL flexible server", read
 // 2026-12-06). FLEX stands in for it. The admin that creates the office roles gets ADMIN OPTION on each, as PostgreSQL
-// 16 gives a role's creator. They exist on this cluster already, so FLEX gets that grant from the superuser once, and
-// keeps it through the superuser's migrate runs.
+// 16 gives a role's creator. They exist on this cluster already, so FLEX gets that grant from the superuser before each
+// database it migrates: a superuser's migrate run takes it back, as it takes back every role's but its own.
 const FLEX = `office_flex_${process.pid}`;
 const flex = (db: string) => Object.assign(new URL(at(db)), { username: FLEX }).toString();
 const flexDb = (db: string) => {
+	ok(psql(admin, `grant office_owner, ${matrix.roles.join(", ")} to ${FLEX} with admin option, inherit false, set false;`));
 	ok(psql(flex("postgres"), `create database ${db};`));
 	ok(psql(at(db), "alter schema public owner to azure_pg_admin;"));
 };
@@ -78,8 +79,7 @@ before(async () => {
 	await migrate(url);
 	ok(psql(admin, `
 		do $$ begin if not exists (select from pg_roles where rolname = 'azure_pg_admin') then create role azure_pg_admin nologin; end if; end $$;
-		create role ${FLEX} login nosuperuser inherit createdb createrole noreplication nobypassrls in role azure_pg_admin;
-		grant office_owner, ${matrix.roles.join(", ")} to ${FLEX} with admin option, inherit false, set false;`));
+		create role ${FLEX} login nosuperuser inherit createdb createrole noreplication nobypassrls in role azure_pg_admin;`));
 });
 after(() => {
 	psql(admin, `drop database if exists ${name} with (force);`);
@@ -256,9 +256,9 @@ test("on a cluster with no office roles, Flexible Server's admin creates them an
 	const away = (r: string) => `${r}_${process.pid}`;
 	const db = `${name}_fresh`;
 	const expected = outcome(name);
+	flexDb(db);
 	ok(psql(admin, roles.map((r) => `alter role ${r} rename to ${away(r)};`).join("\n")));
 	try {
-		flexDb(db);
 		assert.equal((await migrate(flex(db))).length, migrations);
 		assert.deepEqual(await migrate(flex(db)), []);
 		assert.deepEqual(outcome(db), expected);
@@ -450,29 +450,53 @@ test("migrating a cluster where a process role could reach the owner leaves no l
 	}
 });
 
-// ADMIN OPTION alone on office_owner lets a role grant itself office_owner. PostgreSQL 16 gives it to an admin that
-// creates a role, recorded as granted by the bootstrap superuser with no INHERIT and no SET; FLEX holds that grant. A run
-// keeps only that one, held by a role with CREATEROLE, and the migrating role's own.
-test("a migrate run takes back every ADMIN OPTION on office_owner but the migrating role's and the one an admin got by creating it", async () => {
+// ADMIN OPTION alone on office_owner lets a role grant itself office_owner. A run takes back every one but the migrating
+// role's, whoever granted it, and names each: the one PostgreSQL 16 gives a role's creator too, which it records as
+// granted by the bootstrap superuser with no INHERIT and no SET. FLEX holds that grant.
+const tookBack = (role: string, member: string, grantor: string) => new RegExp(`^migrate: took back ${role} from ${member}, granted by ${grantor}$`, "m");
+test("a migrate run takes back every ADMIN OPTION on office_owner but the migrating role's, and names each", async () => {
 	const [plain, other] = [`office_plain_${process.pid}`, `office_other_${process.pid}`];
+	const superuser = new URL(admin).username;
 	ok(psql(admin, `create role ${plain} login;\ncreate role ${other} login createrole;`));
 	try {
 		ok(psql(admin, `
+			grant office_owner to ${FLEX} with admin option, inherit false, set false;
 			grant office_owner to ${plain} with admin option, inherit false, set false;
 			grant office_owner to office_runner with admin option, inherit false, set false;
 			grant office_owner to ${other} with admin option, inherit false, set false granted by ${FLEX};`));
-		assert.deepEqual(await migrate(url), []);
-		const held = psql(admin, "select string_agg(member::regrole::text, ' ' order by member::regrole::text) from pg_auth_members where roleid = 'office_owner'::regrole;");
-		assert.equal(held.stdout.trim(), FLEX);
+		const r = await migrateProcess(name);
+		ok(r);
+		for (const [member, grantor] of [[FLEX, superuser], [plain, superuser], ["office_runner", superuser], [other, FLEX]]) assert.match(r.stdout, tookBack("office_owner", member as string, grantor as string));
+		assert.equal(psql(admin, "select count(*) from pg_auth_members where roleid = 'office_owner'::regrole;").stdout.trim(), "0");
 		refused(psql(Object.assign(new URL(url), { username: plain }).toString(), `\\set VERBOSITY verbose\ngrant office_owner to ${plain};`), "42501", /permission denied to grant role "office_owner"/);
 	} finally {
 		psql(admin, `drop role if exists ${plain};\ndrop role if exists ${other};`);
 	}
 });
 
-// Only the grantor, or a role with its privileges, may revoke a grant, so one a superuser made stops the admin's run.
-// On Flexible Server no superuser grants, so this happens only on a server a superuser also migrates.
-test("an admin's migrate run that must take back a superuser's grant names the statement to run, and who may run it", async () => {
+// A role with CREATEROLE that creates office roles before the first migration gets that grant on each, and could grant
+// itself office_owner. The first run takes it back.
+test("a migrate run takes back the ADMIN OPTION a role got by creating office roles before the first migration, and names it", async () => {
+	const roles = ["office_owner", ...matrix.roles];
+	const away = (r: string) => `${r}_${process.pid}`;
+	const [db, creator] = [`${name}_precreated`, `office_creator_${process.pid}`];
+	const superuser = new URL(admin).username;
+	ok(psql(admin, `${roles.map((r) => `alter role ${r} rename to ${away(r)};`).join("\n")}\ncreate role ${creator} login createrole;\ncreate database ${db};`));
+	try {
+		ok(psql(Object.assign(new URL(at("postgres")), { username: creator }).toString(), "create role office_owner;\ncreate role office_runner;"));
+		const r = await migrateProcess(db);
+		ok(r);
+		for (const role of ["office_owner", "office_runner"]) assert.match(r.stdout, tookBack(role, creator, superuser));
+		assert.equal(psql(admin, `select count(*) from pg_auth_members where member = '${creator}'::regrole;`).stdout.trim(), "0");
+	} finally {
+		psql(admin, `drop database if exists ${db} with (force);`);
+		ok(psql(admin, `${roles.map((r) => `drop role if exists ${r};\nalter role ${away(r)} rename to ${r};`).join("\n")}\ndrop role if exists ${creator};`));
+	}
+});
+
+// Only the grantor, or a role with its privileges, may revoke a grant, so one a superuser made stops the admin's run. On
+// Flexible Server only Microsoft is a superuser, so the message names the grant and where to look, not a role to run as.
+test("an admin's migrate run that must take back a superuser's grant names the grant, where to find it, and who may take it back", async () => {
 	const db = `${name}_grantor`;
 	const superuser = new URL(admin).username;
 	flexDb(db);
@@ -481,7 +505,7 @@ test("an admin's migrate run that must take back a superuser's grant names the s
 		ok(psql(admin, "grant office_owner to office_runner with admin option, inherit false, set false;"));
 		cleanFailure(
 			await migrateProcess(db, { user: FLEX }),
-			new RegExp(`^migrate: grants\\.sql cannot take back a grant that ${superuser} made: only ${superuser}, or a role with its privileges, may\\. Run this as ${superuser}, then migrate again: revoke office_owner from office_runner granted by ${superuser} cascade;$`, "m"),
+			new RegExp(`^migrate: grants\\.sql cannot take back a grant that ${superuser} made: revoke office_owner from office_runner granted by ${superuser} cascade; Only ${superuser}, or a role with its privileges, may take it back\\. See its grants in pg_auth_members: select roleid::regrole, member::regrole, admin_option from pg_auth_members where grantor = \\(select oid from pg_roles where rolname = '${superuser}'\\); Migrate again once it is gone\\.$`, "m"),
 		);
 		assert.equal(psql(admin, `select pg_has_role('${FLEX}', 'office_owner', 'usage');`).stdout.trim(), "f", "the failed run took its membership back");
 		ok(psql(admin, `revoke office_owner from office_runner granted by ${superuser} cascade;`));
