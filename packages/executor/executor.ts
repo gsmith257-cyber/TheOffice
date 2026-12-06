@@ -85,7 +85,16 @@ export type ReceiptResult = {
 	left?: readonly Call[];
 	// Its writes whose answer was lost and that no later plan settled: they may have landed.
 	unknown?: readonly Call[];
+	// The id of the item a call's answer named before the write's key was on it, such as a reply draft, which the
+	// executor deletes by that id if the write ends without its effect.
+	made?: string;
+	// On a final receipt without effect: what the write may have left at the provider. `left`, the cleanup calls that
+	// did not complete; `unnamed`, the items whose id never reached the executor, such as a draft whose createReply
+	// answer was lost. Control opens a task for a person (docs/spec/07-security.md#microsoft-365-isolation).
+	residue?: Residue;
 };
+
+export type Residue = { left: readonly Call[]; unnamed: number };
 
 type Live = { id: ConnectorId; business: BusinessId; provider: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
 
@@ -414,14 +423,16 @@ export function executor(cfg: Config) {
 		let call = await conn.adapter.write(a, p.idempotency_key);
 		let req = request(conn, call);
 		let callId: string | null = await called(running, call, req, true);
+		// The item an answer named before the key was on it, which discard deletes by its id.
+		let made: string | null = null;
 		// Each call of the write in turn. Only the last can have its effect, so a write stopped before its last call has
 		// none.
 		for (;;) {
 			const sentAt = clock.now();
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
 			const none = async (answer: ReceiptResult["answer"]) => {
-				await discard(running);
-				return finished(await receipt(running, { ...base, answer, effect: null, trigger: "no_effect_confirmed" }), false);
+				const residue = await discard(running, made);
+				return finished(await receipt(running, { ...base, answer, effect: null, trigger: "no_effect_confirmed", ...residue }), false);
 			};
 			// A capability that expired while it was claimed sends nothing more, so a later lookup can bound the landing time
 			// by the capability's expiry.
@@ -431,6 +442,9 @@ export function executor(cfg: Config) {
 				await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
 				return resolve(running, sentAt + bound);
 			}
+			const maker = conn.adapter.discard?.made;
+			const id = maker?.operation === call.operation ? maker.id(got.answer) : null;
+			if (id) made = id;
 			let next: Call | null;
 			try {
 				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
@@ -447,7 +461,7 @@ export function executor(cfg: Config) {
 				}
 				return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
 			}
-			await receipt(running, { ...base, answer: "prepared", effect: null, trigger: null });
+			await receipt(running, { ...base, answer: "prepared", effect: null, trigger: null, ...(id ? { made: id } : {}) });
 			call = next;
 			// The next call has its own provider.called, and an owner stop placed since the claim keeps it from leaving.
 			try {
@@ -459,13 +473,25 @@ export function executor(cfg: Config) {
 		}
 	}
 
-	// Before a write's end without effect is recorded, what it left at the provider under its key, such as a reply draft,
-	// is listed and removed: each call with its provider.called row first and a receipt that decides nothing. So a crash
-	// here repeats the cleanup on recovery. An owner stop keeps these calls too, and a call that fails or gets no answer
-	// ends the cleanup.
-	async function discard(run: Running): Promise<void> {
+	// Before a write's end without effect is recorded, what it left at the provider is removed: the items that carry its
+	// key, which a read lists, then each item whose id an answer named before the key was on it, by that id, from the
+	// receipts or from `known`, an answer not yet recorded. Nothing is searched for by any other property. Each call has
+	// its provider.called row first and a receipt that decides nothing, so a crash here repeats the cleanup on recovery.
+	// An owner stop keeps these calls too, and a call that fails or gets no answer ends the cleanup. What may remain goes
+	// on the final receipt: the calls that did not complete, and the item no recorded answer named, when the making call
+	// may have been sent.
+	async function discard(run: Running, known: string | null = null): Promise<{ residue?: Residue }> {
 		const d = run.conn.adapter.discard;
-		if (!d) return;
+		if (!d) return {};
+		const { p, a } = run;
+		const ids = new Set<string>(known ? [known] : []);
+		let unnamed = 0;
+		if (d.made) {
+			const rows = (await pool.query("select result ->> 'made' as made, result ->> 'answer' = 'not_sent' as unsent from receipt where capability = $1 and result ->> 'operation' = $2", [p.capability, d.made.operation])).rows;
+			for (const r of rows) if (r.made) ids.add(String(r.made));
+			// The making call is the write's first, claimed and sent once, so it was sent unless its receipt says not.
+			unnamed = ids.size || rows.some((r) => r.unsent) ? 0 : 1;
+		}
 		const once = async (call: Call): Promise<{ answer: unknown } | null> => {
 			const req = request(run.conn, call);
 			let callId: string;
@@ -480,8 +506,16 @@ export function executor(cfg: Config) {
 			await receipt(run, { ...base, answer: got ? "no_effect" : "no_response" });
 			return got;
 		};
-		const listed = await once(d.list(run.p.idempotency_key, run.a));
-		for (const call of listed ? d.remove(listed.answer, run.a, run.p.idempotency_key) : []) if (!(await once(call))) return;
+		const plan: Call[] = [d.list(p.idempotency_key, a)];
+		const residue = (done: number) => (done < plan.length || unnamed ? { residue: { left: plan.slice(done), unnamed } } : {});
+		const listed = await once(plan[0] as Call);
+		if (!listed) return residue(0);
+		const keyed = d.remove(listed.answer, a, p.idempotency_key);
+		const planned = new Set(keyed.map(canonical));
+		const byId = d.made ? [...ids].map((id) => d.made!.remove(id, a)).filter((c) => !planned.has(canonical(c))) : [];
+		plan.push(...keyed, ...byId);
+		for (let i = 1; i < plan.length; i++) if (!(await once(plan[i] as Call))) return residue(i);
+		return residue(plan.length);
 	}
 
 	// A runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,
@@ -597,8 +631,8 @@ export function executor(cfg: Config) {
 				const effect = read === "unknown" ? null : read;
 				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
 				if (sentAt >= deadline) {
-					await discard(run);
-					return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
+					const residue = await discard(run);
+					return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found", ...residue }), false);
 				}
 				await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: null });
 			} else {

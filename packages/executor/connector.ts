@@ -26,8 +26,14 @@ export interface Adapter {
 	next?(call: Call, answer: unknown, action: Action): Call | null | Promise<Call | null>;
 	// For a write that can leave something at the provider when it ends without its effect, such as a reply draft: the
 	// read that lists what carries the write's key, and the calls that remove each item that answer names and shows
-	// carrying that key.
-	discard?: { list(key: string, action: Action): Call; remove(answer: unknown, action: Action, key: string): Call[] };
+	// carrying that key. `made`: the write's first call, when its answer names an item before the key is on it, such as
+	// createReply's draft; the id that answer names, which the executor records on the call's receipt; and the call that
+	// removes that item by its id. The executor never searches for an item it has no key or id for.
+	discard?: {
+		list(key: string, action: Action): Call;
+		remove(answer: unknown, action: Action, key: string): Call[];
+		made?: { operation: string; id(answer: unknown): string | null; remove(id: string, action: Action): Call };
+	};
 	// The read that finds the write's effect by its idempotency key, with the action for the route it names (a mail
 	// reply's mailbox).
 	lookup(key: string, action: Action): Call;

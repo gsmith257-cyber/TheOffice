@@ -208,9 +208,18 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		// A reply that ends without its effect can leave its draft in the shared mailbox's Drafts folder: refused for its
 		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed, and each is
 		// deleted only when the answer shows the key on it, so a person's draft is never touched even if Graph's filter
-		// let one through. The draft update stamps the key, so a draft whose createReply answer was lost carries none and
-		// stays, unsent, for a person to delete.
+		// let one through. The draft update stamps the key, so before it lands the draft is found only by the id
+		// createReply answered, which the executor records and deletes it by. A draft whose createReply answer was lost
+		// carries neither: it stays, unsent, and the final receipt counts it, so control opens a task for a person.
 		discard: {
+			made: {
+				operation: "message.createReply",
+				id: (answer) => {
+					const id = (answer as { id?: unknown })?.id;
+					return typeof id === "string" && id ? id : null;
+				},
+				remove: (id, action) => ({ operation: "draft.delete", params: { mailbox: reply(action).thread.mailbox, message: id }, query: {}, body: null, key: null }),
+			},
 			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key), $expand: EXPAND_KEY }, body: null, key: null }),
 			remove: (answer, action, key) => {
 				const { mailbox } = reply(action).thread;

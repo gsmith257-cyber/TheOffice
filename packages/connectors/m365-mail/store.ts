@@ -2,7 +2,8 @@
 // transaction, so a crash between them repeats the round and adds nothing. control then opens one task per message.
 //
 // The task system is build plan PR-12a. Until it lands, openTasks is its smallest seam: a `mail.inbound` task owned
-// by the business's GM, due a day after the mail arrived, with its `task.created` event.
+// by the business's GM, due a day after the mail arrived, with its `task.created` event, and a `mail.draft_left` task
+// for a reply that may have left a draft no call could delete.
 import type pg from "pg";
 import type { BusinessId, ConnectorId, LegalEntityId, TaskId } from "../../core/ids.ts";
 import { newId } from "../../core/ids.ts";
@@ -101,34 +102,53 @@ export async function cursorOf(pool: pg.Pool, connector: ConnectorId, mailbox: s
 	return { mailbox, folder, deltatoken: row?.deltatoken ?? null, skiptoken: row?.skiptoken ?? null };
 }
 
-// As office_control: a task for each inbound message of the entity that has none.
+// A reply that ended unsent and may have left a draft no call could delete, such as one whose createReply answer was
+// lost: the executor's final receipt names it in `residue`, and a person deletes it from Drafts.
+export const DRAFT_TASK_TYPE = "mail.draft_left";
+
+// As office_control: a task for each inbound message of the entity that has none, and one for each final reply
+// receipt with a residue that no task names yet.
 export async function openTasks(pool: pg.Pool, entity: LegalEntityId): Promise<TaskId[]> {
 	return tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
 		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
-		const open = (
+		const open = async (business: string, type: string, from: string, payload: object): Promise<TaskId> => {
+			const task = newId("task") as TaskId;
+			await c.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), "task.created", entity, business, policy, { task, task_type: type, ...payload }, null]);
+			let id = (await c.query("select id from task_type where name = $1", [type])).rows[0]?.id;
+			if (!id) {
+				id = newId("task_type");
+				await c.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual')", [id, type]);
+			}
+			const gm = (await c.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [business])).rows[0]?.id;
+			if (!gm) throw new Error(`business ${business} has no GM to own its mail`);
+			const due = new Date(new Date(from).getTime() + TASK_DUE_HOURS * 3_600_000).toISOString();
+			await c.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, business, id, gm, due]);
+			return task;
+		};
+		const out: TaskId[] = [];
+		const inbound = (
 			await c.query(
 				`select m.connector, m.graph_id, m.business, m.received_at from mail_message m join business b on b.id = m.business
 				where b.entity = $1 and m.task is null order by m.received_at, m.graph_id for update of m`,
 				[entity],
 			)
 		).rows;
-		const out: TaskId[] = [];
-		for (const m of open) {
-			const task = newId("task") as TaskId;
-			await c.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), "task.created", entity, m.business, policy, { task, task_type: TASK_TYPE, mail: { connector: m.connector, graph_id: m.graph_id } }, null]);
-			let type = (await c.query("select id from task_type where name = $1", [TASK_TYPE])).rows[0]?.id;
-			if (!type) {
-				type = newId("task_type");
-				await c.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual')", [type, TASK_TYPE]);
-			}
-			const gm = (await c.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [m.business])).rows[0]?.id;
-			if (!gm) throw new Error(`business ${m.business} has no GM to own its mail`);
-			const due = new Date(new Date(m.received_at).getTime() + TASK_DUE_HOURS * 3_600_000).toISOString();
-			await c.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, m.business, type, gm, due]);
+		for (const m of inbound) {
+			const task = await open(m.business, TASK_TYPE, m.received_at, { mail: { connector: m.connector, graph_id: m.graph_id } });
 			await c.query("update mail_message set task = $3 where connector = $1 and graph_id = $2", [m.connector, m.graph_id, task]);
 			out.push(task);
 		}
+		// The chain heads, taken above, serialize this with every other task.created, so a receipt gets one task.
+		const left = (
+			await c.query(
+				`select r.id, r.recorded_at, q.action ->> 'business' as business from receipt r join action_request q on q.id = r.action_request join business b on b.id = q.action ->> 'business'
+				where b.entity = $1 and q.action ->> 'kind' = 'mail.send' and r.result ? 'residue'
+				and not exists (select from event e where e.type = 'task.created' and e.payload ->> 'receipt' = r.id) order by r.recorded_at, r.id`,
+				[entity],
+			)
+		).rows;
+		for (const r of left) out.push(await open(r.business, DRAFT_TASK_TYPE, r.recorded_at, { receipt: r.id }));
 		return out;
 	});
 }
