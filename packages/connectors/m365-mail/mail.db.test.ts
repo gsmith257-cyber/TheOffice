@@ -466,6 +466,38 @@ test("a send whose answer was lost and that never landed: one delete, the keyed 
 	assert.equal(await draftTasks(w), 0);
 });
 
+test("a send Graph answers with a 5xx is looked up by its key like a lost answer, and found when it went out", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	const late: Transport = {
+		async send(r: Request) {
+			const answer = await w.fake.send(r);
+			if (r.method === "POST" && r.path.endsWith("/send")) throw new GraphError(503, "serviceUnavailable");
+			return answer;
+		},
+	};
+	assert.equal(ok(await (await w.start(late)).execute(cap)).state, "succeeded");
+	assert.equal(w.fake.sent.length, 1);
+	const send = (await s.admin.query("select result from receipt where action_request = $1 and result ->> 'operation' = 'draft.send'", [request])).rows[0]?.result;
+	assert.deepEqual([send?.answer, send?.status, send?.trigger], ["refused", 503, "result_unknown"]);
+});
+
+test("a createReply answer that names no draft id leaves an unnamed draft, and a task tells a person", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	const noId: Transport = {
+		async send(r: Request) {
+			const answer = await w.fake.send(r);
+			return r.path.endsWith("/createReply") ? { ...(answer as object), id: undefined } : answer;
+		},
+	};
+	assert.equal(ok(await (await w.start(noId)).execute(cap)).state, "failed");
+	assert.deepEqual(await residues(request), [{ left: [], unnamed: 1 }]);
+	assert.equal(await draftTasks(w), 1);
+});
+
 test("a cleanup delete that Graph refuses is named on the final receipt as left, and a task tells a person", async () => {
 	const w = await world();
 	await w.sync();
