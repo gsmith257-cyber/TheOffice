@@ -246,6 +246,8 @@ export async function directoryRoles(get: Get, base: string, token: string, grou
 		if (name && d?.id) risky.set(d.id, name);
 	}
 	const apps: string[] = [];
+	// A group's members, read once however many roles it holds.
+	const members = new Map<string, unknown[]>();
 	for (const [kind, how] of [["roleAssignments", ""], ["roleEligibilitySchedules", " (eligible)"]] as const) {
 		const held = await list(get, base, token, `${base}/v1.0/roleManagement/directory/${kind}?$select=principalId,roleDefinitionId`);
 		if (!held.ok) return held;
@@ -254,9 +256,12 @@ export async function directoryRoles(get: Get, base: string, token: string, grou
 			if (!role || !a.principalId) continue;
 			const group = groups.get(a.principalId);
 			if (group !== undefined) {
-				const members = await list(get, base, token, `${base}/v1.0/groups/${encodeURIComponent(a.principalId)}/members`);
-				if (!members.ok) return members;
-				for (const m of members.items as { "@odata.type"?: string; id?: string; displayName?: string }[]) if (m?.["@odata.type"] === "#microsoft.graph.servicePrincipal") apps.push(`${m.displayName ?? m.id}: ${role}${how} through ${group}`);
+				if (!members.has(a.principalId)) {
+					const listed = await list(get, base, token, `${base}/v1.0/groups/${encodeURIComponent(a.principalId)}/members`);
+					if (!listed.ok) return listed;
+					members.set(a.principalId, listed.items);
+				}
+				for (const m of members.get(a.principalId) as { "@odata.type"?: string; id?: string; displayName?: string }[]) if (m?.["@odata.type"] === "#microsoft.graph.servicePrincipal") apps.push(`${m.displayName ?? m.id}: ${role}${how} through ${group}`);
 				continue;
 			}
 			const sp = await get(`${base}/v1.0/servicePrincipals/${encodeURIComponent(a.principalId)}?$select=id,displayName`, token);
