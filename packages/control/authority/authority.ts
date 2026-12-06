@@ -434,8 +434,11 @@ export function authority(cfg: Config) {
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
 		// A billing.resume resolves again in the transaction that records it, which lock_chain_heads() runs one at a time
-		// with every other authority transaction, so two resumes of one pause never open at once.
-		return run(async (c) => record(c, { ...r, action: d.kind === "billing.resume" ? await resolveResume(c, d, r) : action, routed }));
+		// with every other authority transaction, so two resumes of one pause never open at once. Only the fields a
+		// submitter may set reach record(): a caller's object can carry others, such as `supersedes`, which only
+		// owner.resume sets.
+		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
+		return run(async (c) => record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed }));
 	}
 
 	// Record a resolved, routed request: the request, its first hop and their events.
