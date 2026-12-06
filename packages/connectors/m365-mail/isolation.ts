@@ -5,7 +5,7 @@
 //   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All, RoleManagement.Read.Directory, Group.ReadBasic.All
 //   and Member.Read.Hidden> \
 //   node packages/connectors/m365-mail/isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> \
-//     --last-scope-change <ISO time> [--exchange <Test-ServicePrincipalAuthorization results.json>]
+//     --last-scope-change <ISO time> --exchange <step 2's exchange.json> --app <A's application id> --scope <A's scope>
 //
 // --deny names a mailbox in the tenant, which Exchange must report out of scope; --outside names one outside the tenant,
 // such as the owner's or the recovery mailbox, for which Exchange's test must fail. Graph must deny both.
@@ -37,8 +37,8 @@ export const SETTLE_HOURS = 2;
 
 export type Get = (url: string, token: string) => Promise<{ status: number; json: unknown }>;
 export type Check = { check: string; pass: boolean | null; detail: string };
-// Test-ServicePrincipalAuthorization rows, as `ConvertTo-Json` writes them, keyed by the -Resource mailbox. A mailbox
-// outside the tenant, such as the owner's, has the cmdlet's error in place of rows, as the runbook's loop records it.
+// The business's app's Test-ServicePrincipalAuthorization rows, keyed by the -Resource mailbox, as exchangeRowsFrom reads
+// them from step 2's file. A mailbox outside the tenant, such as the owner's, has the cmdlet's error in place of rows.
 type Row = { RoleName?: string; GrantedPermissions?: string; AllowedResourceScope?: string; ScopeType?: string; InScope?: unknown };
 export type ExchangeRows = Record<string, Row[] | { error: string }>;
 
@@ -293,7 +293,7 @@ export function exchangeChecks(rows: ExchangeRows, mailbox: string, deny: readon
 	return out;
 }
 
-// Exchange RBAC for Applications, as the runbook's step 2 writes it: every management role assignment to a service
+// Exchange RBAC for Applications, as rbacFrom reads it from step 2's file: every management role assignment to a service
 // principal (Get-ManagementRoleAssignment), each service principal (Get-ServicePrincipal) with its
 // Test-ServicePrincipalAuthorization rows against the business's mailbox or the cmdlet's error, the management scopes
 // (Get-ManagementScope), and the mailboxes the business's scope holds (Get-Recipient -RecipientPreviewFilter). Those
@@ -308,6 +308,8 @@ export type Rbac = {
 type Principal = Rbac["principals"][number];
 
 const inScope = (v: unknown): boolean => v === true || v === "True";
+// The scope types that limit a grant. Any other, Organization or one the file did not spell, counts as every mailbox.
+const SCOPED = new Set(["CustomRecipientScope", "AdministrativeUnit"]);
 const array = <T>(v: unknown): T[] | null => (Array.isArray(v) ? (v as T[]) : null);
 
 // Four checks on the RBAC inventory: every app that holds a role assignment was tested, and holds only application
@@ -325,7 +327,7 @@ export function rbacChecks(r: Rbac, own: { app: string; scope: string; mailbox: 
 	const mailRows = (p: Principal) => (array<Row>(p.Rows) ?? []).filter((x) => readsMail(x.GrantedPermissions));
 	const app = own.app.toLowerCase();
 	const isOwn = (p: Principal) => String(p.AppId ?? "").toLowerCase() === app;
-	const others = (principals ?? []).filter((p) => !isOwn(p)).flatMap((p) => mailRows(p).filter((x) => inScope(x.InScope) || x.ScopeType === "Organization").map((x) => [p.DisplayName ?? p.AppId, x.RoleName, x.AllowedResourceScope]));
+	const others = (principals ?? []).filter((p) => !isOwn(p)).flatMap((p) => mailRows(p).filter((x) => inScope(x.InScope) || !SCOPED.has(String(x.ScopeType))).map((x) => [p.DisplayName ?? p.AppId, x.RoleName, x.AllowedResourceScope]));
 	const mine = (principals ?? []).filter(isOwn).flatMap(mailRows);
 	const scope = (array<Rbac["scopes"][number]>(r?.scopes) ?? []).filter((x) => x.Name === own.scope);
 	const boxes = (array<string>(r?.in_scope) ?? []).map((x) => String(x).toLowerCase());
@@ -347,6 +349,50 @@ export function rbacChecks(r: Rbac, own: { app: string; scope: string; mailbox: 
 			detail: JSON.stringify({ filter: scope.map((x) => x.RecipientFilter), in_scope: boxes }),
 		},
 	];
+}
+
+// Step 2's file: the raw cmdlet objects, as `ConvertTo-Json -Depth 6 -EnumsAsStrings` writes them
+// (https://learn.microsoft.com/powershell/module/microsoft.powershell.utility/convertto-json?view=powershell-7.6, read
+// 6 December 2026). The PowerShell decides nothing; this file's readers make every choice, so each is tested. The
+// property names are those Learn's RBAC for Applications examples and the Get-ManagementRoleAssignment,
+// Get-ServicePrincipal, Get-ManagementScope, Get-Recipient and Test-ServicePrincipalAuthorization pages show (all read
+// 6 December 2026); Learn shows them in tables, not as JSON, so the live run is the first to see the serialized shape.
+export type Inventory = { assignments?: unknown; principals?: unknown; scopes?: unknown; recipients?: unknown; tests?: unknown };
+type Test = { AppId?: unknown; Resource?: unknown; Rows?: unknown; Error?: unknown };
+
+// A cmdlet property as text: a string as written, an object such as a role identity by its Name, and an SMTP address
+// object by its Address. Anything else, an enum written as a number among them, is empty and matches nothing.
+const text = (v: unknown): string => {
+	if (typeof v === "string") return v;
+	const o = (typeof v === "object" && v !== null ? v : {}) as { Name?: unknown; Address?: unknown };
+	return typeof o.Name === "string" ? o.Name : typeof o.Address === "string" ? o.Address : "";
+};
+const same = (a: unknown, b: string) => text(a).toLowerCase() === b.toLowerCase();
+const rowOf = (x: Record<string, unknown>): Row => ({ RoleName: text(x?.RoleName), GrantedPermissions: x?.GrantedPermissions as string, AllowedResourceScope: text(x?.AllowedResourceScope), ScopeType: text(x?.ScopeType), InScope: x?.InScope });
+const rowsOf = (t: Test): Row[] | { error: string } => (text(t.Error).trim() ? { error: text(t.Error) } : ((array<Record<string, unknown>>(t.Rows) ?? []).map(rowOf)));
+
+// The business's app's tests, keyed by mailbox, for exchangeChecks.
+export function exchangeRowsFrom(inv: Inventory, app: string): ExchangeRows {
+	return Object.fromEntries((array<Test>(inv?.tests) ?? []).filter((t) => same(t?.AppId, app)).map((t) => [text(t.Resource), rowsOf(t)]));
+}
+
+// The RBAC inventory rbacChecks reads. A role assignment counts when its assignee is a service principal or its role is
+// an application role, in any case Exchange spells it. Each service principal carries its test against the business's
+// mailbox; one with none is unknown. Anything not an array, as PowerShell 5.1 writes one, passes through and fails.
+export function rbacFrom(inv: Inventory, mailbox: string): Rbac {
+	const tests = array<Test>(inv?.tests);
+	const objects = (v: unknown) => array<Record<string, unknown>>(v)?.filter((x) => typeof x === "object" && x !== null);
+	const assignments = objects(inv?.assignments)
+		?.filter((a) => same(a.RoleAssigneeType, "ServicePrincipal") || text(a.Role).toLowerCase().startsWith("application "))
+		.map((a) => ({ Name: text(a.Name), Role: text(a.Role), RoleAssigneeName: text(a.RoleAssigneeName), RoleAssigneeType: text(a.RoleAssigneeType) }));
+	const principals = objects(inv?.principals)?.map((p) => {
+		const t = (tests ?? []).filter((x) => same(x?.AppId, text(p.AppId)) && same(x?.Resource, mailbox));
+		const rows = t.length === 1 ? rowsOf(t[0] as Test) : { error: t.length ? "more than one Test-ServicePrincipalAuthorization result" : "no Test-ServicePrincipalAuthorization result" };
+		return { AppId: text(p.AppId), ObjectId: text(p.ObjectId), DisplayName: text(p.DisplayName), Rows: Array.isArray(rows) ? rows : [], Error: Array.isArray(rows) ? null : rows.error };
+	});
+	const scopes = objects(inv?.scopes)?.map((x) => ({ Name: text(x.Name), RecipientFilter: text(x.RecipientFilter) }));
+	const inScopeBoxes = objects(inv?.recipients)?.map((x) => text(x.PrimarySmtpAddress));
+	return { assignments: assignments ?? (inv?.assignments as never), principals: principals ?? (inv?.principals as never), scopes: scopes ?? (inv?.scopes as never), in_scope: inScopeBoxes ?? (inv?.recipients as never) };
 }
 
 export type Inputs = { base: string; appToken: string; scanToken: string; mailbox: string; deny: readonly string[]; outside?: readonly string[]; lastScopeChange: string; now: Date; exchange: ExchangeRows | null; rbac?: { inventory: Rbac; app: string; scope: string } };
@@ -383,7 +429,7 @@ const fetchGet: Get = async (url, token) => {
 };
 
 async function main(): Promise<number> {
-	const { values } = parseArgs({ options: { mailbox: { type: "string" }, deny: { type: "string", multiple: true }, outside: { type: "string", multiple: true }, "last-scope-change": { type: "string" }, exchange: { type: "string" }, rbac: { type: "string" }, app: { type: "string" }, scope: { type: "string" }, "graph-base": { type: "string" } } });
+	const { values } = parseArgs({ options: { mailbox: { type: "string" }, deny: { type: "string", multiple: true }, outside: { type: "string", multiple: true }, "last-scope-change": { type: "string" }, exchange: { type: "string" }, app: { type: "string" }, scope: { type: "string" }, "graph-base": { type: "string" } } });
 	const base = values["graph-base"] ?? "https://graph.microsoft.com";
 	const u = new URL(base);
 	// Only Graph, or a fake on this machine.
@@ -393,12 +439,13 @@ async function main(): Promise<number> {
 	}
 	const appToken = process.env.M365_TOKEN_APP;
 	const scanToken = process.env.M365_TOKEN_SCAN;
-	if (!values.mailbox || !values.deny?.length || !values["last-scope-change"] || !values.exchange || !values.rbac || !values.app || !values.scope || !appToken || !scanToken) {
-		console.error("usage: M365_TOKEN_APP=... M365_TOKEN_SCAN=... isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> --last-scope-change <ISO> --exchange <file> --rbac <file> --app <A application id> --scope <A management scope>");
+	if (!values.mailbox || !values.deny?.length || !values["last-scope-change"] || !values.exchange || !values.app || !values.scope || !appToken || !scanToken) {
+		console.error("usage: M365_TOKEN_APP=... M365_TOKEN_SCAN=... isolation.ts --mailbox <A> --deny <B> --outside <owner> --outside <recovery> --last-scope-change <ISO> --exchange <step 2's exchange.json> --app <A application id> --scope <A management scope>");
 		return 2;
 	}
-	const exchange = JSON.parse(readFileSync(values.exchange, "utf8")) as ExchangeRows;
-	const rbac = { inventory: JSON.parse(readFileSync(values.rbac, "utf8")) as Rbac, app: values.app, scope: values.scope };
+	const inv = JSON.parse(readFileSync(values.exchange, "utf8")) as Inventory;
+	const exchange = exchangeRowsFrom(inv, values.app);
+	const rbac = { inventory: rbacFrom(inv, values.mailbox), app: values.app, scope: values.scope };
 	const outside = values.outside ?? [];
 	const report = await isolationReport(fetchGet, { base, appToken, scanToken, mailbox: values.mailbox, deny: values.deny, outside, lastScopeChange: values["last-scope-change"], now: new Date(), exchange, rbac });
 	console.log(JSON.stringify({ ran_at: new Date().toISOString(), mailbox: values.mailbox, deny: values.deny, outside, code: report.code, checks: report.checks }, null, 2));

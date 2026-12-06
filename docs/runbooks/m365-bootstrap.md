@@ -48,45 +48,28 @@ Write down the time of the last command. That is the last scope change.
 
 ## 2. Exchange's own test
 
-Run right away; it bypasses the permission cache. The loop saves one result per mailbox into one JSON object keyed by mailbox. The owner and recovery mailboxes are outside the tenant, so the cmdlet fails for them, and the loop records its message in place of rows.
+Run right away; it bypasses the permission cache. This step only exports what the cmdlets return, as one file, and decides nothing: every role assignment, every service principal Exchange RBAC for Applications knows, every management scope, the recipients `theoffice-<biz>` selects, and each service principal's `Test-ServicePrincipalAuthorization` result against each of the four mailboxes, or the cmdlet's error message in its place. Exchange's grants add to Entra's and the Graph scan in step 3 cannot see them, so this is how the isolation test finds another app given `Application Mail.Read` with no scope, or with a scope that holds A's mailbox. The owner and recovery mailboxes are outside the tenant, so the cmdlet fails for them.
 
 ```powershell
-$app = "<application id>"
-$r = @{}
-foreach ($m in "<A mailbox>", "<B mailbox>", "<owner mailbox>", "<recovery mailbox>") {
-  try {
-    $r[$m] = @(Test-ServicePrincipalAuthorization -Identity $app -Resource $m -ErrorAction Stop | Select-Object RoleName, @{ n = "GrantedPermissions"; e = { $_.GrantedPermissions -join ", " } }, ScopeType, InScope)
-  } catch {
-    $r[$m] = @{ error = $_.Exception.Message }
-  }
-}
-$r | ConvertTo-Json -Depth 4 | Set-Content exchange.json
+$boxes = "<A mailbox>", "<B mailbox>", "<owner mailbox>", "<recovery mailbox>"
+$filter = (Get-ManagementScope "theoffice-<biz>").RecipientFilter
+$sps = @(Get-ServicePrincipal)
+[ordered]@{
+  assignments = @(Get-ManagementRoleAssignment)
+  principals = $sps
+  scopes = @(Get-ManagementScope)
+  recipients = @(Get-Recipient -RecipientPreviewFilter $filter -ResultSize Unlimited) + @(Get-Recipient -RecipientTypeDetails GroupMailbox -RecipientPreviewFilter $filter -ResultSize Unlimited)
+  tests = @(foreach ($p in $sps) { foreach ($m in $boxes) {
+    $t = [ordered]@{ AppId = $p.AppId; Resource = $m; Rows = @(); Error = "" }
+    try { $t.Rows = @(Test-ServicePrincipalAuthorization -Identity $p.AppId -Resource $m -ErrorAction Stop) } catch { $t.Error = $_.Exception.Message }
+    $t
+  } })
+} | ConvertTo-Json -Depth 6 -EnumsAsStrings | Set-Content exchange.json
 ```
 
-Then, in the same session, list every app Exchange RBAC for Applications knows, what each can do to A's mailbox, the management scopes, and the mailboxes A's scope holds. Exchange's grants add to Entra's and the Graph scan in step 3 cannot see them, so this is how the isolation test finds another app given `Application Mail.Read` with no scope, or with a scope that holds A's mailbox:
+Run it in PowerShell 7, which has `-EnumsAsStrings`: Windows PowerShell 5.1's `ConvertTo-Json` wraps arrays in an object, and the script in step 3 then fails every RBAC check ([ConvertTo-Json](https://learn.microsoft.com/powershell/module/microsoft.powershell.utility/convertto-json?view=powershell-7.6), read 6 December 2026). Builders have no PowerShell, so this export is the one part of the isolation test no builder has run; the decisions below are tested in [`isolation.unit.test.ts`](../../packages/connectors/m365-mail/isolation.unit.test.ts) against the property names Learn's tables show, which are not JSON. If step 3 reports a check the tenant should pass, attach `exchange.json` to the pull request so the parser can be fixed.
 
-```powershell
-$a = "<A mailbox>"
-$rbac = [ordered]@{
-  assignments = @(Get-ManagementRoleAssignment | Where-Object { "$($_.RoleAssigneeType)" -eq "ServicePrincipal" -or "$($_.Role)" -like "Application *" } | ForEach-Object { [ordered]@{ Name = "$($_.Name)"; Role = "$($_.Role)"; RoleAssigneeName = "$($_.RoleAssigneeName)"; RoleAssigneeType = "$($_.RoleAssigneeType)" } })
-  principals = @(Get-ServicePrincipal | ForEach-Object {
-    $p = [ordered]@{ AppId = "$($_.AppId)"; ObjectId = "$($_.ObjectId)"; DisplayName = "$($_.DisplayName)"; Rows = @(); Error = $null }
-    try {
-      $p.Rows = @(Test-ServicePrincipalAuthorization -Identity $_.AppId -Resource $a -ErrorAction Stop | ForEach-Object { [ordered]@{ RoleName = "$($_.RoleName)"; GrantedPermissions = ($_.GrantedPermissions -join ", "); AllowedResourceScope = "$($_.AllowedResourceScope)"; ScopeType = "$($_.ScopeType)"; InScope = "$($_.InScope)" } })
-    } catch {
-      $p.Error = $_.Exception.Message
-    }
-    $p
-  })
-  scopes = @(Get-ManagementScope | ForEach-Object { [ordered]@{ Name = "$($_.Name)"; RecipientFilter = "$($_.RecipientFilter)" } })
-  in_scope = @(foreach ($g in @{}, @{ RecipientTypeDetails = "GroupMailbox" }) { Get-Recipient @g -RecipientPreviewFilter (Get-ManagementScope "theoffice-<biz>").RecipientFilter -ResultSize Unlimited | ForEach-Object { "$($_.PrimarySmtpAddress)" } })
-}
-$rbac | ConvertTo-Json -Depth 6 | Set-Content rbac.json
-```
-
-Run both in PowerShell 7: Windows PowerShell 5.1's `ConvertTo-Json` wraps arrays in an object, and the script in step 3 then fails every check.
-
-The script in step 3 reads both files as written. A mailbox in the tenant (`--deny`) must have mail roles, each out of scope, and an error fails it, so a mistyped address cannot pass. A mailbox outside the tenant (`--outside`) must have a non-empty error. A mailbox missing from the file fails its check. In `rbac.json`, every app that holds a role assignment must have been tested and hold only application roles; no app but A's may read A's mailbox or hold a mail role over the whole organization, and `MailboxSettings.ReadWrite` counts as one, A's own app included; A's app must read mail only through `theoffice-<biz>`; and that scope's filter must be step 1's and hold A's mailbox alone. An app whose test errored leaves the result unknown.
+The script in step 3 makes every decision from that file. A's app's test against a mailbox in the tenant (`--deny`) must have mail roles, each out of scope, and an error fails it, so a mistyped address cannot pass. Its test against a mailbox outside the tenant (`--outside`) must have a non-empty error. A mailbox missing from the file fails its check. A role assignment counts as an app's when its assignee type is `ServicePrincipal` or its role is an application role, in any letter case, and a role group's assignments are ignored. Every app that holds such an assignment must have been tested and hold only application roles; no app but A's may read A's mailbox or hold a mail role over the whole organization, or through a scope type the file does not spell as `CustomRecipientScope` or `AdministrativeUnit`, and `MailboxSettings.ReadWrite` counts as one, A's own app included; A's app must read mail only through `theoffice-<biz>`; and that scope's filter must be step 1's and the recipients it selects must be A's mailbox alone. An app whose test against A's mailbox errored, or is missing, leaves the result unknown.
 
 ## 3. Graph test, at least 2 hours after the last scope change
 
@@ -104,10 +87,10 @@ Then, in the same shell:
 node packages/connectors/m365-mail/isolation.ts \
   --mailbox "<A mailbox>" --deny "<B mailbox>" --outside "<owner mailbox>" --outside "<recovery mailbox>" \
   --last-scope-change "<ISO time from step 1>" --exchange exchange.json \
-  --rbac rbac.json --app "<A application id>" --scope "theoffice-<biz>"
+  --app "<A application id>" --scope "theoffice-<biz>"
 ```
 
-The script refuses to run earlier than 2 hours after the scope change, or without both files (exit 2). It prints one JSON report and exits 0 when every check passes, 1 when one fails, and 3 when Graph throttled, failed, or sent a page link to another host, or when `rbac.json` records an app whose Exchange test errored. It fails when any app holds a Graph or Exchange Online grant that reads mail, `MailboxSettings.ReadWrite` among them, or one that adds credentials to an app, assigns roles or app roles, or grants consent, and when any service principal holds or is eligible for an Entra role that reads mail or can grant it, or a custom role, directly or as a member of a role-assignable group. In a tenant with a role-assignable group it also fails on `Group.ReadWrite.All` and `GroupMember.ReadWrite.All`. On 1 or 3, hold the business's mail connector and do not move it to `live`.
+The script refuses to run earlier than 2 hours after the scope change, or without step 2's file (exit 2). It prints one JSON report and exits 0 when every check passes, 1 when one fails, and 3 when Graph throttled, failed, or sent a page link to another host, or when `exchange.json` records an app whose Exchange test against A's mailbox errored or is missing. It fails when any app holds a Graph or Exchange Online grant that reads mail, `MailboxSettings.ReadWrite` among them, or one that adds credentials to an app, assigns roles or app roles, or grants consent, and when any service principal holds or is eligible for an Entra role that reads mail or can grant it, or a custom role, directly or as a member of a role-assignable group. In a tenant with a role-assignable group it also fails on `Group.ReadWrite.All` and `GroupMember.ReadWrite.All`. On 1 or 3, hold the business's mail connector and do not move it to `live`.
 
 ## 4. Live reply test, once per business at launch
 
@@ -137,7 +120,7 @@ It makes the connector's own calls, checks right after the draft update that the
 Attach to the pull request or the connector's account entry, with no token in it:
 
 - the commands of step 1 as run, with the time of the last one
-- `exchange.json` and `rbac.json`
+- `exchange.json`
 - the isolation script's JSON report and exit code, and the time it ran
 - the business app's and the scan app's application IDs, and the `principalDisplayName` of any app the scan listed
 - at launch: the live reply script's JSON report and exit code, `found_after_seconds`, and what each of the two inboxes received

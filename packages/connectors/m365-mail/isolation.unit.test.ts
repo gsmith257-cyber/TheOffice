@@ -169,7 +169,7 @@ function jsonFile(name: string, v: unknown): string {
 }
 const inventoryFile = (i: Inventory) => jsonFile("exchange.json", i);
 const row = (inScope: boolean, scopeType = "CustomRecipientScope") => ({ RoleName: "Application Mail.Read", GrantedPermissions: "Mail.Read", ScopeType: scopeType, InScope: inScope ? "True" : "False" });
-// As the runbook's step 2 writes it: rows for each mailbox in the tenant, and the cmdlet's error for each outside it.
+// As exchangeRowsFrom reads step 2's file: rows for each mailbox in the tenant, and the cmdlet's error for each outside it.
 const NOT_FOUND = { error: "The operation couldn't be performed because object couldn't be found" };
 const GOOD: ExchangeRows = { [A]: [row(true)], [B]: [row(false)], [OWNER]: NOT_FOUND, [RECOVERY]: NOT_FOUND };
 const SCAN = "graph: no app holds a tenant-wide grant that reads mail, or one that can grant it";
@@ -195,7 +195,7 @@ const BUILT_IN: Record<string, string> = {
 	"Partner Tier2 Support": "e00e864a-17c5-4a4b-9c06-f5b95a8d5bd8",
 };
 
-// Exchange RBAC for Applications as the runbook's step 2 writes it: every role assignment to a service principal,
+// Exchange RBAC for Applications as rbacFrom reads it from step 2's file: every role assignment to a service principal,
 // each service principal's Test-ServicePrincipalAuthorization rows against A's mailbox, the management scopes, and the
 // mailboxes A's scope holds. Business B's app is scoped to B; a room booking app reads calendars organization-wide.
 const APP_A = "11111111-1111-4111-8111-111111111111";
@@ -628,6 +628,15 @@ test("G-27: the script reads step 2's raw cmdlet output and makes each decision 
 	// A's scope selecting a second recipient fails; so does a group mailbox Get-Recipient lists on its second run.
 	r = await runWith({ ...inv, recipients: [...list(inv.recipients), { Name: "team", RecipientType: "MailUniversalDistributionGroup", RecipientTypeDetails: "GroupMailbox", PrimarySmtpAddress: "team@a.example.com" }] });
 	assert.deepEqual([r.code, failed(r)], [1, [RBAC_SCOPE]], "the scope holds a group mailbox too");
+
+	// An address written as an SmtpAddress object reads by its Address; an enum written as a number matches nothing.
+	r = await runWith({ ...inv, recipients: [{ Name: "a", RecipientType: "UserMailbox", PrimarySmtpAddress: { Local: "a", Domain: "a.example.com", Address: A } }] });
+	assert.equal(r.code, 0, "an SmtpAddress object");
+	const numeric = { ...inv, tests: list(inv.tests).map((t) => (t.AppId === APP_A && t.Resource === A ? { ...t, Rows: list(t.Rows).map((x) => ({ ...x, ScopeType: 2 })) } : t)) };
+	r = await runWith(numeric);
+	assert.deepEqual([r.code, failed(r)], [1, [RBAC_OWN]], "ScopeType written without -EnumsAsStrings");
+	r = await runWith(withRogue([{ AppId: ROGUE, Resource: A, Rows: [{ RoleName: "Application Mail.Read", GrantedPermissions: "Mail.Read", AllowedResourceScope: "Organization", ScopeType: 0, InScope: "Not Run" }], Error: "" }]));
+	assert.deepEqual([r.code, failed(r)], [1, [RBAC_OTHERS]], "another app's grant whose scope type the file did not spell");
 
 	// A's app tested against B in scope fails the Exchange check, read from the same file.
 	const inB = { ...inv, tests: list(inv.tests).map((t) => (t.AppId === APP_A && t.Resource === B ? { ...t, Rows: [grant("Application Mail.ReadWrite", "Mail.ReadWrite", SCOPE_A, true)] } : t)) };
