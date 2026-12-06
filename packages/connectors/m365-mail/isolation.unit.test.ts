@@ -1076,6 +1076,12 @@ test("G-27: an app role assignment whose id the resource does not list fails the
 		assert.deepEqual([r.code, failed(r)], [1, [SCAN]]);
 		assert.match(JSON.stringify(r.report), /fixture-unlisted-role/);
 	});
+	for (const appRoleId of [undefined, null, ""]) {
+		await withGrants([], [{ appRoleId, principalDisplayName: "fixture app with no role id" } as never], async () => {
+			const r = await run();
+			assert.deepEqual([r.code, failed(r)], [1, [SCAN]], `appRoleId ${appRoleId}`);
+		});
+	}
 });
 
 // Reads that pass a name rule but expose another business's mailbox: message metadata (message trace, analyzed
