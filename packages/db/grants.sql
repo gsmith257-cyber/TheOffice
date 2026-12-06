@@ -168,7 +168,7 @@ grant select on table owner_exception to office_console;
 grant select, insert, update (cleared_at) on table owner_exception to office_control;
 grant select on table owner_passkey to office_audit;
 grant select on table owner_passkey to office_console;
-grant select, insert on table owner_passkey to office_control;
+grant select, insert (entity, credential_id, act, document) on table owner_passkey to office_control;
 grant select on table payment_details to office_audit;
 grant select on table payment_details to office_console;
 grant select, insert on table payment_details to office_control;

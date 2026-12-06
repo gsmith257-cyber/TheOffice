@@ -35,7 +35,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `agent_run` | `runner`, only `id`, `task` and `role`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |
 | `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |
-| `owner_passkey` | `control`, on the owner's console command, with the signature of the owner key or an enrolled passkey | nobody. A removal is a new row. |
+| `owner_passkey` | `control`, only `entity`, `credential_id`, `act` and `document`, on the owner's console command, with the signature of the owner key or an enrolled passkey. The database numbers each row in `seq`, so control reads the rows in the order it wrote them, and a copy of a signed removal lands after the original. | nobody. A removal is a new row. |
 | `decision` | `control`, with the approver's signature | nobody |
 | `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |
 | `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents` and `limit_cents`, as reservations draw on it and release it, and when its cap is set again. A new tranche or cap is a new row. |
