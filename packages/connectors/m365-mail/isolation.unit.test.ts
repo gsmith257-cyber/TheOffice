@@ -650,6 +650,10 @@ test("G-27: the script reads step 2's raw cmdlet output and makes each decision 
 	const admin = { ...inv, assignments: [...list(inv.assignments), { Name: "app admin", Role: { Name: "Role Management", DistinguishedName: "CN=Role Management,CN=Roles" }, RoleAssigneeName: APP_B, RoleAssigneeType: "servicePrincipal", AssignmentMethod: "Direct" }] };
 	let r = await runWith(admin);
 	assert.deepEqual([r.code, failed(r)], [1, [RBAC_TESTED]], "an Exchange management role held by an app");
+	// An app Get-ServicePrincipal did not list counts by its type alone, in whatever case Exchange spells it.
+	const unlisted = { ...inv, assignments: [...list(inv.assignments), { Name: "hidden admin", Role: "Role Management", RoleAssigneeName: "unlisted app", RoleAssigneeType: "servicePrincipal", AssignmentMethod: "Direct" }] };
+	r = await runWith(unlisted);
+	assert.deepEqual([r.code, failed(r)], [1, [RBAC_TESTED]], "a management role held by an unlisted app");
 	r = await runWith({ ...inv, assignments: list(inv.assignments).map((a) => ({ ...a, Role: { Name: a.Role, DistinguishedName: `CN=${a.Role},CN=Roles` } })) });
 	assert.equal(r.code, 0, "application roles serialized as objects read by their Name");
 
