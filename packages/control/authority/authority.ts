@@ -6,7 +6,7 @@
 // transactions with the same order, so reserve() calls it between two of ours, never inside one.
 import { type KeyObject, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, type Restore, RETURNABLE_FIELDS, type ReturnableField } from "../../core/authority/action.ts";
+import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
 import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
 import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
@@ -83,6 +83,8 @@ export type Refusal =
 	| Kept
 	| "nothing_to_resume"
 	| "resume_open"
+	| "resume_rejected"
+	| "resume_returned"
 	| "stop_in_force"
 	| StandingRefusal;
 
@@ -140,6 +142,11 @@ const ENDED = "'effect_confirmed', 'effect_found', 'no_effect_confirmed', 'no_ef
 const LIVE_RESUME = `select q.id from action_request q where q.action ->> 'kind' = 'billing.resume' and q.action ->> 'pause' = $1
 	and q.state not in ('rejected', 'returned', 'expired', 'failed')
 	and not exists (select from receipt r where r.action_request = q.id and r.result ->> 'trigger' in (${ENDED}))`;
+// A returned billing.resume of a pause that still stands: neither its requester resubmitted it nor the owner's
+// owner.resume superseded it with a fresh one, whose action.requested names it.
+const STANDING_RETURN = `select q.id from action_request q where q.action ->> 'kind' = 'billing.resume' and q.action ->> 'pause' = $1 and q.state = 'returned'
+	and not exists (select from action_request x where x.resubmits = q.id)
+	and not exists (select from event e where e.type = 'action.requested' and e.payload -> 'supersedes' ? q.id)`;
 
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
@@ -256,12 +263,16 @@ export function authority(cfg: Config) {
 	}
 
 	// The billing a stop paused, to restart (docs/spec/07-security.md#the-owner-stop): the restore each pause write's
-	// provider.called row recorded before it was sent, except a write Stripe answered as not landed, the first per
-	// target, in one order. So a write in flight when the owner resumed is restored too. An earlier resume of the pause
-	// whose run ended keeps only the restores its final receipt names as left or unknown. The adapter sends a restore
-	// only where the subscription is still as the pause left it. A pause no stop made, one a stop in force still covers,
-	// one with a resume that may still run, or one with nothing left to restore, resolves to none.
-	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">): Promise<ActionOf<"billing.resume">> {
+	// provider.called row recorded before it was sent, except a write Stripe answered as not landed, in one order. So a
+	// write in flight when the owner resumed is restored too. Per target the latest wins: a write is sent again only
+	// when the one before did not land, so it holds what the target was before the stop changed it. An earlier resume
+	// of the pause whose run ended keeps only the restores its final receipt names as left or unknown. The adapter sends
+	// a restore only where the subscription is still as the pause left it. A pause no stop made, one a stop in force
+	// still covers, one with a resume that may still run, or one with nothing left to restore, resolves to none. A
+	// submit (`asked`) resolves to none once the owner rejected a resume of the pause, and, while a return of one
+	// stands, unless it resubmits that one and comes from its requester. control's own opening (no `asked`) checks
+	// neither, so the owner's owner.resume always restarts billing.
+	async function resolveResume(c: Db | pg.Pool, d: DraftOf<"billing.resume">, asked?: { requester: RoleId; resubmits?: ActionRequestId }): Promise<ActionOf<"billing.resume">> {
 		const provider = await liveProvider(c, d);
 		const pause = await one(
 			c,
@@ -271,6 +282,10 @@ export function authority(cfg: Config) {
 		if (!pause) return refuse("nothing_to_resume");
 		if (over(await stopsInForce(c), d).length) return refuse("stop_in_force");
 		if (await one(c, LIVE_RESUME, [d.pause])) return refuse("resume_open");
+		if (asked) {
+			if (await one(c, "select from action_request where action ->> 'kind' = 'billing.resume' and action ->> 'pause' = $1 and state = 'rejected'", [d.pause])) return refuse("resume_rejected");
+			if (await one(c, `${STANDING_RETURN} and (q.id is distinct from $2 or q.requester <> $3)`, [d.pause, asked.resubmits ?? null, asked.requester])) return refuse("resume_returned");
+		}
 		const target = (x: { operation: string; params: Readonly<Record<string, string>> }) => canonical({ operation: x.operation, params: x.params });
 		// What each earlier resume's run restored: its restores, less those its final receipt names. One never sent
 		// restored nothing.
@@ -283,7 +298,7 @@ export function authority(cfg: Config) {
 				)
 			).rows.flatMap((e) => {
 				const open = new Set([...(e.result.left ?? []), ...(e.result.unknown ?? [])].map(target));
-				return (e.restores as Restore[]).map(target).filter((t) => !open.has(t));
+				return (e.restores as StoredRestore[]).map(target).filter((t) => !open.has(t));
 			}),
 		);
 		const rows = (
@@ -291,11 +306,11 @@ export function authority(cfg: Config) {
 				`select distinct on (e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params') e.payload -> 'restore' as restore from event e
 				where e.type = 'provider.called' and e.payload ->> 'action_request' = $1 and e.payload ? 'restore'
 				and not exists (select from receipt r where r.action_request = $1 and r.result ->> 'call' = e.id and r.result ->> 'answer' = 'no_effect')
-				order by e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params', e.seq`,
+				order by e.payload -> 'restore' -> 'operation', e.payload -> 'restore' -> 'params', e.seq desc`,
 				[d.pause],
 			)
 		)
-			.rows.map((r) => r.restore as Restore)
+			.rows.map((r) => r.restore as StoredRestore)
 			.filter((x) => !done.has(target(x)));
 		if (!rows.length) return refuse("nothing_to_resume");
 		const restores = rows.sort((x, y) => (target(x) < target(y) ? -1 : 1));
@@ -419,12 +434,15 @@ export function authority(cfg: Config) {
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
 		// A billing.resume resolves again in the transaction that records it, which lock_chain_heads() runs one at a time
-		// with every other authority transaction, so two resumes of one pause never open at once.
-		return run(async (c) => record(c, { ...r, action: d.kind === "billing.resume" ? await resolveResume(c, d) : action, routed }));
+		// with every other authority transaction, so two resumes of one pause never open at once. Only the fields a
+		// submitter may set reach record(): a caller's object can carry others, such as `supersedes`, which only
+		// owner.resume sets.
+		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
+		return run(async (c) => record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed }));
 	}
 
 	// Record a resolved, routed request: the request, its first hop and their events.
-	async function record(c: Db, r: { requester: RoleId; task: TaskId; action: Action; routed: Exclude<ReturnType<typeof route>, { route: "refused" }>; at: Instant; resubmits?: ActionRequestId }): Promise<Submitted> {
+	async function record(c: Db, r: { requester: RoleId; task: TaskId; action: Action; routed: Exclude<ReturnType<typeof route>, { route: "refused" }>; at: Instant; resubmits?: ActionRequestId; supersedes?: readonly ActionRequestId[] }): Promise<Submitted> {
 		const { action, routed } = r;
 		const digest = digestOf(action);
 		const auto = cfg.operating.auto_approve_action_kinds.includes(action.kind) && checkAutoApprove([action.kind]).length === 0;
@@ -432,7 +450,8 @@ export function authority(cfg: Config) {
 		const state = auto ? "approved" : "pending_approval";
 		await c.query("insert into action_request (id, task, requester, digest, action, state, resubmits) values ($1, $2, $3, $4, $5, $6, $7)", [id, r.task, r.requester, digest, action, state, r.resubmits ?? null]);
 		const q = await load(c, id);
-		await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester }, r.requester);
+		const supersedes = r.supersedes?.length ? { supersedes: r.supersedes, reason: "owner_resume" } : {};
+		await append(c, "action.requested", q.business, { action_request: id, kind: action.kind, digest, requester: r.requester, ...supersedes }, r.requester);
 		if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
 		const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
 		await addHop(c, q, 1, approvers, "routed");
@@ -871,14 +890,14 @@ export function authority(cfg: Config) {
 	// owner.resume makes sure the owner has a billing.resume for each billing pause a stop made that the lifted stop
 	// covered and that no stop in force still covers, so nobody has to remember it: it opens one where none may still
 	// run, for what is still paused, and replaces one whose window or approval ran out before it ran, such as one a
-	// later stop held. A pause whose resume the owner rejected or returned gets none. The pause's requester asks, and the
-	// owner approves.
+	// later stop held. It does so also after the owner rejected or returned one of the pause's resumes, so the owner's
+	// lever always works: the fresh one supersedes a return that still stands. The pause's requester asks, and the owner
+	// approves.
 	async function openResumes(c: Db, lifted: Hold | OwnerStop, at: Instant): Promise<void> {
 		const pauses = (
 			await c.query(
 				`select q.id, q.action from action_request q
 				where q.action ->> 'kind' = 'billing.pause' and q.action ->> 'entity' = $1 and q.action ->> 'stop' is not null
-				and not exists (select from action_request x where x.action ->> 'kind' = 'billing.resume' and x.action ->> 'pause' = q.id and x.state in ('rejected', 'returned'))
 				order by q.id`,
 				[entity],
 			)
@@ -913,7 +932,8 @@ export function authority(cfg: Config) {
 		return true;
 	}
 
-	// A fresh billing.resume for a pause, with a new window, unless it resolves to none.
+	// A fresh billing.resume for a pause, with a new window, unless it resolves to none. It names each return of the
+	// pause that still stands, which it supersedes.
 	async function openResume(c: Db, pause: ActionRequestId, at: Instant): Promise<void> {
 		const p = await one(c, "select requester, task, action from action_request where id = $1", [pause]);
 		if (!p) return;
@@ -928,7 +948,9 @@ export function authority(cfg: Config) {
 		}
 		const requester = p.requester as RoleId;
 		const routed = route({ kind: draft.kind, requester: (await titleOf(c, requester)).title, active: await activeTitles(c), spend: null, inPattern: false });
-		if (routed.route !== "refused") await record(c, { requester, task: p.task as TaskId, action, routed, at });
+		if (routed.route === "refused") return;
+		const supersedes = (await c.query(STANDING_RETURN, [pause])).rows.map((r) => r.id as ActionRequestId);
+		await record(c, { requester, task: p.task as TaskId, action, routed, at, supersedes });
 	}
 
 	// The owner stop: records owner.stop, and from then on no capability in scope is issued.

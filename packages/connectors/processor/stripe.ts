@@ -1,7 +1,7 @@
 // The Stripe adapter (build plan PR-10): the calls each action maps to, and how to read Stripe's answers. Every call
 // is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
 import { readFileSync } from "node:fs";
-import type { Action, Restore } from "@theoffice/core/authority/action.ts";
+import type { Action, StoredRestore } from "@theoffice/core/authority/action.ts";
 import { canonical } from "@theoffice/core/authority/digest.ts";
 import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type Step } from "@theoffice/executor/connector.ts";
@@ -64,13 +64,12 @@ export class TooManyPages extends Error {
 
 // Every row of a list, page by page through nextPage, with `read` sending each call, and each page passed to `each` as
 // it arrives. A list longer than `maxPages` is refused, so a provider that never ends a list cannot keep the executor
-// reading. `until`: a row after whose page the list stops, such as one older than what a newest-first read needs.
+// reading.
 export async function pages(
 	m: Manifest,
 	first: Call,
 	read: (call: Call) => Promise<unknown>,
 	maxPages = 50,
-	until?: (row: Record<string, unknown>) => boolean,
 	each?: (rows: Record<string, unknown>[]) => Promise<void>,
 ): Promise<Record<string, unknown>[]> {
 	const out: Record<string, unknown>[] = [];
@@ -82,7 +81,7 @@ export async function pages(
 		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
 		out.push(...(data as Record<string, unknown>[]));
 		await each?.(data as Record<string, unknown>[]);
-		call = until && (data as Record<string, unknown>[]).some(until) ? null : nextPage(m, call, answer);
+		call = nextPage(m, call, answer);
 	}
 	return out;
 }
@@ -198,9 +197,9 @@ function shapeOf(s: Record<string, unknown>): Record<string, unknown> {
 // owner.resume's billing restore (docs/spec/07-security.md#the-owner-stop), for each restore the owner approved, from
 // the subscription as Stripe lists it now. One still as the pause left it, its pause_collection and what shapeOf reads
 // both, gets its restore, which resumes collection when its own resumes_at has passed. One already restored needs
-// nothing. One canceled, changed since the pause, or that the pause never reached is left as it is. Voided invoices
-// stay void.
-export function resumeCalls(subscriptions: readonly Record<string, unknown>[], restores: readonly Restore[], voidOpen: boolean, key: string, now: number): Step[] {
+// nothing. One canceled, changed since the pause, that the pause never reached, or whose restore was stored with no
+// `expect`, as main's pause stored them, is left as it is. Voided invoices stay void.
+export function resumeCalls(subscriptions: readonly Record<string, unknown>[], restores: readonly StoredRestore[], voidOpen: boolean, key: string, now: number): Step[] {
 	const listed = new Map(subscriptions.map((s) => [s.id, s]));
 	return restores.flatMap(({ expect, ...r }): Step[] => {
 		const id = r.params.subscription;
@@ -213,8 +212,8 @@ export function resumeCalls(subscriptions: readonly Record<string, unknown>[], r
 		const asPaused =
 			r.operation === "pause" &&
 			current !== undefined &&
-			sameCollection(collection, { behavior: had?.behavior ?? pausedTo(voidOpen), resumes_at: null }) &&
 			expect !== undefined &&
+			sameCollection(collection, { behavior: had?.behavior ?? pausedTo(voidOpen), resumes_at: null }) &&
 			canonical(shapeOf(current)) === canonical(expect);
 		return [asPaused ? call : { ...call, left: true }];
 	});

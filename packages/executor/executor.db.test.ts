@@ -13,7 +13,7 @@ import { signDocument } from "../core/authority/signed.ts";
 import { type ActionRequestId, type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId } from "../core/ids.ts";
 import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { authority } from "../control/authority/authority.ts";
-import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
+import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { type Clock, type Request, requestDigest, type Transport } from "./connector.ts";
 import { type Config, type Executor, executor } from "./executor.ts";
@@ -32,7 +32,7 @@ before(async () => {
 	execPool = new pg.Pool({ connectionString: u.toString(), max: 4 });
 });
 after(async () => {
-	await execPool.end();
+	await close(execPool);
 	await s.drop();
 });
 

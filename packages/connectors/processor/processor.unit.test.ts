@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mock, test } from "node:test";
-import type { Action } from "@theoffice/core/authority/action.ts";
+import type { Action, Restore } from "@theoffice/core/authority/action.ts";
 import { disputeWindowProblem, liveProblems, type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { parsePolicy, type Policy } from "@theoffice/core/treasury/policy.ts";
 import { type Call, Disallowed, guard, NoResponse, requestFor, urlOf } from "@theoffice/executor/connector.ts";
@@ -88,8 +88,6 @@ test("a list continues from its last item until Stripe says it has no more, and 
 		["", `&starting_after=${fake.txns[1]?.id}`, `&starting_after=${fake.txns[3]?.id}`].map((q) => `https://api.stripe.com/v1/balance_transactions?limit=100${q}`),
 	);
 	await assert.rejects(list(through(2), { ...first, query: {} }), /more than 2 pages/);
-	// A newest-first read stops after the page that holds the first row it no longer needs.
-	assert.equal((await list(through(), { ...first, query: {} }, (t) => t.id === fake.txns[1]?.id)).length, 2);
 });
 
 test("checkout is hosted, card-only and collects the billing address; billing pause pauses each subscription", () => {
@@ -275,7 +273,7 @@ test("Billing resume: a subscription re-priced, with its items changed, unpaid o
 	const item = (price: string, quantity = 1) => ({ id: `si_${price}`, price: { id: price }, quantity });
 	const sub = { id: "sub_r1", object: "subscription", status: "active", cancel_at: null, items: { object: "list", data: [item("price_a"), item("price_b", 2)], has_more: false } };
 	const [pause] = pauseCalls([{ ...sub, pause_collection: null }], [], true, "req_9");
-	const restore = { ...(pause?.restore as Call), key: null };
+	const restore = pause?.restore as Restore;
 	const paused = { ...sub, pause_collection: { behavior: "void", resumes_at: null } };
 	const run = (listed: Record<string, unknown>) => resumeCalls([listed], [restore], true, "k", Date.now()).map((x) => (x.left ? "left" : "sent"));
 	assert.deepEqual(run(paused), ["sent"], "as the pause left it");

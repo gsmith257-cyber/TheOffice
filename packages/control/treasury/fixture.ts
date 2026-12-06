@@ -20,7 +20,7 @@ export type Scratch = { url: string; admin: pg.Pool; control: pg.Pool; drop(): P
 
 // pool.end() resolves once it has asked each idle client to close, before the server has closed them. Wait for
 // each client's "remove", or the forced drop terminates a backend that is still open and its client throws 57P01.
-async function close(pool: pg.Pool): Promise<void> {
+export async function close(pool: pg.Pool): Promise<void> {
 	let open = pool.totalCount;
 	const closed = new Promise<void>((resolve) => (open ? pool.on("remove", () => --open || resolve()) : resolve()));
 	await pool.end();
