@@ -6,7 +6,8 @@
 //
 // The URL's user needs no superuser. Azure Database for PostgreSQL Flexible Server's server admin is enough: LOGIN,
 // CREATEDB and CREATEROLE, membership in azure_pg_admin, which owns the public schema, and ownership of the database.
-// It needs ADMIN OPTION on office_owner and the process roles, which PostgreSQL 16 gives the role that creates them.
+// It needs ADMIN OPTION on office_owner and the process roles, which PostgreSQL 16 gives the role that creates them. A
+// superuser's run takes it back, as it takes back every role's but its own.
 //   DATABASE_URL=postgresql://... node packages/db/migrate.ts
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -50,14 +51,15 @@ const OPERATOR = "canceling statement due to user request";
 const lift = (setting: string) => `Run migrate again with PGOPTIONS='-c ${setting}=0' to lift the timeout for that run only.`;
 
 // Each step runs in a transaction of its own, so the steps before a cancelled one stay applied.
-function run(url: string, step: string, sql: string): string {
+function run(url: string, step: string, sql: string): Result {
 	const r = psql(url, `\\set VERBOSITY verbose\n${sql}`);
-	if (r.status === 0) return r.stdout;
+	if (r.status === 0) return r;
 	if (/FATAL: {2}57P01: /.test(r.stderr)) throw new Stopped(`${step} was rolled back when the server ended its session, for an operator's pg_terminate_backend or a shutdown; the steps before it are applied. Run migrate again once the server is up.`);
-	// Only the grantor, or a role with its privileges, may revoke a grant: a superuser's, for a run that is not one.
+	// Only the grantor, or a role with its privileges, may revoke a grant. For a superuser's grant that is a superuser,
+	// which on Flexible Server only Microsoft is, so the message names the grant and where to see it, not a role to run as.
 	const grantor = /ERROR: {2}42501: permission denied to revoke privileges granted by role "(.*)"/.exec(r.stderr)?.[1];
 	const revoke = /CONTEXT: {2}SQL statement "(revoke .*)"/.exec(r.stderr)?.[1];
-	if (grantor && revoke) throw new Stopped(`${step} cannot take back a grant that ${grantor} made: only ${grantor}, or a role with its privileges, may. Run this as ${grantor}, then migrate again: ${revoke};`);
+	if (grantor && revoke) throw new Stopped(`${step} cannot take back a grant that ${grantor} made: ${revoke}; Only ${grantor}, or a role with its privileges, may take it back. See its grants in pg_auth_members: select roleid::regrole, member::regrole, admin_option from pg_auth_members where grantor = (select oid from pg_roles where rolname = '${grantor}'); Migrate again once it is gone.`);
 	const message = /ERROR: {2}(?:57014|55P03): (.*)/.exec(r.stderr)?.[1] ?? "";
 	if (message === OPERATOR) throw new Stopped(`${step} was cancelled by an operator and rolled back; the steps before it are applied. Run migrate again when you are ready.`);
 	const setting = TIMEOUTS.get(message);
@@ -137,7 +139,7 @@ function apply(url: string): string[] {
 
 function pending(url: string): string[] {
 	run(url, "schema_migration", "create table if not exists schema_migration (version text primary key, sha256 text not null, applied_at timestamptz not null default now());");
-	const applied = new Map(run(url, "schema_migration", "select version, sha256 from schema_migration;").split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]));
+	const applied = new Map(run(url, "schema_migration", "select version, sha256 from schema_migration;").stdout.split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]));
 	const done: string[] = [];
 	for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
 		const version = file.slice(0, -4);
@@ -150,7 +152,8 @@ function pending(url: string): string[] {
 		run(url, file, `begin;\n${sql}\nreset role;\ninsert into schema_migration (version, sha256) values ('${version}', '${sha}');\ncommit;\n`);
 		done.push(version);
 	}
-	run(url, "grants.sql", `begin;\n${readFileSync(join(dir, "../grants.sql"), "utf8")}\ncommit;\n`);
+	const grants = run(url, "grants.sql", `begin;\n${readFileSync(join(dir, "../grants.sql"), "utf8")}\ncommit;\n`);
+	for (const [, took] of grants.stderr.matchAll(/NOTICE: {2}00000: (took back .*)/g)) console.log(`migrate: ${took}`);
 	return done;
 }
 

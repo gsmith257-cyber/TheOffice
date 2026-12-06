@@ -242,8 +242,6 @@ test("every migration applies from empty as Flexible Server's admin, which is no
 		assert.deepEqual(await migrate(flex(db)), []);
 		assert.deepEqual(outcome(db), outcome(name));
 		refused(psql(flex(db), "\\set VERBOSITY verbose\nset role office_owner;"), "42501", /permission denied to set role "office_owner"/);
-		assert.deepEqual(await migrate(at(db)), [], "a superuser's run between two of the admin's");
-		assert.deepEqual(await migrate(flex(db)), [], "the admin keeps its ADMIN OPTION through a superuser's run");
 	} finally {
 		psql(admin, `drop database if exists ${db} with (force);`);
 	}
@@ -423,8 +421,7 @@ test("no process role holds a privilege on a sequence, and a migrate run takes b
 	refused(sql("select setval('owner_passkey_seq_seq', 1);", as("office_control")), "42501", /permission denied for sequence owner_passkey_seq_seq/);
 });
 
-// On a new database 0001 and 0002 take these back, and on one with nothing pending grants.sql does. FLEX, an admin, keeps
-// its ADMIN OPTION, with which it could grant itself office_owner.
+// On a new database 0001 and 0002 take these back, and on one with nothing pending grants.sql does.
 test("migrating a cluster where a process role could reach the owner leaves no login role that can, on a new database and on one with nothing pending", async () => {
 	const other = `${name}_roles`;
 	ok(psql(admin, `create database ${other};`));
@@ -438,9 +435,9 @@ test("migrating a cluster where a process role could reach the owner leaves no l
 				${pending ? "alter role office_owner replication;" : ""}`));
 			assert.equal((await migrate(at(db))).length, pending);
 			const r = json<{ reach: string[]; members: string[]; attrs: string[] }>(psql(admin, `select json_build_object(
-			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and rolname <> '${FLEX}' and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
+			'reach', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolcanlogin and not rolsuper and (pg_has_role(oid, 'office_owner', 'member') or pg_has_role(oid, 'office_owner', 'usage'))),
 			'members', (select coalesce(json_agg(a.rolname || '>' || b.rolname), '[]') from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member
-				where b.rolname <> '${FLEX}' and (a.rolname = 'office_owner' or b.rolname = 'office_owner' or a.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]) or b.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]))),
+				where (a.rolname = 'office_owner' or b.rolname = 'office_owner' or a.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]) or b.rolname = any(array[${matrix.roles.map((r) => `'${r}'`)}]))),
 			'attrs', (select coalesce(json_agg(rolname), '[]') from pg_roles where rolname = any(array['office_owner', ${matrix.roles.map((r) => `'${r}'`)}])
 				and (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls or rolinherit or rolcanlogin = (rolname = 'office_owner'))));`));
 			assert.deepEqual(r, { reach: [], members: [], attrs: [] }, db);

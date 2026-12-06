@@ -15,16 +15,15 @@ begin
 			execute format('alter role %I nosuperuser noreplication nobypassrls', r);
 		end if;
 	end loop;
-	-- Every membership in or of these roles goes, but the migrating role's own: its ADMIN OPTION, and the membership
-	-- migrate.ts gives it for the run when it is not a superuser. One other grant stays: the ADMIN OPTION alone that
-	-- PostgreSQL 16 gives a CREATEROLE role on a role it creates, which it records as granted by the bootstrap superuser,
-	-- oid 10. So an admin such as Flexible Server's, which created these roles, keeps migrating after a superuser's run.
-	-- It holds none of their privileges until it grants itself one, and the next run takes that back.
+	-- Every membership in or of these roles goes but the migrating role's own: its ADMIN OPTION, and the membership
+	-- migrate.ts gives it for the run when it is not a superuser. That includes the ADMIN OPTION PostgreSQL 16 gives a
+	-- CREATEROLE role on a role it creates, which it records as granted by the bootstrap superuser, so only the role that
+	-- migrates can grant itself office_owner. Each notice names a grant taken back, and migrate.ts prints it.
 	for m in select a.rolname as role, b.rolname as member, g.rolname as grantor
 		from pg_auth_members x join pg_roles a on a.oid = x.roleid join pg_roles b on b.oid = x.member join pg_roles g on g.oid = x.grantor
-		where (a.rolname = any(roles || 'office_owner'::text) or b.rolname = any(roles || 'office_owner'::text)) and b.rolname <> current_user
-		and not (x.admin_option and not x.inherit_option and not x.set_option and x.grantor = 10 and b.rolcreaterole and b.rolname <> all(roles || 'office_owner'::text)) loop
+		where (a.rolname = any(roles || 'office_owner'::text) or b.rolname = any(roles || 'office_owner'::text)) and b.rolname <> current_user loop
 		execute format('revoke %I from %I granted by %I cascade', m.role, m.member, m.grantor);
+		raise notice 'took back % from %, granted by %', m.role, m.member, m.grantor;
 	end loop;
 end $$;
 revoke create on schema public from public, office_audit, office_console, office_control, office_executor, office_runner;
