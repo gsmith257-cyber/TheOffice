@@ -13,7 +13,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
 import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
-import { type Call, type Request, requestFor, type Transport } from "../../executor/connector.ts";
+import { type Adapter, type Call, type Clock, NoResponse, type Request, requestFor, type Transport } from "../../executor/connector.ts";
 import { executor } from "../../executor/executor.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { FakeGraph, GraphError } from "./fake.ts";
@@ -102,16 +102,16 @@ async function world() {
 		return { request: sub.request, cap: ok(await a.issue({ request: sub.request, at: T1 })) };
 	}
 
-	async function start(transport: Transport = fake) {
+	async function start(transport: Transport = fake, over: { clock?: Clock; adapter?: Adapter } = {}) {
 		const ex = executor({
 			pool: execPool,
 			entity,
 			environment: "development",
 			controlKey: signing.publicKey,
-			adapters: new Map([["m365-mail", adapter]]),
+			adapters: new Map([["m365-mail", over.adapter ?? adapter]]),
 			vault: async (_c, ref) => ({ ref, environment: "development", secret: TOKEN_A }),
 			transport,
-			clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
+			clock: over.clock ?? virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
 			lookupEveryMs: 60_000,
 		});
 		const loaded = await ex.load();
@@ -339,8 +339,10 @@ test("a reply that ends unsent deletes the draft whose id createReply answered, 
 		const deletes = w.fake.calls.filter((c) => c.method === "DELETE").length;
 		prepare();
 		const run = (await w.start(transport)).execute(cap);
-		if (label.startsWith("an update answer lost")) assert.equal(ok(await run).state, "failed", label);
-		else {
+		if (!label.startsWith("a crash")) {
+			assert.equal(ok(await run).state, "failed", label);
+			assert.deepEqual(await (await w.start()).recover(), [], `${label}: execute itself wrote the final receipt`);
+		} else {
 			await assert.rejects(run, label);
 			assert.deepEqual((await (await w.start()).recover()).map((o) => o.outcome.state), ["failed"], label);
 		}
@@ -412,6 +414,106 @@ test("a draft whose id the executor never learned is left alone, and a task tell
 	}
 	assert.equal(w.fake.drafts.has("person-draft"), true);
 	assert.equal(w.fake.sent.length, 0);
+});
+
+// The mail.draft_left tasks control opens for a business's final receipts.
+async function draftTasks(w: { entity: LegalEntityId; business: BusinessId }): Promise<number> {
+	await openTasks(s.control, w.entity);
+	return (await s.admin.query("select count(*)::int as n from task t join task_type ty on ty.id = t.task_type where t.business = $1 and ty.name = 'mail.draft_left'", [w.business])).rows[0].n;
+}
+const residues = async (request: string) => (await s.admin.query("select result -> 'residue' as residue from receipt where action_request = $1 and result ? 'residue'", [request])).rows.map((r) => r.residue);
+const PERSON = (business: BusinessId) => ({ mailbox: A, id: "person-draft", inReplyTo: `msg-${business}`, to: [SENDER], cc: [], bcc: [], content: "A person's reply", props: {} });
+
+test("a capability that expires before createReply leaves sends nothing, cleanup included, and opens no task", async () => {
+	const w = await world();
+	await w.sync();
+	const { request, cap } = await w.approved();
+	const expiry = Date.parse(cap.payload.expires_at);
+	// The signature check and the claim read the clock first; the send check after them sees the capability expired.
+	let reads = 0;
+	const clock = { now: () => (++reads <= 2 ? Date.parse(T1) + 1000 : expiry + 1000), sleep: async () => {} };
+	const calls = w.fake.calls.length;
+	assert.equal(ok(await (await w.start(w.fake, { clock })).execute(cap)).state, "failed");
+	assert.deepEqual(w.fake.calls.slice(calls), [], "no call leaves, not even a lookup");
+	assert.deepEqual((await receipts(request)).map((r) => r.slice(0, 2)), [["message.createReply", "not_sent"]]);
+	assert.deepEqual([await residues(request), await draftTasks(w)], [[], 0]);
+});
+
+test("a createReply that Graph refuses with a 4xx made no draft: the reply fails in execute with no task", async () => {
+	const w = await world();
+	await w.sync();
+	w.fake.drafts.set("person-draft", PERSON(w.business));
+	const { request, cap } = await w.approved();
+	const refuses: Transport = { send: async (r) => (r.path.endsWith("/createReply") ? Promise.reject(new GraphError(400, "ErrorInvalidRequest")) : w.fake.send(r)) };
+	assert.equal(ok(await (await w.start(refuses)).execute(cap)).state, "failed");
+	assert.deepEqual([...w.fake.drafts.keys()], ["person-draft"]);
+	assert.deepEqual([await residues(request), await draftTasks(w)], [[], 0]);
+	assert.deepEqual(await (await w.start()).recover(), []);
+});
+
+test("a send whose answer was lost and that never landed: one delete, the keyed and the by-id merged, and only createReply's receipt names the draft", async () => {
+	const w = await world();
+	await w.sync();
+	w.fake.drafts.set("person-draft", PERSON(w.business));
+	const { request, cap } = await w.approved();
+	const lose: Transport = { send: async (r) => (r.method === "POST" && r.path.endsWith("/send") ? Promise.reject(new NoResponse()) : w.fake.send(r)) };
+	const deletes = w.fake.calls.filter((c) => c.method === "DELETE").length;
+	assert.equal(ok(await (await w.start(lose)).execute(cap)).state, "failed");
+	assert.equal(w.fake.calls.filter((c) => c.method === "DELETE").length - deletes, 1, "one delete");
+	assert.deepEqual([...w.fake.drafts.keys()], ["person-draft"]);
+	const made = (await s.admin.query("select result ->> 'operation' as op from receipt where action_request = $1 and result ? 'made'", [request])).rows.map((r) => r.op);
+	assert.deepEqual(made, ["message.createReply"]);
+	assert.equal(await draftTasks(w), 0);
+});
+
+test("a cleanup delete that Graph refuses is named on the final receipt as left, and a task tells a person", async () => {
+	const w = await world();
+	await w.sync();
+	w.fake.drafts.set("person-draft", PERSON(w.business));
+	const { request, cap } = await w.approved();
+	// The approved body goes once createReply answered, so the adapter refuses the update; then every delete is refused.
+	const both: Transport = {
+		async send(r: Request) {
+			if (r.method === "DELETE") throw new GraphError(503, "serviceUnavailable");
+			const answer = await w.fake.send(r);
+			if (r.path.endsWith("/createReply")) await s.admin.query("delete from mail_body where sha256 = $1", [sha256(BODY)]);
+			return answer;
+		},
+	};
+	try {
+		assert.equal(ok(await (await w.start(both)).execute(cap)).state, "failed");
+	} finally {
+		await s.control.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict do nothing", [sha256(BODY), BODY, T0]);
+	}
+	const [residue] = await residues(request);
+	assert.deepEqual([residue?.unnamed, residue?.left.map((c: Call) => c.operation)], [0, ["draft.delete"]]);
+	assert.equal(await draftTasks(w), 1);
+});
+
+test("a crash after a cleanup delete landed leaves no task: the next recovery finds the draft gone", async () => {
+	const w = await world();
+	await w.sync();
+	w.fake.drafts.set("person-draft", PERSON(w.business));
+	const { request, cap } = await w.approved();
+	class Crash extends Error {}
+	// The process dies once the update left and Graph answered it, then again once the delete by id landed.
+	const diesAfterUpdate: Transport = { send: async (r) => { const a = await w.fake.send(r); if (r.method === "PATCH") throw new Crash("died after the update"); return a; } };
+	const diesAfterDelete: Transport = { send: async (r) => { const a = await w.fake.send(r); if (r.method === "DELETE") throw new Crash("died after the delete"); return a; } };
+	await assert.rejects((await w.start(diesAfterUpdate)).execute(cap), Crash);
+	await assert.rejects((await w.start(diesAfterDelete)).recover(), Crash);
+	assert.deepEqual([...w.fake.drafts.keys()], ["person-draft"]);
+	assert.deepEqual((await (await w.start()).recover()).map((o) => o.outcome.state), ["failed"]);
+	assert.deepEqual([await residues(request), await draftTasks(w)], [[], 0]);
+});
+
+test("the call that makes an item must be the write's first: an adapter that names a later one is refused where the residue is counted", async () => {
+	const w = await world();
+	await w.sync();
+	const { cap } = await w.approved();
+	const discard = w.adapter.discard as NonNullable<Adapter["discard"]>;
+	const later: Adapter = { ...w.adapter, discard: { ...discard, made: { ...(discard.made as NonNullable<typeof discard.made>), operation: "draft.update" } } };
+	w.fake.refuseUpdate = new GraphError(400, "ErrorInvalidRecipients");
+	await assert.rejects((await w.start(w.fake, { adapter: later })).execute(cap), /the write's first call/);
 });
 
 test("the approved body comes from mail_body, which control writes and the executor reads", async () => {
