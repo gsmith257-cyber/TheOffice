@@ -90,8 +90,8 @@ export type Backfilled = { stored: number; refused: string | null; truncated: st
 // events list through the executor's `call`, each with its provider.called row, and stored page by page as their
 // webhooks would have been. Stripe retries a webhook for up to three days, so after a longer stop nothing else brings
 // these back. A webhook that arrived already, or arrives late, stores nothing twice: both key on Stripe's event id, and
-// a payout on its own id. Each type's list is read to its end, so an event listed out of order is never missed, and
-// each type on its own. A cut list records backfill.truncated, naming the list, for the owner and the Controller: a
+// a payout on its own id. Each type is read on its own and to the end of its list, so an event listed out of order is
+// never missed. A cut list records backfill.truncated, naming the list, for the owner and the Controller: a
 // type with more pages than `maxPages` keeps what was read and is named in `truncated`, a gap since `since`; a payout
 // whose items run past `maxPages` is not stored, since a partial list is never stored, and is named in `items`, with
 // its event; the rest of its type is kept. A call the executor refuses stops the backfill, which a later run repeats.

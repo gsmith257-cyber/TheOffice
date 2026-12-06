@@ -1041,7 +1041,7 @@ test("Billing resume: lifting a stop that does not cover a pause leaves its resu
 	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["pending_approval"]);
 });
 
-test("Billing resume: the owner approves it and may not request it, and a second return of the same field rejects it", async () => {
+test("Billing resume: the owner approves it and may not request it, a returned one is not opened again, and a second return of the same field rejects it", async () => {
 	const w = await world();
 	w.fake.subscriptions.set("sub_a1", { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
@@ -1051,6 +1051,8 @@ test("Billing resume: the owner approves it and may not request it, and a second
 	const [first] = await w.resumeOf(pause.request);
 	const returned = { outcome: "returned", fields: ["expires_at"] } as const;
 	assert.equal(ok(await w.a.decide({ request: first?.id as never, approver: w.role.owner, outcome: returned, at: T1 })).state, "returned");
+	ok(await w.a.releaseHold({ hold: ok(await businessStop(w)), by: w.role.owner, at: T1 }));
+	assert.deepEqual((await w.resumeOf(pause.request)).map((r) => r.state), ["returned"], "a later owner.resume opens none");
 	const draft = { kind: "billing.resume", entity: w.entity, business: w.business, connector: w.connector, pause: pause.request, expires_at: WEEK };
 	const task = await taskOf(w);
 	assert.equal(reason(await w.a.submit({ requester: w.role.owner, task, draft, at: T1 })), "requester_is_fixed_approver");
@@ -1231,7 +1233,12 @@ test("Backfill: an events list out of newest-first order is read to its end, so 
 
 test("Backfill: a payout whose items run past maxPages is recorded as cut, not stored, and names its event and list; the rest of its type is kept", async () => {
 	// Balance transactions answer two to a page, so a payout of five sales and itself takes three pages.
-	const w = await world((fake) => ({ send: (req) => ((fake.pageSize = req.path === "/v1/balance_transactions" ? 2 : 100), fake.send(req)) }));
+	const w = await world((fake) => ({
+		send(req) {
+			fake.pageSize = req.path === "/v1/balance_transactions" ? 2 : 100;
+			return fake.send(req);
+		},
+	}));
 	const since = Math.floor(w.salesClock.t / 1000);
 	w.salesClock.t += 1000;
 	w.fake.pay(500);
