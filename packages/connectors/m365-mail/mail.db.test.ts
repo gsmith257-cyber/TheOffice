@@ -562,3 +562,20 @@ test("a Graph id too long for an index, a lone surrogate or a time Postgres cann
 	assert.equal((await s.admin.query("select count(*)::int as n from mail_set_aside where connector = $1", [w.connector])).rows[0].n, 5);
 	assert.equal((await s.admin.query("select count(*)::int as n from mail_message where connector = $1 and from_address like '%\uFFFD%'", [w.connector])).rows[0].n, 0, "no U+FFFD stands in for a surrogate");
 });
+
+test("a record that breaks a check or a not-null column is set aside too, whatever handed it to recordRound", async () => {
+	const w = await world();
+	const round = await deltaRound(w.adapter.parsed, w.io, await cursorOf(execPool, w.connector, A, "inbox"), T0);
+	const [good] = round.messages;
+	assert.ok(good);
+	// parseMessage never builds these, so they stand for a later caller's slip: an upper-case sender breaks a check, and
+	// a missing subject a not-null column.
+	const bad = [
+		{ ...good, graph_id: `upper-${w.business}`, from: "Pat@Sender.example.net" },
+		{ ...good, graph_id: `null-${w.business}`, subject: null },
+	] as unknown as typeof round.messages;
+	assert.equal(await recordRound(execPool, { connector: w.connector, business: w.business, messages: [...bad, good], cursor: round.cursor, at: T0 }), 1);
+	assert.equal((await cursorOf(execPool, w.connector, A, "inbox")).deltatoken, "1");
+	const aside = (await s.admin.query("select graph_id, reason from mail_set_aside where connector = $1 order by graph_id", [w.connector])).rows;
+	assert.deepEqual(aside.map((r) => [r.graph_id, r.reason.slice(0, 6)]), [[`null-${w.business}`, "23502:"], [`upper-${w.business}`, "23514:"]]);
+});

@@ -53,7 +53,7 @@ const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
 const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[] };
+const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), spDown: new Set<string>(), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[] };
 
 let server: Server;
 let base: string;
@@ -85,6 +85,7 @@ before(async () => {
 		if (url.pathname === "/v1.0/roleManagement/directory/roleAssignments") return json(200, { value: tenant.roleAssignments });
 		const sp = /^\/v1\.0\/servicePrincipals\/([^/]+)$/.exec(url.pathname)?.[1];
 		if (sp) {
+			if (tenant.spDown.has(decodeURIComponent(sp))) return json(503, { error: { code: "serviceUnavailable" } });
 			const name = tenant.sps.get(decodeURIComponent(sp));
 			return name ? json(200, { id: sp, displayName: name }) : json(404, { error: { code: "Request_ResourceNotFound" } });
 		}
@@ -373,7 +374,7 @@ test("G-27: a service principal that holds an Entra role that reads mail or can 
 	}
 });
 
-test("a failed Entra role listing leaves the role check unknown", async () => {
+test("a failed Entra role listing, or a failed read of a role's assignee, leaves the role check unknown", async () => {
 	tenant.roleStatus = 503;
 	try {
 		const r = await run();
@@ -381,6 +382,18 @@ test("a failed Entra role listing leaves the role check unknown", async () => {
 		assert.deepEqual(r.report?.checks.filter((c) => c.pass !== true).map((c) => c.check), [ROLES]);
 	} finally {
 		tenant.roleStatus = 200;
+	}
+	// The assignee could be an app, so an answer other than 404 is not taken as a user or a group.
+	tenant.roleAssignments.push({ principalId: "sp-flaky", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" });
+	tenant.spDown.add("sp-flaky");
+	try {
+		const r = await run();
+		assert.equal(r.code, 3);
+		assert.deepEqual(r.report?.checks.filter((c) => c.pass !== true).map((c) => c.check), [ROLES]);
+		assert.match(JSON.stringify(r.report), /HTTP 503/);
+	} finally {
+		tenant.roleAssignments.splice(1);
+		tenant.spDown.clear();
 	}
 });
 
