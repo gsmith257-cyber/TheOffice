@@ -101,7 +101,7 @@ const MAIL_READ = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
 const OTHER_READERS = ["MailboxItem.Read.All", "Mail-Advanced.ReadWrite.All", "MailboxItem.Export.All", "MailboxItem.ImportExport.All"];
 
 // The tenant: which mailboxes each token's app can read, and the Graph application grants.
-const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), spStatus: new Map<string, number>(), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[], roleGroups: [] as { id: string; displayName: string }[], members: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), eligible: [] as { principalId: string; roleDefinitionId: string }[], groupsStatus: 200, eligibleStatus: 200, membersStatus: 200, owners: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), ownersStatus: 200, groupEligible: [] as { groupId: string; principalId: string; accessId: string }[], groupEligibleStatus: 200, owned: new Map<string, { "@odata.type": string; id: string }[]>() };
+const tenant = { graphRoles: [] as { id: string; value: string }[], exoRoles: [] as { id: string; value: string }[], roleDefs: [] as { id: string; templateId?: string; displayName: string; isBuiltIn: boolean }[], roleAssignments: [{ principalId: "user-owner", roleDefinitionId: "62e90394-69f5-4237-9190-012177145e10" }] as { principalId: string; roleDefinitionId: string }[], sps: new Map<string, string>([["sp-reader", "directory reader"]]), spStatus: new Map<string, number>(), roleStatus: 200, reads: new Map<string, string[]>([["fixture-app-a", [A]]]), grants: [{ appRoleId: "df021288-bdef-4463-88db-98f22de89214", principalDisplayName: "directory reader" }] as { appRoleId: string; principalDisplayName: string }[], exchangeGrants: [] as { appRoleId: string; principalDisplayName: string }[], status: 200, exchangeStatus: 200, graphMissing: false, foreignNext: false, hosts: [] as string[], roleGroups: [] as { id: string; displayName: string }[], members: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), eligible: [] as { principalId: string; roleDefinitionId: string }[], groupsStatus: 200, eligibleStatus: 200, membersStatus: 200, owners: new Map<string, { "@odata.type"?: string; id: string; displayName?: string }[]>(), ownersStatus: 200, groupEligible: [] as { groupId: string; principalId?: string; accessId: string }[], groupEligibleStatus: 200, owned: new Map<string, { "@odata.type": string; id: string }[]>(), ownedStatus: 200 };
 
 let server: Server;
 let base: string;
@@ -150,9 +150,14 @@ before(async () => {
 			if (tenant.groupEligibleStatus !== 200) return json(tenant.groupEligibleStatus, { error: { code: "serviceUnavailable" } });
 			return json(200, { value: tenant.groupEligible.filter((e) => e.groupId === g) });
 		}
-		if (url.pathname === "/v1.0/servicePrincipals" && !url.searchParams.has("$filter")) return json(200, { value: [...tenant.sps].map(([id, displayName]) => ({ id, displayName })) });
+		// Every service principal, and what each owns, one per page.
+		const onePage = (all: unknown[]) => {
+			const page = Number(url.searchParams.get("page") ?? 0);
+			return json(200, { value: all.slice(page, page + 1), ...(page + 1 < all.length ? { "@odata.nextLink": `${base}${url.pathname}?page=${page + 1}` } : {}) });
+		};
+		if (url.pathname === "/v1.0/servicePrincipals" && !url.searchParams.has("$filter")) return onePage([...tenant.sps].map(([id, displayName]) => ({ id, displayName })));
 		const owner = /^\/v1\.0\/servicePrincipals\/([^/]+)\/ownedObjects$/.exec(url.pathname)?.[1];
-		if (owner) return json(200, { value: tenant.owned.get(decodeURIComponent(owner)) ?? [] });
+		if (owner) return tenant.ownedStatus === 200 ? onePage(tenant.owned.get(decodeURIComponent(owner)) ?? []) : json(tenant.ownedStatus, { error: { code: "Authorization_RequestDenied" } });
 		const sp = /^\/v1\.0\/servicePrincipals\/([^/]+)$/.exec(url.pathname)?.[1];
 		if (sp) {
 			const status = tenant.spStatus.get(decodeURIComponent(sp));
@@ -227,6 +232,11 @@ const BUILT_IN: Record<string, string> = {
 	"Domain Name Administrator": "8329153b-31d0-4727-b945-745eb3bc5f31",
 	"External Identity Provider Administrator": "be2f45a1-457d-42af-a067-6ec1fa63bc45",
 	"Security Administrator": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+	// users/password/update, which resets the password of a person who owns an app or holds a role (read 6 December 2026).
+	"Helpdesk Administrator": "729827e3-9c14-49f7-bb1b-9608f156bbb8",
+	"Password Administrator": "966707d0-3269-4727-9be2-8c3a10f19b9d", // gitleaks:allow, a public role template id
+	"Security Operator": "5f2222b1-57c3-48ba-8ad5-d4759f1fde6f",
+	"Entra SOC Identity Responder": "58f930cc-fcf4-4152-852c-1d7dbf502139",
 };
 
 // Exchange RBAC for Applications as rbacFrom reads it from step 2's file: every role assignment to a service principal,
@@ -802,6 +812,64 @@ test("G-27: a 403 on reading a role holder or an eligible principal is unknown, 
 	tenant.spStatus.clear();
 });
 
+test("G-27: an app that owns a role-assignable group is found on any page of the service principals and of what it owns", async () => {
+	await withRoleGroup([], async () => {
+		for (const n of [1, 2, 3]) tenant.sps.set(`sp-first-party-${n}`, `fixture first-party app ${n}`);
+		tenant.sps.set("sp-late-owner", "fixture late owner app");
+		tenant.owned.set("sp-late-owner", [
+			{ "@odata.type": "#microsoft.graph.group", id: "a-group-of-people" },
+			{ "@odata.type": "#microsoft.graph.group", id: "rag-1" },
+		]);
+		try {
+			const r = await run();
+			assert.deepEqual([r.code, failed(r)], [1, [ROLES]]);
+			assert.match(JSON.stringify(r.report), /fixture late owner app: owner of helpdesk admins/);
+		} finally {
+			tenant.owned.clear();
+			for (const id of ["sp-first-party-1", "sp-first-party-2", "sp-first-party-3", "sp-late-owner"]) tenant.sps.delete(id);
+		}
+	});
+});
+
+test("G-27: a failed listing of what an app owns, or an eligibility that names no principal, leaves the role check unknown", async () => {
+	await withRoleGroup([], async () => {
+		tenant.ownedStatus = 403;
+		try {
+			const r = await run();
+			assert.deepEqual([r.code, unknown(r)], [3, [ROLES]], "a refused ownedObjects listing");
+			assert.match(JSON.stringify(r.report), /HTTP 403/);
+		} finally {
+			tenant.ownedStatus = 200;
+		}
+		tenant.groupEligible.push({ groupId: "rag-1", accessId: "owner" });
+		try {
+			const r = await run();
+			assert.deepEqual([r.code, unknown(r)], [3, [ROLES]], "an eligibility with no principal");
+		} finally {
+			tenant.groupEligible.length = 0;
+		}
+	});
+});
+
+test("G-27: a PIM listing refused with 403, as a tenant without the PIM licence may answer, leaves the role check unknown and says how to confirm the licence", async () => {
+	for (const [name, set, reset] of [
+		["directory role eligibility", () => (tenant.eligibleStatus = 403), () => (tenant.eligibleStatus = 200)],
+		["PIM for Groups eligibility", () => (tenant.groupEligibleStatus = 403), () => (tenant.groupEligibleStatus = 200)],
+	] as const) {
+		await withRoleGroup([], async () => {
+			set();
+			try {
+				const r = await run();
+				assert.deepEqual([r.code, unknown(r)], [3, [ROLES]], name);
+				const detail = r.report?.checks.find((c) => c.check === ROLES) as { detail?: string } | undefined;
+				assert.match(detail?.detail ?? "", /HTTP 403.*Microsoft Entra ID P2 or Microsoft Entra ID Governance.*m365-bootstrap/, name);
+			} finally {
+				reset();
+			}
+		});
+	}
+});
+
 test("G-27: a role an app holds over an administrative unit fails like one over the directory", async () => {
 	tenant.sps.set("sp-au", "fixture unit admin app");
 	tenant.roleAssignments.push({ principalId: "sp-au", roleDefinitionId: BUILT_IN["User Administrator"] as string, directoryScopeId: "/administrativeUnits/au-1" } as { principalId: string; roleDefinitionId: string });
@@ -831,6 +899,10 @@ test("G-27: another app's Exchange grant fails unless its InScope is a documente
 	assert.deepEqual(bad(withOther([grant("Application Mail.Read", "Mail.Read", "theoffice-biz_x", false)])), [`${RBAC_OTHERS}=false`], "an unlisted scope");
 	for (const RecipientFilter of ["Department -eq 'Sales'", "CustomAttribute2 -eq 'x'", "CustomAttribute1 -like 'theoffice-*'", "CustomAttribute1 -eq 'a' -or Department -eq 'Sales'"])
 		assert.deepEqual(bad(withOther([grant("Application Mail.Read", "Mail.Read", "sales", false)], [...GOOD_RBAC.scopes, { Name: "sales", RecipientFilter }])), [`${RBAC_OTHERS}=false`], RecipientFilter);
+	// A scope the file lists twice cannot be judged, even when both copies carry a judged filter.
+	const twice = GOOD_RBAC.scopes.filter((s) => s.Name === "theoffice-biz_b");
+	assert.equal(twice.length, 1);
+	assert.deepEqual(bad(withOther([grant("Application Mail.Read", "Mail.Read", "theoffice-biz_b", false)], [...GOOD_RBAC.scopes, ...twice])), [`${RBAC_OTHERS}=false`], "a scope listed twice");
 });
 
 test("G-27: a GrantedPermissions the checker cannot read leaves the result unknown", () => {
