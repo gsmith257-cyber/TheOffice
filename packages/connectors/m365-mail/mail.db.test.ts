@@ -513,7 +513,7 @@ test("the call that makes an item must be the write's first: an adapter that nam
 	const discard = w.adapter.discard as NonNullable<Adapter["discard"]>;
 	const later: Adapter = { ...w.adapter, discard: { ...discard, made: { ...(discard.made as NonNullable<typeof discard.made>), operation: "draft.update" } } };
 	w.fake.refuseUpdate = new GraphError(400, "ErrorInvalidRecipients");
-	await assert.rejects((await w.start(w.fake, { adapter: later })).execute(cap), /the write's first call/);
+	await assert.rejects((await w.start(w.fake, { adapter: later })).execute(cap), /must be the write's first call/);
 });
 
 test("the approved body comes from mail_body, which control writes and the executor reads", async () => {
