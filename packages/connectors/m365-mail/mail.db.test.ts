@@ -296,6 +296,8 @@ test("a reply that ends without its effect deletes the drafts that carry its key
 	};
 
 	const refused = await w.approved();
+	// A draft that carries this reply's key under an id the executor never saw goes too, by the key alone.
+	w.fake.drafts.set("stray-keyed", { ...person, id: "stray-keyed", props: { [KEY_PROPERTY]: refused.cap.payload.idempotency_key } });
 	w.fake.keepCc = "attacker@elsewhere.example.net";
 	assert.equal(ok(await (await w.start(checked)).execute(refused.cap)).state, "failed");
 	assert.deepEqual([...w.fake.drafts.keys()].sort(), kept, "a draft Graph answered with another recipient is deleted");
