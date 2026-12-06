@@ -103,6 +103,17 @@ test("a refused draft or an HTTP error ends in the JSON report with code 1, not 
 	assert.match(several.error ?? "", /kept the key on 2 drafts/);
 	assert.deepEqual([twice.sent.length, twice.drafts.size], [0, 0]);
 
+	// One keyed draft is not enough: on a tenant that dropped the stamp, the one draft with the key is a stale one, not
+	// the reply's, so the test fails and sends nothing.
+	const stale = tenant();
+	stale.dropUpdateProps = true;
+	stale.drafts.set("stale", { mailbox: A, id: "stale", inReplyTo: "test-1", to: [REPLY_TO], cc: [], bcc: [], content: "c", props: { [KEY_PROPERTY]: opts.key } });
+	const elsewhere = await liveReply((q) => stale.send(q), opts, virtualClock("2026-12-04T12:00:00.000Z"));
+	assert.equal(elsewhere.code, 1);
+	assert.match(elsewhere.error ?? "", /kept the key on 1 drafts, not on the reply draft alone/);
+	assert.equal(elsewhere.calls.includes("draft.send"), false);
+	assert.deepEqual([stale.sent.length, stale.drafts.size], [0, 0]);
+
 	const missing = await liveReply((q) => tenant().send(q), { ...opts, message: "no-such-message" }, virtualClock("2026-12-04T12:00:00.000Z"));
 	assert.deepEqual([missing.calls, missing.error, missing.code], [["message.createReply", "drafts.lookup"], "404 ErrorItemNotFound", 1], "nothing to update, and no keyed draft to delete");
 });

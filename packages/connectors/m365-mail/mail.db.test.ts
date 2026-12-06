@@ -16,7 +16,7 @@ import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
 import { type Call, type Request, requestFor, type Transport } from "../../executor/connector.ts";
 import { executor } from "../../executor/executor.ts";
 import { virtualClock } from "../../executor/fake.ts";
-import { FakeGraph } from "./fake.ts";
+import { FakeGraph, GraphError } from "./fake.ts";
 import { deltaRound } from "./inbound.ts";
 import { isolationReport } from "./isolation.ts";
 import { KEY_PROPERTY, m365Mail, MANIFEST, sha256 } from "./mail.ts";
@@ -310,6 +310,93 @@ test("a reply that ends without its effect deletes the drafts that carry its key
 		assert.deepEqual([ops.includes("drafts.lookup"), ops.includes("draft.delete")], [true, true], request);
 	}
 	assert.deepEqual([unrecorded, left["drafts.lookup"] > 0 && left["draft.delete"] > 0], [[], true]);
+});
+
+// The reply's draft before its key was stamped: refused updates, a process that died once createReply was recorded,
+// and an update answer lost on a tenant that dropped the stamp. The executor holds the draft's id in each, so it
+// deletes that draft by its id, and only that one.
+test("a reply that ends unsent deletes the draft whose id createReply answered, by that id, and never a person's draft", async () => {
+	const w = await world();
+	await w.sync();
+	const person = { mailbox: A, id: "person-draft", inReplyTo: `msg-${w.business}`, to: [SENDER], cc: [], bcc: [], content: "A person's reply", props: {} };
+	w.fake.drafts.set(person.id, person);
+	class Crash extends Error {}
+	const diesBeforeUpdate: Transport = {
+		async send(r: Request) {
+			if (r.method === "PATCH") throw new Crash("the executor process died before the update left");
+			return w.fake.send(r);
+		},
+	};
+	for (const [label, prepare, transport] of [
+		["an update refused with 503", () => (w.fake.refuseUpdate = new GraphError(503, "serviceUnavailable")), undefined],
+		["an update refused with 400", () => (w.fake.refuseUpdate = new GraphError(400, "ErrorInvalidRecipients")), undefined],
+		["a crash once createReply was recorded", () => null, diesBeforeUpdate],
+		["an update answer lost on a tenant that dropped the stamp", () => ((w.fake.loseAnswerOf = "update"), (w.fake.dropUpdateProps = true)), undefined],
+	] as const) {
+		const { request, cap } = await w.approved();
+		const deletes = w.fake.calls.filter((c) => c.method === "DELETE").length;
+		prepare();
+		const run = (await w.start(transport)).execute(cap);
+		if (label.startsWith("an update answer lost")) assert.equal(ok(await run).state, "failed", label);
+		else {
+			await assert.rejects(run, label);
+			assert.deepEqual((await (await w.start()).recover()).map((o) => o.outcome.state), ["failed"], label);
+		}
+		const made = (await s.admin.query("select result ->> 'made' as id from receipt where action_request = $1 and result ->> 'operation' = 'message.createReply'", [request])).rows[0]?.id;
+		assert.match(made ?? "", /^createReply-/, `${label}: the createReply receipt names the draft`);
+		assert.deepEqual([...w.fake.drafts.keys()], ["person-draft"], `${label}: the draft is deleted and the person's kept`);
+		const gone = w.fake.calls.filter((c) => c.method === "DELETE").slice(deletes);
+		assert.deepEqual(gone.map((c) => c.path.split("/").at(-1)), [made], `${label}: one delete, by the draft's id`);
+		assert.equal((await s.admin.query("select count(*)::int as n from receipt where action_request = $1 and result ? 'residue'", [request])).rows[0].n, 0, label);
+	}
+	assert.equal(w.fake.sent.length, 0);
+});
+
+// A draft whose createReply answer never reached the executor carries no key and no recorded id. Nothing searches for
+// it: the final receipt names it, and control opens a task for a person to delete it.
+test("a draft whose id the executor never learned is left alone, and a task tells a person", async () => {
+	const w = await world();
+	await w.sync();
+	assert.equal((await openTasks(s.control, w.entity)).length, 1, "the inbound message's task");
+	const person = { mailbox: A, id: "person-draft", inReplyTo: `msg-${w.business}`, to: [SENDER], cc: [], bcc: [], content: "A person's reply", props: {} };
+	w.fake.drafts.set(person.id, person);
+	class Crash extends Error {}
+	const diesAfterCreateReply: Transport = {
+		async send(r: Request) {
+			const answer = await w.fake.send(r);
+			if (r.path.endsWith("/createReply")) throw new Crash("the executor process died before it recorded the draft");
+			return answer;
+		},
+	};
+	for (const [label, crash] of [
+		["a lost createReply answer", false],
+		["a crash before createReply was recorded", true],
+	] as const) {
+		const { request, cap } = await w.approved();
+		if (crash) {
+			await assert.rejects((await w.start(diesAfterCreateReply)).execute(cap), Crash);
+			assert.deepEqual((await (await w.start()).recover()).map((o) => o.outcome.state), ["failed"], label);
+		} else {
+			w.fake.loseAnswerOf = "createReply";
+			assert.equal(ok(await (await w.start()).execute(cap)).state, "failed", label);
+		}
+		assert.equal(w.fake.calls.filter((c) => c.method === "DELETE").length, 0, `${label}: no draft is deleted`);
+		const final = (await s.admin.query("select id, result -> 'residue' as residue from receipt where action_request = $1 and result ->> 'trigger' = 'no_effect_found'", [request])).rows;
+		assert.deepEqual(
+			final.map((r) => r.residue),
+			[{ left: [], unnamed: 1 }],
+			`${label}: the final receipt says one draft may be left`,
+		);
+		const tasks = await openTasks(s.control, w.entity);
+		assert.equal(tasks.length, 1, `${label}: one task`);
+		assert.deepEqual(await openTasks(s.control, w.entity), [], `${label}: once`);
+		const t = (await s.admin.query("select r.name, ty.name as type from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
+		assert.deepEqual(t, { name: "gm", type: "mail.draft_left" }, label);
+		const ev = (await s.admin.query("select payload from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0]?.payload;
+		assert.equal(ev?.receipt, final[0]?.id, `${label}: the task names the receipt`);
+	}
+	assert.equal(w.fake.drafts.has("person-draft"), true);
+	assert.equal(w.fake.sent.length, 0);
 });
 
 test("the approved body comes from mail_body, which control writes and the executor reads", async () => {

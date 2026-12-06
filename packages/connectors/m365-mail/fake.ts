@@ -62,6 +62,8 @@ export class FakeGraph implements Transport {
 	draftCopy: string | null = null;
 	// The next update drops the extended properties it names, as a tenant that ignored them would.
 	dropUpdateProps = false;
+	// The next update is refused with this error and changes nothing, as Graph answers a 503 or a 400.
+	refuseUpdate: GraphError | null = null;
 	// The next sent message reaches Sent Items only after this many lookups have missed it. Learn gives no time for a
 	// sent message to land there.
 	landAfterLookups = 0;
@@ -193,6 +195,9 @@ export class FakeGraph implements Transport {
 	private update(mailbox: string, id: string, body: unknown): unknown {
 		const d = this.drafts.get(id);
 		if (!d || d.mailbox !== mailbox) throw new GraphError(404, "ErrorItemNotFound");
+		const refused = this.refuseUpdate;
+		this.refuseUpdate = null;
+		if (refused) throw refused;
 		const b = (body ?? {}) as { toRecipients?: unknown; ccRecipients?: unknown; bccRecipients?: unknown; body?: { content?: unknown }; singleValueExtendedProperties?: { id: string; value: string }[] };
 		if (b.toRecipients !== undefined) d.to = list(b.toRecipients);
 		if (b.ccRecipients !== undefined) d.cc = list(b.ccRecipients);
