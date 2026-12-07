@@ -50,14 +50,13 @@ create table task_report (
 	primary key (run, n)
 );
 
--- The processor backfills the feed cycle ran: one per connector and cycle, and one per lifted owner stop, which the
--- unique index keeps to once.
+-- The processor backfills the feed cycle finished: one per connector and cycle, and one per lifted owner stop, which
+-- the unique index keeps to once. A backfill a stop refused leaves no row, so the next cycle runs it again.
 create table backfill_run (
 	connector text not null references connector,
 	stop text references hold,
 	since timestamptz not null,
 	stored integer not null check (stored >= 0),
-	refused text,
 	finished_at timestamptz not null
 );
 create unique index backfill_run_once_per_stop on backfill_run (connector, stop) where stop is not null;

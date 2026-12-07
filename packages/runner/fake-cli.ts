@@ -1,0 +1,143 @@
+// A fake `claude` and `codex` for the runner's tests: no account, no network, no model. It reads the flags the runner
+// passes and behaves as the documentation says the real tool does with them: built-in tools per --tools, only the MCP
+// servers it was given, a session file on disk unless --no-session-persistence or --ephemeral, subagent text only with
+// --forward-subagent-text, a plugin from --plugin-dir, and the managed hooks in a managed-settings.json next to this
+// file. The prompt carries the steps to act out after a `FAKE:` marker, as JSON.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+
+type Step =
+	| { tool: string; input: Record<string, unknown> }
+	| { builtin: string; input: Record<string, unknown> }
+	| { subagent: string }
+	| { rate_limit: Record<string, unknown> }
+	| { retry_error: string }
+	| { read_playbook: string }
+	| { print: string }
+	| { lines: number; size: number }
+	| { fail: true }
+	| { ls: true }
+	| { cat: string }
+	| { env: true };
+
+const argv = process.argv.slice(2);
+const codex = argv[0] === "exec";
+const has = (f: string) => argv.includes(f);
+const val = (f: string) => (argv.indexOf(f) >= 0 ? argv[argv.indexOf(f) + 1]! : null);
+const prompt = codex ? argv[argv.length - 1]! : val("-p")!;
+const steps: Step[] = (() => {
+	const at = prompt.indexOf("FAKE:");
+	return at < 0 ? [] : JSON.parse(prompt.slice(at + 5));
+})();
+const stream: string[] = [];
+const emit = (e: unknown) => {
+	const line = JSON.stringify(e);
+	stream.push(line);
+	process.stdout.write(`${line}\n`);
+};
+
+// The MCP server this session was given.
+const configs = (() => {
+	if (!codex) return JSON.parse(readFileSync(val("--mcp-config")!, "utf8")).mcpServers as Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+	const c: Record<string, string> = {};
+	argv.forEach((a, i) => {
+		if (argv[i - 1] === "-c") c[a.slice(0, a.indexOf("="))] = a.slice(a.indexOf("=") + 1);
+	});
+	const env: Record<string, string> = {};
+	for (const [k, v] of Object.entries(c)) if (k.startsWith("mcp_servers.office.env.")) env[k.slice("mcp_servers.office.env.".length)] = JSON.parse(v);
+	return { office: { command: JSON.parse(c["mcp_servers.office.command"]!), args: JSON.parse(c["mcp_servers.office.args"]!), env } };
+})();
+
+function mcpClient(cfg: { command: string; args: string[]; env: Record<string, string> }) {
+	const child = spawn(cfg.command, cfg.args, { env: { ...cfg.env, PATH: process.env.PATH ?? "" }, stdio: ["pipe", "pipe", "inherit"] });
+	const waiting = new Map<number, (m: Record<string, unknown>) => void>();
+	createInterface({ input: child.stdout }).on("line", (l) => {
+		const m = JSON.parse(l);
+		waiting.get(m.id)?.(m);
+	});
+	let next = 1;
+	const ask = (method: string, params: unknown) =>
+		new Promise<Record<string, unknown>>((resolve) => {
+			const id = next++;
+			waiting.set(id, resolve);
+			child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+		});
+	return { ask, close: () => child.kill() };
+}
+
+const builtins = codex ? (argv.includes("features.shell_tool=false") ? [] : ["shell"]) : val("--tools") === null ? ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent"] : val("--tools")!.split(",").filter(Boolean);
+const settingsFile = join(dirname(process.argv[1]!), "managed-settings.json");
+const managed = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, "utf8")) : { hooks: {} };
+
+// Runs the managed hooks for one event; any exit other than 0 blocks the call.
+function hooksAllow(event: string, input: Record<string, unknown>): boolean {
+	for (const group of managed.hooks[event] ?? [])
+		for (const h of group.hooks) {
+			const r = spawnSync("sh", ["-c", h.command], { input: JSON.stringify({ hook_event_name: event, ...input }), env: process.env, encoding: "utf8" });
+			if (r.status !== 0) return false;
+		}
+	return true;
+}
+
+const office = mcpClient(configs.office!);
+await office.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+const listed = ((await office.ask("tools/list", {})).result as { tools: { name: string }[] }).tools.map((t) => (codex ? t.name : `mcp__office__${t.name}`));
+const plugins = argv.flatMap((a, i) => (argv[i - 1] === "--plugin-dir" ? [a] : [])).filter((p) => existsSync(join(p, ".claude-plugin", "plugin.json")));
+const pluginNames = plugins.map((p) => JSON.parse(readFileSync(join(p, ".claude-plugin", "plugin.json"), "utf8")).name as string);
+if (codex) emit({ type: "thread.started", thread_id: "fake" });
+else emit({ type: "system", subtype: "init", model: val("--model"), cwd: process.cwd(), tools: [...builtins, ...listed], mcp_servers: [{ name: "office", status: "connected" }], plugins: plugins.map((path, i) => ({ name: pluginNames[i], path })) });
+
+if (!codex && prompt.startsWith("/")) {
+	const [ns, skill] = prompt.slice(1).split(/\s/)[0]!.split(":");
+	const p = plugins[pluginNames.indexOf(ns!)];
+	const file = p && skill ? join(p, "skills", skill, "SKILL.md") : null;
+	if (!file || !existsSync(file)) emit({ type: "result", subtype: "error_during_execution", is_error: true, result: `Unknown skill: ${prompt.split(/\s/)[0]}` });
+	else emit({ type: "user", parent_tool_use_id: `forked-command-${skill}`, message: { role: "user", content: [{ type: "text", text: readFileSync(file, "utf8") }] } });
+}
+
+let failed = false;
+let n = 0;
+for (const s of steps) {
+	const id = `toolu_${++n}`;
+	if ("tool" in s) {
+		const name = codex ? s.tool : `mcp__office__${s.tool}`;
+		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input: s.input }] } });
+		const r = await office.ask("tools/call", { name: s.tool, arguments: s.input });
+		emit({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: id, content: r.result ?? r.error, is_error: !!r.error || (r.result as { isError?: boolean })?.isError === true }] } });
+	} else if ("builtin" in s) {
+		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name: s.builtin, input: s.input }] } });
+		const ran = builtins.includes(s.builtin) && hooksAllow("PreToolUse", { tool_name: s.builtin, tool_input: s.input });
+		emit({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: id, content: ran ? `ran ${s.builtin}` : `denied ${s.builtin}`, is_error: !ran }] } });
+	} else if ("subagent" in s) {
+		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name: "Agent", input: { prompt: s.subagent } }] } });
+		const ran = builtins.includes("Agent") && hooksAllow("PreToolUse", { tool_name: "Agent", tool_input: { prompt: s.subagent } }) && hooksAllow("SubagentStart", { agent_type: "general-purpose" });
+		if (ran) {
+			emit({ type: "user", parent_tool_use_id: id, message: { content: [{ type: "text", text: s.subagent }] } });
+			if (has("--forward-subagent-text")) emit({ type: "assistant", parent_tool_use_id: id, message: { content: [{ type: "thinking", thinking: `subagent thinking about ${s.subagent}` }, { type: "text", text: `subagent says: ${s.subagent}` }] } });
+		}
+		emit({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: id, content: ran ? "subagent done" : "denied Agent", is_error: !ran }] } });
+	} else if ("rate_limit" in s) emit({ type: "rate_limit_event", rate_limit_info: s.rate_limit });
+	else if ("retry_error" in s) emit({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 1, error_status: 403, error: s.retry_error });
+	else if ("read_playbook" in s) {
+		const p = plugins[0] ? join(plugins[0], s.read_playbook) : "";
+		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: p && existsSync(p) ? `read ${s.read_playbook}: ${readFileSync(p, "utf8").split("\n")[0]}` : `cannot read ${s.read_playbook}` }] } });
+	} else if ("print" in s) emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: s.print }] } });
+	else if ("lines" in s) for (let i = 0; i < s.lines; i++) emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "x".repeat(s.size) }] } });
+	else if ("fail" in s) failed = true;
+	else if ("ls" in s) emit({ type: "fake", files: (readdirSync(".", { recursive: true, withFileTypes: true }) as { name: string; parentPath: string; isFile(): boolean }[]).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() });
+	else if ("cat" in s) emit({ type: "fake", file: s.cat, text: existsSync(s.cat) ? readFileSync(s.cat, "utf8") : null });
+	else if ("env" in s) emit({ type: "fake", env: Object.keys(process.env).sort() });
+}
+office.close();
+if (codex) emit(failed ? { type: "turn.failed", error: { message: "failed" } } : { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } });
+else emit({ type: "result", subtype: failed ? "error_during_execution" : "success", is_error: failed, num_turns: steps.length, usage: { input_tokens: 10, output_tokens: 5 } });
+
+// The session file the real tools keep unless told not to.
+const home = codex ? process.env.CODEX_HOME : process.env.CLAUDE_CONFIG_DIR;
+if (home && !has(codex ? "--ephemeral" : "--no-session-persistence")) {
+	mkdirSync(join(home, codex ? "sessions" : "projects"), { recursive: true });
+	writeFileSync(join(home, codex ? "sessions" : "projects", `${Date.now()}.jsonl`), stream.join("\n"));
+}
+process.exit(failed ? 1 : 0);

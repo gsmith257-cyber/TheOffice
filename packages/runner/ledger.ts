@@ -1,0 +1,121 @@
+// The usage ledger and the run rows on Postgres, as office_runner. Each start is one transaction: the agent_run row,
+// the run's reservation in plan_usage and agent_run.started. Each finish is one: the run's end, its usage, what the tool
+// reported about the account, and agent_run.finished. The rule that picks an account is usage.ts.
+import type pg from "pg";
+import { newId } from "../core/ids.ts";
+import { type Account, type AccountId, applySignal, type Priority, type Signal, type Tool } from "./usage.ts";
+
+export type AccountConfig = { id: string; tool: Tool; order: number; home: string };
+
+export type Started = {
+	run: string;
+	task: string;
+	role: string;
+	entity: string;
+	business: string | null;
+	keySha256: string;
+	sandbox: boolean;
+	tools: readonly string[];
+	account: AccountId;
+	priority: Priority;
+	estimate_bps: number;
+	payload: Record<string, unknown>;
+};
+
+export type Finished = {
+	run: string;
+	role: string;
+	entity: string;
+	business: string | null;
+	task: string;
+	account: AccountId;
+	transcript_sha256: string | null;
+	used_bps: number;
+	signals: readonly Signal[];
+	payload: Record<string, unknown>;
+};
+
+export interface Ledger {
+	accounts(now: number): Promise<Account[]>;
+	start(s: Started): Promise<void>;
+	finish(f: Finished): Promise<void>;
+}
+
+const ms = (t: Date | null) => (t ? t.getTime() : null);
+
+function accountOf(r: Record<string, unknown>): Account {
+	const paused = ms(r.paused_until as Date | null);
+	return {
+		id: r.id as AccountId,
+		tool: r.tool as Tool,
+		order: r.route_order as number,
+		state: r.removed ? { kind: "removed", reason: r.removed as "warned" | "suspended" } : paused ? { kind: "paused", until: paused } : { kind: "active" },
+		reported: r.used_bps === null ? null : { used_bps: r.used_bps as number, week_resets_at: ms(r.week_resets_at as Date)! },
+		agent_bps: Number(r.agent_bps),
+	};
+}
+
+const event = (c: pg.ClientBase, type: string, x: { entity: string; business: string | null; task: string; role: string }, payload: Record<string, unknown>) =>
+	c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, x.entity, x.business, payload, x.role, x.task]);
+
+async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+	const c = await pool.connect();
+	try {
+		await c.query("begin");
+		const v = await body(c);
+		await c.query("commit");
+		return v;
+	} catch (e) {
+		await c.query("rollback").catch(() => {});
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+
+export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig[]): Promise<Ledger> {
+	for (const a of configured) await pool.query("insert into plan_account (id, tool, route_order) values ($1, $2, $3) on conflict (id) do nothing", [a.id, a.tool, a.order]);
+	const ids = configured.map((a) => a.id);
+	return {
+		async accounts(now) {
+			// An account's week runs to week_resets_at as the tool last reported it; with no report, the last seven days.
+			const rows = await pool.query(
+				`select a.*, coalesce((select sum(coalesce(u.used_bps, u.estimate_bps)) from plan_usage u where u.account = a.id and u.reserved_at >
+					case when a.week_resets_at is null then $2::timestamptz - interval '7 days'
+					when a.week_resets_at > $2 then a.week_resets_at - interval '7 days' else a.week_resets_at end), 0) as agent_bps
+				from plan_account a where a.id = any($1) order by a.route_order`,
+				[ids, new Date(now)],
+			);
+			return rows.rows.map(accountOf);
+		},
+		async start(s) {
+			await tx(pool, async (c) => {
+				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, $6, $7)", [s.run, s.task, s.role, s.entity, s.keySha256, s.sandbox, s.tools]);
+				await c.query("insert into plan_usage (run, account, priority, estimate_bps) values ($1, $2, $3, $4)", [s.run, s.account, s.priority, s.estimate_bps]);
+				await event(c, "agent_run.started", s, s.payload);
+			});
+		},
+		async finish(f) {
+			await tx(pool, async (c) => {
+				await c.query("update agent_run set finished_at = now(), transcript_sha256 = $2 where id = $1", [f.run, f.transcript_sha256]);
+				await c.query("update plan_usage set used_bps = $2 where run = $1", [f.run, f.used_bps]);
+				if (f.signals.length) {
+					const r = (await c.query("select a.*, 0 as agent_bps from plan_account a where id = $1 for update", [f.account])).rows[0];
+					const a = f.signals.reduce(applySignal, accountOf(r));
+					await c.query("update plan_account set used_bps = $2, week_resets_at = $3, paused_until = $4, removed = $5, reported_at = now() where id = $1", [
+						f.account,
+						a.reported?.used_bps ?? null,
+						a.reported ? new Date(a.reported.week_resets_at) : null,
+						a.state.kind === "paused" ? new Date(a.state.until) : null,
+						a.state.kind === "removed" ? a.state.reason : null,
+					]);
+				}
+				await event(c, "agent_run.finished", f, f.payload);
+			});
+		},
+	};
+}
+
+// G-36: a run starts only when its evaluation key passed replay, shadow and canary.
+export const passedEvaluation = (pool: pg.Pool) => async (key: string): Promise<boolean> =>
+	Number((await pool.query("select count(distinct stage) as n from evaluation where key_sha256 = $1 and passed", [key])).rows[0].n) === 3;
