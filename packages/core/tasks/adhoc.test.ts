@@ -12,6 +12,12 @@ test("the same adhoc work is the same role, skill and description, apart from id
 	assert.match(a, /^[0-9a-f]{64}$/);
 });
 
+test("a hyphen joins a word, and a description of punctuation alone has no key (punctuation is set aside)", () => {
+	assert.equal(adhocKey("worker", "support", "Answer the customer's e-mail"), adhocKey("worker", "support", "answer the customer's email"));
+	assert.equal(adhocKey("worker", "support", "!!!"), null);
+	assert.equal(adhocKey("worker", "support", "??? --"), null);
+});
+
 test("Unit: the third repeat of the same adhoc work files an improvement item, once", () => {
 	assert.equal(ADHOC_REPEATS, 3);
 	assert.deepEqual([1, 2, 3, 4, 5].map(filesImprovement), [false, false, true, false, false]);

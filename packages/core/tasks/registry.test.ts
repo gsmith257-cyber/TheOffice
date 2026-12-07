@@ -85,3 +85,39 @@ test("an adhoc task gets half the usual budget, and a reviewer model must accept
 	assert.deepEqual(r.adhoc.budget, { calls: 10, tokens: 30000, usage_bps: 10 });
 	assert.match(loadRegistry([{ path: "adhoc.json", raw: { ...files()[0]!.raw as object, acceptance: { kind: "check", check: "venture.daily_report" } } }], context([])).ok ? "" : "refused", /refused/);
 });
+
+// Whether a task type touches money or customer data fails closed (fix round 1, should-fix 1).
+const refund = (input: unknown, output: unknown, o: Record<string, unknown> = {}) => taskType("support.refund", { role: "worker", skill: "support", input, output: { kind: "refund.draft", schema: output }, ...o });
+const leaf = (type: string, dataClass: string, extra: Record<string, unknown> = {}) => ({ type, "x-data-class": dataClass, ...(type === "boolean" ? {} : { "x-money": false }), ...extra });
+const note = object({ note: leaf("string", "business_internal") });
+
+test("a schema field without a data class fails to load, so an unannotated customer field cannot pass as internal (G-35)", () => {
+	// Probe M1: a plain customer_email.
+	assert.match(errors(refund(object({ customer_email: { type: "string", "x-money": false } }), object({ amount_cents: leaf("integer", "payment_reference", { "x-money": true }) }))), /support\.refund: input\.customer_email names no data class/);
+	assert.match(errors(refund(object({ ok: { type: "boolean" } }), note)), /input\.ok names no data class/);
+	assert.match(errors(refund(note, object({ lines: { type: "array", items: { type: "integer", "x-money": true } } }))), /output\.schema\.lines\[\] names no data class/);
+	// A data class belongs to a field, never to the object or list that holds it.
+	assert.match(errors(refund({ ...note, "x-data-class": "business_internal" }, note)), /x-data-class is not in the task-type schema subset for object/);
+});
+
+test("an integer or a string without an explicit x-money fails to load, and x-money true on either touches money (G-35)", () => {
+	// Probe M1's plain amount, and probe M5's amount carried as a pattern string.
+	assert.match(errors(refund(note, object({ amount_cents: { type: "integer", "x-data-class": "payment_reference", minimum: 1 } }))), /output\.schema\.amount_cents does not say whether it is money/);
+	assert.match(errors(refund(object({ amount: { type: "string", "x-data-class": "business_internal", pattern: "^[0-9]+\\.[0-9]{2}$" } }), note)), /input\.amount does not say whether it is money/);
+	assert.match(errors(refund(object({ note: leaf("string", "business_internal", { "x-money": "yes" }) }), note)), /input\.note\.x-money is true or false/);
+	const amount = refund(object({ amount: leaf("string", "business_internal", { "x-money": true }) }), note, { eval_set: "r.eval.json" });
+	const r = loadRegistry(files(amount), context(files(amount), { "r.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { amount: "5.00" } }] }) }));
+	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+	assert.equal(r.registry.types.get("support.refund")!.touches.money, true);
+});
+
+test("a task type granted a tool that can move money touches money whatever its schemas say (G-35)", () => {
+	for (const tool of ["request_action", "decide"]) assert.equal(registry(taskType("support.reply", { role: "worker", skill: "support", tools: ["query", "report", tool] })).types.get("support.reply")!.touches.money, true, tool);
+	assert.equal(registry(taskType("support.reply", { role: "worker", skill: "support", tools: ["query", "report", "propose_improvement"] })).types.get("support.reply")!.touches.money, false);
+});
+
+test("a schema keyword that names an Object.prototype member never passes or crashes load (should-fix 7)", () => {
+	// Probe S2: required names an inherited key.
+	assert.match(errors(taskType("gm.daily_review", { input: { ...object({}), required: ["toString"] } })), /input\.required names a property it does not define/);
+	assert.match(errors(taskType("gm.daily_review", { input: { type: "constructor" } })), /input\.type must be one of/);
+});

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { judge, type Reviewer, SelfReview } from "./accept.ts";
 import type { LadderPolicy } from "./ladder.ts";
 import { loadRegistry } from "./registry.ts";
+import { parseSchema, validate } from "./schema.ts";
 import { context, files, object, taskType } from "./fixture.ts";
 
 const policy: LadderPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.ladder;
@@ -66,4 +67,17 @@ test("at L2 an unsampled run that passed its schema is accepted with its draw re
 	// An adhoc result always goes to the reviewer, whatever the draw.
 	const adhoc = registry.adhoc.type({ role: "worker", skill: "support" });
 	assert.equal((await judge({ ...base, type: adhoc, level: "L2", input: { description: "x" }, output: { summary: "ok" }, review: s.review, draw: () => 9999 })).via, "reviewer");
+});
+
+test("an output key named like an Object.prototype member is rejected on its schema, never thrown (probes S1, S3)", async () => {
+	const s = spy();
+	const t = registry.types.get("support.reply")!;
+	for (const key of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+		const output = JSON.parse(`{"summary": "ok", "${key}": 1}`);
+		assert.deepEqual(await judge({ ...base, type: t, level: "L1", input: {}, output, review: s.review }), { via: "schema", accepted: false, reason: `$.${key} is not allowed` }, key);
+	}
+	assert.equal(s.calls.length, 0);
+	// A required key is the value's own: an inherited toString does not satisfy it.
+	const own = parseSchema({ type: "object", properties: { toString: { type: "string", "x-data-class": "business_internal", "x-money": false } }, required: ["toString"], additionalProperties: false });
+	assert.deepEqual(validate(own, {}), ["$.toString is missing"]);
 });

@@ -61,6 +61,13 @@ test("Unit: an incident moves a task type back one level, and only the incident 
 	assert.equal(run(heldL2, [{ kind: "incident_reviewed", ref: "inc-3" }, { kind: "replayed", runs: 50, matched: 50, eval_passed: true }]).rung.level, "L3");
 });
 
+test("only the review of the incident that holds a task type releases it (probe PL3)", () => {
+	const held = run(run(L1, judged(20)).rung, [{ kind: "incident", class: "money", ref: "inc-real" }]).rung;
+	assert.equal(held.incident, "inc-real");
+	assert.equal(run(held, [{ kind: "incident_reviewed", ref: "inc-unrelated" }, ...judged(20)]).rung.level, "L1");
+	assert.equal(run(held, [{ kind: "incident_reviewed", ref: "inc-real" }, ...judged(20)]).rung.level, "L2");
+});
+
 test("L3 needs the evaluation set and a replay of the last 50 runs with the same accepted outputs", () => {
 	const l2 = run(L1, judged(20)).rung;
 	assert.equal(run(l2, [{ kind: "replayed", runs: 49, matched: 49, eval_passed: true }]).rung.level, "L2");

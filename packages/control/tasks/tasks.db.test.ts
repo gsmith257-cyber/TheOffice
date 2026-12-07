@@ -36,10 +36,13 @@ let server: http.Server;
 let runnerPool: pg.Pool;
 let consolePool: pg.Pool;
 let registry: Registry;
-const w = { entity: "", a: "", b: "", gm: "", gmB: "", worker: "", reviewer: "" };
+const w = { entity: "", a: "", b: "", gm: "", gmB: "", worker: "", reviewer: "", owner: "" };
 const reviews: unknown[] = [];
 let verdictOf: (x: unknown) => { accepted: boolean; reviewer?: string } = () => ({ accepted: true });
+// How long the reviewer takes, so two judgments of one run can both reach it before either records.
+let pause = 0;
 const review: Reviewer = async (x) => {
+	if (pause) await new Promise((r) => setTimeout(r, pause));
 	reviews.push(x);
 	const v = verdictOf(x);
 	return { reviewer: v.reviewer ?? w.reviewer, accepted: v.accepted, reason: v.accepted ? null : "not what the task asked" };
@@ -51,6 +54,7 @@ function fixtureTypes(dir: string) {
 	cpSync(join(REPO, "task-types"), dir, { recursive: true });
 	mkdirSync(join(dir, "support"));
 	const object = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+	const text = { type: "string" };
 	const input = object({ business: { type: "string" }, customer_email: { type: "string", "x-data-class": "customer_personal" } });
 	writeFileSync(
 		join(dir, "support", "refund.json"),
@@ -63,6 +67,18 @@ function fixtureTypes(dir: string) {
 	);
 	writeFileSync(join(dir, "support", "refund.md"), "# Refund fixture\n");
 	writeFileSync(join(dir, "support", "refund.eval.json"), JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x", customer_email: "a@example.com" }, output: { amount_cents: 500 }, accepted: true }] }));
+	// A reviewer-accepted note that touches neither money nor customer data, for the ladder's races.
+	writeFileSync(
+		join(dir, "support", "note.json"),
+		JSON.stringify({
+			name: "support.note", role: "worker", skill: "support", opens_with: null, sandbox: false, reusable_kind: null, tier: "fast",
+			budget: { calls: 10, tokens: 20000, usage_bps: 10 }, tools: ["query", "report"], input: object({ business: text }),
+			output: { kind: "note.result", schema: object({ summary: text }) },
+			acceptance: { kind: "reviewer", tier: "strong" }, eval_set: "support/note.eval.json", playbook: "support/note.md",
+		}),
+	);
+	writeFileSync(join(dir, "support", "note.md"), "# Note fixture\n");
+	writeFileSync(join(dir, "support", "note.eval.json"), JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x" }, output: { summary: "ok" }, accepted: true }] }));
 }
 
 before(async () => {
@@ -77,11 +93,11 @@ before(async () => {
 	tmp = mkdtempSync(join(tmpdir(), "tasks-"));
 	fixtureTypes(join(tmp, "task-types"));
 	registry = loadTaskTypes(join(tmp, "task-types"));
-	for (const k of ["entity", "a", "b", "gm", "gmB", "worker", "reviewer"] as const) w[k] = newId(k === "entity" ? "legal_entity" : k === "a" || k === "b" ? "business" : "role");
+	for (const k of ["entity", "a", "b", "gm", "gmB", "worker", "reviewer", "owner"] as const) w[k] = newId(k === "entity" ? "legal_entity" : k === "a" || k === "b" ? "business" : "role");
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [w.entity]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), w.entity, operating]);
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Quiet Hours Audio', 'operating'), ($2, $3, 'Ledger Lane', 'watch')", [w.a, w.b, w.entity]);
-	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, $4, 'gm'), ($5, $2, 'worker'), ($6, null, 'independent-reviewer')", [w.gm, w.a, w.gmB, w.b, w.worker, w.reviewer]);
+	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, $4, 'gm'), ($5, $2, 'worker'), ($6, null, 'independent-reviewer'), ($7, null, 'owner')", [w.gm, w.a, w.gmB, w.b, w.worker, w.reviewer, w.owner]);
 	tc = taskControl({ pool: s.control, registry, policy: operating.loop.ladder, review });
 	await tc.sync();
 	server = await toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant }).listen(0);
@@ -108,9 +124,9 @@ const state = async (type: string, business: string | null) =>
 	(await s.admin.query("select s.level, s.runs, s.accepted, s.held, s.level_runs from task_type_state s join task_type t on t.id = s.task_type where t.name = $1 and coalesce(s.business, '') = coalesce($2, '')", [type, business])).rows[0];
 
 // A finished run of a task that attached `body`, written as the runner and the report tool would, without a session.
-async function ran(task: string, role: string, kind: string, body: unknown): Promise<string> {
+async function ran(task: string, role: string, kind: string, body: unknown, entity: string | null = w.entity): Promise<string> {
 	const run = newId("agent_run");
-	await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, task, role, w.entity]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, task, role, entity]);
 	if (body !== undefined) await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, $3, $4, $5)", [run, task, kind, JSON.stringify(body), sha256(JSON.stringify(body))]);
 	return run;
 }
@@ -275,4 +291,149 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 	mkdirSync(join(dir, "developer"));
 	writeFileSync(join(dir, "developer", "fix.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "gm", "daily_review.json"), "utf8")), name: "developer.fix", role: "worker", skill: "developer", sandbox: true, opens_with: null, eval_set: "gm/daily_review.eval.json", playbook: "gm/daily_review.md" }));
 	assert.throws(() => loadTaskTypes(dir), (e: Error) => e instanceof BadRegistry && /developer\.fix: a development task type opens with \/pstack:poteto-mode/.test(e.message));
+});
+
+// Fix round 1: the verifier's probes, as tests.
+async function noteTask(business: string) {
+	const o = await tc.open({ type: "support.note", entity: w.entity, business, owner: w.worker, input: { business }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	return o.task;
+}
+const noteRun = async (business: string, body: unknown = { summary: "ok" }) => ran(await noteTask(business), w.worker, "note.result", body);
+const refusal = (j: { ok: boolean; reason?: string }) => (j.ok ? "ok" : j.reason);
+// A control pool that runs hooks[n] before its nth explicit connect(): each transaction of judgeRun takes one, so a
+// hook lands between its level read and its write.
+function racing(hooks: Record<number, () => Promise<unknown>>): pg.Pool {
+	let n = 0;
+	return new Proxy(s.control, {
+		get(target, prop) {
+			if (prop === "connect")
+				return async (...args: unknown[]) => {
+					if (!args.length) await hooks[++n]?.();
+					return (target.connect as (...a: unknown[]) => unknown).apply(target, args);
+				};
+			const v = Reflect.get(target, prop, target);
+			return typeof v === "function" ? v.bind(target) : v;
+		},
+	});
+}
+
+test("a level change between judgeRun's read and its write is never recorded: control judges again at the rung's level, once (probe PA5)", async () => {
+	await judged(await noteRun(w.b));
+	const scope = { task_type: "support.note", entity: w.entity, business: w.b };
+	const toL2 = () => s.admin.query("update task_type_state set level = 'L2', level_runs = 0, level_accepted = 0 where task_type = (select id from task_type where name = 'support.note') and business = $1", [w.b]);
+	const incident = (ref: string) => () => tc.ladder(scope, { kind: "incident", class: "data", ref }, null);
+	const raced = (hooks: Record<number, () => Promise<unknown>>) => taskControl({ pool: racing(hooks), registry, policy: operating.loop.ladder, review, draw: () => 9999 });
+	await toL2();
+	// The incident lands after the read at L2: the unsampled verdict is dropped and the run is judged again at L1.
+	let before = reviews.length;
+	const run = await noteRun(w.b);
+	const j = await raced({ 2: incident("inc-race") }).judgeRun(run);
+	assert.ok(j.ok, JSON.stringify(j));
+	assert.deepEqual([j.verdict.via, j.level, reviews.length - before], ["reviewer", "L1", 1]);
+	assert.deepEqual((await s.admin.query("select via, level from task_acceptance where run = $1", [run])).rows, [{ via: "reviewer", level: "L1" }]);
+	// The level changes during the second judgment too: control records nothing and says why.
+	await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-race" }, w.reviewer);
+	await toL2();
+	before = reviews.length;
+	const run2 = await noteRun(w.b);
+	const k = await raced({ 2: incident("inc-race-2"), 4: toL2 }).judgeRun(run2);
+	assert.equal(refusal(k), "level_changed");
+	assert.equal(reviews.length - before, 1);
+	assert.equal((await s.admin.query("select from task_acceptance where run = $1", [run2])).rowCount, 0);
+});
+
+test("two judgeRun calls for one run record one verdict, and the one that loses the insert returns it (probe PA6)", async () => {
+	await judged(await noteRun(w.a));
+	const runs = async () => (await state("support.note", w.a)).runs;
+	const counted = await runs();
+	const run = await noteRun(w.a);
+	pause = 50;
+	try {
+		const [x, y] = await Promise.all([tc.judgeRun(run), tc.judgeRun(run)]);
+		assert.ok(x.ok && y.ok, JSON.stringify([x, y]));
+		assert.deepEqual(x.verdict, y.verdict);
+	} finally {
+		pause = 0;
+	}
+	assert.equal((await s.admin.query("select from task_acceptance where run = $1", [run])).rowCount, 1);
+	assert.equal((await runs()) - counted, 1);
+});
+
+test("a reviewer given by name is refused by name, not by a database error (probe PA1b)", async () => {
+	const run = await noteRun(w.a);
+	verdictOf = () => ({ accepted: true, reviewer: "independent-reviewer" });
+	try {
+		assert.equal(refusal(await tc.judgeRun(run)), "unknown_reviewer");
+	} finally {
+		verdictOf = () => ({ accepted: true });
+	}
+	assert.equal((await s.admin.query("select from task_acceptance where run = $1", [run])).rowCount, 0);
+});
+
+test("adhoc never steps the ladder or files the L2 item, and every adhoc result is reviewed (probe PL5)", async () => {
+	const before = reviews.length;
+	for (const word of "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform".split(" ")) {
+		const a = await tc.openAdhoc({ entity: w.entity, business: w.b, owner: w.worker, identity: "worker", skill: "support", description: `Sort the ${word} folder`, deadline: deadline() });
+		assert.ok(a.ok, JSON.stringify(a));
+		assert.equal((await judged(await ran(a.task, w.worker, "adhoc.result", { summary: "sorted" }))).verdict.via, "reviewer");
+	}
+	assert.equal(reviews.length - before, 21);
+	assert.deepEqual(await state("adhoc", w.b), { level: "L1", runs: 21, accepted: 21, held: false, level_runs: 0 });
+	assert.equal((await s.admin.query("select from improvement_item i join task_type t on t.id = i.task_type where t.name = 'adhoc'")).rowCount, 0);
+});
+
+test("only a reviewer who is not a claimant, reviewing the incident that holds the task type, releases it (probe PL3)", async () => {
+	const scope = { task_type: "support.note", entity: w.entity, business: w.a };
+	await tc.ladder(scope, { kind: "incident", class: "money", ref: "inc-real" }, null);
+	const review = (ref: string, by: string | null) => tc.ladder(scope, { kind: "incident_reviewed", ref }, by);
+	assert.equal(refusal(await review("inc-unrelated", w.reviewer)), "wrong_incident");
+	assert.equal(refusal(await review("inc-real", null)), "no_reviewer");
+	assert.equal(refusal(await review("inc-real", "independent-reviewer")), "unknown_reviewer");
+	assert.equal(refusal(await review("inc-real", w.worker)), "self_review");
+	assert.equal((await state("support.note", w.a)).held, true);
+	assert.equal(refusal(await review("inc-real", w.reviewer)), "ok");
+	assert.equal((await state("support.note", w.a)).held, false);
+	assert.deepEqual((await events("task_type.incident_reviewed")).at(-1), { task_type: "support.note", business: w.a, incident: "inc-real" });
+});
+
+test("judgeRun scopes a run by its task's entity, and refuses a run recorded under another entity or none (probe PC2)", async () => {
+	const other = newId("legal_entity");
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	const task = await noteTask(w.a);
+	assert.equal(refusal(await tc.judgeRun(await ran(task, w.worker, "note.result", { summary: "x" }, other))), "entity_mismatch");
+	assert.equal(refusal(await tc.judgeRun(await ran(task, w.worker, "note.result", { summary: "x" }, null))), "run_without_entity");
+	assert.equal((await s.admin.query("select from task_type_state where entity = $1", [other])).rowCount, 0);
+});
+
+test("an acceptance row names a run of its own task (probe PA2)", async () => {
+	const [x, y] = [await noteTask(w.a), await noteTask(w.a)];
+	const run = await ran(x, w.worker, "note.result", { summary: "x" });
+	await assert.rejects(
+		s.control.query("insert into task_acceptance (run, task, task_type, claimant, via, accepted, reviewer, level, usage_bps) select $1, $2, task_type, $3, 'reviewer', true, $4, 'L1', 0 from task where id = $2", [run, y, w.worker, w.reviewer]),
+		/foreign key/,
+	);
+	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [y]), /done needs an accepted result/);
+});
+
+test("adhoc work described by punctuation alone is refused", async () => {
+	const a = await tc.openAdhoc({ entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "!!! ???", deadline: deadline() });
+	assert.equal(refusal(a), "bad_input");
+});
+
+test("a task of a type outside the registry reaches done on the owner's recorded acceptance, never its owner role's own", async () => {
+	// The mail connector opens tasks of types the registry does not hold (packages/connectors/m365-mail/store.ts).
+	const tty = newId("task_type");
+	const task = newId("task");
+	await s.admin.query("insert into task_type values ($1, 'mail.draft_left', 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, w.a, tty, w.gm]);
+	const accept = (by: string) => tc.acceptByPerson({ task, by, accepted: true, reason: null });
+	assert.equal(refusal(await accept(w.gm)), "self_review");
+	assert.equal(refusal(await accept(w.worker)), "wrong_person");
+	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [task]), /done needs an accepted result/);
+	assert.equal(refusal(await accept(w.owner)), "ok");
+	await s.control.query("update task set state = 'done' where id = $1", [task]);
+	assert.deepEqual((await events("task.judged")).at(-1), { task, task_type: "mail.draft_left", via: "person", accepted: true, by: w.owner });
+	// A registered task type that a reviewer accepts is never closed by a person.
+	assert.equal(refusal(await tc.acceptByPerson({ task: await noteTask(w.a), by: w.owner, accepted: true, reason: null })), "not_person_accepted");
 });
