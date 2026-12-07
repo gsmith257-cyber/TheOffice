@@ -14,6 +14,8 @@ import { test } from "../../db/db-test.ts";
 import { type OfferOf, postProcessorEvents } from "../ledger/processor.ts";
 import { close, hoursAfter, type Scratch, scratch } from "../treasury/fixture.ts";
 import { caseState, decideCase, openCase, referCase, reopenDue, tx } from "./cases.ts";
+import { CHECKS } from "./checks.ts";
+import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { refundCountryCases } from "./country.ts";
 import { launchBlockers, openCheckout, runLaunchGate } from "./gate.ts";
 import { loadPlaybooks, mergePatch } from "./playbook.ts";
@@ -29,6 +31,7 @@ const SALE_AT = Math.floor((Date.now() - 6 * DAY) / 1000) * 1000;
 const offerOf: OfferOf = () => ({ refund_window_days: 30, delivered_at: null });
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
 const PLAYBOOKS = loadPlaybooks();
+const LIB = loadLibrary();
 const BASES = PLAYBOOKS.bases;
 // The UTC day `days` after T1, counted here rather than with the code's own helper.
 const daysAfterT1 = (days: number) => new Date(Date.parse(T1) + days * DAY).toISOString().slice(0, 10);
@@ -127,12 +130,20 @@ test("Result in production: checkout also needs counsel's confirmation of every 
 	const w = await world();
 	const once = onceOf(w);
 	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_1", T1)).passed);
+	// Counsel's records land one by one, so the blockers are whichever sources and templates lack one today.
+	const cites = [...new Set(PLAYBOOKS.launch.filter((p) => CHECKS[p.check].applies(once.offer)).flatMap((p) => p.cites))].sort();
+	const templates = [...new Set(Object.values(once.offer.documents).map((d) => d.template))].sort();
+	const unconfirmed = [
+		...cites.filter((id) => !sourceConfirmed(LIB.sources.get(id)!)).map((id) => `unconfirmed_source:${id}`),
+		...templates.filter((id) => !templateConfirmed(LIB.templates.get(id)!)).map((id) => `unconfirmed_template:${id}`),
+	];
+	assert.ok(cites.length > 0 && templates.length > 0);
 	const live = await launchBlockers(s.control, once.offer, "production");
-	assert.ok(live.includes("unconfirmed_source:cfr-16-316.2p") && live.includes("unconfirmed_template:refund-policy"), live.join());
-	assert.ok(!live.some((b) => b.startsWith("no_pass")));
-	assert.deepEqual(await openCheckout(s.control, { ...w.receiver, environment: "production" }, once.offer, order("ord_1")), { ok: false, reason: "launch_gate", blockers: live });
-	assert.equal(checkouts(w), 0, "nothing reached Stripe");
-	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_2"))).ok, true, "the same offer opens on a development connector");
+	assert.deepEqual(live, unconfirmed);
+	const opened = await openCheckout(s.control, { ...w.receiver, environment: "production" }, once.offer, order("ord_1"));
+	assert.deepEqual(opened, live.length ? { ok: false, reason: "launch_gate", blockers: live } : { ok: true, url: (opened as { url?: string }).url });
+	assert.equal(checkouts(w), live.length ? 0 : 1, "Stripe sees a production checkout only once counsel confirmed everything");
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_2"))).ok, true, "a development connector needs no counsel record");
 	const decisions = (await events(w, "case.decided", (await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_2", T1)).case)).length;
 	await assert.rejects(runLaunchGate(s.control, w.cx, { ...w.receiver, environment: "production" }, once, "rehearsal_3", T1), /not_rehearsal/, "a gate run passes only in rehearsal");
 	assert.equal(decisions, 2);
