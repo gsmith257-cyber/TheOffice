@@ -16,7 +16,7 @@ import { close, hoursAfter, type Scratch, scratch } from "../treasury/fixture.ts
 import { caseState, decideCase, openCase, referCase, reopenDue, tx } from "./cases.ts";
 import { CHECKS } from "./checks.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
-import { refundCountryCases } from "./country.ts";
+import { type CountryRun, refundCountryCases } from "./country.ts";
 import { launchBlockers, openCheckout, runLaunchGate } from "./gate.ts";
 import { loadPlaybooks, mergePatch } from "./playbook.ts";
 import type { Venture } from "./venture.ts";
@@ -293,4 +293,22 @@ test("G-51: two runs at once submit one refund of what the charge has left, deci
 	const requested = (await s.admin.query("select (action ->> 'amount_cents')::int as amount from action_request where action ->> 'original_charge' = $1", [sale.charge])).rows.map((r) => r.amount);
 	assert.deepEqual(requested, [4900]);
 	assert.equal((await events(w, "case.decided", id)).length, 1);
+});
+
+// The interleaving that test may not hit, made certain: a second run starts and finishes after the first run's refund
+// is recorded and before it decides the case.
+test("G-51: a case another run decided meanwhile stays as that run decided it, and the first run does not fail", async () => {
+	const w = await world();
+	const { sale, id } = await caSale(w);
+	const o = { task: () => w.task, at: T1, expires_at: WEEK };
+	let second: CountryRun | undefined;
+	const first = await refundCountryCases(s.control, w.cx, { ...w.a, submit: async (r) => {
+		const out = await w.a.submit(r);
+		second ??= await refundCountryCases(s.control, w.cx, w.a, o);
+		return out;
+	} }, o);
+	assert.deepEqual(second, { submitted: [], decided: [id], refused: [] }, "the second run sees the first's refund and nothing left");
+	assert.deepEqual([first.submitted.map((x) => x.amount_cents), first.decided, first.refused], [[4900], [], []]);
+	assert.equal((await events(w, "case.decided", id)).length, 1);
+	assert.deepEqual((await s.admin.query("select (action ->> 'amount_cents')::int as amount from action_request where action ->> 'original_charge' = $1", [sale.charge])).rows.map((r) => r.amount), [4900]);
 });
