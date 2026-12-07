@@ -23,14 +23,14 @@ const LEVEL: Record<Level, string> = { L1: "every result reviewed", L2: "a sampl
 const isAdhoc = (r: TaskTypeRow) => r.taskType === "adhoc";
 
 function next(r: TaskTypeRow, p: LadderPolicy | null): string {
-	if (isAdhoc(r)) return "No level: a reviewer checks every adhoc result, and the third repeat of the same work proposes a task type";
+	if (isAdhoc(r)) return "The third repeat of the same work proposes a task type";
 	if (r.held) return "Held after an incident until that incident's review decides";
 	if (r.level === "L3") return "Agents handle only the exceptions code raises";
 	if (r.level === "L2") return p ? `L3 once code passes the evaluation set and replays the last ${p.l3_replay_runs} runs` : "L3 once code passes the evaluation set and the replay";
 	return p ? `${r.levelRuns} of ${p.l2_min_runs} runs, ${rate(r.levelAccepted, r.levelRuns)} accepted of the ${p.l2_min_accepted_bps / 100}% needed for L2` : `${r.levelRuns} runs at L1, ${rate(r.levelAccepted, r.levelRuns)} accepted`;
 }
 
-const level = (r: TaskTypeRow) => (isAdhoc(r) ? h`<span class="pill">none</span> <span class="sub">every result reviewed</span>` : h`<span class="pill level-${r.level.toLowerCase()}">${r.level}</span> <span class="sub">${LEVEL[r.level]}</span>`);
+const level = (r: TaskTypeRow) => (isAdhoc(r) ? h`<span class="pill">none</span> <span class="sub">off the ladder, every result reviewed</span>` : h`<span class="pill level-${r.level.toLowerCase()}">${r.level}</span> <span class="sub">${LEVEL[r.level]}</span>`);
 
 export function taskTypesPage(rows: readonly TaskTypeRow[], ladder: LadderPolicy | null = null): Html {
 	const intro = ladder
