@@ -12,13 +12,14 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { test } from "../../db/db-test.ts";
 import { type OfferOf, postProcessorEvents } from "../ledger/processor.ts";
+import { refundLeft } from "../authority/authority.ts";
 import { close, hoursAfter, type Scratch, scratch } from "../treasury/fixture.ts";
-import { caseState, decideCase, openCase, referCase, reopenDue, tx } from "./cases.ts";
+import { CaseRefused, caseState, decideCase, openCase, referCase, reopenCase, reopenDue, tx } from "./cases.ts";
 import { CHECKS } from "./checks.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { type CountryRun, refundCountryCases } from "./country.ts";
 import { launchBlockers, openCheckout, runLaunchGate } from "./gate.ts";
-import { loadPlaybooks, mergePatch } from "./playbook.ts";
+import { loadPlaybooks, mergePatch, ref } from "./playbook.ts";
 import type { Venture } from "./venture.ts";
 
 const SECRET = "whsec_fixture";
@@ -192,6 +193,91 @@ test("Lifecycle: an open case is decided only under a reviewed playbook that mat
 	assert.deepEqual((await events(w, "case.decided", opened.case)).map((d) => d.human), [counsel]);
 });
 
+const refusedFor = (reason: CaseRefused["reason"]) => (e: unknown) => e instanceof CaseRefused && e.reason === reason;
+
+test("Lifecycle: a playbook decides with the outcome it states at its version, and a referred case takes only a human decision from whom it went to, named, on a real day no later than today", async () => {
+	const w = await world();
+	const billing = { reason: "billing_country_outside_checkout_countries", activity: "sale", authorities: [], affected: null, review_on: "2027-01-07" };
+	const open = async () => (await tx(s.control, (c) => openCase(c, w.cx, w.business, billing, T1))).case;
+	const decide = (ctx: typeof w.cx, id: string, d: Record<string, unknown>) => tx(s.control, (c) => decideCase(c, ctx, id, { outcome: "block", conditions: [], review_on: "2027-01-07", ...d } as never, T1));
+	const id = await open();
+	await assert.rejects(decide(w.cx, id, { outcome: "allow", playbooks: ["case.billing_country@1"] }), refusedFor("no_matching_playbook"), "its playbook states block");
+	await assert.rejects(decide(w.cx, id, { playbooks: ["case.billing_country@2"] }), refusedFor("no_matching_playbook"), "a version not in force");
+	await decide(w.cx, id, { playbooks: ["case.billing_country@1"] });
+
+	// A referred case takes no playbook decision, even from the playbook whose trigger is its reason.
+	const referred = await open();
+	await tx(s.control, (c) => referCase(c, w.cx, referred, { to: "counsel", reason: "the playbook leaves this one open" }, T1));
+	for (const ctx of [w.cx, w.ox]) await assert.rejects(decide(ctx, referred, { playbooks: ["case.billing_country@1"] }), refusedFor("no_human_decision"));
+	// The latest day a decision may carry is the day the decision is recorded, anywhere on Earth (UTC+14).
+	const latest = new Date(Date.parse(T1) + 14 * 3_600_000).toISOString().slice(0, 10);
+	const dayAfterLatest = new Date(Date.parse(`${latest}T00:00:00.000Z`) + DAY).toISOString().slice(0, 10);
+	for (const human of [
+		{ ...counsel, by: "accountant" },
+		{ ...counsel, name: 42 },
+		{ ...counsel, name: " " },
+		{ ...counsel, decided_on: "2026-12-8" },
+		{ ...counsel, decided_on: "8 December 2026" },
+		{ ...counsel, decided_on: "2027-02-30" },
+		{ ...counsel, decided_on: "2026-99-99" },
+		{ ...counsel, decided_on: "2099-01-01" },
+		{ ...counsel, decided_on: dayAfterLatest },
+	])
+		await assert.rejects(decide(w.ox, referred, { human }), refusedFor("no_human_decision"), JSON.stringify(human));
+	assert.equal(await caseState(s.control, referred), "referred");
+	await decide(w.ox, referred, { human: { ...counsel, decided_on: latest } });
+
+	// A human decision names counsel, the accountant or the owner, whatever the referral named.
+	const elsewhere = await open();
+	await tx(s.control, (c) => referCase(c, w.cx, elsewhere, { to: "ceo" as never, reason: "a referral to no one who decides" }, T1));
+	await assert.rejects(decide(w.ox, elsewhere, { human: { ...counsel, by: "ceo" } }), refusedFor("no_human_decision"));
+});
+
+test("Lifecycle: no caller decides, refers or reopens a case of another entity, that entity's compliance role and owner included", async () => {
+	const a = await world();
+	const b = await world();
+	const billing = await tx(s.control, (c) => openCase(c, a.cx, a.business, { reason: "billing_country_outside_checkout_countries", activity: "sale", authorities: [], affected: null, review_on: "2027-01-07" }, T1));
+	const held = await tx(s.control, (c) => openCase(c, a.cx, a.business, { reason: "refund_policy_question", activity: "refund", authorities: [], affected: "refund" as const, review_on: "2027-01-07" }, T1));
+	await assert.rejects(tx(s.control, (c) => decideCase(c, b.cx, billing.case, { outcome: "block", playbooks: ["case.billing_country@1"], conditions: [], review_on: "2027-01-07" }, T1)), refusedFor("unknown_case"));
+	await assert.rejects(tx(s.control, (c) => referCase(c, b.cx, held.case, { to: "counsel", reason: "no playbook covers it" }, T1)), refusedFor("unknown_case"));
+	await tx(s.control, (c) => referCase(c, a.cx, held.case, { to: "counsel", reason: "no playbook covers it" }, T1));
+	await assert.rejects(tx(s.control, (c) => decideCase(c, b.ox, held.case, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, T1)), refusedFor("unknown_case"));
+	assert.equal((await s.admin.query("select from event where type = 'case.decided' and payload ->> 'case' = any($1)", [[billing.case, held.case]])).rowCount, 0);
+	assert.deepEqual((await activeHolds(held.case)).map((h) => h.kind), ["refund"]);
+
+	await tx(s.control, (c) => decideCase(c, a.ox, held.case, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, T1));
+	await assert.rejects(tx(s.control, (c) => reopenCase(c, b.cx, held.case, "source_changed", T1)), refusedFor("unknown_case"));
+	assert.deepEqual(await activeHolds(held.case), [], "B's refused reopen held nothing again");
+	assert.deepEqual(await reopenDue(s.control, b.cx, "2027-01-07T00:00:00.000Z" as Instant, []), [], "B's daily job reopens none of A's cases");
+});
+
+test("G-49: only a gate run's record of the case's own digest decides a launch case, so neither a decision by hand nor a referral's human decision opens checkout", async () => {
+	const w = await world();
+	const failing = onceOf(w, { offer: { refund_window_days: 3 } });
+	const run = await runLaunchGate(s.control, w.cx, w.receiver, failing, "rehearsal_1", T1);
+	assert.equal(run.passed, false);
+	const due = PLAYBOOKS.launch.filter((p) => CHECKS[p.check].applies(failing.offer));
+	const [blocked] = await events(w, "case.decided", run.case);
+	const passing = await runLaunchGate(s.control, w.cx, w.receiver, onceOf(w), "rehearsal_2", T1);
+	assert.ok(passing.passed);
+	const [passed] = await events(w, "case.decided", passing.case);
+
+	await tx(s.control, (c) => reopenCase(c, w.cx, run.case, "decided by hand", T1));
+	const hand = (d: Record<string, unknown>) => tx(s.control, (c) => decideCase(c, w.cx, run.case, { outcome: "allow", playbooks: due.map(ref), conditions: [], review_on: "2027-01-07", ...d } as never, T1));
+	await assert.rejects(hand({}), refusedFor("no_matching_playbook"), "no gate run's record");
+	await assert.rejects(hand({ launch: blocked.launch }), refusedFor("no_matching_playbook"), "its run failed");
+	await assert.rejects(hand({ launch: passed.launch }), refusedFor("no_matching_playbook"), "a run of another digest");
+	await assert.rejects(hand({ launch: { ...blocked.launch, failures: [] }, playbooks: ["case.billing_country@1"] }), refusedFor("no_matching_playbook"), "a case playbook");
+	await assert.rejects(hand({ launch: { ...blocked.launch, failures: [] }, playbooks: due.map((p) => `${p.id}@${p.version + 1}`) }), refusedFor("no_matching_playbook"), "versions not in force");
+
+	await tx(s.control, (c) => referCase(c, w.cx, run.case, { to: "counsel", reason: "asked to pass it by hand" }, T1));
+	await tx(s.control, (c) => decideCase(c, w.ox, run.case, { outcome: "allow", human: counsel, playbooks: due.map(ref), launch: blocked.launch, conditions: [], review_on: "2027-01-07" } as never, T1));
+	const blockers = due.map((p) => `no_pass:${p.check}`);
+	assert.deepEqual(await launchBlockers(s.control, failing.offer, "development"), blockers);
+	assert.deepEqual(await openCheckout(s.control, w.receiver, failing.offer, order("ord_1")), { ok: false, reason: "launch_gate", blockers });
+	assert.equal(checkouts(w), 0);
+});
+
 test("G-48: opening a case holds its action class in the same transaction, a capability for it is refused while the case is referred, and allow releases the hold with its conditions", async () => {
 	const w = await world();
 	const sale = w.fake.pay(4900);
@@ -309,6 +395,49 @@ test("G-51: a case another run decided meanwhile stays as that run decided it, a
 	} }, o);
 	assert.deepEqual(second, { submitted: [], decided: [id], refused: [] }, "the second run sees the first's refund and nothing left");
 	assert.deepEqual([first.submitted.map((x) => x.amount_cents), first.decided, first.refused], [[4900], [], []]);
-	assert.equal((await events(w, "case.decided", id)).length, 1);
+	const decisions = await events(w, "case.decided", id);
+	assert.deepEqual(decisions.map((d) => d.conditions), [[`${sale.charge} has nothing left to refund: ${first.submitted[0]?.request} covers it`]], "the decision names the refund that covers the charge");
 	assert.deepEqual((await s.admin.query("select (action ->> 'amount_cents')::int as amount from action_request where action ->> 'original_charge' = $1", [sale.charge])).rows.map((r) => r.amount), [4900]);
+});
+
+// The other order: a second run starts and finishes after the first run read what is left and before its refund is
+// recorded, so the authority refuses the first run's refund as more than the charge has left.
+test("G-51: a run whose refund another run's refund made too large reports no refusal, and the one decision names the refund that covers the charge", async () => {
+	const w = await world();
+	const { sale, id } = await caSale(w);
+	const o = { task: () => w.task, at: T1, expires_at: WEEK };
+	let second: CountryRun | undefined;
+	const first = await refundCountryCases(s.control, w.cx, { ...w.a, submit: async (r) => {
+		second ??= await refundCountryCases(s.control, w.cx, w.a, o);
+		return w.a.submit(r);
+	} }, o);
+	assert.deepEqual([second?.submitted.map((x) => x.amount_cents), second?.decided, second?.refused], [[4900], [id], []]);
+	assert.deepEqual(first, { submitted: [], decided: [], refused: [] }, "the case is handled, so nothing is refused");
+	const decisions = await events(w, "case.decided", id);
+	assert.deepEqual(decisions.map((d) => d.refund?.request), [second?.submitted[0]?.request]);
+});
+
+// Known limit (docs/spec/11-legal-compliance.md, "What is not wired yet"): Stripe reports a charge's refunds as one
+// running total with no refund ids, so what is left cannot tell whether that total already holds a refund the
+// executor sent. It takes the larger of the two, which reads high while a refund made outside the system is reported
+// and a sent one is not yet. Stripe refuses the excess when the refund executes, so no money moves beyond the charge.
+test("Known limit, G-51: after an outside refund is reported, a sent refund not yet reported counts only in the larger of the two, so G-51 asks for more than is left and Stripe refuses the excess", async () => {
+	const w = await world();
+	const { sale, id } = await caSale(w);
+	const charge = w.fake.charges.find((c) => c.id === sale.charge)!;
+	charge.refunded = 2000; // a refund made from Stripe's dashboard, outside the system
+	await w.deliver(w.fake.refundedDelivery(sale.charge));
+	assert.equal(ok(await w.ex.execute(ok(await w.refundRequest(sale.charge, 1000)).cap)).state, "succeeded");
+	ok(await w.a.submit({ requester: w.role.gm, task: w.task, draft: { kind: "refund", entity: w.entity, business: w.business, charge: sale.charge, amount_cents: 500, expires_at: WEEK }, at: T1 }));
+	assert.equal(charge.amount - charge.refunded - 500, 1400, "what is really left");
+	assert.equal(await refundLeft(s.control, w.entity, w.business, sale.charge), 2400, "4,900 less the larger of 2,000 reported and 1,000 sent, less 500 not yet sent");
+
+	const run = await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK });
+	assert.deepEqual([run.submitted.map((x) => [x.case, x.amount_cents]), run.decided], [[[id, 2400]], [id]]);
+	const request = run.submitted[0]!.request;
+	const hop = (await s.admin.query("select approvers from approval_hop where action_request = $1", [request])).rows[0]?.approvers as RoleTitle[];
+	ok(await w.a.decide({ request, approver: w.role[hop[0]!], outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
+	ok(await w.a.reserve({ request, at: T1 }));
+	assert.equal(ok(await w.ex.execute(ok(await w.a.issue({ request, at: T1 })))).state, "failed");
+	assert.equal(charge.refunded, 3000, "Stripe refused the excess, so no money moved for it");
 });
