@@ -64,7 +64,7 @@ const ADHOC_FIELDS = ["name", "usual_budget", "tools", "acceptance", "output", "
 const CUSTOMER = new Set<DataClass>(["customer_personal", "payment_reference"]);
 // The agent tools that never reach authority (packages/control/tools/server.ts). Every other tool, request_action and
 // decide today, can move money, so a task type granted one touches money whatever its schemas say.
-export const NO_MONEY_TOOLS: readonly string[] = ["query", "report", "submit", "consult", "propose_claim", "propose_improvement"];
+const NO_MONEY_TOOLS: readonly string[] = ["query", "report", "submit", "consult", "propose_claim", "propose_improvement"];
 const NAME = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
 
 class Bad extends Error {}
