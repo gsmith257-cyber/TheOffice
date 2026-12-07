@@ -8,6 +8,7 @@ import type http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { type LegalEntityId, newId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -500,6 +501,23 @@ async function openRun(role: string, key: string, sandbox = false) {
 }
 const now = () => new Date().toISOString() as Instant;
 const topSeq = async () => Number((await s.admin.query("select coalesce(max(seq), 0) as n from event where chain = 'general'")).rows[0].n);
+// The runner's end of a run that openRun opened.
+const finishRun = (run: string) => ledger.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
+// control's pool, whose transactions run each statement through `query`, given the client it would run on.
+const controlWith = (query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
+	({
+		query: (sql: string, p?: unknown[]) => s.control.query(sql, p),
+		connect: async () => {
+			const c = await s.control.connect();
+			return new Proxy(c, {
+				get(t, k) {
+					if (k === "query") return (sql: string, p?: unknown[]) => query(t, sql, p);
+					const v = (t as never)[k];
+					return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+				},
+			});
+		},
+	}) as unknown as pg.Pool;
 
 test("a call through authority commits nothing unless both its rows do: a GM's wind-down request and the CEO's decision, with either row refused (G-70)", async () => {
 	const [owner, signing] = [generateKeyPairSync("ed25519"), generateKeyPairSync("ed25519")];
@@ -549,8 +567,7 @@ test("a call that reaches control as its run finishes is refused, so nothing a r
 	// The run finishes once control has read it as open and before control writes anything for the call.
 	const finishingFirst = (run: string) => {
 		let finished: Promise<void> | null = null;
-		const finish = () =>
-			(finished ??= ledger.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } }));
+		const finish = () => (finished ??= finishRun(run));
 		return {
 			query: async (sql: string, p?: unknown[]) => (sql.includes("append_event") && (await finish()), s.control.query(sql, p)),
 			connect: async () => (await finish(), s.control.connect()),
@@ -571,6 +588,26 @@ test("a call that reaches control as its run finishes is refused, so nothing a r
 	);
 });
 
+test("a run's end waits for a call that control found open, so the call's rows come before agent_run.finished (G-70)", async () => {
+	const key = "4".repeat(64);
+	const run = await openRun(world.gm, key);
+	const waitsOnLock = async () => (await count("select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_runner' and wait_event_type = 'Lock'", [])) > 0;
+	// Just before the call writes its first row, the runner finishes the run. The call goes on once that finish is done
+	// or waits on a lock.
+	let ending: Promise<void> | null = null;
+	const pool = controlWith(async (c, sql, p) => {
+		if (!ending && sql.includes("append_event")) {
+			let done = false;
+			ending = finishRun(run).finally(() => (done = true));
+			while (!done && !(await waitsOnLock())) await delay(10);
+		}
+		return c.query(sql, p);
+	});
+	const answer = await toolServer({ pool, authority: null, now }).call({ run, key, tool: "report", input: { kind: "venture.daily_report", body: { state: "in time" } } });
+	await ending;
+	assert.deepEqual([answer.ok, (await events(run)).map((e) => e.type)], [true, ["agent.tool_called", "agent.tool_answered", "agent_run.finished"]]);
+});
+
 test("decide on an id that names no action request is refused as unknown_request, and recorded like any refusal", async () => {
 	const key = "6".repeat(64);
 	const run = await openRun(world.gm, key);
@@ -586,19 +623,7 @@ test("a call whose transaction fails to commit gets no answer: the endpoint answ
 	const key = "5".repeat(64);
 	const run = await openRun(world.gm, key);
 	// control's database takes every statement of the call and then fails its commit.
-	const failingCommit = {
-		query: (sql: string, p?: unknown[]) => s.control.query(sql, p),
-		connect: async () => {
-			const c = await s.control.connect();
-			return new Proxy(c, {
-				get(t, k) {
-					if (k === "query") return (sql: string, p?: unknown[]) => (sql === "commit" ? Promise.reject(new Error("fixture: the commit failed")) : t.query(sql, p));
-					const v = (t as never)[k];
-					return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
-				},
-			});
-		},
-	} as unknown as pg.Pool;
+	const failingCommit = controlWith((c, sql, p) => (sql === "commit" ? Promise.reject(new Error("fixture: the commit failed")) : c.query(sql, p)));
 	const srv = await toolServer({ pool: failingCommit, authority: null, now }).listen(0);
 	try {
 		const res = await fetch(`http://127.0.0.1:${port(srv)}/tool`, { method: "POST", body: JSON.stringify({ run, key, tool: "report", input: { kind: "venture.daily_report", body: { state: "uncommitted" } } }) });

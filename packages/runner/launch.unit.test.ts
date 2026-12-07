@@ -122,6 +122,8 @@ test("the start check reads the argument list: either spelling of a flag is the 
 		["--mcp-config naming another file", swap(claude, "--mcp-config", "--mcp-config", "/tmp/other.json"), claude],
 		["--verbose twice", plus(claude, "--verbose"), claude],
 		["--add-dir /", plus(claude, "--add-dir", "/"), claude],
+		["a second prompt", plus(claude, "and another prompt"), claude],
+		["--mcp-config with a second file after its own", swap(claude, "--mcp-config", "--mcp-config", claude.mcpConfigFile, "/tmp/other.json"), claude],
 		["-s danger-full-access", plus(codex, "-s", "danger-full-access"), codex],
 		["--sandbox=danger-full-access", plus(codex, "--sandbox=danger-full-access"), codex],
 		["-c sandbox_mode=danger-full-access", plus(codex, "-c", "sandbox_mode=danger-full-access"), codex],
