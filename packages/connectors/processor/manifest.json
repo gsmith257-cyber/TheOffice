@@ -16,13 +16,14 @@
 		"void_invoice": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/invoices/{invoice}/void" },
 		"open_invoices": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/invoices", "query": { "status": "open", "limit": "100", "starting_after": null } },
 		"balance_transactions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/balance_transactions", "query": { "limit": "100", "payout": null, "starting_after": null } },
-		"payouts": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/payouts", "query": { "limit": "100", "starting_after": null } }
+		"payouts": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/payouts", "query": { "limit": "100", "starting_after": null } },
+		"events": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/events", "query": { "limit": "100", "type": null, "created[gte]": null, "starting_after": null } }
 	},
 	"data_classes": ["business_internal", "payment_reference", "customer_personal"],
 	"auth": {
 		"method": "a restricted API key, and the webhook endpoint's signing secret",
 		"secrets": ["stripe-restricted-key", "stripe-webhook-secret"],
-		"scopes": ["checkout_sessions:write", "refunds:write", "subscriptions:write", "invoices:write", "balance:read", "payouts:read"]
+		"scopes": ["checkout_sessions:write", "refunds:write", "subscriptions:write", "invoices:write", "balance:read", "payouts:read", "events:read"]
 	},
 	"automated_access": { "allowed": true, "clause": "https://stripe.com/legal/ssa", "checked_on": "not yet: the operator reads the clause on the sandbox run, build plan PR-10 Live" },
 	"price": "stripe.com/pricing, read 5 December 2026: a 15-dollar dispute received fee, never returned, a 15-dollar dispute countered fee, returned when the dispute is won, and a 15-dollar dispute appealed fee for appealing a lost one. disputes.fee_cents holds the received and countered fees, what a dispute costs up to its first decision; an appeal costs 15 dollars more. The standard US card pricing was not read: the operator confirms it on the sandbox run.",

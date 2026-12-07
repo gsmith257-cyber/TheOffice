@@ -2,7 +2,7 @@
 // and how to read the provider's answer. Every request leaves through `requestFor`, which allows only the manifest's
 // operations on its endpoints and never a money-movement route (G-57).
 import { createHash } from "node:crypto";
-import type { Action } from "../core/authority/action.ts";
+import type { Action, Restore } from "../core/authority/action.ts";
 import { canonical } from "../core/authority/digest.ts";
 import { bankAllows, isBank, type Manifest, type Method, movesRoute, type Operation, sendsMoney } from "../core/connector/manifest.ts";
 
@@ -25,8 +25,15 @@ export interface Adapter {
 	// Disallowed when the answer shows the write must not go on, and the executor then records no effect.
 	next?(call: Call, answer: unknown, action: Action): Call | null | Promise<Call | null>;
 	// For a write that can leave something at the provider when it ends without its effect, such as a reply draft: the
-	// read that lists what carries the write's key, and the calls that remove each item that answer names.
-	discard?: { list(key: string, action: Action): Call; remove(answer: unknown, action: Action): Call[] };
+	// read that lists what carries the write's key, and the calls that remove each item that answer names and shows
+	// carrying that key. `made`: the write's first call, when its answer names an item before the key is on it, such as
+	// createReply's draft; the id that answer names, which the executor records on the call's receipt; and the call that
+	// removes that item by its id. The executor never searches for an item it has no key or id for.
+	discard?: {
+		list(key: string, action: Action): Call;
+		remove(answer: unknown, action: Action, key: string): Call[];
+		made?: { operation: string; id(answer: unknown): string | null; remove(id: string, action: Action): Call };
+	};
 	// The read that finds the write's effect by its idempotency key, with the action for the route it names (a mail
 	// reply's mailbox).
 	lookup(key: string, action: Action): Call;
@@ -46,9 +53,10 @@ export interface Adapter {
 }
 
 // One write of a runbook's plan. `restore` is the call that puts back what it changes, as the adapter read it before
-// the write, which the write's receipt records for the owner's resume. `left`: a write the adapter will not send,
-// because its target is no longer as the action expects, which the outcome reports as left.
-export type Step = Call & { restore?: Call; left?: true };
+// the write, which the write's provider.called row records for the owner's resume before the write is sent. `left`: a
+// write the adapter will not send, because its target is no longer as the action expects, which the outcome reports
+// as left.
+export type Step = Call & { restore?: Restore; left?: true };
 
 // Milliseconds since the epoch. Tests pass a virtual clock, so waiting out a landing bound takes no real time.
 export type Clock = { now(): number; sleep(ms: number): Promise<void> };
@@ -60,6 +68,16 @@ export type Request = { method: Method; host: string; path: string; query: Reado
 // still land.
 export class NoResponse extends Error {}
 
+// The HTTP status of a provider's error answer, which a transport throws as an Error with a numeric `status` (build plan
+// PR-17), or null for anything else thrown.
+export function errorStatus(e: unknown): number | null {
+	const status = e instanceof Error ? (e as { status?: unknown }).status : undefined;
+	return typeof status === "number" ? status : null;
+}
+
+// A transport sends each request once. It never resends a POST, such as Graph's createReply or send: a provider that
+// keeps no idempotency key would make a second item that no receipt names. An error answer or a lost one goes back to
+// the executor, which resolves it by lookup.
 export interface Transport {
 	send(r: Request): Promise<unknown>;
 }

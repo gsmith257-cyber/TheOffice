@@ -2,12 +2,13 @@
 // transaction, so a crash between them repeats the round and adds nothing. control then opens one task per message.
 //
 // The task system is build plan PR-12a. Until it lands, openTasks is its smallest seam: a `mail.inbound` task owned
-// by the business's GM, due a day after the mail arrived, with its `task.created` event.
+// by the business's GM, due a day after the mail arrived, with its `task.created` event, and a `mail.draft_left` task
+// for a reply that may have left a draft no call could delete.
 import type pg from "pg";
 import type { BusinessId, ConnectorId, LegalEntityId, TaskId } from "../../core/ids.ts";
 import { newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import type { Cursor, InboundMessage } from "./mail.ts";
+import { type Cursor, type InboundMessage, sha256, storableTime } from "./mail.ts";
 
 export const TASK_TYPE = "mail.inbound";
 export const TASK_DUE_HOURS = 24;
@@ -28,19 +29,58 @@ export async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T
 	}
 }
 
-// As office_executor. Returns how many messages were new.
+// Whether Postgres refused one message's own data: a data exception (class 22, such as a NUL in text), a null or a
+// failed check, or a value too large for its index (54000, such as a Graph id of some 3000 bytes). Any other error,
+// such as a missing connector row, would refuse every message, and fails the round.
+const DATA_CODES = new Set(["23502", "23514", "54000"]);
+const refusedData = (e: unknown): e is { code: string; message: string } => {
+	const code = (e as { code?: unknown } | null)?.code;
+	return typeof code === "string" && (code.startsWith("22") || DATA_CODES.has(code));
+};
+
+// Why a message is refused before Postgres sees it, or null. node-postgres would send a lone surrogate as U+FFFD and
+// store another text than Graph's, and a timestamptz takes an ISO time only in the years 1 to 9999.
+function refusal(m: InboundMessage): string | null {
+	const text = { graph_id: m.graph_id, internet_message_id: m.internet_message_id, from: m.from ?? "", reply_to: m.reply_to.join(","), subject: m.subject, body: m.body };
+	for (const [field, v] of Object.entries(text)) if (/\p{Cs}/u.test(v)) return `the ${field} holds a lone surrogate`;
+	if (!storableTime(m.received_at)) return `received_at ${m.received_at} is outside the years 1 to 9999`;
+	return null;
+}
+
+// As office_executor. Returns how many messages were new. A message refused, before Postgres or by it, is set aside in
+// mail_set_aside with the reason, under its Graph id with control characters and lone surrogates escaped and keyed by
+// that escaped id's SHA-256, so no id is too long for the key. The rest of the round and its cursor are stored and the
+// folder moves on.
 export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; business: BusinessId; messages: readonly InboundMessage[]; cursor: Cursor; at: Instant }): Promise<number> {
 	return tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
 		let added = 0;
-		for (const m of r.messages)
-			added += (
-				await c.query(
-					`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
-					values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
-					[r.connector, r.business, m.mailbox, m.folder, m.graph_id, m.internet_message_id, m.from, m.reply_to, m.subject, m.body, m.body_sha256, m.received_at],
-				)
-			).rowCount ?? 0;
+		const setAside = (m: InboundMessage, reason: string) => {
+			const id = JSON.stringify(m.graph_id).slice(1, -1);
+			return c.query("insert into mail_set_aside (connector, mailbox, folder, graph_id, graph_id_sha256, reason, recorded_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [r.connector, m.mailbox, m.folder, id, sha256(id), reason, r.at]);
+		};
+		for (const m of r.messages) {
+			const why = refusal(m);
+			if (why) {
+				await setAside(m, why);
+				continue;
+			}
+			await c.query("savepoint message");
+			try {
+				added +=
+					(
+						await c.query(
+							`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+							values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
+							[r.connector, r.business, m.mailbox, m.folder, m.graph_id, m.internet_message_id, m.from, m.reply_to, m.subject, m.body, m.body_sha256, m.received_at],
+						)
+					).rowCount ?? 0;
+			} catch (e) {
+				if (!refusedData(e)) throw e;
+				await c.query("rollback to savepoint message");
+				await setAside(m, `${e.code}: ${e.message}`);
+			}
+		}
 		if (r.cursor.deltatoken !== null || r.cursor.skiptoken !== null)
 			await c.query(
 				`insert into mail_cursor (connector, mailbox, folder, deltatoken, skiptoken, updated_at) values ($1, $2, $3, $4, $5, $6)
@@ -62,34 +102,55 @@ export async function cursorOf(pool: pg.Pool, connector: ConnectorId, mailbox: s
 	return { mailbox, folder, deltatoken: row?.deltatoken ?? null, skiptoken: row?.skiptoken ?? null };
 }
 
-// As office_control: a task for each inbound message of the entity that has none.
+// A reply that ended unsent and may have left a draft no call could delete, such as one whose createReply answer was
+// lost: the executor's final receipt names it in `residue`, and a person deletes it from Drafts.
+export const DRAFT_TASK_TYPE = "mail.draft_left";
+
+// As office_control: a task for each inbound message of the entity that has none, and one for each reply whose
+// receipts name a residue and that has no such task yet. Each recovery of a reply that stays ambiguous names the same
+// drafts on a new receipt, so the task is the reply's, keyed by its capability, and names its first such receipt.
 export async function openTasks(pool: pg.Pool, entity: LegalEntityId): Promise<TaskId[]> {
 	return tx(pool, async (c) => {
 		await c.query("select lock_chain_heads()");
 		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
-		const open = (
+		const open = async (business: string, type: string, from: string, payload: object): Promise<TaskId> => {
+			const task = newId("task") as TaskId;
+			await c.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), "task.created", entity, business, policy, { task, task_type: type, ...payload }, null]);
+			let id = (await c.query("select id from task_type where name = $1", [type])).rows[0]?.id;
+			if (!id) {
+				id = newId("task_type");
+				await c.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual')", [id, type]);
+			}
+			const gm = (await c.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [business])).rows[0]?.id;
+			if (!gm) throw new Error(`business ${business} has no GM to own its mail`);
+			const due = new Date(new Date(from).getTime() + TASK_DUE_HOURS * 3_600_000).toISOString();
+			await c.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, business, id, gm, due]);
+			return task;
+		};
+		const out: TaskId[] = [];
+		const inbound = (
 			await c.query(
 				`select m.connector, m.graph_id, m.business, m.received_at from mail_message m join business b on b.id = m.business
 				where b.entity = $1 and m.task is null order by m.received_at, m.graph_id for update of m`,
 				[entity],
 			)
 		).rows;
-		const out: TaskId[] = [];
-		for (const m of open) {
-			const task = newId("task") as TaskId;
-			await c.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), "task.created", entity, m.business, policy, { task, task_type: TASK_TYPE, mail: { connector: m.connector, graph_id: m.graph_id } }, null]);
-			let type = (await c.query("select id from task_type where name = $1", [TASK_TYPE])).rows[0]?.id;
-			if (!type) {
-				type = newId("task_type");
-				await c.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual')", [type, TASK_TYPE]);
-			}
-			const gm = (await c.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [m.business])).rows[0]?.id;
-			if (!gm) throw new Error(`business ${m.business} has no GM to own its mail`);
-			const due = new Date(new Date(m.received_at).getTime() + TASK_DUE_HOURS * 3_600_000).toISOString();
-			await c.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, m.business, type, gm, due]);
+		for (const m of inbound) {
+			const task = await open(m.business, TASK_TYPE, m.received_at, { mail: { connector: m.connector, graph_id: m.graph_id } });
 			await c.query("update mail_message set task = $3 where connector = $1 and graph_id = $2", [m.connector, m.graph_id, task]);
 			out.push(task);
 		}
+		// The chain heads, taken above, serialize this with every other task.created, so a reply gets one task.
+		const left = (
+			await c.query(
+				`select * from (select distinct on (r.capability) r.id, r.recorded_at, q.action ->> 'business' as business from receipt r join action_request q on q.id = r.action_request join business b on b.id = q.action ->> 'business'
+				where b.entity = $1 and q.action ->> 'kind' = 'mail.send' and r.result ? 'residue'
+				and not exists (select from event e join receipt t on t.id = e.payload ->> 'receipt' where e.type = 'task.created' and t.capability = r.capability)
+				order by r.capability, r.recorded_at, r.id) first order by recorded_at, id`,
+				[entity],
+			)
+		).rows;
+		for (const r of left) out.push(await open(r.business, DRAFT_TASK_TYPE, r.recorded_at, { receipt: r.id }));
 		return out;
 	});
 }

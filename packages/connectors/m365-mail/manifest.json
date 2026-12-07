@@ -12,7 +12,7 @@
 		"draft.update": { "effect": "write", "method": "PATCH", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/messages/{message}" },
 		"draft.send": { "effect": "write", "method": "POST", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/messages/{message}/send" },
 		"sent.lookup": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/sentitems/messages", "query": { "$filter": null } },
-		"drafts.lookup": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/drafts/messages", "query": { "$filter": null } },
+		"drafts.lookup": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/drafts/messages", "query": { "$filter": null, "$expand": null } },
 		"draft.delete": { "effect": "write", "method": "DELETE", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/drafts/messages/{message}" },
 		"subscription.create": { "effect": "write", "method": "POST", "host": "graph.microsoft.com", "path": "/v1.0/subscriptions" },
 		"subscription.renew": { "effect": "write", "method": "PATCH", "host": "graph.microsoft.com", "path": "/v1.0/subscriptions/{subscription}" }

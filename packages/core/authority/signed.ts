@@ -34,20 +34,21 @@ export function verifyDocument(text: string, owner: OwnerKeys, keys: readonly st
 	return why ? refuse(REFUSALS[why]) : { ok: true, value: body };
 }
 
-// The owner's passkeys from the enrollments and removals control recorded, in order. Each document counts only when the
-// owner key or a passkey enrolled before it, and not removed, signs it: the operator's step signs the first with the
-// owner key, and the owner's current passkey signs each later one. A removed passkey verifies nothing from then on and
-// never returns. A document that does not verify changes nothing.
-export function passkeysOf(key: KeyObject, documents: readonly string[]): Passkey[] {
+// The owner's passkeys for `entity` from the enrollments and removals control recorded for it, in order. Each document
+// counts only when it names `entity` and the owner key or a passkey enrolled before it, and not removed, signs it: the
+// operator's step signs the first with the owner key, and the owner's current passkey signs each later one. A removed
+// passkey verifies nothing from then on and never returns. A document that does not verify, or names another entity or
+// none, changes nothing.
+export function passkeysOf(key: KeyObject, entity: string, documents: readonly string[]): Passkey[] {
 	let passkeys: Passkey[] = [];
 	const removed = new Set<string>();
 	for (const text of documents) {
 		const owner = { key, passkeys };
 		const enrolled = verifyDocument(text, owner, ENROLLMENT_KEYS);
-		const p = enrolled.ok ? parsePasskey(enrolled.value) : null;
+		const p = enrolled.ok && enrolled.value.entity === entity ? parsePasskey(enrolled.value) : null;
 		if (p?.ok && !removed.has(p.value.credentialId) && !passkeys.some((x) => x.credentialId === p.value.credentialId)) passkeys = [...passkeys, p.value];
 		const removal = verifyDocument(text, owner, REMOVAL_KEYS);
-		if (removal.ok) {
+		if (removal.ok && removal.value.entity === entity) {
 			removed.add(String(removal.value.credential_id));
 			passkeys = passkeys.filter((x) => x.credentialId !== removal.value.credential_id);
 		}

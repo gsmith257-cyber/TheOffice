@@ -1,7 +1,7 @@
 import { type OwnerKeys, PASSKEY_SIGNATURE, verifyOwnerSignature } from "../authority/owner-key.ts";
 import type { Parsed } from "../parse.ts";
 import { parseInstant, parseKey, type EditorKey, type Instant } from "./keys.ts";
-import { parsePolicy, type Policy } from "./policy.ts";
+import { parsePolicy, type Policy, unknownPolicyKeys } from "./policy.ts";
 
 export interface SignedPolicy {
 	policy: Policy;
@@ -16,6 +16,7 @@ export const SIGNED_POLICY_REFUSALS = {
 	bad_signature_encoding: "signature must be 64 bytes of base64 or a passkey assertion",
 	not_ed25519: "the owner key must be an Ed25519 public key",
 	bad_signature: "signature does not verify under the owner key",
+	unknown_key: "the policy holds a key the policy does not define",
 } as const;
 
 const DOCUMENT_KEYS = ["editor", "effective_at", "policy", "signature"];
@@ -67,5 +68,6 @@ export function verifySignedPolicy(text: string, owner: OwnerKeys): Parsed<Signe
 	const policy = parsePolicy(body.policy);
 	if (!editor.ok || !effectiveAt.ok || !policy.ok)
 		return { ok: false, errors: [editor, effectiveAt, policy].flatMap((r) => (r.ok ? [] : r.errors)) };
+	if (unknownPolicyKeys(body.policy, policy.value).length) return refuse("unknown_key");
 	return { ok: true, value: { policy: policy.value, editor: editor.value, effective_at: effectiveAt.value } };
 }

@@ -6,7 +6,7 @@ import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequest
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
-import { treasury } from "../control/treasury/treasury.ts";
+import { type Kept, treasury } from "../control/treasury/treasury.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -160,24 +160,22 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return r ? { version: r.version, decisions: JSON.parse(r.document).decisions } : null;
 	}
 
-	// The owner's enrolled passkeys, oldest first, less each one removed. control checks each enrollment's signature;
-	// the console only names the credentials the browser may use.
-	async function passkeys(): Promise<string[]> {
-		const r = await rows(`select credential_id from owner_passkey where entity = $1 group by credential_id having bool_and(act = 'enrolled') order by min(seq)`);
-		return r.map((p) => String(p.credential_id));
-	}
-
-	// The open reservations that are a subscription's months, which only cancelling the subscription ends.
-	async function subscriptionMonths(): Promise<Set<string>> {
-		const r = await rows(`select r.id from reservation r join business b on b.id = r.business where b.entity = $1 and r.state = 'open' and r.subscription is not null`);
-		return new Set(r.map((x) => String(x.id)));
+	// The open reservations the owner cannot release by hand, and why, as control's releaseByHand decides: one whose
+	// capability an executor claimed, since that call may still land, and a subscription's month, which only cancelling
+	// the subscription ends.
+	async function kept(): Promise<Map<string, KeptOpen>> {
+		const r = await rows(`select r.id, case when k.action_request is null then 'subscription_month' else 'capability_claimed' end as why
+			from reservation r join business b on b.id = r.business left join capability k on k.action_request = r.action_request and k.claimed_at is not null
+			where b.entity = $1 and r.state = 'open' and (r.subscription is not null or k.action_request is not null)`);
+		return new Map(r.map((x) => [String(x.id), x.why as KeptOpen]));
 	}
 
 	async function businesses(): Promise<{ id: BusinessId; name: string }[]> {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, passkeys, subscriptionMonths, businesses };
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses };
 }
 
 export type Reads = ReturnType<typeof reads>;
+export type KeptOpen = Exclude<Kept, "not_flagged">;

@@ -2,7 +2,8 @@
 // part of G-08, G-10 and G-70, and the Perf item. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../db/db-test.ts";
 import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { newId } from "../core/ids.ts";
 import { derive } from "../core/treasury/treasury.ts";
@@ -99,7 +100,7 @@ test("Unit and G-08: a policy whose shares do not sum to 10,000 is refused befor
 	assert.deepEqual(JSON.parse(body).policy, good);
 	// The browser's passkey signs the body's digest; here the harness's software authenticator does.
 	assert.match(preview.html, new RegExp(`data-sign data-rp-id="localhost" data-credentials="${w.authenticator.passkey.credentialId}"`));
-	for (const signature of [softPasskey("localhost", w.base).sign(body), w.authenticator.sign(body, { origin: "http://localhost:1" }), w.authenticator.sign(body.replace("20000", "20001"))]) {
+	for (const signature of [softPasskey("localhost", w.base, w.entity).sign(body), w.authenticator.sign(body, { origin: "http://localhost:1" }), w.authenticator.sign(body.replace("20000", "20001"))]) {
 		const forged = await c.post("/policy/publish", { body, signature });
 		assert.match(forged.html, /Control refused: owner signature required/);
 	}

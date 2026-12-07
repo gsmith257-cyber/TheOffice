@@ -65,9 +65,16 @@ const MAY_RECEIVE: Record<"lead" | "customer", readonly DataClass[]> = {
 	lead: ["public", "business_internal"],
 	customer: ["public", "business_internal", "customer_personal"],
 };
-// One address: no space, angle bracket, quote, comma or semicolon, which a mail client reads as a list or a display
-// name. The top-level domain is letters, or an internationalized one as its xn-- label.
-export const ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i;
+// One address: no space, control character, angle bracket, quote, comma or semicolon, which a mail client reads as a
+// list or a display name, and Postgres cannot store a NUL. No bidi control (U+061C, U+200E, U+200F, U+202A to U+202E,
+// U+2066 to U+2069), which would show a person another address than the one stored. The top-level domain is letters,
+// or an internationalized one as its xn-- label. No `u` flag: with it, `i` would let [a-z] match non-ASCII letters that
+// fold to ASCII.
+const ADDRESS_PART = String.raw`[^\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069@<>",;]+`;
+export const ADDRESS = new RegExp(String.raw`^${ADDRESS_PART}@${ADDRESS_PART}\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$`, "i");
+// Whether an ISO time is one Postgres's timestamptz stores: the years 1 to 9999. Others print as year 0, or with a sign
+// and six digits.
+export const storableTime = (t: string): boolean => /^\d{4}-/.test(t) && !t.startsWith("0000");
 
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";
@@ -84,6 +91,12 @@ export function lookupFilter(key: string): string {
 	if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) throw new Disallowed(`${PROVIDER}: an idempotency key must be letters, digits, _ or -`);
 	return `singleValueExtendedProperties/Any(ep: ep/id eq '${KEY_PROPERTY}' and ep/value eq '${key}')`;
 }
+// Asks Graph to return the key's property with each message, so a listed draft shows whether it carries the key.
+const EXPAND_KEY = `singleValueExtendedProperties($filter=id eq '${KEY_PROPERTY}')`;
+// Whether a Graph message carries this key in its expanded property. Graph may spell the property id's GUID in
+// another case.
+const carries = (m: { singleValueExtendedProperties?: unknown } | null | undefined, key: string): boolean =>
+	Array.isArray(m?.singleValueExtendedProperties) && m.singleValueExtendedProperties.some((p: { id?: unknown; value?: unknown } | null) => typeof p?.id === "string" && p.id.toLowerCase() === KEY_PROPERTY.toLowerCase() && p.value === key);
 
 export type Config = {
 	// The approved body by its hash, from `mail_body` (store.ts). The digest covers the hash, so a different body is
@@ -109,6 +122,10 @@ export const addresses = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map(
 //   draft.send           POST  .../messages/{draft}/send          -> 202 and no body (message: send)
 // Graph keeps no idempotency keys. The key rides in a single-value extended property set on the draft, and sent.lookup
 // finds the Sent Items copy by it (G-16). A 202 says nothing of the effect, so read() leaves it to that lookup.
+// createReply sends no body: its v1.0 page says "This method doesn't require a request body" and documents no
+// parameter that sets other properties; only the beta page's `message` takes "any writeable properties" (message:
+// createReply, read 6 December 2026). So the draft update stamps the key, and a draft whose createReply answer was
+// lost carries none. The live reply test checks in the real tenant that Graph keeps the update's stamp.
 export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	const raw = { ...MANIFEST, ...cfg.manifest };
 	const parsed = parseManifest(raw);
@@ -189,13 +206,24 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 			return null;
 		},
 		// A reply that ends without its effect can leave its draft in the shared mailbox's Drafts folder: refused for its
-		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed and deleted, so a
-		// person's draft is never touched. A draft whose createReply answer was lost carries no key yet, and stays.
+		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed, and each is
+		// deleted only when the answer shows the key on it, so a person's draft is never touched even if Graph's filter
+		// let one through. The draft update stamps the key, so before it lands the draft is found only by the id
+		// createReply answered, which the executor records and deletes it by. A draft whose createReply answer was lost
+		// carries neither: it stays, unsent, and the final receipt counts it, so control opens a task for a person.
 		discard: {
-			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key) }, body: null, key: null }),
-			remove: (answer, action) => {
+			made: {
+				operation: "message.createReply",
+				id: (answer) => {
+					const id = (answer as { id?: unknown })?.id;
+					return typeof id === "string" && id ? id : null;
+				},
+				remove: (id, action) => ({ operation: "draft.delete", params: { mailbox: reply(action).thread.mailbox, message: id }, query: {}, body: null, key: null }),
+			},
+			list: (key, action) => ({ operation: "drafts.lookup", params: { mailbox: reply(action).thread.mailbox }, query: { $filter: lookupFilter(key), $expand: EXPAND_KEY }, body: null, key: null }),
+			remove: (answer, action, key) => {
 				const { mailbox } = reply(action).thread;
-				return ((answer as { value?: { id?: unknown }[] })?.value ?? []).flatMap((m) => (typeof m?.id === "string" && m.id ? [{ operation: "draft.delete", params: { mailbox, message: m.id }, query: {}, body: null, key: null }] : []));
+				return ((answer as { value?: { id?: unknown; singleValueExtendedProperties?: unknown }[] })?.value ?? []).flatMap((m) => (typeof m?.id === "string" && m.id && carries(m, key) ? [{ operation: "draft.delete", params: { mailbox, message: m.id }, query: {}, body: null, key: null }] : []));
 			},
 		},
 	};

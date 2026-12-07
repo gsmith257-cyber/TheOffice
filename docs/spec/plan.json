@@ -225,16 +225,18 @@
 		},
 		{
 			"id": "PR-09a",
-			"change": "Loop cycles, the mail subscription cycle and the mail connector's public endpoints, watchdog and dead-man's switch",
+			"change": "Loop cycles, the mail subscription cycle, the executor entry for the mail connector's inbound calls and its public endpoints, watchdog and dead-man's switch",
 			"depends_on": [
 				"PR-06",
 				"PR-09",
+				"PR-10",
 				"PR-11"
 			],
 			"may_touch": [
 				"packages/control/loop/",
 				"packages/db/",
-				"infra/deadman/"
+				"infra/deadman/",
+				"packages/executor/"
 			],
 			"review_gated": true
 		},
@@ -308,8 +310,21 @@
 			"review_gated": true
 		},
 		{
+			"id": "PR-11a",
+			"change": "SendGrid new-message sender, including G-23's confirmation link",
+			"depends_on": [
+				"PR-08",
+				"PR-11"
+			],
+			"may_touch": [
+				"packages/connectors/sendgrid/",
+				"packages/control/authority/"
+			],
+			"review_gated": true
+		},
+		{
 			"id": "PR-12",
-			"change": "Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner",
+			"change": "Runner: headless Claude Code and Codex sessions, the plan-usage ledger, account switching, agent tools, evaluation runner, and schedules the processor backfill in the feed cycle",
 			"depends_on": [
 				"PR-07"
 			],

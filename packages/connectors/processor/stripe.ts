@@ -1,7 +1,8 @@
 // The Stripe adapter (build plan PR-10): the calls each action maps to, and how to read Stripe's answers. Every call
 // is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
 import { readFileSync } from "node:fs";
-import type { Action, Restore } from "@theoffice/core/authority/action.ts";
+import type { Action, StoredRestore } from "@theoffice/core/authority/action.ts";
+import { canonical } from "@theoffice/core/authority/digest.ts";
 import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type Step } from "@theoffice/executor/connector.ts";
 
@@ -52,17 +53,34 @@ export function nextPage(m: Manifest, call: Call, answer: unknown): Call | null 
 	return callFromLink(m, call.operation, call.params, `https://${HOST}/?${query.join("&")}`);
 }
 
-// Every row of a list, page by page through nextPage, with `read` sending each call. A list longer than `maxPages`
-// is refused, so a provider that never ends a list cannot keep the executor reading.
-export async function pages(m: Manifest, first: Call, read: (call: Call) => Promise<unknown>, maxPages = 50): Promise<Record<string, unknown>[]> {
+// A list with more pages than one read may take.
+export class TooManyPages extends Error {
+	readonly pages: number;
+	constructor(operation: string, pages: number) {
+		super(`stripe: ${operation} has more than ${pages} pages`);
+		this.pages = pages;
+	}
+}
+
+// Every row of a list, page by page through nextPage, with `read` sending each call, and each page passed to `each` as
+// it arrives. A list longer than `maxPages` is refused, so a provider that never ends a list cannot keep the executor
+// reading.
+export async function pages(
+	m: Manifest,
+	first: Call,
+	read: (call: Call) => Promise<unknown>,
+	maxPages = 50,
+	each?: (rows: Record<string, unknown>[]) => Promise<void>,
+): Promise<Record<string, unknown>[]> {
 	const out: Record<string, unknown>[] = [];
 	let call: Call | null = first;
 	for (let page = 0; call; page++) {
-		if (page === maxPages) throw new Error(`stripe: ${first.operation} has more than ${page} pages`);
+		if (page === maxPages) throw new TooManyPages(first.operation, page);
 		const answer = await read(call);
 		const data = (answer as { data?: unknown } | null)?.data;
 		if (!Array.isArray(data)) throw new Error(`stripe: ${first.operation} did not answer with a list`);
 		out.push(...(data as Record<string, unknown>[]));
+		await each?.(data as Record<string, unknown>[]);
 		call = nextPage(m, call, answer);
 	}
 	return out;
@@ -137,10 +155,12 @@ export function checkoutCall(o: Offer, key: string): Call {
 // The stop runbook's billing pause (docs/spec/07-security.md#the-owner-stop): pause collection on every subscription
 // that still charges, voiding the invoices the pause creates or keeping them as drafts, and void each open invoice
 // when the owner chose to, because a paused subscription still retries an open invoice.
-//   - A pause that would resume on its own during the stop is made indefinite: an empty resumes_at unsets it.
-//   - A pause that marks invoices uncollectible collects nothing either, so it keeps that behavior.
+//   - A subscription the merchant already paused for good collects nothing, and is left exactly as it is.
+//   - One whose pause would resume on its own during the stop keeps its behavior and is made indefinite: an empty
+//     resumes_at unsets it.
 //   - Each pause carries its restore: the pause_collection the subscription had, or an empty one, which resumes
-//     collection. The owner's resume sends it to put back exactly what the stop changed.
+//     collection, and what the restore expects to find (shapeOf). The owner's resume sends it to put back exactly what
+//     the stop changed.
 export const listCall = (operation: "subscriptions" | "open_invoices"): Call => ({ operation, params: {}, query: {}, body: null, key: null });
 type PauseCollection = { behavior?: unknown; resumes_at?: unknown } | null | undefined;
 // The pause_collection a pause write leaves on its subscription: an empty one resumes collection, and a write that
@@ -151,38 +171,50 @@ const collectionSetBy = (call: Call): PauseCollection => {
 };
 const sameCollection = (a: PauseCollection, b: PauseCollection): boolean => (a ?? null) === (b ?? null) || (!!a && !!b && a.behavior === b.behavior && (a.resumes_at ?? null) === (b.resumes_at ?? null));
 export function pauseCalls(subscriptions: readonly Record<string, unknown>[], invoices: readonly string[], voidOpen: boolean, key: string): Step[] {
-	const pause = (subscription: string, body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription }, query: {}, body, key: k });
 	const pauses = subscriptions.flatMap((s): Step[] => {
 		const id = s.id;
 		if (typeof id !== "string" || !PROVIDER_ID.test(id) || !CHARGES.has(String(s.status))) return [];
 		const had = s.pause_collection as PauseCollection;
-		const resumes = had?.resumes_at ?? null;
-		const behavior = pausedTo(had, voidOpen);
-		if (had?.behavior === behavior && resumes === null) return [];
-		const restore = pause(id, { pause_collection: had ? { behavior: had.behavior, resumes_at: resumes ?? "" } : "" }, null);
-		return [{ ...pause(id, { pause_collection: resumes === null ? { behavior } : { behavior, resumes_at: "" } }, `${key}/pause/${id}`), restore }];
+		if (had && (had.resumes_at ?? null) === null) return [];
+		const pause = (body: Record<string, unknown>, k: string | null): Call => ({ operation: "pause", params: { subscription: id }, query: {}, body, key: k });
+		const restore = { ...pause({ pause_collection: had ? { behavior: had.behavior, resumes_at: had.resumes_at } : "" }, null), key: null, expect: shapeOf(s) };
+		return [{ ...pause({ pause_collection: had ? { behavior: had.behavior, resumes_at: "" } : { behavior: pausedTo(voidOpen) } }, `${key}/pause/${id}`), restore }];
 	});
 	return [...pauses, ...(voidOpen ? invoices.map((i): Call => ({ operation: "void_invoice", params: { invoice: i }, query: {}, body: null, key: `${key}/void/${i}` })) : [])];
 }
 
-// The behavior a pause sets, with no resumes_at: an uncollectible pause stays one, and any other takes the owner's
-// choice.
-const pausedTo = (had: PauseCollection, voidOpen: boolean) => (had?.behavior === "mark_uncollectible" ? "mark_uncollectible" : voidOpen ? "void" : "keep_as_draft");
+// The behavior a pause sets on a subscription that was not paused: the owner's choice.
+const pausedTo = (voidOpen: boolean) => (voidOpen ? "void" : "keep_as_draft");
+
+// What a restore expects to find besides the pause: the subscription's status, each item's price and quantity, and
+// when it is set to cancel, as the pause found them. A subscription re-priced, with its items changed, unpaid or set
+// to cancel since then is not as the stop left it.
+function shapeOf(s: Record<string, unknown>): Record<string, unknown> {
+	const items = rows(s.items).map((i) => `${String((i.price as Record<string, unknown> | null | undefined)?.id)} x ${String(i.quantity)}`);
+	return { status: String(s.status), items: items.sort(), cancel_at: s.cancel_at ?? null, cancel_at_period_end: s.cancel_at_period_end ?? null };
+}
 
 // owner.resume's billing restore (docs/spec/07-security.md#the-owner-stop), for each restore the owner approved, from
-// the subscription as Stripe lists it now. One still as the pause left it gets its restore, which resumes collection
-// when its own resumes_at has passed. One already restored needs nothing. One canceled, changed since the pause, or
-// that the pause never reached is left as it is. Voided invoices stay void.
-export function resumeCalls(subscriptions: readonly Record<string, unknown>[], restores: readonly Restore[], voidOpen: boolean, key: string, now: number): Step[] {
-	const listed = new Map(subscriptions.map((s) => [s.id, s.pause_collection as PauseCollection]));
-	return restores.flatMap((r): Step[] => {
+// the subscription as Stripe lists it now. One still as the pause left it, its pause_collection and what shapeOf reads
+// both, gets its restore, which resumes collection when its own resumes_at has passed. One already restored needs
+// nothing. One canceled, changed since the pause, that the pause never reached, or whose restore was stored with no
+// `expect`, as main's pause stored them, is left as it is. Voided invoices stay void.
+export function resumeCalls(subscriptions: readonly Record<string, unknown>[], restores: readonly StoredRestore[], voidOpen: boolean, key: string, now: number): Step[] {
+	const listed = new Map(subscriptions.map((s) => [s.id, s]));
+	return restores.flatMap(({ expect, ...r }): Step[] => {
 		const id = r.params.subscription;
 		const had = (r.body?.pause_collection || null) as PauseCollection;
 		const passed = typeof had?.resumes_at === "number" && had.resumes_at * 1000 <= now;
 		const call: Call = { ...r, body: passed ? { pause_collection: "" } : r.body, key: `${key}/restore/${id}` };
 		const current = listed.get(id);
-		if (current !== undefined && sameCollection(current, collectionSetBy(call))) return [];
-		const asPaused = r.operation === "pause" && current !== undefined && sameCollection(current, { behavior: pausedTo(had, voidOpen), resumes_at: null });
+		const collection = current?.pause_collection as PauseCollection;
+		if (current !== undefined && sameCollection(collection, collectionSetBy(call))) return [];
+		const asPaused =
+			r.operation === "pause" &&
+			current !== undefined &&
+			expect !== undefined &&
+			sameCollection(collection, { behavior: had?.behavior ?? pausedTo(voidOpen), resumes_at: null }) &&
+			canonical(shapeOf(current)) === canonical(expect);
 		return [asPaused ? call : { ...call, left: true }];
 	});
 }

@@ -82,7 +82,7 @@ test("Unit: each preview number on the page matches derive() for the same state"
 	for (const s of all) {
 		const p = previewPolicy(s, current, proposal, AT);
 		assert.ok(p.ok);
-		const rows = table(previewPage(p.value, [], new Set(), "csrf", "{}", { rpId: "localhost", credentials: ["credential"] }).html);
+		const rows = table(previewPage(p.value, [], new Map(), "csrf", "{}", { rpId: "localhost", credentials: ["credential"] }).html);
 		assert.deepEqual([...rows.keys()], PREVIEW_ROWS);
 		const after = apply(s, proposed, { type: "treasury.reviewed", id: "x" as never, at: AT });
 		const want = [figures(derive(s, current)), figures(derive(s, proposed)), after.outcome.kind === "applied" ? figures(derive(after.state, proposed)) : PREVIEW_ROWS.map(() => "n/a")];
@@ -107,4 +107,10 @@ test("A reservation approved under a standing authorization ranks with the owner
 		assert.deepEqual(p.value.unapproved.filter((u) => u.needs !== null), []);
 	}
 	assert.ok(seen > 0, "some vector state holds an open reservation");
+});
+
+test("G-08: a proposal with a key the policy does not define is refused, and the refusal names the key", () => {
+	const extra = { ...proposal, velocity_cap: { ...(vectors.policy.velocity_cap as object), burst_cents: 1 }, burst: 1 };
+	const r = previewPolicy(emptyState(), current, extra, AT);
+	assert.deepEqual(r.ok ? "accepted" : r.errors, ["velocity_cap.burst_cents is not a policy key", "burst is not a policy key"]);
 });

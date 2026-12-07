@@ -4,8 +4,14 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"test": "tsc -p . && node grants.ts --check",
-		"test:db": "node --test db.test.ts",
+		"test": "tsc -p . && node grants.ts --check && node --test \"*.unit.test.ts\"",
+		"test:db": "node --test --test-force-exit db.test.ts",
 		"migrate": "node migrate.ts"
+	},
+	"dependencies": {
+		"pg": "8.23.1"
+	},
+	"devDependencies": {
+		"@types/pg": "8.23.1"
 	}
 }

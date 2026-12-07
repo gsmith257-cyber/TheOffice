@@ -21,7 +21,7 @@ import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
-export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck">;
+export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys">;
 
 export type ConsoleConfig = {
 	entity: LegalEntityId;
@@ -46,6 +46,7 @@ const BODY_LIMIT = 256 * 1024;
 const STATIC: Record<string, [string, string]> = {
 	"/static/console.css": ["text/css; charset=utf-8", "console.css"],
 	"/static/console.js": ["text/javascript; charset=utf-8", "console.js"],
+	"/static/passkey.js": ["text/javascript; charset=utf-8", "passkey.js"],
 	"/static/timer.js": ["text/javascript; charset=utf-8", "timer.js"],
 };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -147,7 +148,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			return decisionsPage(d, check, session.csrf, errors, draft);
 		};
 		// Read only by the pages that ask a passkey to sign.
-		const signer = async () => ({ rpId: cfg.rpId, credentials: await cfg.reads.passkeys() });
+		const signer = async () => ({ rpId: cfg.rpId, credentials: await cfg.control.passkeys() });
 
 		if (req.method === "GET") {
 			const at = now();
@@ -164,13 +165,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/standing":
 					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
 				case "/policy": {
-					const [p, { state, policy }, months, businesses] = await Promise.all([cfg.reads.policy(), cfg.reads.state(at), cfg.reads.subscriptionMonths(), cfg.reads.businesses()]);
-					return show("Policy", policyPage(p.document, p.version, session.csrf, null, null, { rows: unapproved(state, policy, at), months, businesses }));
+					const [p, { state, policy }, kept, businesses] = await Promise.all([cfg.reads.policy(), cfg.reads.state(at), cfg.reads.kept(), cfg.reads.businesses()]);
+					return show("Policy", policyPage(p.document, p.version, session.csrf, null, null, { rows: unapproved(state, policy, at), kept, businesses }));
 				}
 				case "/decisions":
 					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
-					return show("Passkey", passkeyPage(await signer(), session.owner.name, session.csrf, at));
+					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
 			}
 			return send(404, "text/plain", "not found");
 		}
@@ -231,7 +232,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const preview = previewPolicy(state, policy, doc, at);
 				if (!preview.ok) return show("Policy", policyPage(p.document, p.version, session.csrf, preview.errors, draft), 422);
 				const body = canonical({ editor: "owner", effective_at: at, policy: doc });
-				return show("Policy preview", previewPage(preview.value, await cfg.reads.businesses(), await cfg.reads.subscriptionMonths(), session.csrf, body, await signer()));
+				return show("Policy preview", previewPage(preview.value, await cfg.reads.businesses(), await cfg.reads.kept(), session.csrf, body, await signer()));
 			}
 			case "/reservations/release": {
 				const r = await cfg.control.releaseReservation({ reservation: f.get("reservation") as ReservationId, owner: cfg.owner, at, session: by });

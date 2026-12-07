@@ -604,14 +604,22 @@ for (const reason of REJECTIONS)
 	if (!seenResults.has(reason) && !seenResults.has(`recheck:${reason}`)) failures.push(`coverage: no scenario produces ${reason}`);
 for (const result of RECHECK_RESULTS) if (!seenResults.has(`recheck:${result}`)) failures.push(`coverage: no recheck returns ${result}`);
 
-// Invalid policies must be refused, each for its own reason.
-const invalidPolicies: { name: string; change: (p: Policy) => void; error: string }[] = [
+// Invalid policies must be refused, each for its own reason. packages/core/treasury/policy.test.ts mirrors the value
+// rules listed in invalidPolicies, and refuses these same unknown keys in a signed new version (G-08).
+type InvalidPolicy = { name: string; change: (p: Policy) => void; error: string };
+const unknownKeyPolicies: InvalidPolicy[] = [
+	{ name: "a key the policy does not define", change: (p) => Object.assign(p, { burst_cents: 1 }), error: "burst_cents is not a policy key" },
+	{ name: "a nested key the policy does not define", change: (p) => Object.assign(p.velocity_cap, { burst_cents: 1 }), error: "velocity_cap.burst_cents is not a policy key" },
+	{ name: "an own __proto__ key", change: (p) => Object.defineProperty(p, "__proto__", { value: 1, enumerable: true }), error: "__proto__ is not a policy key" },
+];
+const invalidPolicies: InvalidPolicy[] = [
 	{ name: "shares sum to 9900", change: (p) => (p.free_cash_shares_bps.tools = 1_400), error: "free_cash_shares_bps must sum to 10000" },
 	{ name: "shrink order drops pilot", change: (p) => (p.shrink_order = ["unallocated", "research", "tools"]), error: "shrink_order must list each category exactly once" },
 	{ name: "GM share above director share", change: (p) => (p.single_action_limits.gm.share_of_free_cash_bps = 9_000), error: "single_action_limits.gm must not exceed single_action_limits.director" },
 	{ name: "a share above 10000", change: (p) => (p.reserve.share_bps = 12_000), error: "reserve.share_bps must be at most 10000 basis points" },
 	{ name: "a negative floor", change: (p) => (p.reserve.floor_cents = -1), error: "reserve.floor_cents must be a nonnegative integer" },
 	{ name: "a zero feed age", change: (p) => (p.bank_feed_max_age_hours = 0), error: "bank_feed_max_age_hours must be a positive integer" },
+	...unknownKeyPolicies,
 ];
 for (const bad of invalidPolicies) {
 	const copy = structuredClone(policy);

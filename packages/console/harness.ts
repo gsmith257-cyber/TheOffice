@@ -8,7 +8,7 @@ import { createServer as listener } from "node:net";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { authority } from "../control/authority/authority.ts";
-import { fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
+import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { type RoleTitle } from "../core/authority/kinds.ts";
 import { signDocument } from "../core/authority/signed.ts";
@@ -48,14 +48,14 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	const T0 = new Date(Date.now() - 3_600_000).toISOString() as Instant;
 	const port = await freePort();
 	const base = `http://localhost:${port}`;
+	const entity = newId("legal_entity") as LegalEntityId;
 	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script. The operator's
 	// step enrolls it with the owner key unless `enrolled` is false.
-	const authenticator = softPasskey("localhost", base);
+	const authenticator = softPasskey("localhost", base, entity);
 	// The console's clock. A test moves it forward to expire a session.
 	let skewMs = 0;
 	const now = opts.now ?? (() => new Date(Date.now() + skewMs).toISOString() as Instant);
 
-	const entity = newId("legal_entity") as LegalEntityId;
 	const names = ["Ledgerline Templates", "Quiet Hours Audio"];
 	const businesses = names.map(() => newId("business") as BusinessId);
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
@@ -162,7 +162,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 			await new Promise<void>((done) => server.close(() => done()));
 			server.closeAllConnections();
 			await idp.close();
-			await consolePool.end();
+			await close(consolePool);
 			await s.drop();
 		},
 	};

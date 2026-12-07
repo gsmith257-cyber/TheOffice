@@ -1,7 +1,9 @@
 // Treasury on Postgres (build plan PR-05). Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/treasury/treasury.db.test.ts
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
+import { test } from "../../db/db-test.ts";
+import pg from "pg";
 import { newId, type BusinessId, type CeilingId, type ExperimentId, type ReservationId, type SubscriptionId } from "../../core/ids.ts";
 import type { Parsed } from "../../core/parse.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
@@ -432,14 +434,30 @@ test("G-10: an open suspense event stops new commitments and rechecks until it i
 	assert.deepEqual([opened.rows[0].payload.owner, opened.rows[0].payload.deadline], [w.role, deadline]);
 });
 
-// Before the fix, 15% of drops raised an uncaught 57P01 on a loaded machine and 63% on an idle one, so 30 drops miss
-// that defect less than 1% of the time.
-test("Fixture: in 30 runs, dropping a scratch database with 40 idle connections raises no 57P01", async () => {
-	for (let run = 1; run <= 30; run++) {
-		const t = await scratch(`drop${run}`);
-		await Promise.all(Array.from({ length: 40 }, () => t.control.query("select pg_sleep(0.01)")));
-		await t.drop();
+// drop() connects to drop the database only after each pooled connection has closed, or the forced drop terminates
+// a backend that is still open and its client throws an uncaught 57P01. Checking the order at the connect, rather
+// than waiting for a 57P01 that a loaded machine may never raise, catches the defect on every run.
+test("Fixture: dropping a scratch database waits until its 40 pooled connections have closed", async () => {
+	const t = await scratch("drop");
+	const open = new Set<pg.Client>();
+	for (const pool of [t.admin, t.control]) {
+		pool.on("connect", (c) => open.add(c));
+		pool.on("remove", (c) => open.delete(c));
 	}
+	await Promise.all([t.admin.query("select 1"), ...Array.from({ length: 40 }, () => t.control.query("select pg_sleep(0.01)"))]);
+	assert.equal(open.size, 41);
+	const connect = pg.Client.prototype.connect;
+	const openAtConnect: number[] = [];
+	pg.Client.prototype.connect = function (this: pg.Client, ...args: unknown[]) {
+		openAtConnect.push(open.size);
+		return connect.apply(this, args as never);
+	} as typeof connect;
+	try {
+		await t.drop();
+	} finally {
+		pg.Client.prototype.connect = connect;
+	}
+	assert.deepEqual(openAtConnect, [0]);
 });
 
 test("Live: killing control between reserve and settle leaves the reservation released or settled after a restart", async () => {

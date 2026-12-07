@@ -19,7 +19,7 @@ import type pg from "pg";
 import type { Action } from "../core/authority/action.ts";
 import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, verifyCapability } from "../core/authority/capability.ts";
 import { canonical, digestOf } from "../core/authority/digest.ts";
-import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
+import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
 import { disputeWindowProblem, type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
@@ -27,7 +27,7 @@ import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
-import { type Adapter, type Call, type Clock, Disallowed, type Effect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
+import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
 export type Config = {
@@ -59,7 +59,7 @@ export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" 
 // provider's effects feed then settles it (docs/spec/17-audit-and-transcripts.md).
 export type Outcome =
 	| { state: "succeeded"; receipt: ReceiptId; transaction: ExternalTransactionId }
-	| { state: "applied"; receipt: ReceiptId; writes: number; left?: readonly Call[] }
+	| { state: "applied"; receipt: ReceiptId; writes: number; left?: readonly Call[]; unknown?: readonly Call[] }
 	| { state: "failed"; receipt: ReceiptId }
 	| { state: "ambiguous"; why: "owner_stop" | "no_answer" };
 
@@ -76,15 +76,27 @@ export type ReceiptResult = {
 	// `answered`: a runbook read's answer, which the next round's plan judges. A runbook write's receipt says `effect` when
 	// the adapter reads its answer as landed and `no_effect` when not, with no effect stored: it moved no money.
 	// "prepared": an earlier call of a write that takes several, answered. "accepted": the provider took the call and
-	// said nothing of its effect, so a lookup decides it.
-	answer: "effect" | "no_effect" | "prepared" | "accepted" | "no_response" | "not_sent" | "answered";
+	// said nothing of its effect, so a lookup decides it. "refused": the provider sent an error answer, whose HTTP status
+	// is `status`.
+	answer: "effect" | "no_effect" | "prepared" | "accepted" | "no_response" | "not_sent" | "answered" | "refused";
+	status?: number;
 	effect: Effect | null;
 	trigger: ActionRequestEvent | null;
-	// A stop runbook write's undo, which the owner's resume sends to put back what the write changed.
-	restore?: Call;
-	// The writes a stop runbook's last plan still held when it ended applied: what would not land.
+	// The writes a runbook's last plan held that did not land when it ended: those not sent, those the provider refused,
+	// and those the adapter would not send.
 	left?: readonly Call[];
+	// Its writes whose answer was lost and that no later plan settled: they may have landed.
+	unknown?: readonly Call[];
+	// The id of the item a call's answer named before the write's key was on it, such as a reply draft, which the
+	// executor deletes by that id if the write ends without its effect.
+	made?: string;
+	// On a final receipt without effect: what the write may have left at the provider. `left`, the cleanup calls that
+	// did not complete; `unnamed`, the items whose id never reached the executor, such as a draft whose createReply
+	// answer was lost. Control opens a task for a person (docs/spec/07-security.md#microsoft-365-isolation).
+	residue?: Residue;
 };
+
+export type Residue = { left: readonly Call[]; unnamed: number };
 
 type Live = { id: ConnectorId; business: BusinessId; provider: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
 
@@ -233,18 +245,24 @@ export function executor(cfg: Config) {
 			if (!g || g.revoked !== false) revoked.add(d.approver as RoleId);
 		}
 		const subject: Subject = {
-			entity,
-			business: a.business,
-			kind: a.kind,
-			connector: conn.id,
+			...callSubject(a, conn),
 			expires_at: a.expires_at,
 			approvals: rows.map((d) => ({ decision: d.id as DecisionId, role: d.approver as RoleId, expires_at: iso(Date.parse(String(d.expires_at))) })),
 		};
 		return { subject, revoked };
 	}
 
-	const stopsOn = (all: readonly (Hold | OwnerStop)[], s: Pick<Subject, "entity" | "business" | "connector"> & { kind: ActionKind }): Blocker[] =>
-		ACTION_KINDS[s.kind].stopRunbook ? [] : all.filter((h): h is OwnerStop => h.class === "stop" && covers(h, s)).map((h) => ({ blocker: "owner_stop", hold: h.id }));
+	// What blockedBy() checks before a later call of a claimed action: the stops, the stop a stop runbook action acts for
+	// included.
+	const callSubject = (a: Action, conn: Live): Subject => ({
+		entity,
+		business: a.business,
+		kind: a.kind,
+		connector: conn.id,
+		expires_at: null,
+		approvals: [],
+		...("stop" in a ? { stop: a.stop } : {}),
+	});
 
 	// The request a call sends, with the credential from memory.
 	function request(conn: Live, call: Call): Request {
@@ -254,9 +272,9 @@ export function executor(cfg: Config) {
 
 	type Running = { p: CapabilityPayload; a: Action; conn: Live };
 
-	// provider.called for one call, committed before it is sent. The write's transaction also checks blockedBy() and
-	// claims the capability's nonce, so a capability runs once.
-	async function called(run: Running, call: Call, req: Request, claim: boolean): Promise<string> {
+	// provider.called for one call, committed before it is sent, with a runbook write's restore. The write's transaction
+	// also checks blockedBy() and claims the capability's nonce, so a capability runs once.
+	async function called(run: Running, call: Step, req: Request, claim: boolean): Promise<string> {
 		return tx(async (c) => {
 			const { p, a, conn } = run;
 			const id = await append(c, "provider.called", a, {
@@ -266,6 +284,7 @@ export function executor(cfg: Config) {
 				connector: conn.id,
 				operation: call.operation,
 				request_sha256: requestDigest(req),
+				...(call.restore ? { restore: call.restore } : {}),
 			});
 			const all = await holds(c);
 			const now = iso(clock.now());
@@ -303,7 +322,7 @@ export function executor(cfg: Config) {
 					refuse("unknown_capability");
 				}
 			} else {
-				const stops = stopsOn(all, { entity, business: a.business, kind: a.kind, connector: conn.id });
+				const stops = blockedBy(callSubject(a, conn), guardsOf(all.filter((h) => h.class === "stop"), new Set()), now);
 				if (stops.length) refuse("blocked", stops);
 			}
 			return id;
@@ -340,6 +359,18 @@ export function executor(cfg: Config) {
 		} catch (e) {
 			if (e instanceof NoResponse) return null;
 			throw e;
+		}
+	}
+
+	// A call's answer, the status of the provider's error answer as `refused`, or null when the answer was lost. Anything
+	// else thrown, such as a crash, propagates.
+	async function attempt(req: Request): Promise<{ answer: unknown } | { refused: number } | null> {
+		try {
+			return await send(req);
+		} catch (e) {
+			const status = errorStatus(e);
+			if (status === null) throw e;
+			return { refused: status };
 		}
 	}
 
@@ -406,23 +437,37 @@ export function executor(cfg: Config) {
 		let call = await conn.adapter.write(a, p.idempotency_key);
 		let req = request(conn, call);
 		let callId: string | null = await called(running, call, req, true);
+		// The write's first call, and what the making call left as this process saw its answer: the id it named, or
+		// `unnamed` when it named none.
+		const seen = { first: call.operation, made: null as string | null, unnamed: 0 };
+		let sent = false;
 		// Each call of the write in turn. Only the last can have its effect, so a write stopped before its last call has
 		// none.
 		for (;;) {
 			const sentAt = clock.now();
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
-			const none = async (answer: ReceiptResult["answer"]) => {
-				await discard(running);
-				return finished(await receipt(running, { ...base, answer, effect: null, trigger: "no_effect_confirmed" }), false);
+			// The write ends without its effect. What it may have left is removed first, unless none of its calls left.
+			const none = async (answer: ReceiptResult["answer"], status?: number, left = sent) => {
+				const residue = left ? await discard(running, seen) : {};
+				return finished(await receipt(running, { ...base, answer, ...(status ? { status } : {}), effect: null, trigger: "no_effect_confirmed", ...residue }), false);
 			};
 			// A capability that expired while it was claimed sends nothing more, so a later lookup can bound the landing time
 			// by the capability's expiry.
 			if (callId === null || sentAt >= Date.parse(p.expires_at)) return none("not_sent");
-			const got = await send(req);
-			if (!got) {
-				await receipt(running, { ...base, answer: "no_response", effect: null, trigger: "result_unknown" });
+			const earlier = sent;
+			sent = true;
+			const got = await attempt(req);
+			// A 4xx error answer refuses the call, which did nothing, so only the calls before it can have left something.
+			// Any other, like a lost answer, says nothing of whether the call took effect, so the write is looked up by its
+			// key (G-16), as the processor's transport reads a 5xx.
+			if (got && "refused" in got && got.refused >= 400 && got.refused < 500) return none("refused", got.refused, earlier);
+			if (!got || "refused" in got) {
+				await receipt(running, { ...base, answer: got ? "refused" : "no_response", ...(got ? { status: got.refused } : {}), effect: null, trigger: "result_unknown" });
 				return resolve(running, sentAt + bound);
 			}
+			const maker = conn.adapter.discard?.made;
+			const id = maker?.operation === call.operation ? maker.id(got.answer) : null;
+			if (maker?.operation === call.operation) Object.assign(seen, { made: id, unnamed: id ? 0 : 1 });
 			let next: Call | null;
 			try {
 				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
@@ -439,7 +484,7 @@ export function executor(cfg: Config) {
 				}
 				return finished(await receipt(running, { ...base, answer: effect ? "effect" : "no_effect", effect, trigger: effect ? "effect_confirmed" : "no_effect_confirmed" }), effect !== null);
 			}
-			await receipt(running, { ...base, answer: "prepared", effect: null, trigger: null });
+			await receipt(running, { ...base, answer: "prepared", effect: null, trigger: null, ...(id ? { made: id } : {}) });
 			call = next;
 			// The next call has its own provider.called, and an owner stop placed since the claim keeps it from leaving.
 			try {
@@ -451,14 +496,32 @@ export function executor(cfg: Config) {
 		}
 	}
 
-	// Before a write's end without effect is recorded, what it left at the provider under its key, such as a reply draft,
-	// is listed and removed: each call with its provider.called row first and a receipt that decides nothing. So a crash
-	// here repeats the cleanup on recovery. An owner stop keeps these calls too, and a call that fails or gets no answer
-	// ends the cleanup.
-	async function discard(run: Running): Promise<void> {
+	// Before a write's end without effect is recorded, what it left at the provider is removed: the items that carry its
+	// key, which a read lists, then the item the write's making call named before the key was on it, by that id, as
+	// `seen` holds it when this process saw that answer, or else as its receipt records it. Nothing is searched for by any
+	// other property. Each call has its provider.called row first and a receipt that decides nothing, so a crash here
+	// repeats the cleanup on recovery. An owner stop keeps these calls too. A remove that is refused or gets no answer
+	// ends the cleanup, except one the provider answers 404, whose item is gone; a lookup that does not complete still
+	// lets the removes by id go. What may remain goes on the final
+	// receipt: the calls that did not complete, and the item no answer named, when the making call may have made one.
+	// With `remove` false, while the write may still have landed, nothing is sent, and every call is named as left.
+	async function discard(run: Running, seen?: { first: string; made: string | null; unnamed: number }, remove = true): Promise<{ residue?: Residue }> {
 		const d = run.conn.adapter.discard;
-		if (!d) return;
-		const once = async (call: Call): Promise<{ answer: unknown } | null> => {
+		if (!d) return {};
+		const { p, a } = run;
+		const ids = new Set<string>();
+		let unnamed = 0;
+		if (d.made) {
+			// The making call must be the write's first, which claims the capability, and is sent once, as no call is ever
+			// sent again: only then does its one receipt, or the lack of one, say what it made.
+			const rows = (await pool.query("select result ->> 'made' as made from receipt where capability = $1 and result ->> 'operation' = $2", [p.capability, d.made.operation])).rows;
+			if ((seen && seen.first !== d.made.operation) || rows.length > 1) throw new Error(`${run.conn.provider}: discard.made names ${d.made.operation}, which must be the write's first call, sent once`);
+			// Recovering, or resolving a lost answer, only the making call's receipt can name what it made.
+			const made = seen ? seen.made : (rows[0]?.made ?? null);
+			if (made) ids.add(String(made));
+			unnamed = seen ? seen.unnamed : made ? 0 : 1;
+		}
+		const once = async (call: Call, removes = false): Promise<{ answer: unknown } | null> => {
 			const req = request(run.conn, call);
 			let callId: string;
 			try {
@@ -468,24 +531,38 @@ export function executor(cfg: Config) {
 				throw e;
 			}
 			const base = { call: callId, connector: run.conn.id, operation: call.operation, sent_at: iso(clock.now()), effect: null, trigger: null };
-			const got = await send(req).catch(() => null);
-			await receipt(run, { ...base, answer: got ? "no_effect" : "no_response" });
-			return got;
+			const got = await attempt(req);
+			const refused = got && "refused" in got ? got.refused : null;
+			await receipt(run, { ...base, answer: !got ? "no_response" : refused !== null ? "refused" : "no_effect", ...(refused !== null ? { status: refused } : {}) });
+			if (refused === null) return got as { answer: unknown } | null;
+			return removes && refused === 404 ? { answer: null } : null;
 		};
-		const listed = await once(d.list(run.p.idempotency_key, run.a));
-		for (const call of listed ? d.remove(listed.answer, run.a) : []) if (!(await once(call))) return;
+		const residue = (left: Call[]) => (left.length || unnamed ? { residue: { left, unnamed } } : {});
+		// A lookup that did not complete finds no keyed item, so it stays on the residue, and the removes by id still go.
+		const lookup = d.list(p.idempotency_key, a);
+		const maker = d.made;
+		const byId = (planned: Set<string>) => (maker ? [...ids].map((id) => maker.remove(id, a)).filter((c) => !planned.has(canonical(c))) : []);
+		if (!remove) return residue([lookup, ...byId(new Set())]);
+		const listed = await once(lookup);
+		const keyed = listed ? d.remove(listed.answer, a, p.idempotency_key) : [];
+		const plan = [...keyed, ...byId(new Set(keyed.map(canonical)))];
+		const unlisted = listed ? [] : [lookup];
+		for (const [i, call] of plan.entries()) if (!(await once(call, true))) return residue([...unlisted, ...plan.slice(i)]);
+		return residue(unlisted);
 	}
 
 	// A runbook action runs in rounds of its adapter's plan. The first call claims the capability, and every call,
 	// read or write, has its provider.called row first and a receipt after. A round whose plan has nothing to send
 	// confirms the effect, with the writes the adapter marked `left`. A lost answer makes the action ambiguous, and the
 	// next round starts only once that call can no longer land, so its fresh reads see it if it did and nothing is sent
-	// twice (G-16). The owner stop does not halt a stop runbook kind. When its plan still has writes after
-	// `lookupsAfterBound` answered rounds, it ends applied if a write it sent has landed, with the writes left in its
-	// outcome and receipt, and fails with them in its receipt if none has. A write landed when the adapter reads its
-	// answer as landed, or, for one whose answer was lost, when a later plan no longer holds it; a write the provider
-	// refused has not landed, whatever the plan holds. It stays ambiguous after `lookupsAfterBound` rounds with a lost
-	// answer. Its receipts show which calls landed, and each write's receipt carries the write's restore.
+	// twice (G-16). The owner stop does not halt a stop runbook kind, but the lift of the last stop covering it does, and
+	// a stop placed since the claim halts any other runbook kind. When halted, or when its plan still has writes after
+	// `lookupsAfterBound` answered rounds, it ends applied if a write it sent may have landed and failed if none can.
+	// Either way its outcome and final receipt name the last plan's writes that did not land as `left`, and those whose
+	// answer was lost as `unknown`. A write landed when the adapter reads its answer as landed, or, for one whose answer
+	// was lost, when a later plan no longer holds it; a write the provider refused has not landed, whatever the plan
+	// holds. It stays ambiguous after `lookupsAfterBound` rounds with a lost answer. Its receipts show which calls
+	// landed, and each write's provider.called row carries the write's restore.
 	// recover() starts it claimed and ambiguous, after the capability's expiry plus the landing bound.
 	async function runbook(run: Running, from: { claimed: boolean; ambiguous: boolean; deadline: number }): Promise<Outcome> {
 		const { a, p, conn } = run;
@@ -501,15 +578,26 @@ export function executor(cfg: Config) {
 		// The writes the provider answered as landed, and those whose answer was lost.
 		const landed = new Set<string | null>();
 		const lost = new Set<string | null>();
-		const end = async (trigger: ActionRequestEvent, answer: ReceiptResult["answer"], left: readonly Call[] = []) =>
-			(await receipt(run, { ...(last as NonNullable<typeof last>), answer, effect: null, trigger, ...(left.length ? { left } : {}) })).receipt;
+		const unsent = (steps: readonly Step[]): Call[] => steps.map(({ restore, left, ...c }) => c);
+		// The current plan's writes, and those the adapter would not send.
+		let plan: readonly Step[] = [];
+		let skipped: Call[] = [];
+		const final = (r: Pick<ReceiptResult, "answer" | "trigger" | "left" | "unknown">) => receipt(run, { ...(last ?? { call: null, connector: conn.id, operation: a.kind, sent_at: iso(clock.now()) }), effect: null, ...r });
+		// The run ends applied or failed, naming the last plan's writes that did not land, and those it cannot tell.
+		const end = async (applied: boolean): Promise<Outcome> => {
+			const left = [...unsent(plan.filter((c) => !landed.has(c.key) && !lost.has(c.key))), ...skipped];
+			const unknown = unsent(plan.filter((c) => lost.has(c.key)));
+			const named = { ...(left.length ? { left } : {}), ...(unknown.length ? { unknown } : {}) };
+			if (!applied) return { state: "failed", receipt: (await final({ answer: "no_effect", trigger: ambiguous ? "no_effect_found" : "no_effect_confirmed", ...named })).receipt };
+			return { state: "applied", receipt: (await final({ answer: "effect", trigger: ambiguous ? "effect_found" : "effect_confirmed", ...named })).receipt, writes, ...named };
+		};
 		const one = async (call: Step): Promise<unknown> => {
 			const req = request(conn, call);
 			const first = !claimed;
 			const id = await called(run, call, req, first);
 			claimed = true;
 			const sentAt = clock.now();
-			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt), ...(call.restore ? { restore: call.restore } : {}) };
+			last = { call: id, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
 			if (first && sentAt >= Date.parse(p.expires_at)) throw new Expired();
 			const got = await send(req);
 			const write = conn.manifest.operations[call.operation]?.effect === "write";
@@ -528,23 +616,23 @@ export function executor(cfg: Config) {
 		for (;;) {
 			try {
 				const steps = await adapter.runbook(a, p.idempotency_key, one, clock.now());
-				const plan = steps.filter((s) => !s.left);
-				const skipped = steps.filter((s) => s.left).map(({ restore, left, ...c }) => c);
-				if (!plan.length) {
-					const done = { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", skipped), writes } as const;
-					return skipped.length ? { ...done, left: skipped } : done;
-				}
-				if (++full > limit) {
-					const left = [...plan.map(({ restore, left, ...c }) => c), ...skipped];
-					if (landed.size || [...lost].some((k) => !plan.some((c) => c.key === k))) return { state: "applied", receipt: await end(ambiguous ? "effect_found" : "effect_confirmed", "effect", left), writes, left };
-					return { state: "failed", receipt: await end(ambiguous ? "no_effect_found" : "no_effect_confirmed", "no_effect", left) };
-				}
+				const next = steps.filter((s) => !s.left);
+				// A write whose answer was lost landed if this plan no longer holds it, and did not if it does.
+				for (const k of lost) if (!next.some((c) => c.key === k)) landed.add(k);
+				lost.clear();
+				plan = next;
+				skipped = unsent(steps.filter((s) => s.left));
+				if (!plan.length) return end(true);
+				if (++full > limit) return end(landed.size > 0);
 				for (const call of plan) {
 					await one(call);
 					writes++;
 				}
 			} catch (e) {
-				if (e instanceof Expired) return { state: "failed", receipt: await end("no_effect_confirmed", "not_sent") };
+				if (e instanceof Expired) return { state: "failed", receipt: (await final({ answer: "not_sent", trigger: "no_effect_confirmed" })).receipt };
+				// A stop placed since the claim, or the lift of the last stop covering a stop runbook action, ends it. A write
+				// whose answer was lost may have landed.
+				if (e instanceof Refused && e.result.reason === "blocked" && claimed) return end(landed.size > 0 || lost.size > 0);
 				if (!(e instanceof Lost)) throw e;
 				if (++unanswered >= limit) return { state: "ambiguous", why: "no_answer" };
 				await clock.sleep(Math.max(1, deadline - clock.now()));
@@ -570,19 +658,23 @@ export function executor(cfg: Config) {
 			}
 			const sentAt = clock.now();
 			const base = { call: callId, connector: conn.id, operation: call.operation, sent_at: iso(sentAt) };
-			const got = await send(req);
-			if (got) {
+			const got = await attempt(req);
+			if (got && "answer" in got) {
 				const read = conn.adapter.read(call, got.answer);
 				const effect = read === "unknown" ? null : read;
 				if (effect) return finished(await receipt(run, { ...base, answer: "effect", effect, trigger: "effect_found" }), true);
 				if (sentAt >= deadline) {
-					await discard(run);
-					return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found" }), false);
+					const residue = await discard(run);
+					return finished(await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: "no_effect_found", ...residue }), false);
 				}
 				await receipt(run, { ...base, answer: "no_effect", effect: null, trigger: null });
 			} else {
-				await receipt(run, { ...base, answer: "no_response", effect: null, trigger: null });
-				if (sentAt >= deadline && ++unanswered >= (cfg.lookupsAfterBound ?? 3)) return { state: "ambiguous", why: "no_answer" };
+				// A lookup Graph refuses or never answers is looked up again. When none answers, the write stays ambiguous: its
+				// effect may have landed, so nothing is removed, and this receipt names what it may have left for a person.
+				const last = sentAt >= deadline && ++unanswered >= (cfg.lookupsAfterBound ?? 3);
+				const residue = last ? await discard(run, undefined, false) : {};
+				await receipt(run, { ...base, answer: got ? "refused" : "no_response", ...(got ? { status: got.refused } : {}), effect: null, trigger: null, ...residue });
+				if (last) return { state: "ambiguous", why: "no_answer" };
 			}
 			await clock.sleep(Math.min(every, Math.max(1, deadline - clock.now())));
 		}
@@ -602,22 +694,26 @@ export function executor(cfg: Config) {
 			)
 		).rows;
 		const out: { capability: CapabilityId; outcome: Outcome }[] = [];
+		// One capability that throws stops none after it: each is recovered, and those that threw are reported together
+		// at the end, still open for the next recover().
+		const threw: Error[] = [];
 		for (const r of rows) {
 			const p = r.payload as CapabilityPayload;
 			const a = r.action as Action;
 			const conn = connectorFor(a);
 			if (!conn) continue;
 			const run = { p, a, conn };
-			// The process died with the write in flight: its result is unknown until a lookup finds it. The receipt names
-			// the action's kind, since the write's call may no longer build, such as a reply whose approved body has gone.
-			if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
-			const deadline = Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000;
-			if (ACTION_KINDS[a.kind].runbook) {
-				out.push({ capability: p.capability, outcome: await runbook(run, { claimed: true, ambiguous: true, deadline }) });
-				continue;
+			try {
+				// The process died with the write in flight: its result is unknown until a lookup finds it. The receipt names
+				// the action's kind, since the write's call may no longer build, such as a reply whose approved body has gone.
+				if (!r.unknown) await receipt(run, { call: null, connector: conn.id, operation: a.kind, sent_at: iso(Date.parse(String(r.claimed_at))), answer: "no_response", effect: null, trigger: "result_unknown" });
+				const deadline = Date.parse(p.expires_at) + conn.manifest.retry.max_landing_seconds * 1000;
+				out.push({ capability: p.capability, outcome: await (ACTION_KINDS[a.kind].runbook ? runbook(run, { claimed: true, ambiguous: true, deadline }) : resolve(run, deadline)) });
+			} catch (err) {
+				threw.push(new Error(`${p.capability}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }));
 			}
-			out.push({ capability: p.capability, outcome: await resolve(run, deadline) });
 		}
+		if (threw.length) throw new AggregateError(threw, `recover: ${threw.map((e) => e.message).join("; ")}`);
 		return out;
 	}
 
