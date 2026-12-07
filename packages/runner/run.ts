@@ -5,7 +5,7 @@
 // streams through the redactor into the transcript store, and a run whose transcript did not store fails (G-72).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { DataClass } from "../core/authority/kinds.ts";
@@ -13,11 +13,11 @@ import { newId } from "../core/ids.ts";
 import { redact } from "../core/redact/redact.ts";
 import type { AccountConfig, Ledger } from "./ledger.ts";
 import { builtinsLoaded, checkLaunch, type Launch, launchFor, MCP_SERVER, type Session } from "./launch.ts";
-import { bindingFor, pstackModels, type Registry, type Tier } from "./registry.ts";
+import { type Binding, bindingFor, pstackModels, type Registry, type Tier } from "./registry.ts";
 import { loadSkill, loadThirdParty, mayRun, Refused, sha256, stage } from "./skills.ts";
 import { read, type Seen } from "./stream.ts";
 import type { TranscriptStore } from "./transcript.ts";
-import { type AccountId, type PlanUsagePolicy, place, type Priority, type Tool } from "./usage.ts";
+import { type Account, type AccountId, type PlanUsagePolicy, place, type Priority, type Tool } from "./usage.ts";
 
 export type RunRequest = {
 	task: string;
@@ -65,12 +65,29 @@ export type RunOutcome =
 	| { kind: "queued"; reason: string }
 	| { kind: "finished"; run: string; account: AccountId; outcome: "succeeded" | "failed"; reason: string | null; transcript: { sha256: string; bytes: number } | null };
 
-// G-36: an evaluation record is keyed by what the run would load, so a changed skill, tool list or binding runs only
-// after its own evaluation passes.
-export const evaluationKey = (x: { skill_sha256: string; task_type: string; tier: Tier; tool: Tool; model: string; tools: readonly string[] }) =>
-	sha256(JSON.stringify([x.skill_sha256, x.task_type, x.tier, x.tool, x.model, [...x.tools].sort()]));
+// G-36: an evaluation record is keyed by everything the run would load: roles/COMMON.md, the skill, the task type and
+// the tools it grants, the tier binding's tool, model, agent model and effort, and the pins of the third-party skills
+// the skill uses. A change to any of them runs only after its own evaluation passes.
+export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "tier" | "tools">, b: Binding): string {
+	const skill = loadSkill(rolesDir, r.skill);
+	const pins = loadThirdParty(rolesDir).filter((t) => skill.uses.includes(t.name)).map((t) => [t.name, t.commit, t.path]);
+	const common = sha256(readFileSync(join(rolesDir, "COMMON.md"), "utf8"));
+	return sha256(JSON.stringify([common, skill.sha256, r.task_type, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, pins]));
+}
+
+// A placement can lose a race to another run's start, which then places the run again (ledger.ts).
+const PLACEMENTS = 3;
 
 export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
+	for (let i = 0; i < PLACEMENTS; i++) {
+		const o = await attempt(req, d);
+		if (o) return o;
+	}
+	return { kind: "queued", reason: "no_room" };
+}
+
+// One placement of the run, or null when another run's start took its room first.
+async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	let skill;
 	try {
 		skill = loadSkill(d.rolesDir, req.skill);
@@ -85,10 +102,11 @@ export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
 	const tools = (["claude-code", "codex"] as const).filter((t) => (!req.sandbox || t === "claude-code") && skill.uses.every((u) => thirdParty.find((x) => x.name === u)?.routes.includes(t) ?? false) && bindingFor(d.registry, req.tier, t));
 	if (!tools.length) return { kind: "refused", reason: "no_binding", message: `no ${req.tier} binding on a tool that loads ${skill.name}` };
 	const accounts = await d.ledger.accounts(d.now());
+	const work = (tool: Tool) => ({ priority: req.priority, estimate_bps: req.estimate_bps, tool });
 	let placed: { tool: Tool; account: AccountId } | null = null;
 	let queued = "no_account";
 	for (const tool of tools) {
-		const p = place(accounts, { priority: req.priority, estimate_bps: req.estimate_bps, tool }, d.policy, d.now());
+		const p = place(accounts, work(tool), d.policy, d.now());
 		if (p.kind === "run") {
 			placed = { tool, account: p.account };
 			break;
@@ -99,7 +117,7 @@ export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
 	const binding = bindingFor(d.registry, req.tier, placed.tool)!;
 	const beyond = req.data_classes.filter((c) => !binding.data_classes.includes(c));
 	if (beyond.length) return { kind: "refused", reason: "data_terms", message: `the ${req.tier} binding's data terms do not allow ${beyond.join(", ")}` };
-	const key = evaluationKey({ skill_sha256: skill.sha256, task_type: req.task_type, tier: req.tier, tool: placed.tool, model: binding.model, tools: req.tools });
+	const key = evaluationKey(d.rolesDir, req, binding);
 	if (!(await d.passedEvaluation(key))) return { kind: "refused", reason: "no_evaluation", message: `no passing replay, shadow and canary records for evaluation key ${key}` };
 
 	const run = newId("agent_run");
@@ -135,16 +153,25 @@ export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
 		if (bad) return { kind: "refused", reason: bad.slice(0, bad.indexOf(":")), message: bad };
 
 		const started = { run, task: req.task, role: req.role, entity: req.entity, business: req.business };
-		await d.ledger.start({
-			...started,
-			keySha256: sha256(runKey),
-			sandbox: req.sandbox,
-			tools: req.tools,
-			account: placed.account,
-			priority: req.priority,
-			estimate_bps: req.estimate_bps,
-			payload: { run, role: req.identity, skill: skill.name, skill_sha256: skill.sha256, task_type: req.task_type, tier: req.tier, route: placed.account, tool: placed.tool, briefing_sha256: sha256(req.prompt), evaluation_key: key },
-		});
+		const holds = (now: Account[]) => {
+			const p = place(now, work(placed.tool), d.policy, d.now());
+			return p.kind === "run" && p.account === placed.account;
+		};
+		const began = await d.ledger.start(
+			{
+				...started,
+				keySha256: sha256(runKey),
+				sandbox: req.sandbox,
+				tools: req.tools,
+				account: placed.account,
+				priority: req.priority,
+				estimate_bps: req.estimate_bps,
+				payload: { run, role: req.identity, skill: skill.name, skill_sha256: skill.sha256, task_type: req.task_type, tier: req.tier, route: placed.account, tool: placed.tool, briefing_sha256: sha256(req.prompt), evaluation_key: key },
+			},
+			d.now(),
+			holds,
+		);
+		if (!began) return null;
 		const ended = await session_(launch, placed.tool, req.sandbox, run, d);
 		await d.ledger.finish({
 			...started,

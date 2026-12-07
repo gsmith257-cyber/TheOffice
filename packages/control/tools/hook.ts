@@ -1,7 +1,9 @@
 // The managed PreToolUse and SubagentStart hook of a sandboxed session. Claude Code runs it before each built-in tool
-// call, inside subagents too, and before each subagent starts, and waits for it. It exits 0 only after control commits
-// the call's agent.tool_called row; any other answer, or none, exits 2, which blocks the call
-// (code.claude.com/docs/en/hooks.md). The runner installs it as managed settings (packages/runner/sandbox.ts).
+// call, inside subagents too, the Agent call that starts a subagent among them, and waits for it. It exits 0 only after
+// control commits the call's agent.tool_called row; any other answer, or none, exits 2, which blocks the call. A hook
+// that cannot run at all blocks too, because the PreToolUse handler sets "onFailure": "block". At SubagentStart the
+// hook only records: that event cannot block (code.claude.com/docs/en/hooks.md, read 7 December 2026). The runner
+// installs it as managed settings (packages/runner/sandbox.ts).
 import { readFileSync } from "node:fs";
 
 const { OFFICE_CONTROL_URL: url, OFFICE_RUN: run, OFFICE_RUN_KEY: key } = process.env;

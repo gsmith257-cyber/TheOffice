@@ -1,7 +1,8 @@
-// control's side of the company's MCP server: it serves each agent tool call and each sandbox hook, and commits the
-// call's agent.tool_called event before it answers (docs/spec/17-audit-and-transcripts.md#what-the-trail-records, G-70).
-// A call control cannot record gets no answer: the HTTP endpoint answers 503 and the MCP bridge passes on an error
-// with no result. The payload holds digests of the input and the answer, never the values.
+// control's side of the company's MCP server: it serves each agent tool call and each sandbox hook, and records each in
+// the trail (docs/spec/17-audit-and-transcripts.md#what-the-trail-records, G-70). A tool call is one transaction: its
+// agent.tool_called row first, then what the call does, then agent.tool_answered with the answer's digest, so the call's
+// effect commits with its record or not at all. A call control cannot record gets no answer: the HTTP endpoint answers
+// 503 and the MCP bridge passes on an error with no result. The payloads hold digests, never the values.
 //
 // A run's MCP bridge and hooks present the run id and the run's key; control checks the key's SHA-256 against the one
 // the runner wrote into agent_run, and answers only an unfinished run, so a session cannot act as another run.
@@ -16,6 +17,10 @@ import { type Answer, isTool, type ToolName } from "./tools.ts";
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
 export type HookCall = { run: string; key: string; event: "PreToolUse" | "SubagentStart"; tool: string; input: unknown };
 export class Unrecorded extends Error {}
+
+type Db = pg.PoolClient;
+// What a call does once its agent.tool_called row is written, in the call's transaction.
+type Effect = (db: Db) => Promise<Answer>;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const digest = (v: unknown) => sha256(JSON.stringify(v ?? null));
@@ -34,61 +39,94 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 		return { id: r.id, role: r.role, task: r.task, entity: r.entity, sandbox: r.sandbox, tools: r.tools };
 	}
 
-	async function record(run: Run, p: { tool: string; via: "mcp" | "hook"; input: unknown; result: unknown; allowed: boolean; reason?: string }): Promise<void> {
-		const payload = { run: run.id, tool: p.tool, via: p.via, input_sha256: digest(p.input), result_sha256: p.via === "hook" ? null : digest(p.result), allowed: p.allowed, ...(p.reason ? { reason: p.reason } : {}) };
+	// One event of the run. When it cannot be written, the call is not recorded.
+	async function append(q: Db | pg.Pool, run: Run, type: "agent.tool_called" | "agent.tool_answered", payload: object): Promise<string> {
+		const id = newId("event");
 		try {
-			await cfg.pool.query(
-				`select append_event($1, 'agent.tool_called', $2, (select business from task where id = $3),
-					(select id from policy_version where entity = $2 order by version desc limit 1), $4, $5, $3)`,
-				[newId("event"), run.entity, run.task, payload, run.role],
+			await q.query(
+				`select append_event($1, $2, $3, (select business from task where id = $4),
+					(select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $4)`,
+				[id, type, run.entity, run.task, payload, run.role],
 			);
 		} catch (e) {
-			throw new Unrecorded(`agent.tool_called did not commit: ${(e as Error).message}`);
+			throw new Unrecorded(`${type} did not commit: ${(e as Error).message}`);
+		}
+		return id;
+	}
+
+	async function inTransaction<T>(body: (db: Db) => Promise<T>): Promise<T> {
+		const db = await cfg.pool.connect();
+		try {
+			await db.query("begin");
+			const value = await body(db);
+			await db.query("commit").catch((e: Error) => Promise.reject(new Unrecorded(`the call did not commit: ${e.message}`)));
+			return value;
+		} catch (e) {
+			await db.query("rollback").catch(() => {});
+			throw e;
+		} finally {
+			db.release();
 		}
 	}
 
-	async function serve(run: Run, tool: ToolName, input: Record<string, unknown>): Promise<Answer> {
+	// What a call of a live run does, or the refusal its input alone earns. Nothing here writes: a request's reads and
+	// routing run now, before any lock is held, and its record waits for the call's transaction.
+	async function plan(run: Run, tool: unknown, input: unknown): Promise<Answer | Effect> {
+		if (!isTool(tool)) return refuse("unknown_tool", `${String(tool).slice(0, 64)} is not an agent tool`);
+		if (!run.tools.includes(tool)) return refuse("not_granted", `this run's task type does not grant ${tool}`);
+		if (typeof input !== "object" || input === null || Array.isArray(input)) return refuse("bad_input", "the input is an object");
+		const i = input as Record<string, unknown>;
 		const at = cfg.now();
+		const authority = cfg.authority;
 		switch (tool) {
-			case "query": {
-				if (input.view !== "task") return refuse("unknown_view", "views: task");
-				const t = (await cfg.pool.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
-				const reports = (await cfg.pool.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
-				return { ok: true, result: { task: t, reports } };
-			}
+			case "query":
+				if (i.view !== "task") return refuse("unknown_view", "views: task");
+				return async (db) => {
+					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
+					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
+					return { ok: true, result: { task: t, reports } };
+				};
 			case "report": {
-				if (typeof input.kind !== "string" || !/^[a-z_]+(\.[a-z_]+)*$/.test(input.kind)) return refuse("bad_input", "kind is a dotted lower-case name");
-				if (typeof input.body !== "object" || input.body === null || Array.isArray(input.body)) return refuse("bad_input", "body is an object");
-				const body = JSON.stringify(input.body);
+				if (typeof i.kind !== "string" || !/^[a-z_]+(\.[a-z_]+)*$/.test(i.kind)) return refuse("bad_input", "kind is a dotted lower-case name");
+				if (typeof i.body !== "object" || i.body === null || Array.isArray(i.body)) return refuse("bad_input", "body is an object");
+				const body = JSON.stringify(i.body);
 				if (body.length > MAX_BODY) return refuse("bad_input", `body is over ${MAX_BODY} characters`);
-				const r = await cfg.pool.query(
-					`insert into task_report (run, n, task, kind, body, body_sha256)
-					select $1, coalesce(max(n), 0) + 1, $2, $3, $4, $5 from task_report where run = $1 returning n`,
-					[run.id, run.task, input.kind, body, sha256(body)],
-				);
-				return { ok: true, result: { task: run.task, report: r.rows[0].n, body_sha256: sha256(body) } };
+				return async (db) => {
+					const r = await db.query(
+						`insert into task_report (run, n, task, kind, body, body_sha256)
+						select $1, coalesce(max(n), 0) + 1, $2, $3, $4, $5 from task_report where run = $1 returning n`,
+						[run.id, run.task, i.kind, body, sha256(body)],
+					);
+					return { ok: true, result: { task: run.task, report: r.rows[0].n, body_sha256: sha256(body) } };
+				};
 			}
 			case "request_action": {
-				if (!cfg.authority) return refuse("unavailable", "control serves no action requests here");
-				let draft = input.draft as Record<string, unknown> | undefined;
+				if (!authority) return refuse("unavailable", "control serves no action requests here");
+				let draft = i.draft as Record<string, unknown> | undefined;
 				if (typeof draft !== "object" || draft === null || Array.isArray(draft)) return refuse("bad_input", "draft is an object");
+				// The drafted body of a mail.send goes into PR-11's mail_body store, keyed by its SHA-256, and the request
+				// names the hash, so the approval covers exactly this body and the adapter sends exactly it.
+				let mail: { body: string; hash: string } | null = null;
 				if (draft.kind === "mail.send") {
-					// The drafted body goes into PR-11's mail_body store, keyed by its SHA-256, and the request names the hash,
-					// so the approval covers exactly this body and the adapter sends exactly it.
-					if (typeof input.body !== "string" || !input.body || input.body.length > MAX_BODY) return refuse("bad_input", "a mail.send carries its drafted body");
-					const hash = sha256(input.body);
-					if (draft.body_sha256 !== undefined && draft.body_sha256 !== hash) return refuse("body_mismatch", "the draft names another body's hash");
-					await cfg.pool.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict (sha256) do nothing", [hash, input.body, at]);
-					draft = { ...draft, body_sha256: hash };
-				} else if (input.body !== undefined) return refuse("bad_input", "only a mail.send carries a body");
-				const r = await cfg.authority.submit({ requester: run.role, task: run.task, draft, at });
-				return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the request: ${r.reason}`);
+					if (typeof i.body !== "string" || !i.body || i.body.length > MAX_BODY) return refuse("bad_input", "a mail.send carries its drafted body");
+					mail = { body: i.body, hash: sha256(i.body) };
+					if (draft.body_sha256 !== undefined && draft.body_sha256 !== mail.hash) return refuse("body_mismatch", "the draft names another body's hash");
+					draft = { ...draft, body_sha256: mail.hash };
+				} else if (i.body !== undefined) return refuse("bad_input", "only a mail.send carries a body");
+				const ready = await authority.prepare({ requester: run.role, task: run.task, draft, at });
+				return async (db) => {
+					if (!ready.ok) return refuse(ready.reason, `control refused the request: ${ready.reason}`);
+					if (mail) await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict (sha256) do nothing", [mail.hash, mail.body, at]);
+					const r = await ready.value(db);
+					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the request: ${r.reason}`);
+				};
 			}
-			case "decide": {
-				if (!cfg.authority) return refuse("unavailable", "control serves no decisions here");
-				const r = await cfg.authority.decide({ request: input.request as ActionRequestId, approver: run.role, outcome: input.decision as never, at });
-				return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the decision: ${r.reason}`);
-			}
+			case "decide":
+				if (!authority) return refuse("unavailable", "control serves no decisions here");
+				return async (db) => {
+					const r = await authority.decide({ request: i.request as ActionRequestId, approver: run.role, outcome: i.decision as never, at }, db);
+					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the decision: ${r.reason}`);
+				};
 			// Their records come with later build plan entries: tasks and other submits with PR-12a, consults with PR-12c,
 			// claims with PR-13, the improvement backlog with PR-15a.
 			case "submit":
@@ -101,31 +139,27 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 
 	async function call(c: { run: string; key: string; tool: string; input: unknown }): Promise<Answer> {
 		const run = await runOf(c.run, c.key);
-		if (typeof run === "string") {
-			if (run === "unknown_run") return refuse(run, "no such run");
-			const r = (await cfg.pool.query("select id, role, task, entity, sandbox, tools from agent_run where id = $1", [c.run])).rows[0];
-			const answer = refuse(run, "this key opens no live run");
-			await record(r, { tool: String(c.tool).slice(0, 64), via: "mcp", input: c.input, result: answer, allowed: false, reason: run });
+		if (run === "unknown_run") return refuse(run, "no such run");
+		// A wrong key or a finished run is refused, and the refusal is recorded against the run it named.
+		const row: Run = typeof run === "string" ? (await cfg.pool.query("select id, role, task, entity, sandbox, tools from agent_run where id = $1", [c.run])).rows[0] : run;
+		const todo = typeof run === "string" ? refuse(run, "this key opens no live run") : await plan(run, c.tool, c.input);
+		return inTransaction(async (db) => {
+			const allowed = typeof todo === "function";
+			const called = await append(db, row, "agent.tool_called", { run: row.id, tool: String(c.tool).slice(0, 64), via: "mcp", input_sha256: digest(c.input), allowed, ...(allowed ? {} : { reason: (todo as { refused: string }).refused }) });
+			const answer = allowed ? await todo(db) : todo;
+			await append(db, row, "agent.tool_answered", { run: row.id, call: called, result_sha256: digest(answer) });
 			return answer;
-		}
-		let answer: Answer;
-		if (!isTool(c.tool)) answer = refuse("unknown_tool", `${String(c.tool).slice(0, 64)} is not an agent tool`);
-		else if (!run.tools.includes(c.tool)) answer = refuse("not_granted", `this run's task type does not grant ${c.tool}`);
-		else if (typeof c.input !== "object" || c.input === null || Array.isArray(c.input)) answer = refuse("bad_input", "the input is an object");
-		else answer = await serve(run, c.tool, c.input as Record<string, unknown>);
-		const allowed = answer.ok || !["unknown_tool", "not_granted", "bad_input", "not_built", "unknown_view", "unavailable", "body_mismatch"].includes(answer.refused);
-		await record(run, { tool: isTool(c.tool) ? c.tool : String(c.tool).slice(0, 64), via: "mcp", input: c.input, result: answer, allowed, ...(allowed ? {} : { reason: (answer as { refused: string }).refused }) });
-		return answer;
+		});
 	}
 
 	// A managed PreToolUse or SubagentStart hook in a sandbox: the row commits, or the call is denied.
 	async function hook(h: HookCall): Promise<{ allowed: boolean; reason?: string }> {
 		const run = await runOf(h.run, h.key);
 		if (typeof run === "string") return { allowed: false, reason: run };
-		const tool = String(h.tool || h.event).slice(0, 64);
 		const allowed = run.sandbox;
-		await record(run, { tool, via: "hook", input: { event: h.event, input: h.input }, result: null, allowed, ...(allowed ? {} : { reason: "not_sandboxed" }) });
-		return allowed ? { allowed } : { allowed, reason: "not_sandboxed" };
+		const reason = allowed ? {} : { reason: "not_sandboxed" };
+		await append(cfg.pool, run, "agent.tool_called", { run: run.id, tool: String(h.tool || h.event).slice(0, 64), via: "hook", input_sha256: digest({ event: h.event, input: h.input }), allowed, ...reason });
+		return { allowed, ...reason };
 	}
 
 	function listen(port: number, host = "127.0.0.1"): Promise<http.Server> {

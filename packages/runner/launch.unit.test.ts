@@ -71,6 +71,27 @@ test("the start check refuses a session that would leave a transcript on disk, d
 	assert.match(checkLaunch({ ...c, env: { ...c.env, CODEX_API_KEY: "x" } }, "codex", false)!, /^api_key_route/);
 });
 
+test("the start check refuses a Claude Code session that skips permissions or loads other settings", () => {
+	const l = launchFor(session(), bins, host);
+	const mode = (m: string) => ({ ...l, args: edit(l.args, (a) => (a[a.indexOf("--permission-mode") + 1] = m)) });
+	assert.match(checkLaunch({ ...l, args: [...l.args, "--dangerously-skip-permissions"] }, "claude-code", false)!, /^permissions/);
+	assert.match(checkLaunch(mode("bypassPermissions"), "claude-code", false)!, /^permissions/);
+	assert.match(checkLaunch(mode("acceptEdits"), "claude-code", true)!, /^permissions/);
+	assert.match(checkLaunch({ ...l, args: [...l.args, "--settings", "/tmp/other.json"] }, "claude-code", false)!, /^settings/);
+});
+
+test("a Codex session loads no user config, runs read-only, and turns off every built-in feature that is not an MCP tool", () => {
+	const c = launchFor(session({ tool: "codex", binding: registry.bindings[1]! }), bins, host);
+	assert.ok(c.args.includes("--ignore-user-config"));
+	const off = ["shell_tool", "unified_exec", "view_image", "multi_agent", "apps", "plugins", "browser_use", "computer_use", "image_generation", "hooks"];
+	for (const f of off) {
+		assert.ok(c.args.includes(`features.${f}=false`), f);
+		assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== `features.${f}=false`) }, "codex", false)!, /^builtin_tools/, f);
+	}
+	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "--ignore-user-config") }, "codex", false)!, /^user_config/);
+	assert.match(checkLaunch({ ...c, args: edit(c.args, (a) => (a[a.indexOf("--sandbox") + 1] = "workspace-write")) }, "codex", false)!, /^sandbox/);
+});
+
 test("the stream's limit, usage and suspension signals, and its outcome", () => {
 	const seen: Seen = { signals: [], result: null };
 	read("claude-code", { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 100, rateLimitType: "five_hour" } }, seen);

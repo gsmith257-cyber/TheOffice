@@ -17,6 +17,7 @@ const account = (id: string, order: number, used: number, extra: Partial<Account
 	order,
 	state: { kind: "active" },
 	reported: { used_bps: used, week_resets_at: WEEK },
+	since_report_bps: 0,
 	agent_bps: 0,
 	...extra,
 });
@@ -40,11 +41,21 @@ test("with every account past the switch threshold, P2 and P3 work queues, and P
 	// P0 and P1 run on the account with the most room.
 	assert.deepEqual(place(all, work("P0"), policy, NOW), { kind: "run", account: "claude-2" });
 	assert.deepEqual(place(all, work("P1"), policy, NOW), { kind: "run", account: "claude-2" });
-	// P1 stops at plan_usage.p0_p1_only_at_bps; P0 runs to the limit and never past it.
+	// P0 and P1 both stop at plan_usage.p0_p1_only_at_bps, 95%, so no estimate takes an account to its limit.
+	assert.equal(policy.p0_p1_only_at_bps, 9500);
 	const late = [account("claude-1", 1, 9600), account("claude-2", 2, 9950)];
-	assert.deepEqual(place(late, work("P1"), policy, NOW), { kind: "queue", reason: "no_room" });
-	assert.deepEqual(place(late, work("P0"), policy, NOW), { kind: "run", account: "claude-1" });
-	assert.deepEqual(place(late, work("P0", 500), policy, NOW), { kind: "queue", reason: "no_room" });
+	for (const p of ["P0", "P1"] as const) assert.deepEqual(place(late, work(p), policy, NOW), { kind: "queue", reason: "no_room" }, p);
+	const near = [account("claude-1", 1, 9440)];
+	assert.deepEqual(place(near, work("P0", 60), policy, NOW), { kind: "run", account: "claude-1" });
+	assert.deepEqual(place(near, work("P0", 61), policy, NOW), { kind: "queue", reason: "no_room" });
+});
+
+test("runs the tool's last report may not cover count on top of it, so placements between two reports add up (G-56)", () => {
+	const reported = account("claude-1", 1, 7950, { since_report_bps: 40 });
+	assert.equal(usedBps(reported, NOW), 7990);
+	assert.deepEqual(place([reported, account("claude-2", 2, 1000)], work("P2", 20), policy, NOW), { kind: "run", account: "claude-2" });
+	// A report from a week that has ended counts as nothing, its runs included; the ledger's own count stands.
+	assert.equal(usedBps({ ...reported, agent_bps: 120 }, WEEK), 120);
 });
 
 test("agents keep off the builder reserve, and only P0 uses p0_reserved_bps of the agents' share", () => {

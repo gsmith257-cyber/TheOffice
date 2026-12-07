@@ -1,7 +1,8 @@
 // Build plan PR-12's Perf item: the gateway's overhead per tool call, excluding the provider. With no model in the
-// loop, a call's time is all overhead: the session's MCP bridge (stdio), its HTTP call to control, control serving the
-// call and committing agent.tool_called, and the answer back. It also times the parts: control's HTTP endpoint without
-// the bridge, and the agent.tool_called commit alone, so the number can be explained.
+// loop, a call's time is all overhead: the session's MCP bridge (stdio), its HTTP call to control, control's one
+// transaction for the call (agent.tool_called, the call's effect, agent.tool_answered), and the answer back. It also
+// times the parts: control's HTTP endpoint without the bridge, for a read (query) and a write (report), the call's
+// transaction with no effect, and one agent.tool_called commit alone, so the number can be explained.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/runner/perf.ts [calls]
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -60,16 +61,41 @@ for (let i = 0; i < N; i++) {
 	http.push(ms(process.hrtime.bigint() - t));
 }
 
-// The agent.tool_called commit alone.
+// A write through the endpoint: the report row in the call's transaction.
+const write: number[] = [];
+for (let i = 0; i < N; i++) {
+	const t = process.hrtime.bigint();
+	await (await fetch(`${url}/tool`, { method: "POST", body: JSON.stringify({ run, key, tool: "report", input: { kind: "perf.report", body: { i } } }) })).json();
+	write.push(ms(process.hrtime.bigint() - t));
+}
+
+// The call's transaction with no effect: both records on one connection, then the commit.
+const append = (c: { query(text: string, values: unknown[]): Promise<unknown> }, type: string, payload: object) =>
+	c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3), $5, $6, $7)", [newId("event"), type, entity, business, payload, role, task]);
+const transaction: number[] = [];
+const client = await s.control.connect();
+for (let i = 0; i < N; i++) {
+	const t = process.hrtime.bigint();
+	await client.query("begin");
+	await append(client, "agent.tool_called", { run, tool: "query" });
+	await append(client, "agent.tool_answered", { run });
+	await client.query("commit");
+	transaction.push(ms(process.hrtime.bigint() - t));
+}
+client.release();
+
+// One agent.tool_called commit alone.
 const commit: number[] = [];
 for (let i = 0; i < N; i++) {
 	const t = process.hrtime.bigint();
-	await s.control.query("select append_event($1, 'agent.tool_called', $2, $3, (select id from policy_version where entity = $2), $4, $5, $6)", [newId("event"), entity, business, { run, tool: "query" }, role, task]);
+	await append(s.control, "agent.tool_called", { run, tool: "query" });
 	commit.push(ms(process.hrtime.bigint() - t));
 }
 
 console.log(`tool call through the MCP bridge: ${stats(whole)}`);
 console.log(`control's /tool endpoint alone:  ${stats(http)}`);
+console.log(`a report through the endpoint:   ${stats(write)}`);
+console.log(`the call's transaction alone:    ${stats(transaction)}`);
 console.log(`agent.tool_called commit alone:  ${stats(commit)}`);
 server.close();
 await s.drop();

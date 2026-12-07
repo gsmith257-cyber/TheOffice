@@ -4,10 +4,13 @@
 //
 // Usage is in basis points of an account's weekly limit. Two numbers count:
 //   used   the account's whole week: the larger of what the tool last reported for the account, which includes the
-//          owner's builder sessions, and what the ledger holds for agent runs (reported, or estimated while running).
+//          owner's builder sessions, plus the agent runs that report may not cover (since_report: those running when
+//          it came or started since), and what the ledger holds for agent runs (recorded, or estimated while running).
 //   agent  the agents' own share: what the ledger holds for agent runs alone.
 // A placement checks both: used + estimate against the priority class's threshold, and agent + estimate against the
-// agents' share, which is the limit minus plan_usage.builder_reserve_bps, minus p0_reserved_bps for all but P0.
+// agents' share, which is the limit minus plan_usage.builder_reserve_bps, minus p0_reserved_bps for all but P0. P0 and
+// P1 work stops at plan_usage.p0_p1_only_at_bps, short of the limit, since an estimate can fall short of what a run
+// uses.
 
 export type Tool = "claude-code" | "codex";
 export type Priority = "P0" | "P1" | "P2" | "P3";
@@ -29,6 +32,9 @@ export type Account = {
 	order: number;
 	state: AccountState;
 	reported: { used_bps: number; week_resets_at: number } | null;
+	// What the ledger holds for agent runs that were still running when the tool reported, or started since: the report
+	// may not include them yet.
+	since_report_bps: number;
 	agent_bps: number;
 };
 
@@ -45,7 +51,7 @@ export type Signal =
 const LIMIT = 10_000;
 
 export function usedBps(a: Account, now: number): number {
-	const reported = a.reported && a.reported.week_resets_at > now ? a.reported.used_bps : 0;
+	const reported = a.reported && a.reported.week_resets_at > now ? a.reported.used_bps + a.since_report_bps : 0;
 	return Math.max(reported, a.agent_bps);
 }
 
@@ -59,8 +65,7 @@ export function place(accounts: readonly Account[], w: Work, p: PlanUsagePolicy,
 	const current = eligible.find((a) => fits(a, p.switch_at_bps));
 	if (current) return { kind: "run", account: current.id };
 	if (w.priority === "P2" || w.priority === "P3") return { kind: "queue", reason: "past_switch" };
-	const cap = w.priority === "P1" ? p.p0_p1_only_at_bps : LIMIT;
-	const roomiest = eligible.filter((a) => fits(a, cap)).sort((x, y) => usedBps(x, now) - usedBps(y, now))[0];
+	const roomiest = eligible.filter((a) => fits(a, p.p0_p1_only_at_bps)).sort((x, y) => usedBps(x, now) - usedBps(y, now))[0];
 	return roomiest ? { kind: "run", account: roomiest.id } : { kind: "queue", reason: "no_room" };
 }
 
