@@ -12,7 +12,7 @@ import pg from "pg";
 import { type LegalEntityId, newId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { close, type Scratch, scratch } from "../control/treasury/fixture.ts";
-import { toolServer } from "../control/tools/server.ts";
+import { toolServer, Unrecorded } from "../control/tools/server.ts";
 import { test } from "../db/db-test.ts";
 import { type AccountConfig, dbLedger, type Ledger, passedEvaluation } from "./ledger.ts";
 import { launchFor } from "./launch.ts";
@@ -382,6 +382,13 @@ test("control answers a tool call only for its own live run: a wrong key, a fini
 	const late = await tools.call({ run: o.run, key: "a".repeat(64), tool: "query", input: { view: "task" } });
 	assert.deepEqual([late.ok, (late as { refused: string }).refused], [false, "bad_key"]);
 	assert.equal((await tools.hook({ run: o.run, key: "a".repeat(64), event: "PreToolUse", tool: "Bash", input: {} })).allowed, false);
+	// The run's own key no longer opens it once the run finished.
+	const key = "c".repeat(64);
+	await s.admin.query("alter table agent_run disable trigger agent_run_final");
+	await s.admin.query("update agent_run set tool_key_sha256 = $2 where id = $1", [o.run, sha256(key)]);
+	await s.admin.query("alter table agent_run enable trigger agent_run_final");
+	const after = await tools.call({ run: o.run, key, tool: "query", input: { view: "task" } });
+	assert.deepEqual([after.ok, (after as { refused: string }).refused], [false, "run_finished"]);
 });
 
 test("the evaluation runner runs a set's cases on the candidate, judges them, and records each stage, after which the runner runs it (G-36)", async () => {
@@ -403,4 +410,23 @@ test("the evaluation runner runs a set's cases on the candidate, judges them, an
 	for (const stage of ["replay", "shadow", "canary"] as const) assert.equal((await evaluate({ stage, tool: "claude-code", cases, pass_bps: 9500, deps: evaluated, accept, record })).passed, true);
 	assert.deepEqual(recorded, ["replay false", "replay true", "shadow true", "canary true"]);
 	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), evaluated)).outcome, "succeeded");
+});
+
+test("control answers no call whose agent.tool_called row did not commit, though serving it worked (G-70)", async () => {
+	const o = finished(await runAgent(gmRun([{ print: "x" }]), deps()));
+	const key = "b".repeat(64);
+	await s.admin.query("alter table agent_run disable trigger agent_run_final");
+	await s.admin.query("update agent_run set finished_at = null, tool_key_sha256 = $2 where id = $1", [o.run, sha256(key)]);
+	await s.admin.query("alter table agent_run enable trigger agent_run_final");
+	const noAppend = { query: (sql: string, p?: unknown[]) => (sql.includes("append_event") ? Promise.reject(new Error("refused")) : s.control.query(sql, p)) } as unknown as pg.Pool;
+	const tools = toolServer({ pool: noAppend, authority: null, now: () => new Date().toISOString() as Instant });
+	await assert.rejects(tools.call({ run: o.run, key, tool: "query", input: { view: "task" } }), Unrecorded);
+	const srv = await tools.listen(0);
+	try {
+		const res = await fetch(`http://127.0.0.1:${port(srv)}/tool`, { method: "POST", body: JSON.stringify({ run: o.run, key, tool: "query", input: { view: "task" } }) });
+		assert.equal(res.status, 503);
+		assert.deepEqual(await res.json(), { error: "unrecorded" });
+	} finally {
+		srv.close();
+	}
 });
