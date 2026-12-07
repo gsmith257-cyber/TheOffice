@@ -6,12 +6,15 @@ import type pg from "pg";
 import type { Authority } from "../authority/authority.ts";
 import type { ActionRequestId, BusinessId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { type Ctx, decideCase, tx } from "./cases.ts";
-import { loadPlaybooks } from "./playbook.ts";
+import { type Ctx, dayAfter, decideCase, tx } from "./cases.ts";
+import { type CasePlaybook, loadPlaybooks } from "./playbook.ts";
 
-const PLAYBOOK = loadPlaybooks().cases.find((p) => p.trigger === "billing_country_outside_checkout_countries");
-if (!PLAYBOOK) throw new Error("playbooks/cases.json has no playbook for billing_country_outside_checkout_countries");
-const pb = PLAYBOOK;
+const TRIGGER = "billing_country_outside_checkout_countries";
+const pb: CasePlaybook =
+	loadPlaybooks().cases.find((p) => p.trigger === TRIGGER) ??
+	(() => {
+		throw new Error(`playbooks/cases.json has no playbook for ${TRIGGER}`);
+	})();
 
 export type CountryRun = { submitted: { case: string; request: ActionRequestId; amount_cents: number }[]; decided: string[]; refused: { case: string; reason: string }[] };
 
@@ -30,7 +33,7 @@ export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, 
 		where e.entity = $1 and c.state = 'open' and e.payload ->> 'reason' = $2 order by c.id collate "C"`,
 		[ctx.entity, pb.trigger],
 	);
-	const review_on = new Date(Date.parse(o.at) + pb.review_days * 86_400_000).toISOString().slice(0, 10);
+	const review_on = dayAfter(o.at, pb.review_days);
 	for (const k of open.rows) {
 		const left = Number((await pool.query(LEFT, [ctx.entity, k.business, k.charge])).rows[0]?.left ?? 0);
 		let refund: { request: ActionRequestId; amount_cents: number } | null = null;

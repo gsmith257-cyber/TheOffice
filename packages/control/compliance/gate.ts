@@ -8,7 +8,7 @@ import type pg from "pg";
 import { openCheckout as stripeCheckout, type Receiver } from "../../connectors/processor/receive.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CHECKS } from "./checks.ts";
-import { type Ctx, decideCase, openCase, reopenCase, tx } from "./cases.ts";
+import { type Ctx, dayAfter, decideCase, openCase, reopenCase, tx } from "./cases.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { evaluate, type Failure, loadPlaybooks } from "./playbook.ts";
 import { type Offer, offerDigest, type Venture } from "./venture.ts";
@@ -19,8 +19,6 @@ const PLAYBOOKS = loadPlaybooks();
 // again well inside it.
 export const LAUNCH_REVIEW_DAYS = 30;
 const LAUNCH = "launch";
-
-const dayAfter = (at: Instant, days: number) => new Date(Date.parse(at) + days * 86_400_000).toISOString().slice(0, 10);
 
 type Pass = { case: string; state: string; outcome: string | null; checks: string[] };
 async function launchCase(c: pg.Pool | pg.PoolClient, o: Offer, digest: string): Promise<Pass | null> {
@@ -47,9 +45,8 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, v: Venture, rehears
 	const review_on = dayAfter(at, LAUNCH_REVIEW_DAYS);
 	return tx(pool, async (c) => {
 		const found = await launchCase(c, v.offer, digest);
-		let id = found?.case;
-		if (!id) id = (await openCase(c, ctx, v.offer.business, { reason: LAUNCH, activity: "launch", product: v.offer.name, kind: v.offer.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on }, at)).case;
-		else if (found?.state === "decided") await reopenCase(c, ctx, id, "gate_run", at);
+		const id = found?.case ?? (await openCase(c, ctx, v.offer.business, { reason: LAUNCH, activity: "launch", product: v.offer.name, kind: v.offer.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on }, at)).case;
+		if (found?.state === "decided") await reopenCase(c, ctx, id, "gate_run", at);
 		const passed = failures.length === 0;
 		await decideCase(c, ctx, id, { outcome: passed ? "allow" : "block", playbook: null, conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } }, at);
 		return { case: id, digest, passed, failures };

@@ -62,7 +62,7 @@ export function evaluate(v: Venture, lib: Library, pbs: Playbooks): { applied: A
 	for (const pb of pbs.launch) {
 		if (!CHECKS[pb.check].applies(v.offer)) continue;
 		applied.push({ check: pb.check, playbook: pb.id, version: pb.version });
-		for (const reason of runCheck(pb.check, v, lib, pb.params)) failures.push({ check: pb.check, playbook: pb.id, reason });
+		for (const reason of sorted(CHECKS[pb.check].run(v, lib, pb.params))) failures.push({ check: pb.check, playbook: pb.id, reason });
 	}
 	return { applied, failures };
 }

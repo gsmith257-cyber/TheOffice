@@ -20,6 +20,9 @@ export type Outcome = "allow" | "allow_with_conditions" | "block";
 export type Facts = { reason: string; activity: string; authorities: readonly string[]; affected: ActionKind | null; review_on: string } & Record<string, unknown>;
 export type Decision = { outcome: Outcome; playbook: string | null; conditions: readonly string[]; review_on: string } & Record<string, unknown>;
 
+// The UTC day `days` after `at`: a review date.
+export const dayAfter = (at: Instant, days: number): string => new Date(Date.parse(at) + days * 86_400_000).toISOString().slice(0, 10);
+
 export class WrongState extends Error {
 	constructor(id: string) {
 		super(`wrong_state: case ${id}`);
