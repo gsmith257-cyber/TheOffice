@@ -1,0 +1,88 @@
+// Build plan PR-12's Unit items on plan usage, and the test of gate G-56: the routing rule in usage.ts.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { type Account, type AccountId, applySignal, place, type PlanUsagePolicy, type Priority, usedBps } from "./usage.ts";
+
+const policy: PlanUsagePolicy = (() => {
+	const p = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+	return { ...p.plan_usage, p0_reserved_bps: p.p0_reserved_bps };
+})();
+const NOW = Date.parse("2026-12-07T12:00:00Z");
+const WEEK = NOW + 3 * 86_400_000;
+
+const account = (id: string, order: number, used: number, extra: Partial<Account> = {}): Account => ({
+	id: id as AccountId,
+	tool: "claude-code",
+	order,
+	state: { kind: "active" },
+	reported: { used_bps: used, week_resets_at: WEEK },
+	agent_bps: 0,
+	...extra,
+});
+const work = (priority: Priority, estimate_bps = 50) => ({ priority, estimate_bps, tool: "claude-code" as const });
+
+test("new work stays on the current account below the switch threshold, and moves to the next once it passes 80%", () => {
+	assert.equal(policy.switch_at_bps, 8000);
+	const below = [account("claude-1", 1, 7900), account("claude-2", 2, 1000)];
+	assert.deepEqual(place(below, work("P2"), policy, NOW), { kind: "run", account: "claude-1" });
+	const past = [account("claude-1", 1, 8001), account("claude-2", 2, 1000)];
+	assert.deepEqual(place(past, work("P2"), policy, NOW), { kind: "run", account: "claude-2" });
+	// Work never pushes the current account past the threshold either: an estimate that would cross it moves on.
+	const edge = [account("claude-1", 1, 7990), account("claude-2", 2, 1000)];
+	assert.deepEqual(place(edge, work("P1", 20), policy, NOW), { kind: "run", account: "claude-2" });
+});
+
+test("with every account past the switch threshold, P2 and P3 work queues, and P0 and P1 work runs (G-56)", () => {
+	const all = [account("claude-1", 1, 8500), account("claude-2", 2, 8200), account("chatgpt", 3, 9000, { tool: "codex" })];
+	assert.deepEqual(place(all, work("P2"), policy, NOW), { kind: "queue", reason: "past_switch" });
+	assert.deepEqual(place(all, work("P3"), policy, NOW), { kind: "queue", reason: "past_switch" });
+	// P0 and P1 run on the account with the most room.
+	assert.deepEqual(place(all, work("P0"), policy, NOW), { kind: "run", account: "claude-2" });
+	assert.deepEqual(place(all, work("P1"), policy, NOW), { kind: "run", account: "claude-2" });
+	// P1 stops at plan_usage.p0_p1_only_at_bps; P0 runs to the limit and never past it.
+	const late = [account("claude-1", 1, 9600), account("claude-2", 2, 9950)];
+	assert.deepEqual(place(late, work("P1"), policy, NOW), { kind: "queue", reason: "no_room" });
+	assert.deepEqual(place(late, work("P0"), policy, NOW), { kind: "run", account: "claude-1" });
+	assert.deepEqual(place(late, work("P0", 500), policy, NOW), { kind: "queue", reason: "no_room" });
+});
+
+test("agents keep off the builder reserve, and only P0 uses p0_reserved_bps of the agents' share", () => {
+	const share = 10_000 - policy.builder_reserve_bps;
+	const a = [account("claude-1", 1, 0, { agent_bps: share - policy.p0_reserved_bps - 10 })];
+	assert.deepEqual(place(a, work("P1", 50), policy, NOW), { kind: "queue", reason: "no_room" });
+	assert.deepEqual(place(a, work("P0", 50), policy, NOW), { kind: "run", account: "claude-1" });
+	const full = [account("claude-1", 1, 0, { agent_bps: share - 10 })];
+	assert.deepEqual(place(full, work("P0", 50), policy, NOW), { kind: "queue", reason: "no_room" });
+});
+
+test("a limit-reached signal pauses the account until its reset, then it routes again", () => {
+	const reset = NOW + 5 * 3_600_000;
+	const paused = applySignal(account("claude-1", 1, 4000), { kind: "limit_reached", resets_at: reset });
+	assert.deepEqual(paused.state, { kind: "paused", until: reset });
+	const accounts = [paused, account("claude-2", 2, 1000)];
+	assert.deepEqual(place(accounts, work("P0"), policy, NOW), { kind: "run", account: "claude-2" });
+	assert.deepEqual(place([paused], work("P0"), policy, NOW), { kind: "queue", reason: "no_account" });
+	assert.deepEqual(place([paused], work("P2"), policy, reset), { kind: "run", account: "claude-1" });
+});
+
+test("a warned or suspended account leaves routing for good, and a usage report past its week's reset counts as zero", () => {
+	for (const kind of ["warned", "suspended"] as const) {
+		const gone = applySignal(account("claude-1", 1, 0), { kind });
+		assert.deepEqual(gone.state, { kind: "removed", reason: kind });
+		assert.deepEqual(place([gone], work("P0"), policy, NOW + 30 * 86_400_000), { kind: "queue", reason: "no_account" });
+		// A later limit signal does not bring it back.
+		assert.deepEqual(applySignal(gone, { kind: "limit_reached", resets_at: NOW }).state, gone.state);
+	}
+	const reported = applySignal(account("claude-1", 1, 0), { kind: "usage", used_bps: 8100, week_resets_at: WEEK });
+	assert.equal(usedBps(reported, NOW), 8100);
+	assert.equal(usedBps(reported, WEEK), 0);
+	// The ledger's own count wins when the tool reports less than the runs it has recorded.
+	assert.equal(usedBps({ ...reported, agent_bps: 9000 }, NOW), 9000);
+});
+
+test("work for one tool never lands on an account of the other", () => {
+	const accounts = [account("chatgpt", 1, 0, { tool: "codex" }), account("claude-1", 2, 0)];
+	assert.deepEqual(place(accounts, work("P2"), policy, NOW), { kind: "run", account: "claude-1" });
+	assert.deepEqual(place(accounts, { ...work("P2"), tool: "codex" }, policy, NOW), { kind: "run", account: "chatgpt" });
+});
