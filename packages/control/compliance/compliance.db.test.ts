@@ -69,7 +69,7 @@ type W = Awaited<ReturnType<typeof world>>;
 
 const ventureOf = (w: W, patch: unknown = {}): Venture => mergePatch(BASES.digital, mergePatch({ offer: { business: w.business } }, patch)) as Venture;
 // The digital offer sold once, with no renewal.
-const onceOf = (w: W, patch: unknown = {}): Venture => mergePatch(ventureOf(w, { offer: { renewal: null, documents: { renewal_terms: null } } }), patch) as Venture;
+const onceOf = (w: W, patch: unknown = {}): Venture => mergePatch(mergePatch(ventureOf(w), { offer: { renewal: null, documents: { renewal_terms: null } } }), patch) as Venture;
 const checkouts = (w: W) => w.fake.received.filter((r) => r.path === "/v1/checkout/sessions").length;
 const order = (n: string) => ({ order: n, success_url: "https://example.com/thanks", cancel_url: "https://example.com/cart" });
 const events = async (w: W, type: string, c: string) => (await s.admin.query("select payload from event where entity = $1 and type = $2 and payload ->> 'case' = $3 order by seq", [w.entity, type, c])).rows.map((r) => r.payload);
@@ -88,12 +88,12 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	assert.deepEqual(await openCheckout(s.control, w.receiver, broken.offer, order("ord_1")), { ok: false, reason: "launch_gate", blockers: await launchBlockers(s.control, broken.offer, "development") });
 	assert.equal(checkouts(w), 0, "nothing reached Stripe");
 
-	const first = await runLaunchGate(s.control, w.cx, broken, "rehearsal_1", T1);
+	const first = await runLaunchGate(s.control, w.cx, w.receiver, broken, "rehearsal_1", T1);
 	assert.deepEqual([first.passed, first.failures.map((f) => `${f.check}:${f.reason}`)], [false, ["automatic_renewal:no_express_consent"]]);
 	assert.equal((await openCheckout(s.control, w.receiver, broken.offer, order("ord_2"))).ok, false, "a failed run is no pass");
 
 	const fixed = ventureOf(w);
-	const second = await runLaunchGate(s.control, w.cx, fixed, "rehearsal_2", T1);
+	const second = await runLaunchGate(s.control, w.cx, w.receiver, fixed, "rehearsal_2", T1);
 	assert.deepEqual([second.passed, second.case, second.digest], [true, first.case, first.digest], "consent is not in the digest, so the same launch case passes");
 	assert.deepEqual((await events(w, "case.decided", second.case)).map((d) => [d.outcome, d.launch.rehearsal]), [["block", "rehearsal_1"], ["allow", "rehearsal_2"]]);
 	assert.equal((await events(w, "case.reopened", second.case)).length, 1);
@@ -104,7 +104,7 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 
 	const once = onceOf(w);
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_4"))).ok, false, "an offer without renewal is a new digest with no pass yet");
-	const onceRun = await runLaunchGate(s.control, w.cx, once, "rehearsal_3", T1);
+	const onceRun = await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_3", T1);
 	assert.ok(onceRun.passed && onceRun.case !== second.case);
 	const opened = await openCheckout(s.control, w.receiver, once.offer, order("ord_5"));
 	assert.ok(opened.ok && opened.url.startsWith("https://checkout.stripe.com/"), JSON.stringify(opened));
@@ -117,7 +117,7 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	const refused = await openCheckout(s.control, w.receiver, shorter.offer, order("ord_7"));
 	assert.ok(!refused.ok && refused.reason === "launch_gate" && refused.blockers.includes("no_pass:refund_policy"), JSON.stringify(refused));
 	assert.equal(checkouts(w), 1);
-	const third = await runLaunchGate(s.control, w.cx, shorter, "rehearsal_4", T1);
+	const third = await runLaunchGate(s.control, w.cx, w.receiver, shorter, "rehearsal_4", T1);
 	assert.ok(third.passed && third.digest !== onceRun.digest && third.case !== onceRun.case);
 	assert.equal((await openCheckout(s.control, w.receiver, shorter.offer, order("ord_8"))).ok, true);
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_9"))).ok, true, "the earlier offer keeps its own pass");
@@ -126,19 +126,23 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 test("Result in production: checkout also needs counsel's confirmation of every source and template, and the environment is the processor connector's own", async () => {
 	const w = await world();
 	const once = onceOf(w);
-	assert.ok((await runLaunchGate(s.control, w.cx, once, "rehearsal_1", T1)).passed);
+	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_1", T1)).passed);
 	const live = await launchBlockers(s.control, once.offer, "production");
 	assert.ok(live.includes("unconfirmed_source:cfr-16-316.2p") && live.includes("unconfirmed_template:refund-policy"), live.join());
 	assert.ok(!live.some((b) => b.startsWith("no_pass")));
 	assert.deepEqual(await openCheckout(s.control, { ...w.receiver, environment: "production" }, once.offer, order("ord_1")), { ok: false, reason: "launch_gate", blockers: live });
 	assert.equal(checkouts(w), 0, "nothing reached Stripe");
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_2"))).ok, true, "the same offer opens on a development connector");
+	const decisions = (await events(w, "case.decided", (await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_2", T1)).case)).length;
+	await assert.rejects(runLaunchGate(s.control, w.cx, { ...w.receiver, environment: "production" }, once, "rehearsal_3", T1), /not_rehearsal/, "a gate run passes only in rehearsal");
+	assert.equal(decisions, 2);
+	assert.equal((await events(w, "case.decided", (await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_4", T1)).case)).length, 3, "the refused run decided nothing");
 });
 
 test("G-49: a pass stands for the playbook versions it ran under, and until the launch case reopens at its review date", async () => {
 	const w = await world();
 	const once = onceOf(w);
-	const run = await runLaunchGate(s.control, w.cx, once, "rehearsal_1", T1);
+	const run = await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_1", T1);
 	assert.ok(run.passed);
 	const [decided] = await events(w, "case.decided", run.case);
 	assert.equal(decided.review_on, daysAfterT1(30), "the launch case's review date is 30 days after the run");
@@ -150,7 +154,7 @@ test("G-49: a pass stands for the playbook versions it ran under, and until the 
 	const due = PLAYBOOKS.launch.filter((p) => !["automatic_renewal", "shipping", "product_safety", "sales_tax", "service_terms"].includes(p.check)).map((p) => `no_pass:${p.check}`);
 	assert.deepEqual((await launchBlockers(s.control, once.offer, "development")).sort(), due.sort(), "a reopened launch case is no pass");
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_1"))).ok, false);
-	assert.ok((await runLaunchGate(s.control, w.cx, once, "rehearsal_2", T1)).passed);
+	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_2", T1)).passed);
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_2"))).ok, true);
 });
 

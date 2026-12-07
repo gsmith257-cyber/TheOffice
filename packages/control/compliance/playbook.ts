@@ -24,6 +24,18 @@ export type CasePlaybook = { id: string; version: number; trigger: string; outco
 
 export type Playbooks = { launch: readonly LaunchPlaybook[]; cases: readonly CasePlaybook[]; bases: Readonly<Record<string, Venture>> };
 
+// The reason of a launch case (gate.ts), which the launch playbooks decide.
+export const LAUNCH = "launch";
+// How a decision names the playbook it applied.
+export const ref = (p: { id: string; version: number }): string => `${p.id}@${p.version}`;
+
+// Whether `refs` name reviewed playbooks, at their versions in playbooks/, that decide an open case with this reason:
+// the case playbook whose trigger it is, or, for a launch case, launch playbooks. A decision names at least one.
+export function decides(pbs: Playbooks, reason: string, refs: readonly string[]): boolean {
+	const reviewed = new Set((reason === LAUNCH ? pbs.launch : pbs.cases.filter((p) => p.trigger === reason)).map(ref));
+	return refs.length > 0 && refs.every((r) => reviewed.has(r));
+}
+
 export function loadPlaybooks(): Playbooks {
 	const { note: _, ...bases } = JSON.parse(readPlaybookFile("fixtures.json")) as Record<string, Venture> & { note: string };
 	return {

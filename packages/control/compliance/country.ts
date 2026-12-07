@@ -1,13 +1,15 @@
 // G-51: a sale billed outside the checkout countries is refunded, and the case PR-10 opened for it is decided by its
 // playbook (playbooks/cases.json, case.billing_country). Compliance submits the refund itself, for what the charge has
 // left, through the ordinary approval path: the routed approver decides it as any refund, so no person files it and
-// no one skips approval. A refund the authority refuses leaves the case open for the next run.
+// no one skips approval. A refund the authority refuses leaves the case open for the next run. The authority checks
+// what is left again when it records the refund, so two runs at once submit one refund, and a case another run
+// decided meanwhile is left as that run decided it.
 import type pg from "pg";
-import type { Authority } from "../authority/authority.ts";
+import { type Authority, refundLeft } from "../authority/authority.ts";
 import type { ActionRequestId, BusinessId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { type Ctx, dayAfter, decideCase, tx } from "./cases.ts";
-import { type CasePlaybook, loadPlaybooks } from "./playbook.ts";
+import { caseState, type Ctx, dayAfter, decideCase, tx } from "./cases.ts";
+import { type CasePlaybook, loadPlaybooks, ref } from "./playbook.ts";
 
 const TRIGGER = "billing_country_outside_checkout_countries";
 const pb: CasePlaybook =
@@ -18,14 +20,6 @@ const pb: CasePlaybook =
 
 export type CountryRun = { submitted: { case: string; request: ActionRequestId; amount_cents: number }[]; decided: string[]; refused: { case: string; reason: string }[] };
 
-// What a charge has left to refund, counted as the authority counts it (resolveRefund): the refunds Stripe reported,
-// or, if more, the refund requests still open or done.
-const LEFT = `select s.amount_cents - greatest(
-		coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0),
-		coalesce((select sum((q.action ->> 'amount_cents')::bigint) from action_request q where q.action ->> 'kind' = 'refund' and q.action ->> 'original_charge' = s.charge
-			and q.state in ('pending_approval', 'approved', 'ready', 'executing', 'succeeded', 'ambiguous')), 0)) as left
-	from processor_event s where s.entity = $1 and s.business = $2 and s.charge = $3 and s.type = 'charge.succeeded'`;
-
 export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, o: { task: (business: BusinessId) => TaskId; at: Instant; expires_at: Instant }): Promise<CountryRun> {
 	const run: CountryRun = { submitted: [], decided: [], refused: [] };
 	const open = await pool.query<{ id: string; business: BusinessId; charge: string }>(
@@ -35,7 +29,7 @@ export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, 
 	);
 	const review_on = dayAfter(o.at, pb.review_days);
 	for (const k of open.rows) {
-		const left = Number((await pool.query(LEFT, [ctx.entity, k.business, k.charge])).rows[0]?.left ?? 0);
+		const left = (await refundLeft(pool, ctx.entity, k.business, k.charge)) ?? 0;
 		let refund: { request: ActionRequestId; amount_cents: number } | null = null;
 		if (left > 0) {
 			const r = await a.submit({ requester: ctx.role, task: o.task(k.business), draft: { kind: "refund", entity: ctx.entity, business: k.business, charge: k.charge, amount_cents: left, expires_at: o.expires_at }, at: o.at });
@@ -47,8 +41,13 @@ export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, 
 			run.submitted.push({ case: k.id, ...refund });
 		}
 		const conditions = [refund ? `refund ${refund.request} returns ${refund.amount_cents} cents to ${k.charge}` : `${k.charge} has nothing left to refund`];
-		await tx(pool, (c) => decideCase(c, ctx, k.id, { outcome: pb.outcome, playbook: `${pb.id}@${pb.version}`, conditions, review_on, refund }, o.at));
-		run.decided.push(k.id);
+		// The transaction holds the chain heads, so no other run decides the case between the check and the decision.
+		const decided = await tx(pool, async (c) => {
+			if ((await caseState(c, k.id)) !== "open") return false;
+			await decideCase(c, ctx, k.id, { outcome: pb.outcome, playbooks: [ref(pb)], conditions, review_on, refund }, o.at);
+			return true;
+		});
+		if (decided) run.decided.push(k.id);
 	}
 	return run;
 }
