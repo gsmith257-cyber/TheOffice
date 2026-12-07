@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { type BusinessId, type ChangePlanId, type LegalEntityId, newId, type RoleId, type TicketId } from "../ids.ts";
 import type { RoleTitle } from "../authority/kinds.ts";
 import type { Instant } from "../treasury/keys.ts";
-import { approveS1, type BoardPolicy, boardState, type Incident, parseBoardPolicy, type Vote, voteRefusal } from "./board.ts";
+import { approveS1, type BoardPolicy, boardState, type Incident, oneBusinessDayAfter, parseBoardPolicy, type Vote, voteRefusal } from "./board.ts";
 import { type Applier, type ApplyCall, applyChange, changeRefusal, type InfraGrant, type Issuer, grantRefusal } from "./grant.ts";
 import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanState, parsePlan, parseResourceId, planDigest, type ResourceId } from "./plan.ts";
 
@@ -131,21 +131,39 @@ test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not 
 test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business day", () => {
 	const incident: Incident = { ticket, severity: "S1", open: true };
 	const p = plan({ incident: ticket });
-	// Thursday to Friday, Friday to Monday, Saturday to Monday, at the same time of day in UTC.
-	for (const [approvedAt, due] of [
-		["2026-12-03T10:00:00.000Z", "2026-12-04T10:00:00.000Z"],
-		["2026-12-04T16:30:00.000Z", "2026-12-07T16:30:00.000Z"],
-		["2026-12-05T09:00:00.000Z", "2026-12-07T09:00:00.000Z"],
+	// The same local time on the next Monday-to-Friday day in the control plane's time zone. Holidays count.
+	for (const [tz, approvedAt, due] of [
+		// UTC: Thursday to Friday, Friday to Monday, Saturday and Sunday to Monday.
+		["UTC", "2026-12-03T10:00:00.000Z", "2026-12-04T10:00:00.000Z"],
+		["UTC", "2026-12-04T16:30:00.000Z", "2026-12-07T16:30:00.000Z"],
+		["UTC", "2026-12-05T09:00:00.000Z", "2026-12-07T09:00:00.000Z"],
+		["UTC", "2026-12-06T23:59:59.000Z", "2026-12-07T23:59:59.000Z"],
+		// Christmas Day is a Friday in 2026 and still a business day.
+		["UTC", "2026-12-24T12:00:00.000Z", "2026-12-25T12:00:00.000Z"],
+		// Asia/Tokyo, UTC+9: Friday 09:00 to Monday 09:00.
+		["Asia/Tokyo", "2026-12-04T00:00:00.000Z", "2026-12-07T00:00:00.000Z"],
+		// Friday 16:30 in UTC is Saturday 01:30 in Tokyo, so the review is due Monday 01:30 there, a Sunday in UTC.
+		["Asia/Tokyo", "2026-12-04T16:30:00.000Z", "2026-12-06T16:30:00.000Z"],
+		// Sunday 23:00 in UTC is Monday 08:00 in Tokyo, so the review is due Tuesday 08:00 there.
+		["Asia/Tokyo", "2026-12-06T23:00:00.000Z", "2026-12-07T23:00:00.000Z"],
+		// Thursday 20:00 in Tokyo to Friday 20:00.
+		["Asia/Tokyo", "2026-12-03T11:00:00.000Z", "2026-12-04T11:00:00.000Z"],
 	]) {
-		const r = approveS1(p, ceo, incident, at(approvedAt as string));
-		assert.deepEqual(r, { ok: true, review: { plan: p.id, ticket, approved_by: ceo.role, opened_at: approvedAt, due_at: due } });
+		const r = approveS1(p, ceo, incident, at(approvedAt as string), tz as string);
+		assert.deepEqual(r, { ok: true, review: { plan: p.id, ticket, approved_by: ceo.role, opened_at: approvedAt, due_at: due } }, `${tz} ${approvedAt}`);
 	}
+	// A daylight saving change keeps the local time: Friday 10:00 in New York before the November change, Monday 10:00 after.
+	assert.equal(oneBusinessDayAfter(at("2026-10-30T14:00:00.000Z"), "America/New_York"), "2026-11-02T15:00:00.000Z");
+	// A local time the change skips moves forward by the gap: Cairo's clocks go from Friday 00:00 to 01:00 on 24 April
+	// 2026, so Thursday 00:30 is due Friday 01:30.
+	assert.equal(oneBusinessDayAfter(at("2026-04-22T22:30:00.000Z"), "Africa/Cairo"), "2026-04-23T22:30:00.000Z");
+	assert.throws(() => oneBusinessDayAfter(at("2026-12-03T10:00:00.000Z"), "Mars/Olympus"));
 	const T = at("2026-12-03T10:00:00.000Z");
-	assert.deepEqual(approveS1(p, lead, incident, T), { ok: false, reason: "not_ceo" });
-	assert.deepEqual(approveS1(plan({ incident: ticket }, ceo), ceo, incident, T), { ok: false, reason: "requester" });
-	assert.deepEqual(approveS1(plan(), ceo, incident, T), { ok: false, reason: "other_incident" });
-	assert.deepEqual(approveS1(p, ceo, { ...incident, severity: "S2" }, T), { ok: false, reason: "not_s1" });
-	assert.deepEqual(approveS1(p, ceo, { ...incident, open: false }, T), { ok: false, reason: "incident_closed" });
+	assert.deepEqual(approveS1(p, lead, incident, T, "UTC"), { ok: false, reason: "not_ceo" });
+	assert.deepEqual(approveS1(plan({ incident: ticket }, ceo), ceo, incident, T, "UTC"), { ok: false, reason: "requester" });
+	assert.deepEqual(approveS1(plan(), ceo, incident, T, "UTC"), { ok: false, reason: "other_incident" });
+	assert.deepEqual(approveS1(p, ceo, { ...incident, severity: "S2" }, T, "UTC"), { ok: false, reason: "not_s1" });
+	assert.deepEqual(approveS1(p, ceo, { ...incident, open: false }, T, "UTC"), { ok: false, reason: "incident_closed" });
 });
 
 test("PR-09b Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {

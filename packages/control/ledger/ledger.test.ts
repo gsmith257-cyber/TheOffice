@@ -505,6 +505,24 @@ test("a settled reservation whose task names no business matches its own entity'
 	assert.deepEqual(await openSuspense(db, b.entity), []);
 });
 
+test("PR-09b D2: an open company reservation, which names only its entity, settles from its own entity's bank line and no other entity's", async () => {
+	const [b, c] = [await books(), await books()];
+	const db = await connect();
+	await funded(b);
+	const company = newId("task");
+	await su.query("insert into task (id, business, task_type, owner_role, deadline) select $1, null, task_type, owner_role, deadline from task where id = $2", [company, b.task]);
+	const reservation = newId("reservation") as ReservationId;
+	const actionRequest = await request({ ...b, task: company }, "Example Hosting", "2026-11-04");
+	const o = await treasury(control, b.entity).reserve({ ...ordered, key: `${b.entity}/${reservation}`, reservation, actionRequest, business: null, vendor: "Example Hosting" as VendorKey, terms: { ...terms(4300), period: "once" } });
+	assert.deepEqual(o, { kind: "applied" });
+	assert.deepEqual((await su.query("select business, entity from reservation where id = $1", [reservation])).rows, [{ business: null, entity: b.entity }]);
+	const [line] = statement("2026-11-05,EXAMPLE HOSTING,-43.00,Posted\n");
+	assert.ok(line);
+	assert.deepEqual(await importStatement(db, c.ctx, [line], AS_OF, c.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, [line], AS_OF, b.owner), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await settlements(b.entity), [{ id: line.key, reservation, amount: 4300 }]);
+});
+
 // The settlement-shaped transaction PR-05's settle will run: append_event, then the reservation
 // row, then its journal entry. The import takes the same rows the other way round: it posts the
 // line's journal entry, then holds the reservation it matched.

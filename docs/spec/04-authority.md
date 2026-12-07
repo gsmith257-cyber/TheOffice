@@ -36,7 +36,7 @@ A delegation grants one kind of permission. A grant of one kind never implies an
 | `hold.release` | releasing one hold class | Compliance or treasury, never the role whose request the hold blocks |
 | `policy` | changing policy, standing delegations, verifier identity or access boundaries | the owner only. Delegating one approved change plan to a named worker is an `infra` grant, not a policy change. |
 | `consult` | asking a specialist | any role |
-| `infra` | creating, resizing and removing hosting resources | an approved change plan and a delegation scoped to it, which a GM, a director or, for company hosting, the CEO issues. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
+| `infra` | creating, resizing and removing hosting resources | an approved change plan whose cost treasury reserved, and an infra grant scoped to it, which a GM, a director or, for company hosting, the CEO issues to a named worker under the issuer's own owner-signed `infra` delegation. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
 | `staff` | hiring, resizing and retiring workers, and moving staffing allowance | the staffing allowances and the routing in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
 
 A zero-dollar action is still judged. Sending mail, granting a scope and changing a customer's contact details are `data` or `scope` actions, and they never pass because their amount is zero.
@@ -97,6 +97,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 
 `routeApprover` in [treasury](05-treasury.md) picks the approver for a spend. For the other kinds:
 
+- `infra`: an `infra.change` request carries a change plan's cost. Its spend approver is routed by `routeApprover` on the reserved amount, as for a purchase, and company hosting, which names no business, routes from the CEO up. The review board's two of three is a separate required approval of the plan, and treasury reserves nothing before it. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes).
 - `data` and `scope` actions inside the reviewed pattern go to the GM of the business. Outside the pattern, they go to the owner.
 - `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either. An `audit` hold, placed when the audit trail fails verification, only the owner releases.
 - `staff` goes to the GM within the venture's staffing allowance, then to the director, then to the CEO with the Controller's input, then to the owner. See [hiring workers](06-agents-and-models.md#who-decides-a-hire).

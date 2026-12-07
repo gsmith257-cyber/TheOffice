@@ -87,6 +87,9 @@ const mutations: [name: string, from: string, to: string][] = [
 	["the velocity window is one hour short", "within(x, at, p.velocity_cap.window_hours)", "within(x, at, p.velocity_cap.window_hours - 1)"],
 	["the related-spend window is one hour short", "within(x, at, p.related_spend_window_hours)", "within(x, at, p.related_spend_window_hours - 1)"],
 	["related spend ignores its window", " && within(x, at, p.related_spend_window_hours)", ""],
+	// PR-09b decision D2: company hosting names no business, and its related spend is the entity's company spend with the vendor.
+	["company reservations never relate to each other", "x.business === business && x.vendor", "x.business === business && business !== null && x.vendor"],
+	["company spend relates to every venture's", "x.business === business && x.vendor", "(x.business === business || x.business === null || business === null) && x.vendor"],
 	["a feed exactly at its maximum age is stale", "hoursBetween(s.feedAsOf, at) <= p.bank_feed_max_age_hours", "hoursBetween(s.feedAsOf, at) < p.bank_feed_max_age_hours"],
 	["routing needs a limit above the aggregate", "limits[r] >= aggregate", "limits[r] > aggregate"],
 	["a request at exactly its approver limit is refused", "if (roleLimits(s, p)[e.approver] < aggregate)", "if (roleLimits(s, p)[e.approver] <= aggregate)"],

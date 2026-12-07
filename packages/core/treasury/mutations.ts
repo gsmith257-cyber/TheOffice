@@ -94,6 +94,8 @@ const mutations: Mutation[] = [
 	["the velocity window is one hour short", "treasury.ts", "within(x, at, p.velocity_cap.window_hours)", "within(x, at, p.velocity_cap.window_hours - 1)"],
 	["the related-spend window is one hour short", "treasury.ts", "within(x, at, p.related_spend_window_hours)", "within(x, at, p.related_spend_window_hours - 1)"],
 	["related spend ignores its window", "treasury.ts", " && within(x, at, p.related_spend_window_hours)", ""],
+	["company reservations never relate to each other", "treasury.ts", "x.business === business && x.vendor", "x.business === business && business !== null && x.vendor"],
+	["company spend relates to every venture's", "treasury.ts", "x.business === business && x.vendor", "(x.business === business || x.business === null || business === null) && x.vendor"],
 	["a feed exactly at its maximum age is stale", "treasury.ts", "hoursBetween(s.feedAsOf, at) <= p.bank_feed_max_age_hours", "hoursBetween(s.feedAsOf, at) < p.bank_feed_max_age_hours"],
 	["routing needs a limit above the aggregate", "treasury.ts", "limits[r] >= aggregate", "limits[r] > aggregate"],
 	["a request at exactly its approver limit is refused", "treasury.ts", "if (roleLimits(s, p)[e.approver] < aggregate)", "if (roleLimits(s, p)[e.approver] <= aggregate)"],

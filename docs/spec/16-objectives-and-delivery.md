@@ -116,11 +116,11 @@ The company runs and pays for its own hosting, from the company's account. Agent
 
 1. A role writes a change plan: the resources, the provider and region, the size, the monthly cost, how long the resources live, the data classes they hold, their network access, the rollback, and how the change is tested.
 2. The review board approves the plan. The board has three members: the Platform lead, the Controller and the independent reviewer. A plan needs two approvals, and the requester can never be one of them.
-3. Treasury reserves the plan's cost under the [recurring cost rule](05-treasury.md#recurring-costs).
-4. A GM or director delegates the plan to a named worker. For company hosting, which belongs to no venture, the CEO delegates it. The delegation is a capability scoped to exactly the resources in the plan, with an expiry.
+3. Treasury reserves the plan's cost under the [recurring cost rule](05-treasury.md#recurring-costs). The cost goes through the authority path as an `infra.change` request. Its reserved amount, the monthly cost times the forecast horizon, is routed through the [approver limits](05-treasury.md#approval-limits) like a purchase's, and the routed approver approves it. The reservation records that approver and counts toward the velocity cap. Company hosting routes from the CEO up, and its reservation names only the entity. The board's approval is a separate requirement: treasury reserves nothing until the board approved the plan's digest.
+4. A GM or director delegates the plan to a named worker of the plan's venture. For company hosting, which belongs to no venture, the CEO delegates it to a worker of no venture. The issuer acts under its own owner-signed `infra` delegation. The delegation is an infra grant scoped to exactly the region and resources in the plan, with an expiry no later than the plan's.
 5. The executor applies the change, and the board's record links to the result.
 
-A worker gets no infrastructure permission except through such a delegation. Removing resources follows the same path. In an S1 incident the CEO may approve a change alone, and the board reviews it within one business day. These rules are gate G-55.
+A worker gets no infrastructure permission except through such a delegation. Removing resources follows the same path. In an S1 incident the CEO may approve a change alone, and the board reviews it within one business day. The review is due at the same local time on the next Monday-to-Friday day, in the time zone the control plane is configured with. Public holidays are not counted out. Across a daylight saving change the local time stays, and a local time the change skips moves forward by the gap. These rules are gate G-55.
 
 ## The venture board
 

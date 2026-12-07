@@ -1,0 +1,84 @@
+// Plant one G-55 defect at a time in a copy of packages/core, packages/db and packages/control, and check that this
+// package's database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+// The file is a path under packages/control.
+type Mutation = { name: string; file: string; from: string; to: string };
+
+const all: Mutation[] = [
+	{ name: "treasury reserves before the board approves", file: "authority/authority.ts", from: 'if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = \'approved\'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };', to: "" },
+	{ name: "company hosting routes to a GM or a director", file: "authority/authority.ts", from: '(action.business !== null || (a !== "gm" && a !== "director"))', to: "true" },
+	{ name: "a plan's reservation records the owner, outside the velocity cap", file: "authority/authority.ts", from: "ceilings: a.ceilings, approver, at: r.at", to: 'ceilings: a.ceilings, approver: a.kind === "infra.change" ? ("owner" as const) : approver, at: r.at' },
+	{ name: "the board's approval leaves the plan submitted", file: "infra/infra.ts", from: 'await step(c, p, "approve");\n\t\t\t\tawait append(c, "change.approved", p.body.business, { plan: p.id, digest: p.digest, via: "board"', to: 'await append(c, "change.approved", p.body.business, { plan: p.id, digest: p.digest, via: "board"' },
+	{ name: "the S1 review is due in UTC whatever the time zone", file: "infra/infra.ts", from: "r.at, cfg.tz);", to: 'r.at, "UTC");' },
+	{ name: "a closed ticket stays open", file: "infra/infra.ts", from: "open: !closed }", to: "open: true }" },
+	{ name: "the issuer needs no infra delegation", file: "infra/infra.ts", from: 'if (!d || d.revoked) return refuse("no_delegation");', to: "" },
+	{ name: "a worker of no business takes a venture's grant", file: "infra/infra.ts", from: 'if (worker.business !== p.body.business) return refuse("not_a_worker");', to: "" },
+	{ name: "an applied plan's grant stays live", file: "infra/infra.ts", from: " and p.state = 'delegated'\", [r.worker, entity]", to: '", [r.worker, entity]' },
+	{ name: "a failed apply leaves the plan delegated", file: "infra/infra.ts", from: 'p.state === "delegated" && done.applied.outcome === "failed"', to: "false" },
+	{ name: "the record leaves out the executor's result", file: "infra/infra.ts", from: "from change_result where plan = $1 order by resource", to: "from change_result where false and plan = $1 order by resource" },
+];
+
+// The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-infra-mutant-"));
+	for (const p of ["core", "db", "control"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	for (const p of ["db", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<string | null> {
+	const cwd = join(dir, "packages/control/infra");
+	try {
+		await run(process.execPath, ["--test", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		const out = String((err as { stdout?: string }).stdout ?? err);
+		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
+		return failed.length ? failed.join("; ") : "the suite failed";
+	}
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	const source = readFileSync(join(repo, "packages/control", m.file), "utf8");
+	const count = source.split(m.from).length - 1;
+	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, "packages/control", m.file), source.replace(m.from, () => m.to));
+		const failed = await suite(dir);
+		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+const baseline = copy();
+const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
+const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

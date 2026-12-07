@@ -100,8 +100,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: nothing.
 - [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `spec/library/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
-- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 40 scenarios, 313 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 64 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
+- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 41 scenarios, 324 steps, invariants held`.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 66 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [x] Verified in PR-01: CI runs `spec/treasury/tla/check.sh`. The safe configuration passes with 189 distinct states, and each unsafe variant breaks its named rule.
@@ -132,7 +132,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/treasury/`.
 - [ ] Change: port `spec/treasury/model.ts` into typed production code. The policy is parsed from signed JSON at the boundary.
 - [ ] Result: the core test suite replays every trace in `spec/treasury/vectors.json`.
-- [ ] Unit: all 313 steps match outcome and derived values. The 64 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
+- [ ] Unit: all 324 steps match outcome and derived values. The 66 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
 - [ ] Live: none. This is pure code.
 - [ ] Perf: none.
 

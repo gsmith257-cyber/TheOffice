@@ -146,17 +146,18 @@ const TAKEN = `(exists (select from statement_line s where s.reservation = r.id)
 async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 	// A payment's day is its receipt's, in UTC, a month later for each later month of a subscription,
 	// and its reference is the merchant its request names. A reservation is the entity's when its own
-	// business is. A settled reservation matches its actual amount, and an open one its reserved
-	// amount. A subscription offers only its first open month, the one its next charge settles.
-	const purchases = await db.query<{ res: string; amount: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId }>(
+	// business is, or, for company hosting, when it names the entity. A settled reservation matches its
+	// actual amount, and an open one its reserved amount. A subscription offers only its first open month,
+	// the one its next charge settles.
+	const purchases = await db.query<{ res: string; amount: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId | null }>(
 		`select r.id as res, (case when r.state = 'settled' then r.settled_cents else r.amount_cents end)::text as amount, c.id as rcp,
 			to_char((c.recorded_at at time zone 'UTC') + make_interval(months => coalesce(r.month, 1) - 1), 'YYYY-MM-DD') as paid_on,
 			q.id as req, q.action ->> 'account' as account, q.action ->> 'merchant' as merchant, r.business
 		from reservation r
 		join action_request q on q.id = r.action_request
-		join business b on b.id = r.business
+		left join business b on b.id = r.business
 		left join lateral (select c.id, c.recorded_at from receipt c where c.action_request = q.id order by c.recorded_at, c.id collate "C" limit 1) c on true
-		where b.entity = $1 and not ${TAKEN}
+		where coalesce(r.entity, b.entity) = $1 and not ${TAKEN}
 		and (r.state = 'settled' or (r.state = 'open' and (r.subscription is null or r.month = (select min(o.month) from reservation o where o.subscription = r.subscription and o.state = 'open'))))`,
 		[entity],
 	);
@@ -201,7 +202,7 @@ async function record(db: Db, ctx: Ctx, input: Input): Promise<EventId> {
 // below it deposit.cleared.
 async function settleCharge(db: Db, ctx: Ctx, reservation: ReservationId, line: Pick<StatementLine, "key" | "amount" | "postedOn">, named = false): Promise<void> {
 	const { rows } = await db.query<{ state: string; subscription: SubscriptionId | null }>(
-		"select r.state, r.subscription from reservation r join business b on b.id = r.business where r.id = $1 and b.entity = $2",
+		"select r.state, r.subscription from reservation r left join business b on b.id = r.business where r.id = $1 and coalesce(r.entity, b.entity) = $2",
 		[reservation, ctx.entity],
 	);
 	const r = rows[0];

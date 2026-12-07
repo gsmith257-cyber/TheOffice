@@ -84,9 +84,15 @@ export async function world(s: Scratch, policy: unknown = vectors.policy) {
 			tasks.set(id, task);
 			return id;
 		},
-		async actionRequest(business: BusinessId): Promise<ActionRequestId> {
+		// Null: a request of company hosting, whose task names no business (docs/spec/05-treasury.md#approval-limits).
+		async actionRequest(business: BusinessId | null): Promise<ActionRequestId> {
+			if (business === null && !tasks.has("company")) {
+				const task = newId("task");
+				await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [task, taskType, role]);
+				tasks.set("company", task);
+			}
 			const id = newId("action_request") as ActionRequestId;
-			await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, '{}', 'approved')", [id, tasks.get(business), role, randomBytes(32).toString("hex")]);
+			await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, '{}', 'approved')", [id, tasks.get(business ?? "company"), role, randomBytes(32).toString("hex")]);
 			return id;
 		},
 		async experiment(business: BusinessId): Promise<ExperimentId> {

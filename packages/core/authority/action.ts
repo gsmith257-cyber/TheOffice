@@ -2,7 +2,7 @@
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
 // covers the Action. The executor uses only the Action's fields.
 import { type Cents, parseCents } from "../cents.ts";
-import { type ActionRequestId, type BusinessId, type CeilingId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, parseId } from "../ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, parseId } from "../ids.ts";
 import type { Parsed } from "../parse.ts";
 import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey, type VendorKey } from "../treasury/keys.ts";
 import { CATEGORIES, type Category } from "../treasury/policy.ts";
@@ -44,6 +44,8 @@ export type Drafts = {
 	"ledger.correction": Base<"ledger.correction"> & { business: BusinessId | null; entry: JournalEntryId; replacement: { effectiveOn: string; memo: string; legs: readonly LedgerDraftLeg[] } };
 	"venture.wind_down": InBusiness<"venture.wind_down"> & { reason: string };
 	"billing.resume": InBusiness<"billing.resume"> & { connector: ConnectorId; pause: ActionRequestId };
+	// A change plan's cost: a venture's plan names its business, and company hosting none (G-55).
+	"infra.change": Base<"infra.change"> & { business: BusinessId | null; plan: ChangePlanId; category: Category; ceilings: readonly CeilingId[] };
 };
 
 // A call that puts back what a stop runbook write changed, as the write's provider.called row recorded it. `expect`:
@@ -83,6 +85,9 @@ export type Resolved = {
 	// The restores of the pause's writes that landed or whose answer was lost, one per target, and whether the pause
 	// voided invoices: what the owner approves restarting.
 	"billing.resume": { provider: string; void_open_invoices: boolean; restores: readonly StoredRestore[] };
+	// The plan's digest, so an approval covers that plan and no other, its provider's vendor row, and the monthly cost as
+	// treasury's terms. The amount is the recurring cost rule's: the horizon times the monthly cost.
+	"infra.change": { plan_digest: string; vendor: VendorKey; merchant: string; account: LedgerAccount; terms: Terms; amount_cents: Cents; currency: "USD" };
 };
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
@@ -111,6 +116,7 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"ledger.correction": ["entry", "replacement", "expires_at"],
 	"venture.wind_down": ["reason", "expires_at"],
 	"billing.resume": ["connector", "pause", "expires_at"],
+	"infra.change": ["plan", "category", "ceilings", "expires_at"],
 };
 export type ReturnableField = (typeof RETURNABLE_FIELDS)[ActionKind][number];
 
@@ -169,6 +175,7 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"ledger.correction": { business: nullable(id("business")), entry: id("journal_entry"), replacement: object({ effectiveOn: text, memo: text, legs: listOf(leg) }) },
 	"venture.wind_down": { ...business, reason: text },
 	"billing.resume": { ...business, connector: id("connector"), pause: id("action_request") },
+	"infra.change": { business: nullable(id("business")), plan: id("change_plan"), category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")) },
 };
 
 export function parseDraft(raw: unknown): Parsed<Draft> {

@@ -70,7 +70,15 @@ grant select on table challenge to office_audit;
 grant select on table challenge to office_console;
 grant select, insert on table challenge to office_control;
 grant select on table change_plan to office_console;
-grant select, insert on table change_plan to office_control;
+grant select, insert, update (state) on table change_plan to office_control;
+grant select on table change_result to office_audit;
+grant select on table change_result to office_console;
+grant select, insert on table change_result to office_control;
+grant select on table change_review to office_console;
+grant select, insert on table change_review to office_control;
+grant select on table change_vote to office_audit;
+grant select on table change_vote to office_console;
+grant select, insert on table change_vote to office_control;
 grant select on table closed_period to office_audit;
 grant select on table closed_period to office_console;
 grant select, insert on table closed_period to office_control;
@@ -140,6 +148,8 @@ grant select, insert on table holdback to office_control;
 grant select on table improvement_item to office_console;
 grant select, insert on table improvement_item to office_control;
 grant select on table improvement_item to office_runner;
+grant select on table infra_grant to office_console;
+grant select, insert on table infra_grant to office_control;
 grant select on table journal_entry to office_audit;
 grant select on table journal_entry to office_console;
 grant select, insert on table journal_entry to office_control;
@@ -272,6 +282,11 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('challenge.recorded', 'office_control', false, false),
 	('change.applied', 'office_control', false, false),
 	('change.approved', 'office_control', false, false),
+	('change.delegated', 'office_control', false, false),
+	('change.failed', 'office_control', false, false),
+	('change.planned', 'office_control', false, false),
+	('change.review_opened', 'office_control', false, false),
+	('change.voted', 'office_control', false, false),
 	('connector.activated', 'office_control', false, false),
 	('connector.revoked', 'office_control', false, false),
 	('cycle.completed', 'office_control', false, false),

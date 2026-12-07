@@ -68,20 +68,32 @@ export type Incident = { ticket: TicketId; severity: string; open: boolean };
 export type BoardReview = { plan: ChangePlanId; ticket: TicketId; approved_by: RoleId; opened_at: Instant; due_at: Instant };
 export type S1Refusal = "not_ceo" | "requester" | "other_incident" | "not_s1" | "incident_closed";
 
-export function approveS1(plan: ChangePlan, by: Actor, incident: Incident, at: Instant): { ok: true; review: BoardReview } | { ok: false; reason: S1Refusal } {
+export function approveS1(plan: ChangePlan, by: Actor, incident: Incident, at: Instant, tz: string): { ok: true; review: BoardReview } | { ok: false; reason: S1Refusal } {
 	const refuse = (reason: S1Refusal) => ({ ok: false as const, reason });
 	if (by.title !== "ceo") return refuse("not_ceo");
 	if (by.role === plan.requester.role) return refuse("requester");
 	if (plan.body.incident !== incident.ticket) return refuse("other_incident");
 	if (incident.severity !== "S1") return refuse("not_s1");
 	if (!incident.open) return refuse("incident_closed");
-	return { ok: true, review: { plan: plan.id, ticket: incident.ticket, approved_by: by.role, opened_at: at, due_at: oneBusinessDayAfter(at) } };
+	return { ok: true, review: { plan: plan.id, ticket: incident.ticket, approved_by: by.role, opened_at: at, due_at: oneBusinessDayAfter(at, tz) } };
 }
 
-// The same time of day on the next weekday, in UTC. The spec names no holiday calendar.
-export function oneBusinessDayAfter(at: Instant): Instant {
-	const d = new Date(at);
-	do d.setUTCDate(d.getUTCDate() + 1);
-	while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
-	return d.toISOString() as Instant;
+// The wall clock of instant t in time zone tz, as the parts of a UTC date.
+function wall(t: number, tz: string): Date {
+	const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(t);
+	const p = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((x) => x.type === type)?.value);
+	return new Date(Date.UTC(p("year"), p("month") - 1, p("day"), p("hour"), p("minute"), p("second"), new Date(t).getUTCMilliseconds()));
+}
+
+// One business day after `at` (docs/spec/16-objectives-and-delivery.md#infrastructure-changes): the same local time
+// on the next Monday-to-Friday day in the control plane's time zone, an IANA name such as "Asia/Tokyo", as the
+// operating loop takes it. Public holidays are not counted out. Across a daylight saving change the local time stays,
+// and a local time the change skips moves forward by the gap.
+export function oneBusinessDayAfter(at: Instant, tz: string): Instant {
+	const local = wall(Date.parse(at), tz);
+	do local.setUTCDate(local.getUTCDate() + 1);
+	while (local.getUTCDay() === 0 || local.getUTCDay() === 6);
+	const guess = local.getTime();
+	const first = guess - (wall(guess, tz).getTime() - guess);
+	return new Date(guess - (wall(first, tz).getTime() - first)).toISOString() as Instant;
 }

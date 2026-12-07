@@ -6,7 +6,7 @@
 // transactions with the same order, so reserve() calls it between two of ours, never inside one.
 import { type KeyObject, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { type Action, type ActionOf, type Draft, type DraftOf, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
+import { type Action, type ActionOf, type Draft, type DraftOf, type LedgerAccount, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
 import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
 import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
@@ -14,6 +14,7 @@ import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrE
 import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import type { ChangePlanBody } from "../../core/infra/plan.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
@@ -86,6 +87,8 @@ export type Refusal =
 	| "resume_rejected"
 	| "resume_returned"
 	| "stop_in_force"
+	| "unknown_plan"
+	| "board_pending"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -240,6 +243,8 @@ export function authority(cfg: Config) {
 				return resolveResume(pool, d);
 			case "mail.send":
 				return resolveMail(d);
+			case "infra.change":
+				return resolveInfra(d, at);
 			default:
 				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
 				// registries no merged pull request builds yet.
@@ -378,8 +383,22 @@ export function authority(cfg: Config) {
 		return { ...d, original_charge: String(c.charge), currency: "USD" };
 	}
 
+	// G-55: an infra change names a change plan of its own business, or of company hosting, that the board has not
+	// turned down. It resolves to the plan's digest, the provider's vendor row, ledger account 5400, and the plan's
+	// monthly cost as treasury's terms, whose amount is the recurring cost rule's: the horizon times the monthly cost.
+	async function resolveInfra(d: DraftOf<"infra.change">, at: Instant): Promise<ActionOf<"infra.change">> {
+		const p = await one(pool, "select digest, body from change_plan where id = $1 and entity = $2 and business is not distinct from $3 and state in ('submitted', 'approved')", [d.plan, entity, d.business]);
+		if (!p) return refuse("unknown_plan");
+		const body = p.body as ChangePlanBody;
+		const v = await one(pool, "select merchant from vendor where entity = $1 and key = $2", [entity, body.provider]);
+		if (!v) return refuse("unknown_vendor");
+		const { policy } = await t.snapshot(at);
+		const terms = body.cost.terms;
+		return { ...d, plan_digest: String(p.digest), vendor: body.provider as string as VendorKey, merchant: String(v.merchant), account: "5400" as LedgerAccount, terms, amount_cents: commitmentCents(terms, policy.forecast_horizon_months) as Cents, currency: "USD" };
+	}
+
 	// The amount routing and materiality judge.
-	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" || a.kind === "refund" ? a.amount_cents : null);
+	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" || a.kind === "refund" || a.kind === "infra.change" ? a.amount_cents : null);
 
 	async function openException(c: Db, q: Request, act: string, at: Instant): Promise<OwnerExceptionId> {
 		const ox = newId("owner_exception");
@@ -419,14 +438,15 @@ export function authority(cfg: Config) {
 			action = await resolve(d, r.at);
 			active = await activeTitles(pool);
 			// A refund routes by its amount on the same ladder. It reserves nothing: its sale's holdback already covers it.
-			if (action.kind === "purchase" || action.kind === "refund")
+			if (action.kind === "purchase" || action.kind === "refund" || action.kind === "infra.change")
 				spend = await t.route({
 					amount: action.amount_cents,
 					business: action.business as never,
-					vendor: action.kind === "purchase" ? action.vendor : (`refund/${action.original_charge}` as VendorKey),
+					vendor: action.kind === "refund" ? (`refund/${action.original_charge}` as VendorKey) : action.vendor,
 					at: r.at,
 					...(LADDER.includes(requester as Approver) ? { requester: requester as Approver } : {}),
-					active: APPROVERS.filter((a) => active.includes(a as RoleTitle)),
+					// Company hosting, which names no business, routes from the CEO up (G-55).
+					active: APPROVERS.filter((a) => active.includes(a as RoleTitle) && (action.business !== null || (a !== "gm" && a !== "director"))),
 				});
 		} catch (e) {
 			if (e instanceof Refused) return { ok: false, reason: e.reason };
@@ -676,12 +696,16 @@ export function authority(cfg: Config) {
 			return done.ok ? { ok: false, reason: "approval_expired" } : done;
 		}
 		let reservation: ReservationId | null = null;
-		if (q.action.kind === "purchase") {
+		if (q.action.kind === "purchase" || q.action.kind === "infra.change") {
 			const a = q.action;
+			// G-55: treasury reserves a plan's cost only once the board approved that plan's digest, by two of three
+			// seats or on the CEO's S1 path. The spend approval routed by the amount does not stand in for it.
+			if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = 'approved'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };
 			const by = approvals[0]?.by;
 			const approver = by ? treasuryApprover(by) : null;
 			if (!approver) return { ok: false, reason: "not_routed" };
-			const common = { key: `${q.id}/reserve`, actionRequest: q.id, business: a.business, vendor: a.vendor, category: a.category, ceilings: a.ceilings, approver, at: r.at, ...(a.experiment ? { experiment: a.experiment } : {}) };
+			const experiment = a.kind === "purchase" && a.experiment ? { experiment: a.experiment } : {};
+			const common = { key: `${q.id}/reserve`, actionRequest: q.id, business: a.business, vendor: a.vendor, category: a.category, ceilings: a.ceilings, approver, at: r.at, ...experiment };
 			const outcome =
 				a.terms.period === "once"
 					? await t.reserve({ ...common, reservation: (reservation = newId("reservation") as ReservationId), terms: { ...a.terms, period: "once" } })

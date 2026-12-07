@@ -87,8 +87,8 @@ test("Result: the vectors replay against the database and match the core on ever
 					outcome = await w.t.reserve({
 						key: e.id,
 						reservation: id("reservation", e.reservation) as ReservationId,
-						actionRequest: await w.actionRequest(biz),
-						business: biz,
+						actionRequest: await w.actionRequest(e.business === null ? null : biz),
+						business: e.business === null ? null : biz,
 						vendor: e.vendor,
 						category: e.category,
 						ceilings: e.ceilings.map((c) => id("ceiling", c) as CeilingId),
@@ -123,12 +123,12 @@ test("Result: the vectors replay against the database and match the core on ever
 				assert.equal(await w.t.recheck(id("reservation", step.recheck) as ReservationId, at(step.at)), step.result, where);
 			} else {
 				const r = ok(parseRouteRequest(step.route));
-				assert.equal(await w.t.route({ ...r, business: biz as never }), step.approver, where);
+				assert.equal(await w.t.route({ ...r, business: r.business === null ? null : (biz as never) }), step.approver, where);
 			}
 			steps++;
 		}
 	}
-	assert.equal(steps, 313);
+	assert.equal(steps, 324);
 	assert.deepEqual([...applied].sort(), [...EVENT_TYPES].sort(), "every input type the core accepts is applied at least once");
 });
 
