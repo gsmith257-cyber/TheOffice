@@ -100,6 +100,8 @@ async function world(opts: { tz?: string } = {}) {
 	await fund({ entity, t: treasury(s.control, entity) } as World, 50_000, T0);
 	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
 	for (const t of ["ceo", "director", "gm"] as const) for (const k of ["spend", "infra"]) ok(await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	// A board seat votes on a plan under its own infra delegation.
+	for (const t of ["controller", "independent_reviewer", "platform_lead"] as const) ok(await a.delegate(signDocument({ role: role[t], kind: "infra", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	ok(await a.registerVendor({ vendor: "azure" as VendorKey, merchant: "Microsoft Azure", checkout_domain: "portal.azure.com", payment_ref: "card-on-file-1", at: T0 }));
 	const x = infra({ pool: s.control, entity, authority: a, board, tz: opts.tz ?? "UTC" });
 	const plan = (over: Record<string, unknown> = {}) => ({
@@ -126,7 +128,7 @@ async function world(opts: { tz?: string } = {}) {
 	};
 	const events = async (plan: ChangePlanId) => (await s.admin.query("select type from event where entity = $1 and payload ->> 'plan' = $2 order by seq", [entity, plan])).rows.map((r) => r.type);
 	const stateOf = async (plan: ChangePlanId) => (await s.admin.query("select state from change_plan where id = $1", [plan])).rows[0]?.state;
-	return { entity, business, role, ventureWorker, platformWorker, stranger, a, x, plan, submit, events, stateOf };
+	return { entity, business, role, ventureWorker, platformWorker, stranger, ventureTask, companyTask, a, x, plan, submit, events, stateOf };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -261,6 +263,8 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 		assert.equal(await w.stateOf(sub.plan), "approved");
 		const opened = (await s.admin.query("select payload from event where type = 'change.review_opened' and payload ->> 'plan' = $1", [sub.plan])).rows[0].payload;
 		assert.deepEqual([opened.ticket, opened.due_at], [ticket, due]);
+		// The stored review, which the board's record reads, is due at the same time.
+		assert.equal(ok(await w.x.record(sub.plan)).review?.due_at, due, `${tz} ${at}`);
 		// The board does not vote on a plan the CEO already approved.
 		assert.equal(reason(await w.x.vote({ plan: sub.plan, by: w.role.controller, ballot: { vote: "approve" }, at: when })), "wrong_state");
 		// An S2 ticket, a closed S1 ticket and a plan that cites none do not open the S1 path.
@@ -296,4 +300,212 @@ test("G-55: a plan's reservation records its routed approver and counts toward t
 	// A second company plan with the same vendor is related spend: $90 + $15 is past the CEO's $100, so it goes to the owner.
 	const more = ok(await w.submit(monthly(500), "pilot"));
 	assert.deepEqual(more.approvers, ["owner"]);
+});
+
+// A one-off cost, which treasury reserves as one reservation.
+const once = (unit_cents: number) => ({ cost: { terms: { period: "once", unit_cents, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, price_source: "Azure Retail Prices API", priced_on: "2026-12-07" } });
+const start = { resource: server, change: "start" as const, size: "Standard_B1ms" };
+const reservationsOf = async (plan: ChangePlanId) =>
+	(await s.admin.query("select r.state from reservation r join action_request q on q.id = r.action_request where q.action ->> 'plan' = $1 order by r.month nulls first", [plan])).rows.map((r) => r.state);
+const resultsOf = async (plan: ChangePlanId) => (await s.admin.query("select count(*)::int as n from change_result where plan = $1", [plan])).rows[0].n;
+
+// A company plan delegated to the platform worker until a day after T1. Each $39 plan fits the $60 tools envelope
+// once, so a second one takes the pilot envelope.
+async function delegated(w: W, over: Record<string, unknown> = {}, category: Category = "tools") {
+	const sub = ok(await w.submit(over, category));
+	await approved(w, sub.plan);
+	const reserved = ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
+	ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 24), at: T1 }));
+	return { plan: sub.plan, request: reserved.request };
+}
+
+test("PR-09b B1: an owner stop or a hold over the plan stops its change before the applier, as it stops a capability", async () => {
+	const blocked = ["blocked", 0, 0, "delegated"];
+	// What each guard does to company hosting's plan and to the venture's. A hold on the venture's infra.change class
+	// covers the venture's plan, not company hosting's.
+	for (const [name, place, company] of [
+		["the owner stop of the entity", (w: W) => w.a.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.owner, at: hoursAfter(T1, 1) }), blocked],
+		["a treasury hold on the entity", (w: W) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller, at: hoursAfter(T1, 1) }), blocked],
+		["a hold on the venture's infra changes", (w: W) => w.a.placeHold({ scope: { scope: "action_class", business: w.business, kind: "infra.change" }, class: "compliance", by: w.role.controller, at: hoursAfter(T1, 1) }), ["ok", 1, 1, "applied"]],
+	] as const) {
+		const w = await world();
+		const { plan } = await delegated(w);
+		const venture = await delegatedVenture(w);
+		ok(await place(w));
+		for (const [p, worker, want] of [
+			[plan, w.platformWorker, company],
+			[venture, w.ventureWorker, blocked],
+		] as const) {
+			const azure = fakeAzure();
+			const r = await w.x.apply({ worker, target: start, applier: azure, at: hoursAfter(T1, 2) });
+			assert.deepEqual([reason(r), azure.calls.length, await resultsOf(p), await w.stateOf(p)], want, `${name}: ${p === plan ? "company hosting" : "the venture"}`);
+		}
+	}
+});
+
+// A venture plan delegated by its GM to its own worker until a day after T1.
+async function delegatedVenture(w: W) {
+	const sub = ok(await w.submit({ business: w.business }, "pilot"));
+	await approved(w, sub.plan, w.role.director);
+	ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
+	ok(await w.x.delegate({ plan: sub.plan, by: w.role.gm, worker: w.ventureWorker, expires_at: hoursAfter(T1, 24), at: T1 }));
+	return sub.plan;
+}
+
+test("PR-09b B1: the write freeze stops an infra change before the applier", async () => {
+	const w = await world();
+	const { plan } = await delegated(w);
+	const azure = fakeAzure();
+	await s.admin.query("update write_freeze set frozen = true");
+	try {
+		await assert.rejects(w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 1) }), /writes are frozen/);
+	} finally {
+		await s.admin.query("update write_freeze set frozen = false");
+	}
+	assert.deepEqual([azure.calls.length, await resultsOf(plan), await w.stateOf(plan)], [0, 0, "delegated"]);
+});
+
+test("PR-09b B2: an infra change takes no capability, so no capability's expiry frees its cost, and control's restart keeps a live plan's reservation", async () => {
+	const w = await world();
+	const { plan, request } = await delegated(w, once(1300));
+	assert.equal(reason(await w.a.issue({ request, at: T1 })), "no_capability");
+	assert.equal(reason(await w.a.issue({ request, at: hoursAfter(T1, 1) })), "no_capability");
+	assert.equal((await s.admin.query("select count(*)::int as n from capability where action_request = $1", [request])).rows[0].n, 0);
+	assert.deepEqual(await reservationsOf(plan), ["open"]);
+	// treasury.recover() runs at every control start: a delegated plan's reservation, then an applied one's, stays open.
+	assert.deepEqual(await treasury(s.control, w.entity).recover(hoursAfter(T1, 1)), []);
+	ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 1) }));
+	assert.deepEqual(await treasury(s.control, w.entity).recover(hoursAfter(T1, 2)), []);
+	assert.deepEqual([await reservationsOf(plan), await w.stateOf(plan)], [["open"], "applied"]);
+});
+
+test("PR-09b B3 (D3): the spend approver of a plan's cost decides under its spend delegation, which its infra delegation does not stand in for", async () => {
+	const w = await world();
+	const sub = ok(await w.submit());
+	const sign = async (kind: string, version: number, revoked: boolean) => ok(await w.a.delegate(signDocument({ role: w.role.ceo, kind, scope: { entity: w.entity }, limits: {}, version, revoked }, owner.privateKey)));
+	await sign("spend", 2, true);
+	assert.equal(reason(await w.x.decideSpend({ plan: sub.plan, approver: w.role.ceo, outcome: approve(), at: T1 })), "no_delegation");
+	await sign("spend", 3, false);
+	await sign("infra", 2, true);
+	ok(await w.x.decideSpend({ plan: sub.plan, approver: w.role.ceo, outcome: approve(), at: T1 }));
+});
+
+test("PR-09b S1: a plan whose request authority refuses stores nothing: no change_plan row and no change.planned event", async () => {
+	const w = await world();
+	const stored = async () => [
+		(await s.admin.query("select count(*)::int as n from change_plan where entity = $1", [w.entity])).rows[0].n,
+		(await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'change.planned'", [w.entity])).rows[0].n,
+	];
+	// Company hosting under a venture's task, and a ceiling that is no ceiling id.
+	assert.equal(reason(await w.x.submit({ requester: w.role.platform_lead, task: w.ventureTask, plan: w.plan(), category: "tools", at: T1 })), "wrong_business");
+	assert.equal(reason(await w.x.submit({ requester: w.role.platform_lead, task: w.companyTask, plan: w.plan(), category: "tools", ceilings: ["not-a-ceiling"] as never, at: T1 })), "invalid_draft");
+	assert.deepEqual(await stored(), [0, 0]);
+	ok(await w.submit());
+	assert.deepEqual(await stored(), [1, 1]);
+});
+
+test("PR-09b S2: a plan past its expiry moves to expired and frees its cost, and a daily run takes the step once", async () => {
+	const w = await world();
+	const late = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
+	await approved(w, late.plan);
+	ok(await w.x.reserve({ plan: late.plan, at: T1 }));
+	ok(await w.x.delegate({ plan: late.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 4), at: T1 }));
+	const unvoted = ok(await w.submit({ expires_at: hoursAfter(T1, 5), rollback: "start nothing" }));
+	const live = ok(await w.submit());
+	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 4) })), []);
+	assert.deepEqual(new Set(ok(await w.x.expire({ at: hoursAfter(T1, 5) }))), new Set([late.plan, unvoted.plan]));
+	assert.deepEqual([await w.stateOf(late.plan), await w.stateOf(unvoted.plan), await w.stateOf(live.plan)], ["expired", "expired", "submitted"]);
+	assert.deepEqual(await reservationsOf(late.plan), ["released", "released", "released"]);
+	assert.deepEqual((await w.events(late.plan)).at(-1), "change.expired");
+	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 6) })), []);
+	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 6) })), "no_delegation");
+});
+
+test("PR-09b S2: a failed plan frees its cost, unless a resource it lists already changed", async () => {
+	const w = await world();
+	const { plan } = await delegated(w);
+	const failed = ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) }));
+	assert.deepEqual([failed.state, await reservationsOf(plan)], ["failed", ["released", "released", "released"]]);
+	// The server started and the vault failed: the server still costs money, so the plan keeps its cost.
+	const two = await delegated(w, { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" }, "pilot");
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 1) })).state, "delegated");
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: { resource: vault, change: "create", size: "standard" }, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) })).state, "failed");
+	assert.deepEqual(await reservationsOf(two.plan), ["open", "open", "open"]);
+	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 2) })), []);
+	assert.deepEqual(await reservationsOf(two.plan), ["open", "open", "open"]);
+});
+
+test("PR-09b S4: a plan is applied only once every listed resource succeeded", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" });
+	const azure = fakeAzure();
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 1) })).state, "delegated");
+	assert.equal(await w.stateOf(plan), "delegated");
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: { resource: vault, change: "create", size: "standard" }, applier: azure, at: hoursAfter(T1, 1) })).state, "applied");
+	assert.deepEqual((await w.events(plan)).at(-1), "change.applied");
+});
+
+test("PR-09b S4: a grant covers nothing before it is issued, and one entity's apply never reads another's grants", async () => {
+	const w = await world();
+	const sub = ok(await w.submit());
+	await approved(w, sub.plan);
+	ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
+	ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 24), at: hoursAfter(T1, 2) }));
+	const azure = fakeAzure();
+	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 1) })), "no_delegation");
+	const other = await world();
+	assert.equal(reason(await other.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 3) })), "no_delegation");
+	assert.equal(azure.calls.length, 0);
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 3) })).state, "applied");
+});
+
+test("PR-09b S4: a second role with the requester's title never votes on the plan (SOD-10)", async () => {
+	const w = await world();
+	const sub = ok(await w.submit());
+	const lead = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, 'platform_lead')", [lead]);
+	ok(await w.a.delegate(signDocument({ role: lead, kind: "infra", scope: { entity: w.entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	assert.equal(reason(await w.x.vote({ plan: sub.plan, by: lead, ballot: { vote: "approve" }, at: T1 })), "requester");
+});
+
+test("PR-09b S4: treasury reserves only under the digest the board approved", async () => {
+	const w = await world();
+	const sub = ok(await w.submit());
+	await approved(w, sub.plan);
+	// A plan row whose digest no longer matches the request's: the board approved another digest.
+	await s.admin.query("update change_plan set digest = $2 where id = $1", [sub.plan, "0".repeat(64)]);
+	assert.equal(reason(await w.a.reserve({ request: sub.request, at: T1 })), "board_pending");
+	assert.deepEqual(await reservationsOf(sub.plan), []);
+});
+
+test("PR-09b S4 (D2): treasury refuses a company reservation that hangs off a venture's request", async () => {
+	const w = await world();
+	const sub = ok(await w.submit({ business: w.business }));
+	const o = await treasury(s.control, w.entity).reserve({ key: `${sub.request}/company`, reservation: newId("reservation") as never, actionRequest: sub.request, business: null, vendor: "azure" as VendorKey, category: "tools", ceilings: [], approver: "ceo", at: T1, terms: { ...once(1300).cost.terms, period: "once" } });
+	assert.deepEqual(o, { kind: "rejected", reason: "action_request_mismatch" });
+});
+
+test("PR-09b S5: control refuses a board vote, or the CEO's S1 approval, outside the role's infra delegation", async () => {
+	const w = await world();
+	const sub = ok(await w.submit());
+	ok(await w.a.delegate(signDocument({ role: w.role.controller, kind: "infra", scope: { entity: w.entity }, limits: {}, version: 2, revoked: true }, owner.privateKey)));
+	assert.equal(reason(await w.x.vote({ plan: sub.plan, by: w.role.controller, ballot: { vote: "approve" }, at: T1 })), "no_delegation");
+	assert.equal(ok(await w.x.vote({ plan: sub.plan, by: w.role.independent_reviewer, ballot: { vote: "approve" }, at: T1 })).state, "pending");
+	const ticket = newId("ticket") as TicketId;
+	await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $2, $3, 'S1')", [ticket, w.business, w.role.gm]);
+	const s1 = ok(await w.submit({ incident: ticket }));
+	ok(await w.a.delegate(signDocument({ role: w.role.ceo, kind: "infra", scope: { entity: w.entity }, limits: {}, version: 2, revoked: true }, owner.privateKey)));
+	assert.equal(reason(await w.x.approveIncident({ plan: s1.plan, by: w.role.ceo, at: T1 })), "no_delegation");
+});
+
+test("PR-09b S6 (D5): a venture's plan cites an S1 ticket of its own venture, and company hosting's an S1 ticket of any venture of the entity", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	const ticket = newId("ticket") as TicketId;
+	await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $2, $3, 'S1')", [ticket, other, w.role.ceo]);
+	const venture = ok(await w.submit({ business: w.business, incident: ticket }));
+	assert.equal(reason(await w.x.approveIncident({ plan: venture.plan, by: w.role.ceo, at: T1 })), "other_business");
+	const company = ok(await w.submit({ incident: ticket }));
+	assert.equal(ok(await w.x.approveIncident({ plan: company.plan, by: w.role.ceo, at: T1 })).ticket, ticket);
 });

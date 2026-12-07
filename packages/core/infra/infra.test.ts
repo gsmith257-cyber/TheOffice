@@ -129,8 +129,8 @@ test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not 
 });
 
 test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business day", () => {
-	const incident: Incident = { ticket, severity: "S1", open: true };
-	const p = plan({ incident: ticket });
+	const incident: Incident = { ticket, business: venture, severity: "S1", open: true };
+	const p = plan({ business: venture, incident: ticket });
 	// The same local time on the next Monday-to-Friday day in the control plane's time zone. Holidays count.
 	for (const [tz, approvedAt, due] of [
 		// UTC: Thursday to Friday, Friday to Monday, Saturday and Sunday to Monday.
@@ -154,9 +154,14 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 	}
 	// A daylight saving change keeps the local time: Friday 10:00 in New York before the November change, Monday 10:00 after.
 	assert.equal(oneBusinessDayAfter(at("2026-10-30T14:00:00.000Z"), "America/New_York"), "2026-11-02T15:00:00.000Z");
+	// The change lands within a day before the due time: Friday 01:30 before it, Monday 01:30 after it.
+	assert.equal(oneBusinessDayAfter(at("2026-10-30T05:30:00.000Z"), "America/New_York"), "2026-11-02T06:30:00.000Z");
 	// A local time the change skips moves forward by the gap: Cairo's clocks go from Friday 00:00 to 01:00 on 24 April
 	// 2026, so Thursday 00:30 is due Friday 01:30.
 	assert.equal(oneBusinessDayAfter(at("2026-04-22T22:30:00.000Z"), "Africa/Cairo"), "2026-04-23T22:30:00.000Z");
+	// A local time the change repeats is the earlier of the two: Cairo's clocks go back from Friday 00:00 to Thursday
+	// 23:00 on 29 October 2026, so Wednesday 23:30 is due Thursday 23:30 at UTC+3, not an hour later at UTC+2.
+	assert.equal(oneBusinessDayAfter(at("2026-10-28T20:30:00.000Z"), "Africa/Cairo"), "2026-10-29T20:30:00.000Z");
 	assert.throws(() => oneBusinessDayAfter(at("2026-12-03T10:00:00.000Z"), "Mars/Olympus"));
 	const T = at("2026-12-03T10:00:00.000Z");
 	assert.deepEqual(approveS1(p, lead, incident, T, "UTC"), { ok: false, reason: "not_ceo" });
@@ -164,6 +169,10 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 	assert.deepEqual(approveS1(plan(), ceo, incident, T, "UTC"), { ok: false, reason: "other_incident" });
 	assert.deepEqual(approveS1(p, ceo, { ...incident, severity: "S2" }, T, "UTC"), { ok: false, reason: "not_s1" });
 	assert.deepEqual(approveS1(p, ceo, { ...incident, open: false }, T, "UTC"), { ok: false, reason: "incident_closed" });
+	// Decision D5: a venture's plan cites an S1 ticket of its own venture, and company hosting's a ticket of any venture.
+	const other = { ...incident, business: newId("business") as BusinessId };
+	assert.deepEqual(approveS1(p, ceo, other, T, "UTC"), { ok: false, reason: "other_business" });
+	assert.equal(approveS1(plan({ incident: ticket }), ceo, other, T, "UTC").ok, true);
 });
 
 test("PR-09b Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
