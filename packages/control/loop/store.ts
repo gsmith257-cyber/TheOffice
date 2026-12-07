@@ -86,14 +86,15 @@ export function loop(cfg: LoopConfig) {
 	}
 
 	// A run's output: cycle.completed when it parses (G-33) and arrives by the deadline, else cycle.missed with the
-	// reason. Output after the deadline is refused, whether or not the watchdog has recorded the run missed yet.
+	// reason. Output after the deadline is refused as the run's output, whether or not the watchdog has recorded the run
+	// missed yet; its cycle.missed event keeps it, so a late money check's problems still reach the watchdog.
 	async function complete(name: string, business: string | null, planned: Instant, output: unknown, at: Instant, started: Instant | null = null): Promise<Recorded> {
 		const c0 = cycleNamed(name, registry);
 		if (!c0) return { ok: false, reason: "unknown_cycle" };
 		const p = Date.parse(planned);
 		const deadline = deadlineOf(c0, p, cfg.tz);
 		let missed: { reason: string; event: object } | null = null;
-		if (Date.parse(at) > deadline) missed = { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late" } };
+		if (Date.parse(at) > deadline) missed = { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late", output } };
 		else {
 			const problems = outputProblems(c0, output);
 			if (problems.length) missed = { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } };
@@ -189,7 +190,18 @@ export function loop(cfg: LoopConfig) {
 				[entity],
 			)
 		).rows.map((x) => ({ id: String(x.id), opened: ms(x.opened) }));
-		const m = (await pool.query("select planned_at, output from cycle_run where entity = $1 and loop = 'money.invariants' and state = 'completed' order by planned_at desc limit 1", [entity])).rows[0];
+		// The latest money check that reported: one on time, or one late, whose problems its cycle.missed event keeps.
+		const m = (
+			await pool.query(
+				`select planned_at, problems from (
+					select planned_at, output -> 'problems' as problems from cycle_run where entity = $1 and loop = 'money.invariants' and state = 'completed'
+					union all
+					select (payload ->> 'planned_at')::timestamptz, payload -> 'output' -> 'problems' from event
+					where entity = $1 and type = 'cycle.missed' and payload ->> 'cycle' = 'money.invariants' and payload ->> 'reason' = 'output_late'
+				) m order by planned_at desc limit 1`,
+				[entity],
+			)
+		).rows[0];
 		return {
 			now,
 			runs,
@@ -202,7 +214,7 @@ export function loop(cfg: LoopConfig) {
 			caps: [],
 			requests: [],
 			workers: [],
-			money: m ? { planned: ms(m.planned_at), problems: (m.output?.problems ?? []) as string[] } : null,
+			money: m ? { planned: ms(m.planned_at), problems: (m.problems ?? []) as string[] } : null,
 		};
 	}
 

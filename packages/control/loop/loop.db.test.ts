@@ -203,10 +203,10 @@ test("Unit and G-15: a planted invariant break places a treasury hold, and movin
 });
 
 test("G-15: a money check that finishes after its deadline and finds problems is recorded missed and still places the treasury hold", async () => {
-	const w = await world({ "money.invariants": at(NOW - 2 * H) });
+	const w = await world({ "money.invariants": at(zoned("2026-12-09", "06:00", TZ)) });
 	await s.admin.query("update envelope set remaining_cents = remaining_cents - 1000 where entity = $1 and category = 'research'", [w.entity]);
 	await s.admin.query("update envelope set remaining_cents = remaining_cents + 1000 where entity = $1 and category = 'pilot'", [w.entity]);
-	// Due at 08:00, done at 08:30.
+	// Due at 08:00, done at 08:30: the miss alerts the Platform lead, and the problems the owner.
 	const planned = at(zoned("2026-12-09", "07:00", TZ));
 	const late = await w.l.moneyCheck(planned, at(zoned("2026-12-09", "08:30", TZ)));
 	assert.equal(late.problems.length, 2, late.problems.join("; "));
@@ -220,7 +220,7 @@ test("G-15: a money check that finishes after its deadline and finds problems is
 	await s.admin.query("update envelope set remaining_cents = remaining_cents - 1000 where entity = $1 and category = 'pilot'", [w.entity]);
 	const clean = await w.l.moneyCheck(at(zoned("2026-12-10", "07:00", TZ)), at(zoned("2026-12-10", "07:30", TZ)));
 	assert.deepEqual(clean.problems, []);
-	assert.deepEqual((await loopStatus(consolePool, w.entity)).alerts.map((a) => a.check), []);
+	assert.deepEqual((await loopStatus(consolePool, w.entity)).alerts.filter((a) => a.check === "money"), []);
 	assert.equal((await holds(w.entity)).length, 1, "the hold stays until the owner releases it");
 });
 
