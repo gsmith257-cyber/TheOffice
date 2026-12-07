@@ -1,0 +1,66 @@
+// Breaks one G-55 rule at a time in a temporary copy of packages/core and checks that infra.test.ts fails.
+// Run: node packages/core/infra/mutations.ts
+import { execFile } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const here = fileURLToPath(new URL(".", import.meta.url));
+const repo = join(here, "../../..");
+
+type Mutation = [name: string, file: "board.ts" | "grant.ts", from: string, to: string];
+
+const mutations: Mutation[] = [
+	["the requester may vote on its own plan", "board.ts", 'if (v.role === plan.requester.role || v.title === plan.requester.title) return "requester";', ""],
+	["the requester's seat stays open", "board.ts", "policy.members.filter((s) => s !== plan.requester.title)", "policy.members"],
+	["one approval is enough", "board.ts", "approvals.length >= policy.approvals_required", "approvals.length >= 1"],
+	["weekends count as business days", "board.ts", "while (d.getUTCDay() === 0 || d.getUTCDay() === 6);", "while (false);"],
+	["any severity opens the S1 path", "board.ts", 'if (incident.severity !== "S1") return refuse("not_s1");', ""],
+	["any role approves an S1 plan alone", "board.ts", 'if (by.title !== "ceo") return refuse("not_ceo");', ""],
+	["another worker's grant covers the change", "grant.ts", "(g) => g.worker === worker && ms(g.issued_at)", "(g) => ms(g.issued_at)"],
+	["an expired grant covers the change", "grant.ts", "ms(now) < ms(g.expires_at));", "true);"],
+	[
+		"a grant covers a resource it does not list",
+		"grant.ts",
+		'live.filter((g) => g.scope.resources.some((r) => r.id === t.resource));\n\tif (!listing.length) return { ok: false, reason: "outside_plan" };\n\tconst grant = listing.find((g) => g.scope.resources.some((r) => r.id === t.resource && r.change',
+		"live;\n\tconst grant = listing.find((g) => g.scope.resources.some((r) => r.change",
+	],
+	["a grant covers any size", "grant.ts", "r.size === t.size", "true"],
+	["a plan is delegated before treasury reserves it", "grant.ts", 'if (state !== "reserved") return "not_reserved";', ""],
+	["a grant may cover part of the plan", "grant.ts", "g.scope.resources.length !== want.size || ", ""],
+];
+
+function copy(): string {
+	const tmp = mkdtempSync(join(tmpdir(), "core-infra-mutant-"));
+	cpSync(join(here, ".."), join(tmp, "packages/core"), { recursive: true, filter: (src) => !src.includes("node_modules") });
+	mkdirSync(join(tmp, "spec/policy"), { recursive: true });
+	cpSync(join(repo, "spec/policy/operating.launch.json"), join(tmp, "spec/policy/operating.launch.json"));
+	return tmp;
+}
+
+async function mutant([name, file, from, to]: Mutation): Promise<string> {
+	const source = readFileSync(join(here, file), "utf8");
+	const count = source.split(from).length - 1;
+	if (count !== 1) return `FAIL ${name}: the target text appears ${count} times in ${file}, not once`;
+	const tmp = copy();
+	try {
+		writeFileSync(join(tmp, "packages/core/infra", file), source.replace(from, () => to));
+		await run(process.execPath, ["--test", join(tmp, "packages/core/infra/infra.test.ts")], { cwd: tmp });
+		return `FAIL ${name}: the suite still passes`;
+	} catch (err) {
+		const out = String((err as { stdout?: string }).stdout ?? "");
+		return `ok   ${name}: ${(out.match(/^not ok \d+ - (.*)$/m)?.[1] ?? "the suite failed").slice(0, 100)}`;
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+const results: string[] = [];
+for (const m of mutations) results.push(await mutant(m));
+for (const r of results) console.log(r);
+const failed = results.filter((r) => r.startsWith("FAIL")).length;
+console.log(failed ? `${failed} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exitCode = failed ? 1 : 0;
