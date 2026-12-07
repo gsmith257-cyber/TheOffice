@@ -13,7 +13,7 @@ Four rules hold throughout:
 
 ## Cycles
 
-All times are in the entity's local time. `control` schedules each cycle as a job and records it as a `cycle_run` row (`cyc_`) with its planned time, start, finish and output.
+All times are in the entity's local time. `control` schedules each cycle as a job and records each run once, as a `cycle_run` row (`cyc_`) with its planned time, deadline, start, and either its parsed output or the reason it was missed. Nothing updates the row. The registry in `packages/control/loop/cycles.ts` declares every cycle below that code runs, and the cron entries are generated from it (G-33).
 
 | Cycle | Trigger | Reads | Produces | Deadline | Owner |
 |---|---|---|---|---|---|
@@ -33,8 +33,11 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Self-hosted version check | daily | each self-hosted tool's version and its vendor's releases | an upgrade task for the Platform lead when a security release is out or the tool falls `provisioning.self_hosted_max_minor_releases_behind` releases behind | 10:00 | `control`. The Platform lead acts. |
 | Transcript purge | daily | transcripts past `audit.transcript_retention_days` | `transcript.purged`, except held ones | 23:59 | the `audit` job. No agent. |
 | Monthly policy review | after the scoring | policy, scores, incidents | a signed policy version or "no change" | owner's choice | owner |
+| Money invariants | daily 07:00 | the event log, the treasury rows | the [money invariants](#watchdog) check: `checkInvariants`, the event log replayed through `apply`, and its differences from the rows (G-15) | 08:00 | `control`. No agent. |
+| Mail subscriptions | every 60 minutes | each mail folder's Graph subscription | renewals once `dueForRenewal` says so, and a new subscription for an expired one | the next run | `control`. The executor entry makes the calls. |
+| Mailbox isolation test | Sunday 03:00 | the isolation report | a hold on every mail connector when a check fails (G-27) | Monday 03:00 | `control`. Compliance acts on a hold. |
 
-A cycle that passes its deadline records `cycle.missed`. Its output is then absent, and each downstream cycle runs on what it has and says so in its own output. A GM that misses the daily review dispatches no new discretionary tasks that day. Customer obligations still run.
+A cycle that passes its deadline records `cycle.missed`. The supervisor of a cycle owned by `control` or the `audit` job is the Platform lead. Its output is then absent, and each downstream cycle runs on what it has and says so in its own output. A GM that misses the daily review dispatches no new discretionary tasks that day. Customer obligations still run.
 
 ## Briefings
 
@@ -132,7 +135,7 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 
 ### Dead-man's switch
 
-The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage, and `venture.daily_report` writes one too. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when a heartbeat blob has had no write for 2 hours. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane. Builders deploy it from `infra/deadman/` in PR-09a, outside every change plan, and no runtime identity can change or remove it. The alert rule costs about $0.50 a month, and the action group's first 1,000 emails a month are free, per the Azure Monitor price list on 29 November 2026.
+The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage after each pass, and the daily venture review writes one after each `venture.daily_report`. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when the watchdog's heartbeat has had no write for 2 hours, or the daily report's for 26 hours. The windows are the operating policy's `loop.deadman_heartbeat_hours` and `loop.deadman_daily_report_hours`. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane: control's identity can write the two heartbeat blobs and nothing else there. The operator deploys it from `infra/deadman/`, whose runbook holds the deploy and the stop drill, outside every change plan, and no runtime identity can change or remove it. The alert rule costs about $0.50 a month, and the action group's first 1,000 emails a month are free, per the Azure Retail Prices API on 7 December 2026.
 
 ## Accountability
 
