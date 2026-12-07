@@ -3,10 +3,8 @@
 // result under the candidate's evaluation key. The runner itself refuses a key without passing replay, shadow and canary
 // records (run.ts), so this is the only way a changed skill, tool list or binding reaches real work. The sets and their
 // checks are task-type files (evals/README.md, build plan PR-12a); control writes the record.
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { bindingFor } from "./registry.ts";
+import { loadSkill } from "./skills.ts";
 import { type Deps, evaluationKey, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import type { Tool } from "./usage.ts";
 
@@ -28,10 +26,9 @@ export async function evaluate(x: {
 	const first = x.cases[0]?.request;
 	if (!first || x.cases.some((c) => c.request.skill !== first.skill || c.request.task_type !== first.task_type || c.request.tier !== first.tier || c.request.tools.join() !== first.tools.join()))
 		throw new Error("an evaluation set's cases share one skill, task type, tier and tool list");
-	const text = readFileSync(join(x.deps.rolesDir, first.skill, "SKILL.md"), "utf8");
 	const binding = bindingFor(x.deps.registry, first.tier, x.tool);
 	if (!binding) throw new Error(`no ${first.tier} binding on ${x.tool}`);
-	const key = evaluationKey({ skill_sha256: createHash("sha256").update(text).digest("hex"), task_type: first.task_type, tier: first.tier, tool: x.tool, model: binding.model, tools: first.tools });
+	const key = evaluationKey({ skill_sha256: loadSkill(x.deps.rolesDir, first.skill).sha256, task_type: first.task_type, tier: first.tier, tool: x.tool, model: binding.model, tools: first.tools });
 	// The candidate has no passing record yet, by definition: its runs here are the evaluation.
 	const deps: Deps = { ...x.deps, passedEvaluation: async (k) => k === key };
 	const cases: Judged[] = [];

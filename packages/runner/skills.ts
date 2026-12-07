@@ -18,7 +18,7 @@ export class Refused extends Error {
 	}
 }
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
 export function loadSkill(rolesDir: string, name: string): Skill {
@@ -57,8 +57,13 @@ export type StageInput = {
 	thirdParty: readonly ThirdParty[];
 };
 
+// A role outside the skill's runs_as may not run it (G-67).
+export function mayRun(skill: Skill, identity: string): void {
+	if (!skill.runs_as.includes(identity)) throw new Refused("not_runs_as", `${identity} may not run skill ${skill.name}: its runs_as is ${skill.runs_as.join(", ")}`);
+}
+
 export function stage(s: StageInput): Staged {
-	if (!s.skill.runs_as.includes(s.identity)) throw new Refused("not_runs_as", `${s.identity} may not run skill ${s.skill.name}: its runs_as is ${s.skill.runs_as.join(", ")}`);
+	mayRun(s.skill, s.identity);
 	const used = s.skill.uses.map((u) => {
 		const t = s.thirdParty.find((x) => x.name === u);
 		if (!t) throw new Refused("unknown_third_party", `${s.skill.name} uses ${u}, which roles/third-party.json does not pin`);

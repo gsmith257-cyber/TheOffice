@@ -4,7 +4,7 @@
 // start check (launch.ts), or no account with room (usage.ts, G-56). A started run always finishes: its transcript
 // streams through the redactor into the transcript store, and a run whose transcript did not store fails (G-72).
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -14,7 +14,7 @@ import { redact } from "../core/redact/redact.ts";
 import type { AccountConfig, Ledger } from "./ledger.ts";
 import { builtinsLoaded, checkLaunch, type Launch, launchFor, MCP_SERVER, type Session } from "./launch.ts";
 import { bindingFor, pstackModels, type Registry, type Tier } from "./registry.ts";
-import { loadSkill, loadThirdParty, Refused, stage } from "./skills.ts";
+import { loadSkill, loadThirdParty, mayRun, Refused, sha256, stage } from "./skills.ts";
 import { read, type Seen } from "./stream.ts";
 import type { TranscriptStore } from "./transcript.ts";
 import { type AccountId, type PlanUsagePolicy, place, type Priority, type Tool } from "./usage.ts";
@@ -65,8 +65,6 @@ export type RunOutcome =
 	| { kind: "queued"; reason: string }
 	| { kind: "finished"; run: string; account: AccountId; outcome: "succeeded" | "failed"; reason: string | null; transcript: { sha256: string; bytes: number } | null };
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-
 // G-36: an evaluation record is keyed by what the run would load, so a changed skill, tool list or binding runs only
 // after its own evaluation passes.
 export const evaluationKey = (x: { skill_sha256: string; task_type: string; tier: Tier; tool: Tool; model: string; tools: readonly string[] }) =>
@@ -76,7 +74,7 @@ export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
 	let skill;
 	try {
 		skill = loadSkill(d.rolesDir, req.skill);
-		if (!skill.runs_as.includes(req.identity)) throw new Refused("not_runs_as", `${req.identity} may not run skill ${skill.name}: its runs_as is ${skill.runs_as.join(", ")}`);
+		mayRun(skill, req.identity);
 	} catch (e) {
 		if (e instanceof Refused) return { kind: "refused", reason: e.reason, message: e.message };
 		throw e;
