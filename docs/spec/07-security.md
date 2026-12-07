@@ -33,7 +33,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `task_type` | `control` | `control`, only `automation_level`, on `task_type.promoted` and `task_type.demoted` |
 | `task` | `control` | `control`, only `state`, through the task lifecycle |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
-| `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role. |
+| `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
 | `task_report` | `control`, when the `report` tool attaches an artifact or a result to a task | nobody |
 | `backfill_run` | `executor`, when the feed cycle's processor backfill finishes | nobody |

@@ -66,13 +66,15 @@ export type RunOutcome =
 	| { kind: "finished"; run: string; account: AccountId; outcome: "succeeded" | "failed"; reason: string | null; transcript: { sha256: string; bytes: number } | null };
 
 // G-36: an evaluation record is keyed by everything the run would load: roles/COMMON.md, the skill, the task type and
-// the tools it grants, the tier binding's tool, model, agent model and effort, and the pins of the third-party skills
-// the skill uses. A change to any of them runs only after its own evaluation passes.
+// the tools it grants, the tier binding's tool, model, agent model, effort, context size and data terms, and the pins of
+// the third-party skills the skill uses with the command each opens the session with. A change to any of them runs
+// only after its own evaluation passes. The task type counts by its name here: the content of its file, playbook,
+// schemas and evaluation set joins the key with the task-type registry (build plan PR-12a).
 export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "tier" | "tools">, b: Binding): string {
 	const skill = loadSkill(rolesDir, r.skill);
-	const pins = loadThirdParty(rolesDir).filter((t) => skill.uses.includes(t.name)).map((t) => [t.name, t.commit, t.path]);
+	const pins = loadThirdParty(rolesDir).filter((t) => skill.uses.includes(t.name)).map((t) => [t.name, t.commit, t.path, t.invoke]);
 	const common = sha256(readFileSync(join(rolesDir, "COMMON.md"), "utf8"));
-	return sha256(JSON.stringify([common, skill.sha256, r.task_type, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, pins]));
+	return sha256(JSON.stringify([common, skill.sha256, r.task_type, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, b.context_tokens, [...b.data_classes].sort(), pins]));
 }
 
 // A placement can lose a race to another run's start, which then places the run again (ledger.ts).
@@ -149,7 +151,7 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 			maxTurns: req.maxTurns,
 		};
 		const launch = (d.build ?? launchFor)(session, d.bins, d.host);
-		const bad = checkLaunch(launch, placed.tool, req.sandbox);
+		const bad = checkLaunch(launch, session);
 		if (bad) return { kind: "refused", reason: bad.slice(0, bad.indexOf(":")), message: bad };
 
 		const started = { run, task: req.task, role: req.role, entity: req.entity, business: req.business };

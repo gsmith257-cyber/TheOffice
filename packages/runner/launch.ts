@@ -113,44 +113,125 @@ export function launchFor(s: Session, bins: { "claude-code": string; codex: stri
 	return { command: bins.codex, args, env, cwd: s.workDir };
 }
 
-// The value that follows `flag` in args, or null when the flag is absent.
-const after = (args: readonly string[], flag: string): string | null => {
-	const i = args.indexOf(flag);
-	return i < 0 ? null : (args[i + 1] ?? null);
+// The flags each tool's command line may carry: the ones launchFor passes, by the name the check knows them by, with
+// whether each takes a value and may come more than once. The CLI reads `--flag=value` as `--flag value`, and its other
+// spellings of the same flag are in ALIASES. Any other flag fails the start check, so a check never misses a flag by
+// its spelling, and a flag given twice, which the CLI would take one of, fails it too.
+type Flag = { value: boolean; repeats?: true };
+const FLAGS: Record<Tool, Readonly<Record<string, Flag>>> = {
+	"claude-code": {
+		"-p": { value: false },
+		"--output-format": { value: true },
+		"--verbose": { value: false },
+		"--forward-subagent-text": { value: false },
+		"--no-session-persistence": { value: false },
+		"--model": { value: true },
+		"--tools": { value: true },
+		"--strict-mcp-config": { value: false },
+		"--mcp-config": { value: true },
+		"--permission-mode": { value: true },
+		"--allowedTools": { value: true },
+		"--append-system-prompt-file": { value: true },
+		"--max-turns": { value: true },
+		"--plugin-dir": { value: true, repeats: true },
+	},
+	codex: {
+		"--json": { value: false },
+		"--ephemeral": { value: false },
+		"--skip-git-repo-check": { value: false },
+		"--ignore-user-config": { value: false },
+		"--sandbox": { value: true },
+		"-m": { value: true },
+		"-c": { value: true, repeats: true },
+	},
 };
+const ALIASES: Record<Tool, Readonly<Record<string, string>>> = { "claude-code": { "--print": "-p" }, codex: { "-s": "--sandbox", "--model": "-m", "--config": "-c" } };
+// What the check says about a flag the runner never passes, when that flag has a rule of its own.
+const NEVER: Record<Tool, readonly [RegExp, string][]> = {
+	"claude-code": [
+		[/^--bare$/, "api_key_route: --bare reads no plan login, only an API key (G-32)"],
+		[/dangerously/, "permissions: the session runs in dontAsk mode, so only the allowed tools run"],
+		[/^--settings$/, "settings: no settings file of the session's own, which could add hooks or permissions"],
+	],
+	codex: [
+		[/dangerously|^--full-auto$/, "sandbox: a Codex session runs read-only"],
+		[/^--enable$/, "builtin_tools: --enable turns a feature on"],
+	],
+};
+
+// Each flag the command line gives, with its values (a flag that takes none has one empty value), and its operands.
+type Parsed = { flags: Map<string, string[]>; operands: string[] };
+
+function parse(args: readonly string[], tool: Tool): Parsed | string {
+	const flags = new Map<string, string[]>();
+	const operands: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const t = args[i]!;
+		if (!t.startsWith("-")) {
+			operands.push(t);
+			continue;
+		}
+		const eq = t.startsWith("--") ? t.indexOf("=") : -1;
+		const given = eq < 0 ? t : t.slice(0, eq);
+		const name = ALIASES[tool][given] ?? given;
+		const spec = FLAGS[tool][name];
+		if (!spec) return NEVER[tool].find(([flag]) => flag.test(given))?.[1] ?? `unknown_flag: ${given} is not a flag the runner passes`;
+		if (!spec.value && eq >= 0) return `unknown_flag: ${given} takes no value`;
+		const value = !spec.value ? "" : eq >= 0 ? t.slice(eq + 1) : args[++i];
+		if (value === undefined || (spec.value && eq < 0 && value.startsWith("-"))) return `unknown_flag: ${given} has no value`;
+		if (flags.has(name) && !spec.repeats) return `repeated_flag: ${name} is given twice, and the CLI would take one of them`;
+		flags.set(name, [...(flags.get(name) ?? []), value]);
+	}
+	return { flags, operands };
+}
+
+// A Codex `-c key=value` value as Codex reads it: TOML, or the text itself when it is not TOML.
+const tomlString = (v: string): string => (/^"[^"\\]*"$/.test(v) || /^'[^']*'$/.test(v) ? v.slice(1, -1) : v);
+// The configuration keys a Codex session may be given, and nothing else: no other MCP server, provider or feature.
+const OWN_SERVER = new RegExp(`^mcp_servers\\.${MCP_SERVER}\\.(command|args|env\\.[A-Z_][A-Z0-9_]*)$`);
+const codexKey = (k: string) => k === "web_search" || k === "sandbox_mode" || CODEX_OFF.some((f) => k === `features.${f}`) || OWN_SERVER.test(k);
 
 const KEYLIKE = /(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|_SECRET|BEARER)/i;
 
-// Every session passes this before it starts, whoever built its command line. A refusal names the first rule it breaks.
-export function checkLaunch(l: Launch, tool: Tool, sandbox: boolean): string | null {
+// Every session passes this before it starts, whoever built its command line, against the session the runner meant to
+// start. A refusal names the first rule it breaks.
+export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "mcpConfigFile">): string | null {
 	const key = Object.keys(l.env).find((k) => KEYLIKE.test(k));
 	if (key) return `api_key_route: ${key} would reach the session, and the API-key route is off (G-32)`;
-	if (tool === "claude-code") {
-		const a = l.args;
-		if (a[0] !== "-p") return "not_headless: a session runs in print mode";
-		if (a.includes("--bare")) return "api_key_route: --bare reads no plan login, only an API key (G-32)";
-		if (after(a, "--output-format") !== "stream-json" || !a.includes("--verbose")) return "no_transcript: the session must stream its whole transcript";
-		if (!a.includes("--forward-subagent-text")) return "no_subagent_text: the stream must carry subagents' text (G-72)";
-		if (!a.includes("--no-session-persistence")) return "persists_session: no transcript may stay on the runner's disk";
-		if (!a.includes("--strict-mcp-config") || after(a, "--mcp-config") === null) return "mcp: only the company's MCP server may load";
-		if (a.some((x) => x.includes("dangerously")) || after(a, "--permission-mode") !== "dontAsk") return "permissions: the session runs in dontAsk mode, so only the allowed tools run";
-		if (a.includes("--settings")) return "settings: no settings file of the session's own, which could add hooks or permissions";
-		const tools = after(a, "--tools");
-		const builtins = tools === null ? ["default"] : tools.split(",").map((t) => t.trim()).filter(Boolean);
-		if (!sandbox && builtins.length) return `builtin_tools: ${builtins.join(", ")} on outside a sandbox`;
-		if (sandbox && builtins.some((t) => !(SANDBOX_TOOLS as readonly string[]).includes(t))) return `builtin_tools: ${builtins.join(", ")} is more than a sandbox gets`;
+	if (s.tool === "codex" && s.sandbox) return "sandbox_route: sandboxed sessions run on Claude Code, whose managed hooks record each call";
+	const a = l.args;
+	if (s.tool === "claude-code" && a[0] !== "-p") return "not_headless: a session runs in print mode";
+	if (s.tool === "codex" && a[0] !== "exec") return "no_transcript: the session must stream its whole transcript";
+	const p = parse(s.tool === "codex" ? a.slice(1) : a, s.tool);
+	if (typeof p === "string") return p;
+	if (p.operands.length !== 1) return `prompt: a session takes one prompt, not ${p.operands.length}`;
+	const has = (f: string) => p.flags.has(f);
+	const one = (f: string) => p.flags.get(f)?.[0] ?? null;
+	if (s.tool === "claude-code") {
+		if (one("--output-format") !== "stream-json" || !has("--verbose")) return "no_transcript: the session must stream its whole transcript";
+		if (!has("--forward-subagent-text")) return "no_subagent_text: the stream must carry subagents' text (G-72)";
+		if (!has("--no-session-persistence")) return "persists_session: no transcript may stay on the runner's disk";
+		if (!has("--strict-mcp-config") || one("--mcp-config") !== s.mcpConfigFile) return "mcp: only the company's MCP server may load, from the runner's own config file";
+		if (one("--permission-mode") !== "dontAsk") return "permissions: the session runs in dontAsk mode, so only the allowed tools run";
+		const tools = one("--tools");
+		const own = s.sandbox ? SANDBOX_TOOLS.join(",") : "";
+		if (tools !== own) return `builtin_tools: ${tools ?? "default"} is not the runner's list, ${JSON.stringify(own)}`;
 		return null;
 	}
-	if (sandbox) return "sandbox_route: sandboxed sessions run on Claude Code, whose managed hooks record each call";
-	const a = l.args;
-	if (a[0] !== "exec" || !a.includes("--json")) return "no_transcript: the session must stream its whole transcript";
-	if (!a.includes("--ephemeral")) return "persists_session: no transcript may stay on the runner's disk";
-	if (!a.includes("--ignore-user-config")) return "user_config: the account's config.toml could add tools, hooks or MCP servers";
-	if (after(a, "--sandbox") !== "read-only" || a.some((x) => x.includes("dangerously") || x === "--full-auto")) return "sandbox: a Codex session runs read-only";
-	for (const f of CODEX_OFF) {
-		const off = `features.${f}=false`;
-		if (!a.includes(off) || a.some((x) => x.startsWith(`features.${f}=`) && x !== off)) return `builtin_tools: ${off} is missing outside a sandbox`;
+	if (!has("--json")) return "no_transcript: the session must stream its whole transcript";
+	if (!has("--ephemeral")) return "persists_session: no transcript may stay on the runner's disk";
+	if (!has("--ignore-user-config")) return "user_config: the account's config.toml could add tools, hooks or MCP servers";
+	const config = new Map<string, string>();
+	for (const c of p.flags.get("-c") ?? []) {
+		const at = c.indexOf("=");
+		const k = c.slice(0, at).trim();
+		if (at < 0 || !codexKey(k)) return `config: -c ${c.slice(0, 64)} is not a key the runner sets`;
+		if (config.has(k)) return `config: ${k} is set twice, and Codex would take one of them`;
+		config.set(k, c.slice(at + 1).trim());
 	}
+	if (one("--sandbox") !== "read-only" || (config.has("sandbox_mode") && tomlString(config.get("sandbox_mode")!) !== "read-only")) return "sandbox: a Codex session runs read-only";
+	for (const f of CODEX_OFF) if (config.get(`features.${f}`) !== "false") return `builtin_tools: features.${f}=false is missing outside a sandbox`;
+	if (tomlString(config.get("web_search") ?? "") !== "disabled") return 'builtin_tools: web_search="disabled" is missing';
 	return null;
 }
 

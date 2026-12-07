@@ -37,10 +37,14 @@ const edit = (args: readonly string[], f: (a: string[]) => void) => {
 	return a;
 };
 
+// A Codex command line without one of its `-c key=value` overrides.
+const withoutConfig = (args: readonly string[], kv: string) => edit(args, (a) => a.splice(a.indexOf(kv) - 1, 2));
+const codex = session({ tool: "codex", binding: registry.bindings[1]! });
+
 test("the runner's own command lines pass the start check, and carry no key from the host", () => {
-	for (const s of [session(), session({ sandbox: true }), session({ tool: "codex", binding: registry.bindings[1]! })]) {
+	for (const s of [session(), session({ sandbox: true }), codex]) {
 		const l = launchFor(s, bins, host);
-		assert.equal(checkLaunch(l, s.tool, s.sandbox), null);
+		assert.equal(checkLaunch(l, s), null);
 		assert.deepEqual(Object.keys(l.env).filter((k) => /KEY_|API|HOME$/.test(k) && k !== "CLAUDE_CONFIG_DIR" && k !== "CODEX_HOME"), []);
 	}
 	assert.ok(!("OFFICE_RUN_KEY" in launchFor(session(), bins, host).env), "only a sandbox's hooks get the run key in their environment");
@@ -49,12 +53,12 @@ test("the runner's own command lines pass the start check, and carry no key from
 test("outside a sandbox, a built-in shell or the default tool set fails the start check; in one, only the sandbox tools pass", () => {
 	const l = launchFor(session(), bins, host);
 	const tools = (v: string | null) => ({ ...l, args: v === null ? edit(l.args, (a) => a.splice(a.indexOf("--tools"), 2)) : edit(l.args, (a) => (a[a.indexOf("--tools") + 1] = v)) });
-	assert.match(checkLaunch(tools("Bash"), "claude-code", false)!, /^builtin_tools/);
-	assert.match(checkLaunch(tools(null), "claude-code", false)!, /^builtin_tools: default/);
-	assert.match(checkLaunch(tools("Bash,WebFetch"), "claude-code", true)!, /^builtin_tools/);
-	const c = launchFor(session({ tool: "codex" }), bins, host);
-	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "features.shell_tool=false") }, "codex", false)!, /^builtin_tools/);
-	assert.match(checkLaunch(c, "codex", true)!, /^sandbox_route/);
+	assert.match(checkLaunch(tools("Bash"), session())!, /^builtin_tools/);
+	assert.match(checkLaunch(tools(null), session())!, /^builtin_tools: default/);
+	assert.match(checkLaunch(tools("Bash,WebFetch"), session({ sandbox: true }))!, /^builtin_tools/);
+	const c = launchFor(codex, bins, host);
+	assert.match(checkLaunch({ ...c, args: withoutConfig(c.args, "features.shell_tool=false") }, codex)!, /^builtin_tools/);
+	assert.match(checkLaunch(c, { ...codex, sandbox: true })!, /^sandbox_route/);
 	assert.deepEqual(builtinsLoaded({ type: "system", subtype: "init", tools: ["Bash", "mcp__office__query"] }), ["Bash"]);
 	assert.equal(builtinsLoaded({ type: "assistant" }), null);
 });
@@ -62,41 +66,40 @@ test("outside a sandbox, a built-in shell or the default tool set fails the star
 test("the start check refuses a session that would leave a transcript on disk, drop subagent text, or take an API key", () => {
 	const l = launchFor(session(), bins, host);
 	const without = (flag: string) => ({ ...l, args: l.args.filter((a) => a !== flag) });
-	assert.match(checkLaunch(without("--no-session-persistence"), "claude-code", false)!, /^persists_session/);
-	assert.match(checkLaunch(without("--forward-subagent-text"), "claude-code", false)!, /^no_subagent_text/);
-	assert.match(checkLaunch(without("--strict-mcp-config"), "claude-code", false)!, /^mcp/);
-	assert.match(checkLaunch({ ...l, args: [...l.args, "--bare"] }, "claude-code", false)!, /^api_key_route/);
-	assert.match(checkLaunch({ ...l, env: { ...l.env, ANTHROPIC_API_KEY: "x" } }, "claude-code", false)!, /^api_key_route/);
-	const c = launchFor(session({ tool: "codex" }), bins, host);
-	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "--ephemeral") }, "codex", false)!, /^persists_session/);
-	assert.match(checkLaunch({ ...c, env: { ...c.env, CODEX_API_KEY: "x" } }, "codex", false)!, /^api_key_route/);
+	assert.match(checkLaunch(without("--no-session-persistence"), session())!, /^persists_session/);
+	assert.match(checkLaunch(without("--forward-subagent-text"), session())!, /^no_subagent_text/);
+	assert.match(checkLaunch(without("--strict-mcp-config"), session())!, /^mcp/);
+	assert.match(checkLaunch({ ...l, args: [...l.args, "--bare"] }, session())!, /^api_key_route/);
+	assert.match(checkLaunch({ ...l, env: { ...l.env, ANTHROPIC_API_KEY: "x" } }, session())!, /^api_key_route/);
+	const c = launchFor(codex, bins, host);
+	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "--ephemeral") }, codex)!, /^persists_session/);
+	assert.match(checkLaunch({ ...c, env: { ...c.env, CODEX_API_KEY: "x" } }, codex)!, /^api_key_route/);
 });
 
 test("the start check refuses a Claude Code session that skips permissions or loads other settings", () => {
 	const l = launchFor(session(), bins, host);
 	const mode = (m: string) => ({ ...l, args: edit(l.args, (a) => (a[a.indexOf("--permission-mode") + 1] = m)) });
-	assert.match(checkLaunch({ ...l, args: [...l.args, "--dangerously-skip-permissions"] }, "claude-code", false)!, /^permissions/);
-	assert.match(checkLaunch(mode("bypassPermissions"), "claude-code", false)!, /^permissions/);
-	assert.match(checkLaunch(mode("acceptEdits"), "claude-code", true)!, /^permissions/);
-	assert.match(checkLaunch({ ...l, args: [...l.args, "--settings", "/tmp/other.json"] }, "claude-code", false)!, /^settings/);
+	assert.match(checkLaunch({ ...l, args: [...l.args, "--dangerously-skip-permissions"] }, session())!, /^permissions/);
+	assert.match(checkLaunch(mode("bypassPermissions"), session())!, /^permissions/);
+	assert.match(checkLaunch(mode("acceptEdits"), session({ sandbox: true }))!, /^permissions/);
+	assert.match(checkLaunch({ ...l, args: [...l.args, "--settings", "/tmp/other.json"] }, session())!, /^settings/);
 });
 
 test("a Codex session loads no user config, runs read-only, and turns off every built-in feature that is not an MCP tool", () => {
-	const c = launchFor(session({ tool: "codex", binding: registry.bindings[1]! }), bins, host);
+	const c = launchFor(codex, bins, host);
 	assert.ok(c.args.includes("--ignore-user-config"));
-	const off = ["shell_tool", "unified_exec", "view_image", "multi_agent", "apps", "plugins", "browser_use", "computer_use", "image_generation", "hooks"];
+	const off = ["shell_tool", "unified_exec", "view_image", "multi_agent", "apps", "plugins", "browser_use", "computer_use", "image_generation", "hooks", "sleep_tool"];
 	for (const f of off) {
 		assert.ok(c.args.includes(`features.${f}=false`), f);
-		assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== `features.${f}=false`) }, "codex", false)!, /^builtin_tools/, f);
+		assert.match(checkLaunch({ ...c, args: withoutConfig(c.args, `features.${f}=false`) }, codex)!, /^builtin_tools/, f);
 	}
-	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "--ignore-user-config") }, "codex", false)!, /^user_config/);
-	assert.match(checkLaunch({ ...c, args: edit(c.args, (a) => (a[a.indexOf("--sandbox") + 1] = "workspace-write")) }, "codex", false)!, /^sandbox/);
+	assert.match(checkLaunch({ ...c, args: withoutConfig(c.args, 'web_search="disabled"') }, codex)!, /^builtin_tools: web_search/);
+	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "--ignore-user-config") }, codex)!, /^user_config/);
+	assert.match(checkLaunch({ ...c, args: edit(c.args, (a) => (a[a.indexOf("--sandbox") + 1] = "workspace-write")) }, codex)!, /^sandbox/);
 });
 
 test("the start check reads the argument list: either spelling of a flag is the same flag, a flag given twice is refused, and so is any flag the runner does not pass", () => {
-	const check = (l: Launch, s: Session) => checkLaunch(l, s.tool, s.sandbox);
 	const claude = session();
-	const codex = session({ tool: "codex", binding: registry.bindings[1]! });
 	const plus = (s: Session, ...extra: string[]) => ({ ...launchFor(s, bins, host), args: [...launchFor(s, bins, host).args, ...extra] });
 	// The pair `flag value` replaced by other arguments.
 	const swap = (s: Session, flag: string, ...by: string[]) => {
@@ -131,8 +134,8 @@ test("the start check reads the argument list: either spelling of a flag is the 
 		["-p profile", plus(codex, "-p", "profile"), codex],
 	];
 	const wrong = {
-		refused: passes.filter(([, l, s]) => check(l, s) !== null).map(([label, l, s]) => `${label}: ${check(l, s)}`),
-		passed: refused.filter(([, l, s]) => check(l, s) === null).map(([label]) => label),
+		refused: passes.filter(([, l, s]) => checkLaunch(l, s) !== null).map(([label, l, s]) => `${label}: ${checkLaunch(l, s)}`),
+		passed: refused.filter(([, l, s]) => checkLaunch(l, s) === null).map(([label]) => label),
 	};
 	assert.deepEqual(wrong, { refused: [], passed: [] });
 });
