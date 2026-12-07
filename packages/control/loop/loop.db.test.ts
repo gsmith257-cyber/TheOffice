@@ -7,14 +7,16 @@ import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import pg from "pg";
 import { test } from "../../db/db-test.ts";
-import { type ConnectorId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
-import type { Instant } from "../../core/treasury/keys.ts";
+import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type ReservationId, type RoleId } from "../../core/ids.ts";
+import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
 import { authority } from "../authority/authority.ts";
 import { close, fund, type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { zoned } from "./cycles.ts";
+import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
-import { loop, loopStatus } from "./store.ts";
+import { moneyProblems } from "./money.ts";
+import { type Clock, loop, loopStatus, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -52,6 +54,8 @@ async function world(live: Record<string, Instant> = {}) {
 		await s.admin.query("insert into role values ($1, null, $2)", [role[t], t]);
 	}
 	const a = authority({ pool: s.control, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	// The heartbeat store: each write, in order.
+	const beats: [Heartbeat, Instant][] = [];
 	const l = loop({
 		pool: s.control,
 		entity: w.entity,
@@ -59,8 +63,9 @@ async function world(live: Record<string, Instant> = {}) {
 		live,
 		limits: LIMITS,
 		treasuryHold: async (t) => a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: role.controller as RoleId, at: t }),
+		beat: async (b, t) => void beats.push([b, t]),
 	});
-	return { ...w, biz: business, role, a, l };
+	return { ...w, biz: business, role, a, l, beats };
 }
 
 const events = async (entity: LegalEntityId, type: string) => (await s.admin.query("select payload from event where entity = $1 and type = $2 order by seq", [entity, type])).rows.map((r) => r.payload);
@@ -89,6 +94,70 @@ test("Unit: a cycle past its deadline records cycle.missed and alerts the cycle 
 	assert.deepEqual((await loopStatus(consolePool, w.entity)).alerts, []);
 });
 
+test("Unit: output that arrives after its deadline, before the watchdog's pass, records cycle.missed; output by the deadline completes", async () => {
+	const w = await world({ "reconcile.daily": at(NOW - 30 * H) });
+	// Wednesday's run is due at 07:00 and its output comes at 07:10.
+	const late = await w.l.complete("reconcile.daily", null, at(zoned("2026-12-09", "00:00", TZ)), { matched: 1, suspense: [] }, at(zoned("2026-12-09", "07:10", TZ)));
+	assert.deepEqual(late.ok && late.state, "missed");
+	assert.equal((await events(w.entity, "cycle.completed")).length, 0);
+	assert.deepEqual((await events(w.entity, "cycle.missed")).map((p) => p.reason), ["output_late"]);
+	const row = (await s.admin.query("select state, output, reason from cycle_run where entity = $1", [w.entity])).rows;
+	assert.deepEqual(row, [{ state: "missed", output: null, reason: `output after its deadline ${at(zoned("2026-12-09", "07:00", TZ))}` }]);
+	// Thursday's output comes at 07:00 sharp, which is by the deadline.
+	const onTime = await w.l.complete("reconcile.daily", null, at(zoned("2026-12-10", "00:00", TZ)), { matched: 1, suspense: [] }, at(zoned("2026-12-10", "07:00", TZ)));
+	assert.deepEqual(onTime.ok && onTime.state, "completed");
+});
+
+test("Unit: the tick runs a pass every watchdog interval, each pass writes the watchdog heartbeat, and a completed daily review writes the daily-report one", async () => {
+	const w = await world({ "reconcile.daily": at(NOW - 30 * H), "venture.daily_review": at(NOW - 30 * H) });
+	let now = NOW;
+	const ticks: { ms: number; tick: () => void }[] = [];
+	const clock: Clock = { now: () => at(now), every: (ms, tick) => (ticks.push({ ms, tick }), () => ticks.splice(0)) };
+	const failed: unknown[] = [];
+	const stop = watchEvery(w.l, operating.loop.watchdog_interval_minutes, clock, (e) => failed.push(e));
+	assert.deepEqual(ticks.map((t) => t.ms), [15 * 60_000], "every loop.watchdog_interval_minutes");
+	const tick = async () => {
+		const n = w.beats.length;
+		ticks[0]?.tick();
+		for (let i = 0; i < 200 && w.beats.length === n && !failed.length; i++) await new Promise((r) => setTimeout(r, 25));
+	};
+	await tick();
+	now += 15 * 60_000;
+	await tick();
+	assert.deepEqual(failed, []);
+	assert.deepEqual(w.beats, [["watchdog", at(NOW)], ["watchdog", at(NOW + 15 * 60_000)]]);
+	assert.deepEqual((await events(w.entity, "cycle.missed")).map((p) => p.cycle).sort(), ["reconcile.daily", "venture.daily_review"], "the first tick's pass recorded the misses");
+	// Thursday's daily review: an output that fails its schema writes no heartbeat; one that parses does.
+	const planned = at(zoned("2026-12-10", "00:00", TZ));
+	const report = { state: "operating", metric_changes: [], exceptions: [], tasks: [], staffing_requests: [], decisions: [] };
+	const other = await w.business();
+	assert.deepEqual(await w.l.complete("venture.daily_review", other, planned, { ...report, tasks: "none" }, at(zoned("2026-12-10", "08:00", TZ))).then((r) => r.ok && r.state), "missed");
+	assert.equal(w.beats.length, 2);
+	assert.deepEqual(await w.l.complete("venture.daily_review", w.biz, planned, report, at(zoned("2026-12-10", "08:30", TZ))).then((r) => r.ok && r.state), "completed");
+	assert.deepEqual(w.beats.at(-1), ["daily-report", at(zoned("2026-12-10", "08:30", TZ))]);
+	// Other cycles write none.
+	assert.deepEqual(await w.l.complete("reconcile.daily", null, planned, { matched: 1, suspense: [] }, at(zoned("2026-12-10", "06:00", TZ))).then((r) => r.ok && r.state), "completed");
+	assert.equal(w.beats.length, 3);
+	stop();
+	assert.equal(ticks.length, 0, "stop ends the schedule");
+});
+
+test("Unit: a tick whose pass throws reports it, and the next tick runs a pass", async () => {
+	const beats: Instant[] = [];
+	let fail = true;
+	const fake = { watch: async (t: Instant) => (fail ? Promise.reject(new Error("database down")) : void beats.push(t)) };
+	let tick = () => {};
+	const failed: unknown[] = [];
+	watchEvery(fake as never, 15, { now: () => at(NOW), every: (_ms, t) => ((tick = t), () => {}) }, (e) => failed.push(e));
+	tick();
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(failed.length, 1);
+	fail = false;
+	tick();
+	await new Promise((r) => setTimeout(r, 10));
+	assert.deepEqual(beats, [at(NOW)]);
+});
+
 test("Unit: a second miss of a cycle in a week alerts the owner", async () => {
 	const w = await world({ "reconcile.daily": at(NOW - 4 * 24 * H) });
 	const r = await w.l.watch(at(NOW));
@@ -99,7 +168,8 @@ test("Unit: a second miss of a cycle in a week alerts the owner", async () => {
 test("G-33: a daily report that fails its schema records cycle.missed, and the GM's next P2 task is refused while a P0 still runs", async () => {
 	const w = await world({ "venture.daily_review": at(NOW - 2 * H) });
 	const planned = at(zoned("2026-12-09", "00:00", TZ));
-	const bad = await w.l.complete("venture.daily_review", w.biz, planned, { state: "operating", metric_changes: [], exceptions: [], tasks: "none", staffing_requests: [], decisions: [] }, at(NOW - H));
+	const by = at(zoned("2026-12-09", "08:00", TZ));
+	const bad = await w.l.complete("venture.daily_review", w.biz, planned, { state: "operating", metric_changes: [], exceptions: [], tasks: "none", staffing_requests: [], decisions: [] }, by);
 	assert.deepEqual(bad.ok && bad.state, "missed");
 	const missed = await events(w.entity, "cycle.missed");
 	assert.deepEqual([missed[0]?.reason, missed[0]?.problems], ["output_invalid", ["venture.daily_report.tasks is string, not array"]]);
@@ -108,7 +178,7 @@ test("G-33: a daily report that fails its schema records cycle.missed, and the G
 	assert.equal(await w.l.mayCreateTask(w.biz, "P0", at(NOW)), true, "customer obligations still run");
 	// Another business, whose review completed, dispatches as usual; so does this one the next day.
 	const other = await w.business();
-	assert.deepEqual((await w.l.complete("venture.daily_review", other, planned, { state: "operating", metric_changes: [], exceptions: [], tasks: [], staffing_requests: [], decisions: [] }, at(NOW - H))).ok, true);
+	assert.deepEqual((await w.l.complete("venture.daily_review", other, planned, { state: "operating", metric_changes: [], exceptions: [], tasks: [], staffing_requests: [], decisions: [] }, by)).ok, true);
 	assert.equal(await w.l.mayCreateTask(other, "P2", at(NOW)), true);
 	assert.equal(await w.l.mayCreateTask(w.biz, "P2", at(zoned("2026-12-10", "00:30", TZ))), true);
 });
@@ -116,20 +186,64 @@ test("G-33: a daily report that fails its schema records cycle.missed, and the G
 test("Unit and G-15: a planted invariant break places a treasury hold, and moving $10 between envelopes passes checkInvariants but fails the diff", async () => {
 	const w = await world({ "money.invariants": at(NOW - 2 * H) });
 	const planned = at(zoned("2026-12-09", "07:00", TZ));
-	const clean = await w.l.moneyCheck(planned, at(NOW));
+	const clean = await w.l.moneyCheck(planned, at(zoned("2026-12-09", "07:30", TZ)));
 	assert.deepEqual(clean.problems, [], "the rows equal the replayed events");
 	assert.deepEqual(await holds(w.entity), []);
 	await s.admin.query("update envelope set remaining_cents = remaining_cents - 1000 where entity = $1 and category = 'research'", [w.entity]);
 	await s.admin.query("update envelope set remaining_cents = remaining_cents + 1000 where entity = $1 and category = 'pilot'", [w.entity]);
-	const moved = await w.l.moneyCheck(at(zoned("2026-12-10", "07:00", TZ)), at(NOW + 24 * H));
+	const moved = await w.l.moneyCheck(at(zoned("2026-12-10", "07:00", TZ)), at(zoned("2026-12-10", "07:30", TZ)));
 	assert.ok(moved.problems.length === 2 && moved.problems.every((p) => p.startsWith("envelope ")), moved.problems.join("; "));
 	assert.deepEqual(await holds(w.entity), [{ scope: "entity", scope_ref: w.entity, class: "treasury" }]);
 	assert.deepEqual(moved.alerts.map((x) => [x.check, x.to.map((t) => t.title)]), [["money", ["owner"]]]);
 	// A break that fails the invariants themselves: cleared cash below what the envelopes hold.
 	await s.admin.query("update treasury set cleared_cents = 0 where entity = $1", [w.entity]);
-	const broken = await w.l.moneyCheck(at(zoned("2026-12-11", "07:00", TZ)), at(NOW + 48 * H));
+	const broken = await w.l.moneyCheck(at(zoned("2026-12-11", "07:00", TZ)), at(zoned("2026-12-11", "07:30", TZ)));
 	assert.ok(broken.problems.some((p) => p.startsWith("invariant: ")), broken.problems.join("; "));
 	assert.equal((await holds(w.entity)).length, 2, "each failed day's alert places its hold");
+});
+
+test("G-15: on a world with a reservation, a ceiling, an obligation and suspense, the check finds nothing and holds nothing; a hand change to each, and an event that no longer replays, are each found", async () => {
+	const w = await world({ "money.invariants": at(NOW - 2 * H) });
+	const T = at(NOW - H);
+	const ceiling = newId("ceiling") as CeilingId;
+	const reservation = newId("reservation") as ReservationId;
+	const obligation = newId("obligation");
+	const applied = async (o: Promise<{ kind: string }>) => assert.equal((await o).kind, "applied");
+	await applied(w.t.post({ type: "ceiling.set", id: `${ceiling}/set`, ceiling, limit: 50_000, at: T, links: { business: w.biz, kind: "tranche" } } as never));
+	await applied(w.t.reserve({ key: `${reservation}/req`, reservation, actionRequest: await w.actionRequest(w.biz), business: w.biz, vendor: "vendor-a" as VendorKey, category: "tools", ceilings: [ceiling], terms: { period: "once", unit_cents: 1_000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, approver: "gm", at: T }));
+	await applied(w.t.post({ type: "obligation.opened", id: `${obligation}/open`, obligation, kind: "bill", amount: 4_000, at: T } as never));
+	await applied(w.t.post({ type: "suspense.opened", id: "open-line-1", item: "bank-line-1", amount: 900, owner: w.role.controller, deadline: at(NOW + 47 * H), at: T } as never));
+	const day = at(zoned("2026-12-10", "07:00", TZ));
+	const clean = await w.l.moneyCheck(day, at(zoned("2026-12-10", "07:30", TZ)));
+	assert.deepEqual(clean.problems, [], "the rows equal the replayed events");
+	assert.deepEqual([clean.alerts, await holds(w.entity)], [[], []], "no treasury hold on a consistent world");
+	const problems = async () => {
+		const c = await s.control.connect();
+		try {
+			return await moneyProblems(c, w.entity, at(NOW));
+		} finally {
+			c.release();
+		}
+	};
+	const row = async (table: string, id: string, delta: number, column: string) => s.admin.query(`update ${table} set ${column} = ${column} + $2 where id = $1`, [id, delta]);
+	// Each hand change, one at a time and then undone, is found by its own map.
+	for (const [what, table, id, column, expected] of [
+		["ceiling", "ceiling", ceiling, "used_cents", `ceiling ${ceiling}: 1100/50000 in the rows, 1000/50000 replayed`],
+		["obligation", "obligation", obligation, "amount_cents", `obligation ${obligation}: 4100 in the rows, 4000 replayed`],
+		["reservation", "reservation", reservation, "amount_cents", `reservation ${reservation}: 1100 in the rows, 1000 replayed`],
+	] as const) {
+		await row(table, id, 100, column);
+		assert.deepEqual((await problems()).filter((p) => p.startsWith(`${what} `)), [expected], what);
+		await row(table, id, -100, column);
+		assert.deepEqual(await problems(), [], `${what} undone`);
+	}
+	const append = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, null, $4, $5)", [newId("event"), type, w.entity, w.policyId, payload]);
+	// An event on the chain that no longer applies: a clearing of an item no suspense holds.
+	await append("suspense.cleared", { id: "clear-line-9", item: "bank-line-9", at: T });
+	assert.deepEqual(await problems(), ["suspense.cleared clear-line-9 replays as unknown_suspense"]);
+	// Suspense the rows hold and the replay does not: an opening of no amount, which the loader reads and apply refuses.
+	await append("suspense.opened", { id: "open-line-0", item: "bank-line-0", amount: 0, owner: w.role.controller, deadline: at(NOW + 47 * H), at: T });
+	assert.deepEqual((await problems()).filter((p) => p.startsWith("suspense ")), ["suspense bank-line-0: 0 in the rows, none replayed"]);
 });
 
 test("G-27: a fixture app with tenant-wide Mail.Read fails the weekly isolation test and holds mail; a run that cannot tell records nothing", async () => {
@@ -145,7 +259,7 @@ test("G-27: a fixture app with tenant-wide Mail.Read fails the weekly isolation 
 	const inputs = { base: "https://graph.microsoft.com", appToken: "a", scanToken: "s", mailbox: A, deny: ["support@b.example.com"], lastScopeChange: at(NOW - 72 * H), now: new Date(NOW), exchange: null };
 	const hold = (c: ConnectorId) => w.a.placeHold({ scope: { scope: "connector", connector: c }, class: "compliance", by: w.role.compliance as RoleId, at: at(NOW) });
 	const planned = at(zoned("2026-12-06", "03:00", TZ));
-	const r = await w.l.run("mail.isolation_test", null, planned, () => isolationTest(() => isolationReport(get, inputs), hold, [connector]), () => at(NOW));
+	const r = await w.l.run("mail.isolation_test", null, planned, () => isolationTest(() => isolationReport(get, inputs), hold, [connector]), () => at(zoned("2026-12-06", "03:30", TZ)));
 	assert.deepEqual(r.ok && r.state, "completed");
 	assert.deepEqual((await s.admin.query("select class from hold where scope = 'connector' and scope_ref = $1", [connector])).rows, [{ class: "compliance" }]);
 	// Graph throttled: the result is unknown, nothing is recorded, and the watchdog records the run missed.
@@ -166,18 +280,20 @@ test("Result: the console reads each cycle's last run and the open alerts", asyn
 	assert.match(st.alerts[0]?.subject ?? "", /reconcile\.daily missed its deadline/);
 });
 
-test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks", async () => {
+test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {
 	const w = await world(Object.fromEntries(["reconcile.daily", "venture.daily_review", "audit.segment", "money.invariants"].map((c) => [c, at(NOW - 7 * 24 * H)])));
 	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
+	// The first pass after an outage raises every alert at once: each task's deadline has passed.
 	await s.admin.query(
-		`insert into task (id, business, task_type, owner_role, deadline) select 'task_' || lpad(i::text, 26, '0'), $1, $2, $3, $4::timestamptz + make_interval(mins => i - 5000) from generate_series(1, 10000) i`,
+		`insert into task (id, business, task_type, owner_role, deadline) select 'task_' || lpad(i::text, 26, '0'), $1, $2, $3, $4::timestamptz - make_interval(mins => i) from generate_series(1, 10000) i`,
 		[w.biz, tty, w.role.ceo, at(NOW)],
 	);
 	const t0 = performance.now();
 	const r = await w.l.watch(at(NOW));
 	const ms = performance.now() - t0;
 	console.log(`watchdog pass: ${ms.toFixed(0)} ms, ${r.raised.length} alerts raised`);
-	assert.equal(r.raised.filter((x) => x.check === "tasks").length, 4999, "the tasks whose deadline passed");
+	assert.equal(r.raised.filter((x) => x.check === "tasks").length, 10_000, "every task's deadline passed");
+	assert.equal((await events(w.entity, "watchdog.alert")).length, r.raised.length, "each raised alert is recorded");
 	assert.ok(ms < 10_000, `${ms} ms`);
 	const t1 = performance.now();
 	await w.l.watch(at(NOW + 60_000));

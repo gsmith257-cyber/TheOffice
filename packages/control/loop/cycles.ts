@@ -2,6 +2,7 @@
 // schema, deadline and owner, and the runs it plans. Pure: no I/O, times as epoch milliseconds, local times in the
 // entity's IANA time zone.
 import type { RoleTitle } from "../../core/authority/kinds.ts";
+import type { Heartbeat } from "./heartbeat.ts";
 
 export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 const WEEKDAYS: readonly Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -34,13 +35,15 @@ export type Cycle = {
 	period: Period;
 	deadline: Deadline;
 	owner: Owner;
+	// The dead-man's switch heartbeat a completed run writes (heartbeat.ts).
+	beat?: Heartbeat;
 };
 
 // The registry. Times are the launch defaults of docs/spec/14-operating-loop.md. The weekly owner batch runs in the
 // owner's chosen slot (O-13) and the monthly policy review when the owner chooses, so neither has a fixed run here.
 export const CYCLES: readonly Cycle[] = [
 	{ name: "reconcile.daily", scope: "entity", trigger: "the bank feed sync", reads: "bank feed, processor events", produces: "reconciliation.daily", output: { matched: "number", suspense: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 7 * 60 }, owner: "controller" },
-	{ name: "venture.daily_review", scope: "business", trigger: "reconciliation.daily", reads: "the venture briefing", produces: "venture.daily_report", output: { state: "string", metric_changes: "array", exceptions: "array", tasks: "array", staffing_requests: "array", decisions: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 9 * 60 }, owner: "gm" },
+	{ name: "venture.daily_review", scope: "business", trigger: "reconciliation.daily", reads: "the venture briefing", produces: "venture.daily_report", output: { state: "string", metric_changes: "array", exceptions: "array", tasks: "array", staffing_requests: "array", decisions: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 9 * 60 }, owner: "gm", beat: "daily-report" },
 	{ name: "treasury.weekly_review", scope: "entity", trigger: "Monday 06:00", reads: "ledger and policy", produces: "treasury.reviewed", output: { event: "string" }, period: { every: "week", day: "mon", at: "06:00" }, deadline: { minutes: 30 }, owner: "control" },
 	{ name: "research.weekly_review", scope: "entity", trigger: "Monday 09:00", reads: "the pipeline, finished experiments", produces: "research.ranking", output: { ranking: "array", registrations: "array", archived: "array" }, period: { every: "week", day: "mon", at: "09:00" }, deadline: { minutes: 8 * 60 }, owner: "research_lead" },
 	{ name: "capital.weekly_review", scope: "entity", trigger: "both Monday reviews", reads: "daily reports, the treasury review, the research ranking, staffing requests", produces: "capital.memo", output: { memo: "string", allocations: "array", staffing_allowances: "array" }, period: { every: "week", day: "mon", at: "17:00" }, deadline: { minutes: 19 * 60 }, owner: "ceo" },

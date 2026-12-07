@@ -248,6 +248,7 @@ grant select on table write_freeze to office_runner;
 grant execute on function append_event to office_audit, office_control, office_executor, office_runner;
 grant execute on function restore_events to office_audit;
 grant execute on function lock_chain_heads to office_control, office_executor;
+grant execute on function append_events to office_control;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),

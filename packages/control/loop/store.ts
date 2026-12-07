@@ -6,6 +6,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type CycleRunId, type LegalEntityId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
+import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
 import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot } from "./watchdog.ts";
 
@@ -20,10 +21,14 @@ export type LoopConfig = {
 	limits: Limits;
 	// Places the treasury hold on the entity, through control's authority (its placeHold).
 	treasuryHold: (at: Instant) => Promise<unknown>;
+	// Writes a dead-man's switch heartbeat: heartbeat.ts's heartbeats() in production.
+	beat: (beat: Heartbeat, at: Instant) => Promise<void>;
 	registry?: readonly Cycle[];
 };
 
-export type Recorded = { ok: true; run: CycleRunId; state: "completed" | "missed" } | { ok: false; reason: "unknown_cycle" | "already_recorded" };
+type Pending = { type: string; business: string | null; payload: object };
+
+export type Recorded ={ ok: true; run: CycleRunId; state: "completed" | "missed" } | { ok: false; reason: "unknown_cycle" | "already_recorded" };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
@@ -70,23 +75,27 @@ export function loop(cfg: LoopConfig) {
 		await tx(pool, (c) => append(c, "cycle.started", business, { cycle: name, planned_at: planned, at }));
 	}
 
-	// A run's output: cycle.completed when it parses (G-33), else cycle.missed with the problems. A run the watchdog
-	// already recorded missed keeps that, and its late output is refused.
+	// A run's output: cycle.completed when it parses (G-33) and arrives by the deadline, else cycle.missed with the
+	// reason. Output after the deadline is refused, whether or not the watchdog has recorded the run missed yet.
 	async function complete(name: string, business: string | null, planned: Instant, output: unknown, at: Instant, started: Instant | null = null): Promise<Recorded> {
 		const c0 = cycleNamed(name, registry);
 		if (!c0) return { ok: false, reason: "unknown_cycle" };
-		const problems = outputProblems(c0, output);
-		const state = problems.length ? "missed" : "completed";
+		const p = Date.parse(planned);
+		const deadline = deadlineOf(c0, p, cfg.tz);
+		const late = Date.parse(at) > deadline;
+		const problems = late ? [] : outputProblems(c0, output);
+		const missed = late ? { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late" } } : problems.length ? { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } } : null;
+		const state = missed ? "missed" : "completed";
 		const id = newId("cycle_run") as CycleRunId;
-		return tx(pool, async (c) => {
+		const r = await tx(pool, async (c): Promise<Recorded> => {
 			await c.query("select lock_chain_heads()");
-			const p = Date.parse(planned);
-			const deadline = deadlineOf(c0, p, cfg.tz);
-			if (!(await insertRun(c, { id, cycle: name, business, planned: p, deadline, started: started === null ? null : Date.parse(started), state, output: state === "completed" ? output : null, reason: problems.length ? `output does not parse: ${problems.join("; ")}` : null, at })))
+			if (!(await insertRun(c, { id, cycle: name, business, planned: p, deadline, started: started === null ? null : Date.parse(started), state, output: missed ? null : output, reason: missed?.reason ?? null, at })))
 				return { ok: false, reason: "already_recorded" };
-			await append(c, state === "completed" ? "cycle.completed" : "cycle.missed", business, { cycle: name, cycle_run: id, planned_at: planned, ...(problems.length ? { reason: "output_invalid", problems } : {}) });
+			await append(c, missed ? "cycle.missed" : "cycle.completed", business, { cycle: name, cycle_run: id, planned_at: planned, ...missed?.event });
 			return { ok: true, run: id, state };
 		});
+		if (r.ok && r.state === "completed" && c0.beat) await cfg.beat(c0.beat, at);
+		return r;
 	}
 
 	// One run end to end: started, its body, then its output. A body that throws records nothing, so the watchdog
@@ -196,37 +205,57 @@ export function loop(cfg: LoopConfig) {
 		const cleared = [...before].filter((k) => !now.has(k));
 		await tx(pool, async (c) => {
 			await c.query("select lock_chain_heads()");
+			const events: Pending[] = [];
 			for (const a of alerts)
 				for (const x of a.acts) {
 					if (x.act !== "record_missed") continue;
 					const id = newId("cycle_run") as CycleRunId;
 					if (await insertRun(c, { id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline, started: null, state: "missed", output: null, reason: "deadline passed", at }))
-						await append(c, "cycle.missed", x.run.business, { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed" });
+						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed" } });
 				}
-			const alertEvents = [
-				...raised.map((a) => ({ business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } })),
-				...cleared.map((key) => ({ business: null, payload: { key, state: "cleared" } })),
-			];
-			await appendAll(c, "watchdog.alert", alertEvents);
+			for (const a of raised)
+				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
+			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
+			await appendAll(c, events);
 		});
+		await cfg.beat("watchdog", at);
 		return { raised, cleared };
 	}
 
-	// Many events of one type in one statement, chained in the given order: a pass that raises thousands of alerts
-	// costs one round trip, not one each.
-	async function appendAll(c: pg.ClientBase, type: string, events: readonly { business: string | null; payload: object }[]): Promise<void> {
+	// A pass's events in one append_events() call, chained in the given order: it takes the chain heads and writes
+	// each once, so a pass that raises 10,000 alerts costs one round trip and time in proportion to its events.
+	async function appendAll(c: pg.ClientBase, events: readonly Pending[]): Promise<void> {
 		if (!events.length) return;
 		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
-		await c.query(
-			`select append_event(x.id, $1, $2, x.business, $3, x.payload) from unnest($4::text[], $5::text[], $6::jsonb[]) with ordinality as x(id, business, payload, n) order by x.n`,
-			[type, entity, policy, events.map(() => newId("event")), events.map((e) => e.business), events.map((e) => JSON.stringify(e.payload))],
-		);
+		await c.query("select count(*) from append_events($1, $2, $3, $4, $5, $6::jsonb[])", [
+			entity,
+			policy,
+			events.map(() => newId("event")),
+			events.map((e) => e.type),
+			events.map((e) => e.business),
+			events.map((e) => JSON.stringify(e.payload)),
+		]);
 	}
 
 	return { start, complete, run, moneyCheck, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;
+
+// The watchdog's schedule: a pass every `minutes` (the policy's loop.watchdog_interval_minutes) on the clock given, and
+// each pass writes the watchdog heartbeat. A pass that throws goes to `failed` and the next tick runs as usual; passes
+// that keep failing write no heartbeat, and the dead-man's switch emails the owner. PR-17's main starts it.
+export type Clock = { now(): Instant; every(ms: number, tick: () => void): () => void };
+export const systemClock: Clock = {
+	now: () => new Date().toISOString() as Instant,
+	every: (ms, tick) => {
+		const t = setInterval(tick, ms);
+		return () => clearInterval(t);
+	},
+};
+export function watchEvery(l: Pick<Loop, "watch">, minutes: number, clock: Clock, failed: (e: unknown) => void): () => void {
+	return clock.every(minutes * 60_000, () => void l.watch(clock.now()).catch(failed));
+}
 
 // What the console shows (build plan PR-09a, Result): each cycle's last recorded run, and the open alerts. It reads
 // only, so the console's own role runs it.
