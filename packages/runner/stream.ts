@@ -6,7 +6,7 @@
 // utilization (0 to 1) }, as the Agent SDK's TypeScript types name it; a `system/api_retry` event's `error` is a category
 // such as `rate_limit` or `account_on_hold` (headless.md, read 7 December 2026); the `result` event holds `is_error` and
 // `usage`. Codex: `turn.completed` holds `usage`. Which signals each tool really reports on a plan account is PR-12's
-// Live item: docs/runbooks/runner-live.md records them, and this parser follows that record.
+// Live item, in the Live runbook of packages/runner/README.md; this parser follows what that run records.
 import type { Signal, Tool } from "./usage.ts";
 
 export type Seen = { signals: Signal[]; result: { ok: boolean; usage: Record<string, number> } | null };

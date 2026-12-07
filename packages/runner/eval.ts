@@ -1,10 +1,10 @@
 // The evaluation runner of gate G-36. It runs each case of an evaluation set through the runner, on the candidate's
 // skill, task type, tier binding and tools, judges each result with the set's acceptance check, and records the stage's
 // result under the candidate's evaluation key. The runner itself refuses a key without passing replay, shadow and canary
-// records (run.ts), so this is the only way a changed skill, tool list or binding reaches real work. The sets and their
-// checks are task-type files (evals/README.md, build plan PR-12a); control writes the record.
+// records (run.ts), so this is the only way a changed COMMON.md, skill, tool list, binding or third-party pin reaches
+// real work. The sets and their checks are task-type files (evals/README.md, build plan PR-12a); control writes the
+// record.
 import { bindingFor } from "./registry.ts";
-import { loadSkill } from "./skills.ts";
 import { type Deps, evaluationKey, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import type { Tool } from "./usage.ts";
 
@@ -28,7 +28,7 @@ export async function evaluate(x: {
 		throw new Error("an evaluation set's cases share one skill, task type, tier and tool list");
 	const binding = bindingFor(x.deps.registry, first.tier, x.tool);
 	if (!binding) throw new Error(`no ${first.tier} binding on ${x.tool}`);
-	const key = evaluationKey({ skill_sha256: loadSkill(x.deps.rolesDir, first.skill).sha256, task_type: first.task_type, tier: first.tier, tool: x.tool, model: binding.model, tools: first.tools });
+	const key = evaluationKey(x.deps.rolesDir, first, binding);
 	// The candidate has no passing record yet, by definition: its runs here are the evaluation.
 	const deps: Deps = { ...x.deps, passedEvaluation: async (k) => k === key };
 	const cases: Judged[] = [];

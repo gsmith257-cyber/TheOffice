@@ -17,6 +17,7 @@ const account = (id: string, order: number, used: number, extra: Partial<Account
 	order,
 	state: { kind: "active" },
 	reported: { used_bps: used, week_resets_at: WEEK },
+	since_report_bps: 0,
 	agent_bps: 0,
 	...extra,
 });

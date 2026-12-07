@@ -159,20 +159,24 @@ export function authority(cfg: Config) {
 		return { key: cfg.ownerKey, passkeys: passkeysOf(cfg.ownerKey, entity, await passkeyDocuments(c)) };
 	}
 
-	async function run<T>(body: (c: Db) => Promise<T>): Promise<Result<T>> {
-		const c = await pool.connect();
+	// One authority transaction. Given the caller's transaction (db), it runs inside it under a savepoint, so a refusal
+	// undoes only its own writes and the rest commits or rolls back with the caller's work, as control's tool calls need
+	// (packages/control/tools/server.ts, G-70).
+	async function run<T>(body: (c: Db) => Promise<T>, db?: Db): Promise<Result<T>> {
+		const c = db ?? (await pool.connect());
+		const [open, keep, undo] = db ? ["savepoint authority", "release savepoint authority", "rollback to savepoint authority"] : ["begin", "commit", "rollback"];
 		try {
-			await c.query("begin");
+			await c.query(open);
 			await c.query("select lock_chain_heads()");
 			const value = await body(c);
-			await c.query("commit");
+			await c.query(keep);
 			return { ok: true, value };
 		} catch (e) {
-			await c.query("rollback");
+			await c.query(undo);
 			if (e instanceof Refused) return e.blockers ? { ok: false, reason: e.reason, blockers: e.blockers } : { ok: false, reason: e.reason };
 			throw e;
 		} finally {
-			c.release();
+			if (!db) c.release();
 		}
 	}
 
@@ -395,8 +399,18 @@ export function authority(cfg: Config) {
 
 	type Submitted = { request: ActionRequestId; digest: string; state: "pending_approval" | "approved"; approvers: readonly RoleTitle[]; owner_exception: OwnerExceptionId | null; standing: StandingAuthorizationId | null };
 
+	type Submission = { requester: RoleId; task: TaskId; draft: unknown; at: Instant; resubmits?: ActionRequestId };
+
 	// Submit a draft: resolve it, digest it, route it, and record the request, its first hop and their events.
-	async function submit(r: { requester: RoleId; task: TaskId; draft: unknown; at: Instant; resubmits?: ActionRequestId }): Promise<Result<Submitted>> {
+	async function submit(r: Submission): Promise<Result<Submitted>> {
+		const ready = await prepare(r);
+		return ready.ok ? ready.value() : ready;
+	}
+
+	// A submit's reads and routing, which hold no lock, and then its record, in a transaction of its own or in the
+	// caller's (db). control resolves a tool call's request first and records it inside the call's transaction, after
+	// the call's own agent.tool_called row, so neither commits without the other (G-70).
+	async function prepare(r: Submission): Promise<Result<(db?: Db) => Promise<Result<Submitted>>>> {
 		const parsed = parseDraft(r.draft);
 		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
 		const d = parsed.value;
@@ -439,7 +453,7 @@ export function authority(cfg: Config) {
 		// submitter may set reach record(): a caller's object can carry others, such as `supersedes`, which only
 		// owner.resume sets.
 		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
-		return run(async (c) => record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed }));
+		return { ok: true, value: (db?: Db) => run(async (c) => record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed }), db) };
 	}
 
 	// Record a resolved, routed request: the request, its first hop and their events.
@@ -586,7 +600,8 @@ export function authority(cfg: Config) {
 
 	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
 	// second return for the same field escalates instead, or, for a kind with fixed approvers, rejects the request.
-	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant; session?: OwnerSession }): Promise<Result<Decided>> {
+	// Given the caller's transaction (db), the decision commits with the caller's work or not at all.
+	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant; session?: OwnerSession }, db?: Db): Promise<Result<Decided>> {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
@@ -622,7 +637,7 @@ export function authority(cfg: Config) {
 			const to = s.state === "pending" ? "pending_approval" : s.state;
 			if (to !== q.state) await setState(c, q.id, q.state, to);
 			return { decision: id, state: to, escalated: null, owner_exception: null };
-		});
+		}, db);
 	}
 
 	// The approver passes the decision up a level instead of deciding.
@@ -1140,6 +1155,7 @@ export function authority(cfg: Config) {
 	return {
 		resolve: (d: Draft, at: Instant) => resolve(d, at).then((value): Result<Action> => ({ ok: true, value }), (e): Result<Action> | Promise<never> => (e instanceof Refused ? { ok: false, reason: e.reason } : Promise.reject(e))),
 		submit,
+		prepare,
 		decide,
 		escalate: escalateRequest,
 		recordChallenge,

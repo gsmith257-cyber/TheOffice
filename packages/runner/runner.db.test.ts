@@ -86,7 +86,8 @@ before(async () => {
 	await s.admin.query("insert into task_type values ($1, 'gm.daily_review', 'L1')", [tty]);
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day'), ($5, $2, $3, $6, now() + interval '1 day')", [world.task, world.business, tty, world.gm, world.devTask, world.worker]);
 
-	server = await toolServer({ pool: s.control, authority: { submit: async (r: { draft: unknown }) => (mailDrafts.push(r.draft), { ok: true, value: { request: "req_fixture" } }) } as never, now: () => new Date().toISOString() as Instant }).listen(0);
+	const recordsDraft = async (r: { draft: unknown }) => ({ ok: true, value: async () => (mailDrafts.push(r.draft), { ok: true, value: { request: "req_fixture" } }) });
+	server = await toolServer({ pool: s.control, authority: { prepare: recordsDraft } as never, now: () => new Date().toISOString() as Instant }).listen(0);
 	// control with its database unreachable (G-70).
 	const unreachable = new pg.Pool({ connectionString: "postgresql://office_control@127.0.0.1:1/none", connectionTimeoutMillis: 200 });
 	down = await toolServer({ pool: unreachable, authority: null, now: () => new Date().toISOString() as Instant }).listen(0);
@@ -165,10 +166,12 @@ const transcriptOf = (run: string) => readFileSync(join(tmp, "transcripts", `${r
 const lines = (run: string) => transcriptOf(run).trim().split("\n").map((l) => JSON.parse(l));
 const events = async (run: string) => (await s.admin.query("select seq, type, payload from event where payload ->> 'run' = $1 order by seq", [run])).rows;
 // Every account back in routing with no report. A removal is final for every role, so the fixture lifts the trigger.
+// Runs a test opened again are closed, or they would count as still running against their account.
 async function resetAccounts() {
 	await s.admin.query("alter table plan_account disable trigger user");
 	await s.admin.query("update plan_account set used_bps = null, week_resets_at = null, paused_until = null, removed = null, reported_at = null");
 	await s.admin.query("alter table plan_account enable trigger user");
+	await s.admin.query("update agent_run set finished_at = now() where finished_at is null");
 }
 // A finished run opened again under a known key, so a test can call control as that run.
 async function reopen(run: string, key: string) {
@@ -191,11 +194,14 @@ test("Result: a GM daily review runs on a fixture venture and files its report, 
 	const r = (await s.admin.query("select kind, body, task from task_report where run = $1", [o.run])).rows;
 	assert.deepEqual(r, [{ kind: "venture.daily_report", body: report, task: world.task }]);
 	const ev = await events(o.run);
-	assert.deepEqual(ev.map((e) => e.type), ["agent_run.started", "agent.tool_called", "agent.tool_called", "agent_run.finished"]);
-	assert.deepEqual(ev.slice(1, 3).map((e) => [e.payload.tool, e.payload.via, e.payload.allowed]), [["query", "mcp", true], ["report", "mcp", true]]);
+	// Each call's row comes before what it did, and its answer's digest after, in the call's one transaction.
+	assert.deepEqual(ev.map((e) => e.type), ["agent_run.started", "agent.tool_called", "agent.tool_answered", "agent.tool_called", "agent.tool_answered", "agent_run.finished"]);
+	const [called, answered] = [ev.filter((e) => e.type === "agent.tool_called"), ev.filter((e) => e.type === "agent.tool_answered")];
+	assert.deepEqual(called.map((e) => [e.payload.tool, e.payload.via, e.payload.allowed]), [["query", "mcp", true], ["report", "mcp", true]]);
+	assert.deepEqual(answered.map((e) => e.payload.call), (await s.admin.query("select id from event where type = 'agent.tool_called' and payload ->> 'run' = $1 order by seq", [o.run])).rows.map((r) => r.id));
 	// The answer the agent got is the one whose digest the row holds.
 	const answers = lines(o.run).filter((l) => l.message?.content?.[0]?.type === "tool_result").map((l) => l.message.content[0].content.content[0].text);
-	assert.deepEqual(ev.slice(1, 3).map((e) => e.payload.result_sha256), answers.map((a: string) => sha256(JSON.stringify(JSON.parse(a)))));
+	assert.deepEqual(answered.map((e) => e.payload.result_sha256), answers.map((a: string) => sha256(JSON.stringify(JSON.parse(a)))));
 	assert.equal(ev[0]!.payload.skill_sha256, loadSkill(join(repo, "roles"), "gm").sha256);
 	assert.equal(ev[0]!.payload.route, "claude-1");
 });
@@ -359,7 +365,7 @@ test("a run starts only when its evaluation key passed replay, shadow and canary
 	await resetAccounts();
 	const evaluated = deps({ passedEvaluation: passedEvaluation(runnerPool) });
 	assert.equal((await runAgent(gmRun([]), evaluated)).kind, "refused");
-	const key = evaluationKey({ skill_sha256: loadSkill(join(repo, "roles"), "gm").sha256, task_type: "gm.daily_review", tier: "strong", tool: "claude-code", model: "fake-strong-claude-code", tools: ALL });
+	const key = evaluationKey(join(repo, "roles"), gmRun([]), registry.bindings.find((b) => b.tier === "strong" && b.tool === "claude-code")!);
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), key, stage]);
 	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), evaluated)).outcome, "succeeded");
 	const edited = join(tmp, "roles-edited");
@@ -426,23 +432,29 @@ test("the evaluation runner runs a set's cases on the candidate, judges them, an
 	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), evaluated)).outcome, "succeeded");
 });
 
-test("control answers no call whose agent.tool_called row did not commit, though serving it worked (G-70)", async () => {
+test("control answers no call whose rows did not commit, though serving it worked: the call's row or its answer's (G-70)", async () => {
 	const o = finished(await runAgent(gmRun([{ print: "x" }]), deps()));
 	const key = "b".repeat(64);
-	await s.admin.query("alter table agent_run disable trigger agent_run_final");
-	await s.admin.query("update agent_run set finished_at = null, tool_key_sha256 = $2 where id = $1", [o.run, sha256(key)]);
-	await s.admin.query("alter table agent_run enable trigger agent_run_final");
-	const noAppend = { query: (sql: string, p?: unknown[]) => (sql.includes("append_event") ? Promise.reject(new Error("refused")) : s.control.query(sql, p)) } as unknown as pg.Pool;
-	const tools = toolServer({ pool: noAppend, authority: null, now: () => new Date().toISOString() as Instant });
-	await assert.rejects(tools.call({ run: o.run, key, tool: "query", input: { view: "task" } }), Unrecorded);
+	await reopen(o.run, key);
+	const tools = toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant });
 	const srv = await tools.listen(0);
 	try {
-		const res = await fetch(`http://127.0.0.1:${port(srv)}/tool`, { method: "POST", body: JSON.stringify({ run: o.run, key, tool: "query", input: { view: "task" } }) });
-		assert.equal(res.status, 503);
-		assert.deepEqual(await res.json(), { error: "unrecorded" });
+		for (const type of ["agent.tool_called", "agent.tool_answered"]) {
+			await s.admin.query("update event_type set inserter = 'office_runner' where type = $1", [type]);
+			try {
+				await assert.rejects(tools.call({ run: o.run, key, tool: "report", input: { kind: "venture.daily_report", body: { state: type } } }), Unrecorded, type);
+				const res = await fetch(`http://127.0.0.1:${port(srv)}/tool`, { method: "POST", body: JSON.stringify({ run: o.run, key, tool: "query", input: { view: "task" } }) });
+				assert.equal(res.status, 503, type);
+				assert.deepEqual(await res.json(), { error: "unrecorded" });
+			} finally {
+				await s.admin.query("update event_type set inserter = 'office_control' where type = $1", [type]);
+			}
+		}
 	} finally {
 		srv.close();
 	}
+	assert.equal(await count("select count(*)::int as n from task_report where run = $1", [o.run]), 0);
+	assert.equal(await count("select count(*)::int as n from event where type like 'agent.tool_%' and payload ->> 'run' = $1", [o.run]), 0);
 });
 
 test("an action whose agent.tool_called row cannot commit does not happen: a report, a mail.send and a request through authority (G-70)", async () => {
@@ -493,7 +505,7 @@ test("office_runner cannot rewrite a finished run's usage, nor bring a warned or
 	await resetAccounts();
 });
 
-test("two runs placed at the same time never push an account past its class's cap: the start checks again under a lock, counting runs reserved since the tool's report (G-56)", async () => {
+test("two runs placed at the same time never push an account past its class's cap: the start checks again under a lock, counting the runs the tool's report may not cover (G-56)", async () => {
 	await resetAccounts();
 	const reset = new Date(Date.now() + 3 * 86_400_000);
 	await s.admin.query("update plan_account set used_bps = 9485, week_resets_at = $1, reported_at = now() where tool = 'claude-code'", [reset]);
@@ -510,16 +522,21 @@ test("an account's agent usage counts only the runs of its current week (G-56)",
 		const run = newId("agent_run");
 		await s.admin.query("insert into agent_run (id, task, role) values ($1, $2, $3)", [run, world.task, world.gm]);
 		await s.admin.query("insert into plan_usage (run, account, priority, estimate_bps, used_bps, reserved_at) values ($1, 'week', 'P1', $2, $2, now() - $3 * interval '1 day')", [run, bps, daysAgo]);
+		return run;
 	};
 	await used(4000, 8);
 	await used(1000, 6);
-	await used(300, 1);
+	const open = await used(300, 1);
 	const week = async () => (await weekly.accounts(Date.now()))[0]!;
 	// With no report, the week is the last seven days.
 	assert.equal((await week()).agent_bps, 1300);
 	// With a report, the week ends at the reset the tool named: here it started five days ago.
 	await s.admin.query("update plan_account set used_bps = 500, week_resets_at = now() + interval '2 days', reported_at = now() where id = 'week'");
 	assert.equal((await week()).agent_bps, 300);
+	// A run still going when the report came may not be in it, so it counts on top; one that ended before is in it.
+	assert.equal((await week()).since_report_bps, 300);
+	await s.admin.query("update agent_run set finished_at = now() - interval '1 hour' where id = $1", [open]);
+	assert.equal((await week()).since_report_bps, 0);
 });
 
 test("the evaluation key covers everything a run loads: COMMON.md, the skill, the tools, the binding's model, agent model and effort, and the third-party pins (G-36)", async () => {

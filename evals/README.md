@@ -4,7 +4,7 @@ An evaluation decides whether a changed skill, task type, tool list or model bin
 
 ## The key
 
-An evaluation record is keyed by the SHA-256 over the role skill's content, the task type, the tier, the tool and its bound model, and the sorted tool list (`evaluationKey` in `packages/runner/run.ts`). The runner refuses a run whose key lacks a passing record for each of `replay`, `shadow` and `canary`, as `no_evaluation`, so an edited skill runs only after its own evaluation passes.
+An evaluation record is keyed by the SHA-256 over everything a run loads: `roles/COMMON.md`, the role skill's content, the task type, the sorted tool list, the tier, the binding's tool, model, agent model and effort, and the pins in `roles/third-party.json` of the third-party skills the skill uses (`evaluationKey` in `packages/runner/run.ts`). The runner refuses a run whose key lacks a passing record for each of `replay`, `shadow` and `canary`, as `no_evaluation`, so an edited skill runs only after its own evaluation passes.
 
 ## A set
 

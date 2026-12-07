@@ -26,6 +26,17 @@ create table plan_account (
 	check ((used_bps is null) = (week_resets_at is null))
 );
 
+-- A warning or a suspension is final for every role: the account leaves routing until the owner acts (ADR 0004), and
+-- the owner brings an account back by signing it in under a new id, so this row stays as the record of what happened
+-- (packages/runner/README.md#live-runbook).
+create function plan_account_removal_is_final() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	raise exception 'plan_account %: a % account leaves routing until the owner acts', old.id, old.removed using errcode = '55000';
+end $$;
+
+create trigger plan_account_removal_final before update on plan_account
+for each row when (old.removed is not null and new.removed is distinct from old.removed) execute function plan_account_removal_is_final();
+
 -- The usage ledger: each run's estimate, reserved against its account at dispatch, and the usage the runner recorded
 -- when it finished.
 create table plan_usage (
@@ -37,6 +48,15 @@ create table plan_usage (
 	reserved_at timestamptz not null default now()
 );
 create index plan_usage_account on plan_usage (account, reserved_at);
+
+-- A run's recorded usage is final: used_bps goes from null to a value once, when the run finishes.
+create function plan_usage_is_final() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	raise exception 'plan_usage %: a finished run''s usage is final', old.run using errcode = '55000';
+end $$;
+
+create trigger plan_usage_final before update on plan_usage
+for each row when (old.used_bps is not null) execute function plan_usage_is_final();
 
 -- What the report tool attaches to a task: an artifact or a result, such as venture.daily_report.
 create table task_report (

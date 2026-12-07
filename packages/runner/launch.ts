@@ -10,14 +10,19 @@
 //   --allowedTools mcp__office       its tools run without a prompt; --permission-mode dontAsk denies the rest
 //   --plugin-dir DIR                 a plugin from a directory, for this session only
 //   --append-system-prompt-file FILE COMMON.md and the skill
-// --bare is never passed: bare mode reads no OAuth login, so it needs an API key, which ADR 0004 rules out.
+// --bare is never passed: bare mode reads no OAuth login, so it needs an API key, which ADR 0004 rules out. Nor are
+// --dangerously-skip-permissions, another permission mode or --settings, which would let a session skip the deny rule or
+// load hooks and permissions of its own.
 //
-// Codex flags, from the source of `codex exec` (github.com/openai/codex, codex-rs/exec/src/cli.rs and
-// codex-rs/features/src/lib.rs on main, read 7 December 2026; its documentation site was unreachable from the build
-// environment): --json (events as JSONL), --ephemeral (no session files), --skip-git-repo-check, and `-c key=value`
-// overrides. features.shell_tool, features.unified_exec and features.view_image are its built-in shell, exec and image
-// tools. `--sandbox read-only`, `-m` and `web_search` come from shared options that file does not define: the Live
-// runbook confirms them.
+// Codex flags, from the source of `codex exec` (github.com/openai/codex on main, read 7 December 2026; its
+// documentation site was unreachable from the build environment). codex-rs/exec/src/cli.rs: --json (events as JSONL),
+// --ephemeral (no session files), --skip-git-repo-check, and --ignore-user-config ("Do not load
+// `$CODEX_HOME/config.toml`; auth still uses `CODEX_HOME`"), so the account's home gives the session its login and
+// nothing else. codex-rs/utils/cli/src/config_override.rs: `-c key=value` overrides a configuration key, with the value
+// read as TOML. codex-rs/features/src/lib.rs: the features on by default that are not MCP tools are CODEX_OFF below,
+// and the runner needs none of them. `--sandbox read-only`, `-m` and `web_search` come from shared options that file
+// does not define, and the source marks computer_use as a gate that requirements files set: the Live runbook confirms
+// each, and that a session lists no tool but the company's.
 import type { Binding } from "./registry.ts";
 import type { Tool } from "./usage.ts";
 
@@ -25,6 +30,9 @@ import type { Tool } from "./usage.ts";
 // PreToolUse hook records like any other call.
 export const SANDBOX_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent"] as const;
 export const MCP_SERVER = "office";
+// Codex's built-in shell, exec and image tools, subagents, apps, plugins, browser, computer use, image generation,
+// hooks and sleep tool, each on by default.
+export const CODEX_OFF = ["shell_tool", "unified_exec", "view_image", "multi_agent", "apps", "plugins", "browser_use", "computer_use", "image_generation", "hooks", "sleep_tool"] as const;
 
 export type Session = {
 	tool: Tool;
@@ -87,16 +95,12 @@ export function launchFor(s: Session, bins: { "claude-code": string; codex: stri
 		"--json",
 		"--ephemeral",
 		"--skip-git-repo-check",
+		"--ignore-user-config",
 		"--sandbox",
 		"read-only",
 		"-m",
 		s.binding.model,
-		"-c",
-		"features.shell_tool=false",
-		"-c",
-		"features.unified_exec=false",
-		"-c",
-		"features.view_image=false",
+		...CODEX_OFF.flatMap((f) => ["-c", `features.${f}=false`]),
 		"-c",
 		'web_search="disabled"',
 		"-c",
@@ -129,6 +133,8 @@ export function checkLaunch(l: Launch, tool: Tool, sandbox: boolean): string | n
 		if (!a.includes("--forward-subagent-text")) return "no_subagent_text: the stream must carry subagents' text (G-72)";
 		if (!a.includes("--no-session-persistence")) return "persists_session: no transcript may stay on the runner's disk";
 		if (!a.includes("--strict-mcp-config") || after(a, "--mcp-config") === null) return "mcp: only the company's MCP server may load";
+		if (a.some((x) => x.includes("dangerously")) || after(a, "--permission-mode") !== "dontAsk") return "permissions: the session runs in dontAsk mode, so only the allowed tools run";
+		if (a.includes("--settings")) return "settings: no settings file of the session's own, which could add hooks or permissions";
 		const tools = after(a, "--tools");
 		const builtins = tools === null ? ["default"] : tools.split(",").map((t) => t.trim()).filter(Boolean);
 		if (!sandbox && builtins.length) return `builtin_tools: ${builtins.join(", ")} on outside a sandbox`;
@@ -139,7 +145,12 @@ export function checkLaunch(l: Launch, tool: Tool, sandbox: boolean): string | n
 	const a = l.args;
 	if (a[0] !== "exec" || !a.includes("--json")) return "no_transcript: the session must stream its whole transcript";
 	if (!a.includes("--ephemeral")) return "persists_session: no transcript may stay on the runner's disk";
-	for (const off of ["features.shell_tool=false", "features.unified_exec=false"]) if (!a.includes(off)) return `builtin_tools: ${off} is missing outside a sandbox`;
+	if (!a.includes("--ignore-user-config")) return "user_config: the account's config.toml could add tools, hooks or MCP servers";
+	if (after(a, "--sandbox") !== "read-only" || a.some((x) => x.includes("dangerously") || x === "--full-auto")) return "sandbox: a Codex session runs read-only";
+	for (const f of CODEX_OFF) {
+		const off = `features.${f}=false`;
+		if (!a.includes(off) || a.some((x) => x.startsWith(`features.${f}=`) && x !== off)) return `builtin_tools: ${off} is missing outside a sandbox`;
+	}
 	return null;
 }
 
