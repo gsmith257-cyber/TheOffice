@@ -590,7 +590,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 				left join business b on b.id = r.business
 				left join external_transaction t on t.entity = $1 and t.provider_ref = r.id
 				join action_request q on q.id = r.action_request
-				where coalesce(r.entity, b.entity) = $1 and r.state = 'open' and r.subscription is null and q.action ->> 'kind' <> 'infra.change'
+				where coalesce(r.entity, b.entity) = $1 and r.state = 'open' and r.subscription is null and q.action ->> 'kind' is distinct from 'infra.change'
 				and not exists (select from capability k where k.action_request = r.action_request and k.claimed_at is not null)`,
 				[entity],
 			);
