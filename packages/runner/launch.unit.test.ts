@@ -1,11 +1,12 @@
 // The start check, the stream's signals, the registry and skill staging, without a database.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { builtinsLoaded, checkLaunch, launchFor, type Session } from "./launch.ts";
-import { parseRegistry, pstackModels } from "./registry.ts";
+import { builtinsLoaded, checkLaunch, type Launch, launchFor, type Session } from "./launch.ts";
+import { type Binding, parseRegistry, pstackModels } from "./registry.ts";
+import { evaluationKey } from "./run.ts";
 import { loadSkill, loadThirdParty, stage } from "./skills.ts";
 import { read, type Seen } from "./stream.ts";
 
@@ -90,6 +91,94 @@ test("a Codex session loads no user config, runs read-only, and turns off every 
 	}
 	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "--ignore-user-config") }, "codex", false)!, /^user_config/);
 	assert.match(checkLaunch({ ...c, args: edit(c.args, (a) => (a[a.indexOf("--sandbox") + 1] = "workspace-write")) }, "codex", false)!, /^sandbox/);
+});
+
+test("the start check reads the argument list: either spelling of a flag is the same flag, a flag given twice is refused, and so is any flag the runner does not pass", () => {
+	const check = (l: Launch, s: Session) => checkLaunch(l, s.tool, s.sandbox);
+	const claude = session();
+	const codex = session({ tool: "codex", binding: registry.bindings[1]! });
+	const plus = (s: Session, ...extra: string[]) => ({ ...launchFor(s, bins, host), args: [...launchFor(s, bins, host).args, ...extra] });
+	// The pair `flag value` replaced by other arguments.
+	const swap = (s: Session, flag: string, ...by: string[]) => {
+		const l = launchFor(s, bins, host);
+		return { ...l, args: edit(l.args, (a) => a.splice(a.indexOf(flag), 2, ...by)) };
+	};
+	const passes: [string, Launch, Session][] = [
+		["--permission-mode=dontAsk", swap(claude, "--permission-mode", "--permission-mode=dontAsk"), claude],
+		["--mcp-config=<its own file>", swap(claude, "--mcp-config", `--mcp-config=${claude.mcpConfigFile}`), claude],
+		["--sandbox=read-only", swap(codex, "--sandbox", "--sandbox=read-only"), codex],
+		['-c sandbox_mode="read-only"', plus(codex, "-c", 'sandbox_mode="read-only"'), codex],
+	];
+	const refused: [string, Launch, Session][] = [
+		["a second --permission-mode bypassPermissions", plus(claude, "--permission-mode", "bypassPermissions"), claude],
+		["--permission-mode=bypassPermissions", plus(claude, "--permission-mode=bypassPermissions"), claude],
+		["--permission-mode=acceptEdits alone", swap(claude, "--permission-mode", "--permission-mode=acceptEdits"), claude],
+		["--settings=x.json", plus(claude, "--settings=x.json"), claude],
+		["--tools=Bash", plus(claude, "--tools=Bash"), claude],
+		["--mcp-config=other.json", plus(claude, "--mcp-config=other.json"), claude],
+		["--mcp-config naming another file", swap(claude, "--mcp-config", "--mcp-config", "/tmp/other.json"), claude],
+		["--verbose twice", plus(claude, "--verbose"), claude],
+		["--add-dir /", plus(claude, "--add-dir", "/"), claude],
+		["-s danger-full-access", plus(codex, "-s", "danger-full-access"), codex],
+		["--sandbox=danger-full-access", plus(codex, "--sandbox=danger-full-access"), codex],
+		["-c sandbox_mode=danger-full-access", plus(codex, "-c", "sandbox_mode=danger-full-access"), codex],
+		['-c sandbox_mode="danger-full-access"', plus(codex, "-c", 'sandbox_mode="danger-full-access"'), codex],
+		["--config sandbox_mode='workspace-write'", plus(codex, "--config", "sandbox_mode='workspace-write'"), codex],
+		["--enable plugins", plus(codex, "--enable", "plugins"), codex],
+		["--enable=plugins", plus(codex, "--enable=plugins"), codex],
+		["-c features.anything=true", plus(codex, "-c", "features.anything=true"), codex],
+		["another MCP server", plus(codex, "-c", 'mcp_servers.other.command="sh"'), codex],
+		["-p profile", plus(codex, "-p", "profile"), codex],
+	];
+	const wrong = {
+		refused: passes.filter(([, l, s]) => check(l, s) !== null).map(([label, l, s]) => `${label}: ${check(l, s)}`),
+		passed: refused.filter(([, l, s]) => check(l, s) === null).map(([label]) => label),
+	};
+	assert.deepEqual(wrong, { refused: [], passed: [] });
+});
+
+test("the evaluation key changes with everything a run loads, and with nothing else (G-36)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "key-"));
+	try {
+		const copy = (name: string, change: (d: string) => void) => {
+			const d = join(dir, name);
+			cpSync(roles, d, { recursive: true });
+			change(d);
+			return d;
+		};
+		const pstack = (name: string, change: (t: Record<string, unknown>) => void) =>
+			copy(name, (d) => {
+				const file = join(d, "third-party.json");
+				const j = JSON.parse(readFileSync(file, "utf8")) as { skills: Record<string, unknown>[] };
+				change(j.skills.find((t) => t.name === "pstack")!);
+				writeFileSync(file, JSON.stringify(j));
+			});
+		const b = registry.bindings[0]!;
+		const req = { skill: "developer", task_type: "dev.fix", tier: "strong" as const, tools: ["query", "report"] };
+		const base = evaluationKey(roles, req, b);
+		const changed: [string, string][] = [
+			["COMMON.md", evaluationKey(copy("common", (d) => writeFileSync(join(d, "COMMON.md"), `${readFileSync(join(d, "COMMON.md"), "utf8")}\n- An edited rule.\n`)), req, b)],
+			["the skill", evaluationKey(copy("skill", (d) => writeFileSync(join(d, "developer", "SKILL.md"), `${readFileSync(join(d, "developer", "SKILL.md"), "utf8")}\n- An edited rule.\n`)), req, b)],
+			["the task type", evaluationKey(roles, { ...req, task_type: "dev.review" }, b)],
+			["the tools", evaluationKey(roles, { ...req, tools: ["query"] }, b)],
+			["the tier", evaluationKey(roles, { ...req, tier: "frontier" }, b)],
+			["the binding's tool", evaluationKey(roles, req, { ...b, tool: "codex" })],
+			["the model", evaluationKey(roles, req, { ...b, model: `${b.model}-next` })],
+			["the agent model", evaluationKey(roles, req, { ...b, agent_model: `${b.agent_model}-next` })],
+			["the effort", evaluationKey(roles, req, { ...b, effort: "low" })],
+			["the context size", evaluationKey(roles, req, { ...b, context_tokens: b.context_tokens + 1 })],
+			["the data terms", evaluationKey(roles, req, { ...b, data_classes: [...b.data_classes, "customer_personal"] })],
+			["a third-party pin", evaluationKey(pstack("pin", (t) => (t.commit = "0".repeat(40))), req, b)],
+			["a third-party skill's invoke, which opens the session", evaluationKey(pstack("invoke", (t) => (t.invoke = "/pstack:other")), req, b)],
+		];
+		const same = changed.filter(([, k]) => k === base).map(([what]) => what);
+		assert.deepEqual(same, [], `the key stays the same when these change: ${same.join(", ")}`);
+		assert.equal(evaluationKey(roles, { ...req, tools: [...req.tools].reverse() }, b), base, "the order of the tools is not content");
+		const terms = (data_classes: Binding["data_classes"]) => evaluationKey(roles, req, { ...b, data_classes });
+		assert.equal(terms(["public", "business_internal"]), terms(["business_internal", "public"]), "nor is the order of the data classes");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("the stream's limit, usage and suspension signals, and its outcome", () => {

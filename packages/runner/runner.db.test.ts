@@ -492,6 +492,124 @@ test("an action whose agent.tool_called row cannot commit does not happen: a rep
 	assert.deepEqual(await effects(), { task_report: 0, mail_body: 0, action_request: 1, tool_called: 1 });
 });
 
+// A run of `role` opened straight in agent_run under `key`, as the runner's start would, so a test can call control as it.
+async function openRun(role: string, key: string, sandbox = false) {
+	const run = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, $6, $7)", [run, world.task, role, world.entity, sha256(key), sandbox, ALL]);
+	return run;
+}
+const now = () => new Date().toISOString() as Instant;
+const topSeq = async () => Number((await s.admin.query("select coalesce(max(seq), 0) as n from event where chain = 'general'")).rows[0].n);
+
+test("a call through authority commits nothing unless both its rows do: a GM's wind-down request and the CEO's decision, with either row refused (G-70)", async () => {
+	const [owner, signing] = [generateKeyPairSync("ed25519"), generateKeyPairSync("ed25519")];
+	const a = authority({ pool: s.control, entity: world.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	const ceoRole = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'ceo')", [ceoRole]);
+	await s.admin.query("insert into delegation (id, role, kind, scope, limits, version, signature, revoked) values ($1, $2, 'spend', '{}', '{}', 1, 'fixture', false)", [newId("delegation"), ceoRole]);
+	const key = "9".repeat(64);
+	const [gm, ceo] = [await openRun(world.gm, key), await openRun(ceoRole, key)];
+	// A wind-down the GM filed earlier, routed to the CEO, for the CEO's run to decide.
+	const filed = await a.submit({ requester: world.gm as never, task: world.task as never, draft: { kind: "venture.wind_down", entity: world.entity, business: world.business, reason: `filed for ${ceo}`, expires_at: inAWeek() }, at: now() });
+	assert.equal(filed.ok, true, JSON.stringify(filed));
+	const request = (filed as { value: { request: string } }).value.request;
+	const wind = { kind: "venture.wind_down", entity: world.entity, business: world.business, reason: `asked by ${gm}`, expires_at: inAWeek() };
+	const calls = [
+		[gm, "request_action", { draft: wind }],
+		[ceo, "decide", { request, decision: { outcome: "rejected", reason: "fixture" } }],
+	] as const;
+	const tools = toolServer({ pool: s.control, authority: a, now });
+	const effects = async () => ({
+		request: await count("select count(*)::int as n from action_request where action ->> 'reason' = $1", [wind.reason]),
+		decision: await count("select count(*)::int as n from decision where action_request = $1", [request]),
+		rows: await count("select count(*)::int as n from event where type like 'agent.tool_%' and payload ->> 'run' = any($1)", [[gm, ceo]]),
+	});
+	for (const type of ["agent.tool_called", "agent.tool_answered"]) {
+		await s.admin.query("update event_type set inserter = 'office_runner' where type = $1", [type]);
+		try {
+			for (const [run, tool, input] of calls) await assert.rejects(tools.call({ run, key, tool, input }), Unrecorded, `${tool} with ${type} refused`);
+		} finally {
+			await s.admin.query("update event_type set inserter = 'office_control' where type = $1", [type]);
+		}
+		assert.deepEqual(await effects(), { request: 0, decision: 0, rows: 0 }, `${type} refused`);
+	}
+	// With both rows able to commit, each call records once, and its effect's events sit between its two rows.
+	for (const [run, tool, input] of calls) {
+		const from = await topSeq();
+		const r = await tools.call({ run, key, tool, input });
+		assert.equal(r.ok, true, JSON.stringify(r));
+		const chain = (await s.admin.query("select type, payload ->> 'run' as run from event where chain = 'general' and seq > $1 order by seq", [from])).rows;
+		assert.deepEqual([chain[0]?.type, chain[0]?.run, chain.at(-1)?.type, chain.at(-1)?.run], ["agent.tool_called", run, "agent.tool_answered", run], JSON.stringify(chain));
+		assert.ok(chain.length > 2 && chain.slice(1, -1).every((e) => !e.type.startsWith("agent.")), `${tool}: ${JSON.stringify(chain)}`);
+	}
+	assert.deepEqual(await effects(), { request: 1, decision: 1, rows: 4 });
+});
+
+test("a call that reaches control as its run finishes is refused, so nothing a run does commits after agent_run.finished (G-70)", async () => {
+	// The run finishes once control has read it as open and before control writes anything for the call.
+	const finishingFirst = (run: string) => {
+		let finished: Promise<void> | null = null;
+		const finish = () =>
+			(finished ??= ledger.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } }));
+		return {
+			query: async (sql: string, p?: unknown[]) => (sql.includes("append_event") && (await finish()), s.control.query(sql, p)),
+			connect: async () => (await finish(), s.control.connect()),
+		} as unknown as pg.Pool;
+	};
+	const key = "7".repeat(64);
+	const [called, hooked] = [await openRun(world.gm, key, true), await openRun(world.gm, key, true)];
+	const answer = await toolServer({ pool: finishingFirst(called), authority: null, now }).call({ run: called, key, tool: "report", input: { kind: "venture.daily_report", body: { state: "late" } } });
+	const hook = await toolServer({ pool: finishingFirst(hooked), authority: null, now }).hook({ run: hooked, key, event: "PreToolUse", tool: "Bash", input: { command: "id" } });
+	// What the run did after its agent_run.finished row: allowed calls only.
+	const late = async (run: string) =>
+		(await events(run))
+			.filter((e, i, all) => e.type === "agent.tool_called" && e.payload.allowed && i > all.findIndex((x) => x.type === "agent_run.finished"))
+			.map((e) => e.payload.tool);
+	assert.deepEqual(
+		{ answer: [answer.ok, (answer as { refused?: string }).refused], hook, reports: await count("select count(*)::int as n from task_report where run = $1", [called]), late: [...(await late(called)), ...(await late(hooked))] },
+		{ answer: [false, "run_finished"], hook: { allowed: false, reason: "run_finished" }, reports: 0, late: [] },
+	);
+});
+
+test("decide on an id that names no action request is refused as unknown_request, and recorded like any refusal", async () => {
+	const key = "6".repeat(64);
+	const run = await openRun(world.gm, key);
+	const tools = toolServer({ pool: s.control, authority: { decide: async () => ({ ok: false, reason: "wrong_state" }) } as never, now });
+	const answers: { ok: boolean; refused?: string }[] = [];
+	for (const request of [newId("action_request"), "nope", 42]) answers.push(await tools.call({ run, key, tool: "decide", input: { request, decision: { outcome: "rejected", reason: "x" } } }));
+	assert.deepEqual(answers.map((r) => r.refused), ["unknown_request", "unknown_request", "unknown_request"]);
+	const rows = (await events(run)).map((e) => e.type);
+	assert.deepEqual(rows, ["agent.tool_called", "agent.tool_answered", "agent.tool_called", "agent.tool_answered", "agent.tool_called", "agent.tool_answered"]);
+});
+
+test("a call whose transaction fails to commit gets no answer: the endpoint answers 503 and nothing of the call stays (G-70)", async () => {
+	const key = "5".repeat(64);
+	const run = await openRun(world.gm, key);
+	// control's database takes every statement of the call and then fails its commit.
+	const failingCommit = {
+		query: (sql: string, p?: unknown[]) => s.control.query(sql, p),
+		connect: async () => {
+			const c = await s.control.connect();
+			return new Proxy(c, {
+				get(t, k) {
+					if (k === "query") return (sql: string, p?: unknown[]) => (sql === "commit" ? Promise.reject(new Error("fixture: the commit failed")) : t.query(sql, p));
+					const v = (t as never)[k];
+					return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+				},
+			});
+		},
+	} as unknown as pg.Pool;
+	const srv = await toolServer({ pool: failingCommit, authority: null, now }).listen(0);
+	try {
+		const res = await fetch(`http://127.0.0.1:${port(srv)}/tool`, { method: "POST", body: JSON.stringify({ run, key, tool: "report", input: { kind: "venture.daily_report", body: { state: "uncommitted" } } }) });
+		assert.deepEqual([res.status, await res.json()], [503, { error: "unrecorded" }]);
+	} finally {
+		srv.close();
+	}
+	assert.equal(await count("select count(*)::int as n from task_report where run = $1", [run]), 0);
+	assert.deepEqual(await events(run), []);
+});
+
 test("office_runner cannot rewrite a finished run's usage, nor bring a warned or suspended account back into routing", async () => {
 	await resetAccounts();
 	const o = finished(await runAgent(gmRun([{ print: "x" }]), deps()));
@@ -537,6 +655,9 @@ test("an account's agent usage counts only the runs of its current week (G-56)",
 	assert.equal((await week()).since_report_bps, 300);
 	await s.admin.query("update agent_run set finished_at = now() - interval '1 hour' where id = $1", [open]);
 	assert.equal((await week()).since_report_bps, 0);
+	// One that ended after the report came may not be in it either.
+	await s.admin.query("update plan_account set reported_at = now() - interval '2 hours' where id = 'week'");
+	assert.equal((await week()).since_report_bps, 300);
 });
 
 test("the evaluation key covers everything a run loads: COMMON.md, the skill, the tools, the binding's model, agent model and effort, and the third-party pins (G-36)", async () => {
