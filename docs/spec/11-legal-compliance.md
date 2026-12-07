@@ -16,6 +16,8 @@ At launch one Compliance role covers four specialties. Each specialty is a set o
 Any role can open a case. Policy opens one automatically on a trigger. A case records the activity, entity, product, jurisdictions, data categories, counterparties, evidence, primary authorities, effective dates, uncertainty, the affected action and the next review date. The case lifecycle is in the [domain model](03-domain-model.md).
 
 - A case that no reviewed playbook covers blocks its action until a human decides.
+- Opening a case that names an affected action kind holds that action class for the business in the same transaction. Allow and allow with conditions release the hold and record the conditions on the release. Block and a referral keep it, and a referral opens an owner exception. A decided case reopens at its review date, or when a source it cites changes, and its action is held again (G-48).
+- A sale billed outside the checkout countries opens a case (G-51). Its playbook, `case.billing_country` in [`playbooks/cases.json`](../../playbooks/cases.json), decides it `block`, and Compliance submits the refund of what the charge has left to the original charge itself. The refund goes through the ordinary approval path, so no person files it and the routed approver decides it like any other refund. A refund the authority refuses leaves the case open for the next run.
 - A budget approval never releases a compliance hold.
 - U.S. export controls and Treasury sanctions are separate checks. A negative name search alone settles neither classification, end use, ownership nor license questions.
 - Finance owns tax calculation and the tax calendar, with professional support.
@@ -37,7 +39,18 @@ Any role can open a case. Policy opens one automatically on a trigger. A case re
 | Sales tax, for physical goods | the Controller and the accountant have set up registration and collection for each state where the venture must collect | per the accountant |
 | Service terms, for services | published terms state what the agents deliver, by when, and the remedy when they miss it | the offer's own terms |
 
-On 29 November 2026 the federal rules in 16 C.F.R. Parts 316, 435 and 465 and Utah Code § 13-77-103 were read from their official sources. ROSCA and the California statutes could not be reached, and 15 U.S.C. § 7704 was not checked. Counsel confirms each citation and its current text before the first live pilot. That confirmation is a box in build plan PR-14.
+### How the gate runs
+
+- Each check is a pure function of the venture's configuration in `packages/control/compliance/checks.ts`. Its playbook in [`playbooks/launch.json`](../../playbooks/launch.json) names the sources it cites and its tests: patches to a passing venture in [`playbooks/fixtures.json`](../../playbooks/fixtures.json) that must fail with exactly the reasons they name. A reason that no test covers fails the playbook lint.
+- Each offer digest (G-49) has one launch case. A gate run in rehearsal decides it `allow` when every check that applies to the offer's kind passes, and `block` otherwise. The decision records the digest, the rehearsal run and each check with its playbook and version. That decision is the pass. The launch case reopens at each later run, and at its review date, 30 days after the run.
+- `control` opens a checkout, at the price and name that were checked, only while the launch case of the offer's current digest stands decided `allow` with a pass for every check that applies. In production, counsel must also have confirmed every source and template the passing playbooks rest on.
+- The legal templates are in [`playbooks/templates/`](../../playbooks/templates/), with their named variables in [`playbooks/templates.json`](../../playbooks/templates.json). The commercial email footer is the mail adapter's own rendering, so the gate checks what the adapter sends.
+
+### Sources and counsel
+
+[`playbooks/sources.json`](../../playbooks/sources.json) holds each cited source with its URL, the text quoted and the date it was read. On 7 December 2026, 16 C.F.R. §§ 316.2(p), 316.5, 435.2, 465.2, 465.4 and 465.7 were read from eCFR, and Utah Code § 13-77-103 from le.utah.gov. Subsection (1)(a) of its current version, effective 7 May 2025, ties the disclosure to when the individual "asks or otherwise prompts the supplier". The gate asks for more, the disclosure first in every message, and counsel confirms which source that rests on. ROSCA, 15 U.S.C. § 7704 and the California statutes could not be reached from the builder environment, so their entries hold no quote.
+
+Every source and template is unconfirmed by counsel until counsel fills its `counsel` record: who confirmed it, the day, and the SHA-256 of the text confirmed. A changed quote or template no longer matches the hash and reads as unconfirmed again. Counsel confirms each citation and its current text before the first live pilot. That confirmation is the Live box of build plan PR-14.
 
 ## Monitoring
 
