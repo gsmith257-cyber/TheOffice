@@ -6,7 +6,7 @@ import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequest
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
-import { cycleNamed, type Owner } from "../control/loop/cycles.ts";
+import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 
@@ -183,23 +183,18 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	}
 
 	// Each cycle's last run and the open alerts, as control's loopStatus reads them (build plan PR-09a, Result).
-	// loopStatus returns no reason, so a missed run's reason is read here by the run's own key.
 	async function loop(): Promise<LoopView> {
 		const [st, names] = await Promise.all([loopStatus(pool, entity), businesses()]);
 		const name = (id: unknown) => (typeof id === "string" ? (names.find((b) => b.id === id)?.name ?? id) : null);
-		const key = (cycle: string, business: string | null, planned: Date | string) => `${cycle}/${business ?? ""}/${at(planned)}`;
-		const missed = st.runs.filter((r) => r.state === "missed").map((r) => r.planned_at);
-		const reasons = await rows("select loop, business, planned_at, reason from cycle_run where entity = $1 and state = 'missed' and planned_at = any($2::timestamptz[])", [entity, missed]);
-		const why = new Map(reasons.map((r) => [key(r.loop, r.business, r.planned_at), String(r.reason)]));
 		return {
 			runs: st.runs.map((r) => ({
 				cycle: r.cycle,
 				business: r.business,
 				businessName: name(r.business),
-				owner: cycleNamed(r.cycle)?.owner ?? null,
+				owner: r.owner,
 				plannedAt: r.planned_at,
 				state: r.state as CycleRow["state"],
-				reason: why.get(key(r.cycle, r.business, r.planned_at)) ?? null,
+				reason: r.reason,
 			})),
 			alerts: st.alerts.map((a) => ({
 				key: a.key,

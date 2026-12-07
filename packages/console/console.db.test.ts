@@ -242,16 +242,18 @@ test("PR-09a Result: the loop page shows each cycle's last run, a missed run's r
 	const now = Date.now();
 	const iso = (t: number) => new Date(t).toISOString() as Instant;
 	const today = iso(zoned(iso(now).slice(0, 10), "00:00", "UTC"));
+	// Today's outputs arrive at 01:00, by every deadline here, whatever the time of day the test runs.
+	const by = iso(Date.parse(today) + H);
 	// The loop as control runs it. Each cycle is watched from 40 hours ago, so at least one of its daily runs is past
 	// its deadline whatever the time of day.
 	const control = (entity: LegalEntityId, cycle: string) =>
-		loop({ pool: w.s.control, entity, tz: "UTC", live: { [cycle]: iso(now - 40 * H) }, limits: LIMITS, treasuryHold: async () => undefined });
+		loop({ pool: w.s.control, entity, tz: "UTC", live: { [cycle]: iso(now - 40 * H) }, limits: LIMITS, treasuryHold: async () => undefined, beat: async () => undefined });
 
 	// This entity: nothing ran reconcile.daily, a GM's daily report did not parse, and the subscription review completed.
 	const mine = control(w.entity, "reconcile.daily");
-	assert.equal((await mine.complete("subscription.daily_review", null, today, { renewal_due: [], cancel: [] }, iso(now))).ok, true);
+	assert.equal((await mine.complete("subscription.daily_review", null, today, { renewal_due: [], cancel: [] }, by)).ok, true);
 	const report = { state: "operating", metric_changes: [], exceptions: [], tasks: "none", staffing_requests: [], decisions: [] };
-	const bad = await mine.complete("venture.daily_review", w.businesses[0] as string, today, report, iso(now));
+	const bad = await mine.complete("venture.daily_review", w.businesses[0] as string, today, report, by);
 	assert.equal(bad.ok && bad.state, "missed");
 	const { raised } = await mine.watch(iso(now));
 	const alert = raised.find((a) => a.check === "cycles");
@@ -262,7 +264,7 @@ test("PR-09a Result: the loop page shows each cycle's last run, a missed run's r
 	await w.s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
 	await w.s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), other, vectors.policy]);
 	const theirs = control(other, "transcript.purge");
-	assert.equal((await theirs.complete("self_hosted.version_check", null, today, { upgrades: [] }, iso(now))).ok, true);
+	assert.equal((await theirs.complete("self_hosted.version_check", null, today, { upgrades: [] }, by)).ok, true);
 	const foreign = (await theirs.watch(iso(now))).raised;
 	assert.ok(foreign.length > 0, "the other entity has open alerts");
 
