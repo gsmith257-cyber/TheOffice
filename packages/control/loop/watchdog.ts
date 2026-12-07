@@ -17,7 +17,8 @@ export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; s
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
 export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null };
-export type Task = { id: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number; deadline: number };
+// created: when its task.created event was written; null for a task with none.
+export type Task = { id: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number | null; deadline: number };
 export type Account = { id: string; used_bps: number; week_start: number; warning: boolean; suspended: boolean };
 
 export type Snapshot = {
@@ -86,7 +87,7 @@ function cycles(s: Snapshot, l: Limits): Alert[] {
 
 // The oldest P0 task still open: the CEO after p0_ceo_hours, the owner as well after p0_owner_hours.
 function p0(s: Snapshot, l: Limits): Alert[] {
-	const oldest = s.tasks.filter((t) => t.priority === "P0" && OPEN.has(t.state)).sort((a, b) => a.created - b.created)[0];
+	const oldest = s.tasks.filter((t): t is Task & { created: number } => t.priority === "P0" && OPEN.has(t.state) && t.created !== null).sort((a, b) => a.created - b.created)[0];
 	if (!oldest) return [];
 	const age = s.now - oldest.created;
 	if (age <= l.p0_ceo_hours * H) return [];

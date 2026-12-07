@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import pg from "pg";
 import { test } from "../../db/db-test.ts";
-import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type ReservationId, type RoleId } from "../../core/ids.ts";
+import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
 import { authority } from "../authority/authority.ts";
@@ -42,9 +42,9 @@ after(async () => {
 	await s.drop();
 });
 
-async function world(live: Record<string, Instant> = {}) {
+async function world(live: Record<string, Instant> = {}, funded = true) {
 	const w = await treasuryWorld(s);
-	await fund(w, 500_000, at(NOW - 2 * H));
+	if (funded) await fund(w, 500_000, at(NOW - 2 * H));
 	const business = await w.business();
 	// The fixture's own task is done, so only what a test adds is open.
 	await s.admin.query("update task set state = 'done' where business = $1", [business]);
@@ -246,6 +246,43 @@ test("G-15: on a world with a reservation, a ceiling, an obligation and suspense
 	assert.deepEqual((await problems()).filter((p) => p.startsWith("suspense ")), ["suspense bank-line-0: 0 in the rows, none replayed"]);
 });
 
+test("G-17: with free cash at $0 and a $100 card limit recorded, the treasury review opens one owner exception to lower it", async () => {
+	const w = await world({}, false);
+	// The owner set the card's limit, $100 by O-2, under an owner exception, and the limit is recorded once it closes.
+	const setup = newId("owner_exception") as OwnerExceptionId;
+	await s.admin.query("insert into owner_exception (id, deadline, act) values ($1, $2, 'create the card and set its monthly limit')", [setup, at(NOW + 7 * 24 * H)]);
+	await s.control.query("select append_event($1, 'owner.exception_opened', $2, null, $3, $4)", [newId("event"), w.entity, w.policyId, { owner_exception: setup, act: "create the card" }]);
+	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: 10_000 }), { ok: false, reason: "exception_open" });
+	assert.deepEqual(await w.a.clearException({ exception: setup, owner: w.role.owner as RoleId, minutes: 5, at: at(NOW - H) }), { ok: true, value: null });
+	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: -1 }), { ok: false, reason: "invalid_limit" });
+	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: 10_000 }), { ok: true });
+	const monday = (day: string) => at(zoned(day, "06:00", TZ));
+	const first = await w.l.review(monday("2026-12-07"), at(zoned("2026-12-07", "06:10", TZ)));
+	assert.ok(first.card, "the review opened an owner exception");
+	const open = (await s.admin.query("select id, act from owner_exception where cleared_at is null")).rows;
+	assert.deepEqual(open, [{ id: first.card, act: "lower the card's monthly limit from $100.00 to at most $0.00, the tools, research, pilot envelopes, and record it" }]);
+	assert.deepEqual((await events(w.entity, "owner.exception_opened")).at(-1), { owner_exception: first.card, act: open[0]?.act, card_backstop_cents: 0 });
+	// While it is open, the next review opens no other.
+	assert.equal((await w.l.review(monday("2026-12-14"), at(zoned("2026-12-14", "06:10", TZ)))).card, null);
+	// The owner lowers the card to $0 and the review after that finds nothing to lower.
+	assert.deepEqual(await w.a.clearException({ exception: first.card as OwnerExceptionId, owner: w.role.owner as RoleId, minutes: 3, at: at(zoned("2026-12-14", "09:00", TZ)) }), { ok: true, value: null });
+	assert.deepEqual(await w.l.cardLimit({ exception: first.card as OwnerExceptionId, limit_cents: 0 }), { ok: true });
+	assert.equal((await w.l.review(monday("2026-12-21"), at(zoned("2026-12-21", "06:10", TZ)))).card, null);
+	assert.equal((await s.admin.query("select from owner_exception where cleared_at is null")).rowCount, 0);
+});
+
+test("G-17: a recorded limit at or below the envelopes opens nothing", async () => {
+	const w = await world();
+	const setup = newId("owner_exception") as OwnerExceptionId;
+	await s.admin.query("insert into owner_exception (id, deadline, act, cleared_at) values ($1, $2, 'create the card', $3)", [setup, at(NOW + 7 * 24 * H), at(NOW - H)]);
+	await s.control.query("select append_event($1, 'owner.exception_opened', $2, null, $3, $4)", [newId("event"), w.entity, w.policyId, { owner_exception: setup, act: "create the card" }]);
+	const sum = Number((await s.admin.query("select sum(remaining_cents) as c from envelope where entity = $1 and category in ('tools', 'research', 'pilot')", [w.entity])).rows[0].c);
+	assert.ok(sum > 0);
+	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: sum }), { ok: true });
+	const r = await w.l.review(at(zoned("2026-12-07", "06:00", TZ)), at(zoned("2026-12-07", "06:10", TZ)));
+	assert.deepEqual([r.card, r.recorded.ok && r.recorded.state], [null, "completed"]);
+});
+
 test("G-27: a fixture app with tenant-wide Mail.Read fails the weekly isolation test and holds mail; a run that cannot tell records nothing", async () => {
 	const w = await world({ "mail.isolation_test": at(NOW - 4 * 24 * H) });
 	const connector = newId("connector") as ConnectorId;
@@ -275,9 +312,29 @@ test("Result: the console reads each cycle's last run and the open alerts", asyn
 	assert.deepEqual((await w.l.complete("subscription.daily_review", null, at(zoned("2026-12-09", "00:00", TZ)), { renewal_due: [], cancel: [] }, at(NOW - 8 * H))).ok, true);
 	await w.l.watch(at(NOW));
 	const st = await loopStatus(consolePool, w.entity);
-	assert.deepEqual(st.runs.map((r) => [r.cycle, r.state]), [["reconcile.daily", "missed"], ["subscription.daily_review", "completed"]]);
+	assert.deepEqual(st.runs.map((r) => [r.cycle, r.state, r.reason, r.owner]), [["reconcile.daily", "missed", "deadline passed", "controller"], ["subscription.daily_review", "completed", null, "control"]]);
 	assert.deepEqual(st.alerts.map((x) => x.check), ["cycles"]);
 	assert.match(st.alerts[0]?.subject ?? "", /reconcile\.daily missed its deadline/);
+});
+
+test("cycle_run: a completed run holds its output and no reason, and a missed run a reason and no output", async () => {
+	const w = await world();
+	const run = (state: string, output: string | null, reason: string | null) =>
+		s.admin.query("insert into cycle_run (id, loop, planned_at, entity, deadline, state, output, reason, recorded_at) values ($1, 'reconcile.daily', now(), $2, now(), $3, $4, $5, now())", [newId("cycle_run"), w.entity, state, output, reason]);
+	for (const [state, output, reason] of [["completed", null, null], ["completed", '{}', "late"], ["missed", null, null], ["missed", '{}', "late"]] as const)
+		await assert.rejects(run(state, output, reason), (e: { code?: string }) => e.code === "23514", `${state} with output ${output} and reason ${reason}`);
+	await run("completed", '{}', null);
+	await run("missed", null, "late");
+});
+
+test("Unit: the snapshot dates each task from its task.created event", async () => {
+	const w = await world();
+	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
+	const task = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, w.biz, tty, w.role.ceo, at(NOW + 24 * H)]);
+	const e = await s.control.query("select (append_event($1, 'task.created', $2, $3, $4, $5)).at", [newId("event"), w.entity, w.biz, w.policyId, { task, task_type: tty }]);
+	const snap = await w.l.snapshot(at(NOW));
+	assert.deepEqual(snap.tasks.map((t) => [t.id, t.created, t.deadline]), [[task, e.rows[0].at.getTime(), NOW + 24 * H]]);
 });
 
 test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {

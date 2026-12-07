@@ -265,6 +265,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('audit.verified', 'office_audit', false, false),
 	('backfill.truncated', 'office_executor', false, false),
 	('capability.issued', 'office_control', false, true),
+	('card.limit_recorded', 'office_control', false, false),
 	('case.decided', 'office_control', false, false),
 	('case.opened', 'office_control', false, false),
 	('case.referred', 'office_control', false, false),

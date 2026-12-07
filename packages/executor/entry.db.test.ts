@@ -98,8 +98,8 @@ async function world() {
 		});
 	const inbound = (ex: Awaited<ReturnType<typeof boot>>["executor"], pool: pg.Pool = execPool) => mailInbound({ pool, executor: ex, manifest: adapter.parsed, notificationUrl: NOTIFY, now: () => T1 });
 
-	async function approved() {
-		const draft = { kind: "mail.send", entity, business, to: { lead: `msg-${business}` }, body_sha256: sha256(BODY), data: ["business_internal"], expires_at: WEEK };
+	async function approved(lead = `msg-${business}`) {
+		const draft = { kind: "mail.send", entity, business, to: { lead }, body_sha256: sha256(BODY), data: ["business_internal"], expires_at: WEEK };
 		const sub = ok(await a.submit({ requester: role.worker, task, draft, at: T1 }));
 		const title = (sub.approvers[0] ?? "gm") as RoleTitle;
 		ok(await a.decide({ request: sub.request, approver: role[title], outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
@@ -163,6 +163,28 @@ test("the entry's start runs recover() before any capability: a reply a crash le
 	assert.deepEqual((await w.boot()).recovered, [], "the next start finds nothing to recover");
 });
 
+test("the entry's start keeps the capabilities that did recover when another's recovery throws", async () => {
+	const w = await world();
+	const second = `msg-2-${w.business}`;
+	w.fake.deliver(A, { id: second, internetMessageId: "<2@sender.example.net>", from: "lee@sender.example.net", subject: "A refund?", body: "Hi", receivedDateTime: T0 });
+	await w.inbound((await w.boot()).executor).resync({ connector: w.connector, mailbox: A, folder: "inbox" });
+	class Crash extends Error {}
+	const crashing: Transport = { send: async (r: Request) => (r.method === "PATCH" ? Promise.reject(new Crash("the executor process died")) : w.fake.send(r)) };
+	const crashed = (await w.boot(crashing)).executor;
+	for (const { cap } of [await w.approved(), await w.approved(second)]) await assert.rejects(crashed.execute(cap), Crash);
+	assert.equal(w.fake.drafts.size, 2);
+	// The first draft's delete fails with an error the executor cannot classify; the other capability recovers.
+	let thrown = false;
+	const flaky: Transport = { send: async (r: Request) => (r.method === "DELETE" && !thrown ? ((thrown = true), Promise.reject(new Error("socket closed"))) : w.fake.send(r)) };
+	const started = await w.boot(flaky);
+	assert.deepEqual([started.recovered.map((o) => o.outcome.state), started.failed.length], [["failed"], 1]);
+	assert.match(started.failed[0]?.message ?? "", /socket closed/);
+	assert.equal(w.fake.drafts.size, 1);
+	// The one that threw stays claimed, and the next start recovers it.
+	assert.deepEqual((await w.boot()).recovered.map((o) => o.outcome.state), ["failed"]);
+	assert.equal(w.fake.drafts.size, 0);
+});
+
 test("the mail host serves the webhook and the unsubscribe endpoint together: a verified notification runs a delta round after its answer", async () => {
 	const w = await world();
 	const { executor } = await w.boot();
@@ -217,6 +239,26 @@ test("the mail.subscriptions cycle renews a subscription due for renewal and rep
 });
 
 // Last: the owner stop it places covers the whole portfolio in this scratch database.
+test("G-70: graph().send sends a call only after its record, and once", async () => {
+	const w = await world();
+	const { executor } = await w.boot();
+	const g = executor.graph(w.connector);
+	const delta = () => ({ operation: "messages.delta", params: { mailbox: A, folder: "inbox" }, query: {}, body: null, key: null });
+	const before = w.fake.calls.length;
+	const unrecorded = (e: unknown) => e instanceof Unsent && e.reason === "not_recorded";
+	await assert.rejects(g.send(delta()), unrecorded);
+	assert.equal(w.fake.calls.length, before, "a call with no record is not sent");
+	const call = delta();
+	await g.record(call);
+	await g.send(call);
+	assert.equal(w.fake.calls.length, before + 1);
+	await assert.rejects(g.send(call), unrecorded);
+	assert.equal(w.fake.calls.length, before + 1, "a recorded call is sent once");
+	// Each record allows one send: an equal call that was not itself recorded is not sent.
+	await assert.rejects(g.send(delta()), unrecorded);
+	assert.equal(w.fake.calls.length, before + 1);
+});
+
 test("G-70: with the database unreachable, or under an owner stop, the executor entry sends no inbound call", async () => {
 	const w = await world();
 	const { executor } = await w.boot();

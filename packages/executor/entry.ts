@@ -16,7 +16,7 @@ import { createSubscription, deltaRound, renewSubscription, type Wake } from "..
 import { sha256 } from "../connectors/m365-mail/mail.ts";
 import { cursorOf, recordRound, tx } from "../connectors/m365-mail/store.ts";
 import type { Adapter } from "./connector.ts";
-import { type Config, type Executor, executor, type Outcome } from "./executor.ts";
+import { type Config, type Executor, executor, type Outcome, Unrecovered } from "./executor.ts";
 
 // The mail writes the executor sends without a capability: they change only the business's own subscriptions.
 export const MAIL_FREE_WRITES: readonly string[] = ["subscription.create", "subscription.renew"];
@@ -31,7 +31,7 @@ export async function start(cfg: Config): Promise<{ executor: Executor; refused:
 	try {
 		return { executor: ex, refused, recovered: await ex.recover(), failed: [] };
 	} catch (e) {
-		if (e instanceof AggregateError) return { executor: ex, refused, recovered: [], failed: e.errors as Error[] };
+		if (e instanceof Unrecovered) return { executor: ex, refused, recovered: e.recovered, failed: e.errors as Error[] };
 		throw e;
 	}
 }

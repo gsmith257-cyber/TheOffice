@@ -3,9 +3,11 @@
 // treasury hold through the authority port.
 import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { type CycleRunId, type LegalEntityId, newId } from "../../core/ids.ts";
+import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { addDays, CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
+import { type Outcome, treasury } from "../treasury/treasury.ts";
+import { cardBackstop, recordCardLimit } from "./card.ts";
+import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
 import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot } from "./watchdog.ts";
@@ -122,6 +124,17 @@ export function loop(cfg: LoopConfig) {
 		return { problems, alerts: (await watch(at)).raised };
 	}
 
+	// The weekly treasury review: treasury.reviewed, then the card backstop against the envelopes it left (G-17).
+	async function review(planned: Instant, at: Instant): Promise<{ outcome: Outcome; card: OwnerExceptionId | null; recorded: Recorded }> {
+		const outcome = await treasury(pool, entity).review({ key: `${entity}/review/${planned}`, at });
+		const card = await tx(pool, async (c) => (await c.query("select lock_chain_heads()"), cardBackstop(c, entity, at)));
+		const recorded = await complete("treasury.weekly_review", null, planned, { event: outcome.kind === "rejected" ? `treasury.rejected ${outcome.reason}` : "treasury.reviewed" }, at);
+		return { outcome, card, recorded };
+	}
+
+	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
+	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => tx(pool, async (c) => (await c.query("select lock_chain_heads()"), recordCardLimit(c, entity, r)));
+
 	// G-33: a GM whose daily review of a business missed today dispatches no new P1 to P3 task for it that day.
 	// Customer obligations, P0, still run. PR-12a's task creation asks this before it creates a task.
 	async function mayCreateTask(business: string, priority: Priority, at: Instant): Promise<boolean> {
@@ -148,14 +161,18 @@ export function loop(cfg: LoopConfig) {
 				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
 		});
 		const directors = new Set((await pool.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
-		// Tasks carry no priority class until PR-12a's task system, so the P0 check reads none yet.
+		// Tasks carry no priority class until PR-12a's task system, so the P0 check reads none yet. A task was created when
+		// its task.created event was written.
+		const created = new Map(
+			(await pool.query("select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1", [entity])).rows.map((r) => [String(r.task), ms(r.at)]),
+		);
 		const tasks = (
 			await pool.query(
 				`select t.id, t.business, r.name as owner, t.state, t.deadline from task t join role r on r.id = t.owner_role left join business b on b.id = t.business
 				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or t.business is null)`,
 				[entity],
 			)
-		).rows.map((t) => ({ id: String(t.id), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: ms(t.deadline), deadline: ms(t.deadline) }));
+		).rows.map((t) => ({ id: String(t.id), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: created.get(String(t.id)) ?? null, deadline: ms(t.deadline) }));
 		const feed = (await pool.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
 		const exceptions = (
 			await pool.query(
@@ -237,7 +254,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, cardLimit, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;
@@ -260,15 +277,16 @@ export function watchEvery(l: Pick<Loop, "watch">, minutes: number, clock: Clock
 // What the console shows (build plan PR-09a, Result): each cycle's last recorded run, and the open alerts. It reads
 // only, so the console's own role runs it.
 export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<{
-	runs: { cycle: string; business: string | null; planned_at: Instant; state: string; recorded_at: Instant }[];
+	// reason: why a missed run was missed, as cycle_run stores it. owner: the registry's owner of the cycle.
+	runs: { cycle: string; business: string | null; planned_at: Instant; state: string; recorded_at: Instant; reason: string | null; owner: Owner | null }[];
 	alerts: { key: string; check: string; to: unknown; subject: string; raised_at: Instant }[];
 }> {
 	const runs = (
 		await pool.query(
-			`select distinct on (loop, business) loop as cycle, business, planned_at, state, recorded_at from cycle_run where entity = $1 order by loop, business, planned_at desc`,
+			`select distinct on (loop, business) loop as cycle, business, planned_at, state, recorded_at, reason from cycle_run where entity = $1 order by loop, business, planned_at desc`,
 			[entity],
 		)
-	).rows.map((r) => ({ cycle: String(r.cycle), business: r.business as string | null, planned_at: iso(ms(r.planned_at)), state: String(r.state), recorded_at: iso(ms(r.recorded_at)) }));
+	).rows.map((r) => ({ cycle: String(r.cycle), business: r.business as string | null, planned_at: iso(ms(r.planned_at)), state: String(r.state), recorded_at: iso(ms(r.recorded_at)), reason: r.reason as string | null, owner: cycleNamed(String(r.cycle))?.owner ?? null }));
 	const alerts = (
 		await pool.query(
 			`select * from (select distinct on (payload ->> 'key') payload, at from event where entity = $1 and type = 'watchdog.alert' order by payload ->> 'key', seq desc) latest

@@ -747,7 +747,7 @@ export function executor(cfg: Config) {
 				threw.push(new Error(`${p.capability}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }));
 			}
 		}
-		if (threw.length) throw new AggregateError(threw, `recover: ${threw.map((e) => e.message).join("; ")}`);
+		if (threw.length) throw new Unrecovered(threw, out);
 		return out;
 	}
 
@@ -755,6 +755,15 @@ export function executor(cfg: Config) {
 }
 
 export type Executor = ReturnType<typeof executor>;
+
+// recover() when some capabilities threw: each error, and the outcomes of the capabilities that did recover.
+export class Unrecovered extends AggregateError {
+	readonly recovered: { capability: CapabilityId; outcome: Outcome }[];
+	constructor(errors: Error[], recovered: { capability: CapabilityId; outcome: Outcome }[]) {
+		super(errors, `recover: ${errors.map((e) => e.message).join("; ")}`);
+		this.recovered = recovered;
+	}
+}
 
 // An inbound call the executor did not send: `reason` says why, with the holds and stops that blocked it.
 export class Unsent extends Error {
