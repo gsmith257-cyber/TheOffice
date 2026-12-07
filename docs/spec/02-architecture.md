@@ -32,7 +32,7 @@ The control plane is one repository, one Postgres database, one brain repository
 | `brain` | `packages/brain`, in Python | none | its index directory only. It reads the brain repository read-only. |
 | `audit` | `packages/audit` | `office_audit` | segments in the audit store, the `audit.*`, `effect.unexplained` and `transcript.purged` events, transcript purges, `write_freeze.frozen` around a restore, and the events `restore_events()` rebuilds from segments. It reads `event` and the executor's stored provider feeds, and is independent of `control`. See [audit](17-audit-and-transcripts.md). |
 
-Every process inserts its own facts into `event`, through `append_event()`, which hash-chains each row to the one before. No process updates or deletes an `event` row. Grants enforce both rules, and the `audit` process anchors the chain outside the database, as [audit](17-audit-and-transcripts.md) describes.
+Every process inserts its own facts into `event`, through `append_event()` or its batch form `append_events()`, which hash-chains each row to the one before. No process updates or deletes an `event` row. Grants enforce both rules, and the `audit` process anchors the chain outside the database, as [audit](17-audit-and-transcripts.md) describes.
 
 ## Shared packages
 

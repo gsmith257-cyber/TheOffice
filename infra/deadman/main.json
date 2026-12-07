@@ -3,7 +3,7 @@
 	"contentVersion": "1.0.0.0",
 	"metadata": {
 		"description": "The dead-man's switch (docs/spec/14-operating-loop.md#dead-mans-switch): a storage account whose heartbeat container control writes, its blob write logs in a Log Analytics workspace, and a log search alert every 15 minutes that emails the owner when a heartbeat has had no write for its window. infra/deadman/README.md is the runbook.",
-		"price": "Azure Retail Prices API (https://prices.azure.com/api/retail/prices), read 7 December 2026, region eastus, USD: the log search alert rule, 'Alerts System Log Monitored at 15 Minute Frequency', 0.50 a month; the action group's emails, the first 1,000 a month free, then 0.00002 each; Log Analytics 'Analytics Logs Data Ingestion', the first 5 GB a month free, then 2.30 a GB. The heartbeat writes log a few hundred rows a day, inside the free ingestion, so the switch costs about 0.50 a month. The storage account's two blobs and their writes were not priced."
+		"price": "Azure Retail Prices API (https://prices.azure.com/api/retail/prices), read 7 December 2026, region eastus, USD: the log search alert rule, 'Alerts System Log Monitored at 15 Minute Frequency', 0.50 a month, and, because the rule splits by beat into 2 time series, 'Alerts Resource Monitored at 15 Minute Frequency', 0.05 a month per time series, read 7 December 2026 at 06:06 UTC; the action group's emails, the first 1,000 a month free, then 0.00002 each; Log Analytics 'Analytics Logs Data Ingestion', the first 5 GB a month free, then 2.30 a GB. The heartbeat writes log a few hundred rows a day, inside the free ingestion, so the switch costs about 0.60 a month. The storage account's two blobs and their writes were not priced."
 	},
 	"parameters": {
 		"ownerEmail": {
@@ -24,7 +24,7 @@
 		"container": "heartbeats",
 		"workspace": "deadman-logs",
 		"blobDataContributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
-		"query": "let beats = datatable(beat: string, hours: int) [\"watchdog\", 2, \"daily-report\", 26];\nlet writes = StorageBlobLogs\n| where OperationName == \"PutBlob\" and StatusText == \"Success\"\n| parse ObjectKey with \"/\" account \"/\" container \"/\" beat\n| where container == \"heartbeats\"\n| summarize last_write = max(TimeGenerated) by beat;\nbeats\n| join kind=leftouter writes on beat\n| where isnull(last_write) or last_write < ago(hours * 1h)\n| project beat, hours, last_write"
+		"query": "let beats = datatable(beat: string, hours: int) [\"watchdog\", 2, \"daily-report\", 26];\nlet writes = StorageBlobLogs\n| where OperationName == \"PutBlob\" and StatusText == \"Success\"\n| extend key = trim(@'[\"/]+', ObjectKey)\n| parse key with account \"/\" container \"/\" beat\n| where container == \"heartbeats\"\n| summarize last_write = max(TimeGenerated) by beat;\nbeats\n| join kind=leftouter writes on beat\n| where isnull(last_write) or last_write < ago(hours * 1h)\n| project beat, hours, last_write"
 	},
 	"resources": [
 		{

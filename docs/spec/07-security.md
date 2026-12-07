@@ -87,8 +87,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `holdback` | `control`, with the treasury obligation each sale's holdback is | nobody. Its obligation's `closed_at` records the release. |
 | `capability_operation` | the migrations, with each provider operation only a capability may call | the migrations |
 | `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |
-| `event` | `append_event()`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
-| `chain_head` | the migrations | `append_event()` and `restore_events()` only |
+| `event` | `append_event()`, `append_events()` for `control`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
+| `chain_head` | the migrations | `append_event()`, `append_events()` and `restore_events()` only |
 | `event_type` | the migration runner, from `grants.json` | the migration runner |
 | `action_kind` | the migrations | the migrations |
 | `schema_migration` | the migration runner | nobody |

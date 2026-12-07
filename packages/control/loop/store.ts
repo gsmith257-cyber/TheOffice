@@ -30,7 +30,7 @@ export type LoopConfig = {
 
 type Pending = { type: string; business: string | null; payload: object };
 
-export type Recorded ={ ok: true; run: CycleRunId; state: "completed" | "missed" } | { ok: false; reason: "unknown_cycle" | "already_recorded" };
+export type Recorded = { ok: true; run: CycleRunId; state: "completed" | "missed" } | { ok: false; reason: "unknown_cycle" | "already_recorded" };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
@@ -57,10 +57,18 @@ export function loop(cfg: LoopConfig) {
 	const { pool, entity } = cfg;
 	const registry = cfg.registry ?? CYCLES;
 
+	const policyOf = async (c: pg.ClientBase) => (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
+
 	async function append(c: pg.ClientBase, type: string, business: string | null, payload: object): Promise<void> {
-		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
-		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, entity, business, policy, payload]);
+		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, entity, business, await policyOf(c), payload]);
 	}
+
+	// A transaction that takes the chain heads before it touches any other row, as every writer here does.
+	const locked = <T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> =>
+		tx(pool, async (c) => {
+			await c.query("select lock_chain_heads()");
+			return body(c);
+		});
 
 	// Inserts the run once; false when it was already recorded. The caller holds the chain heads.
 	async function insertRun(c: pg.ClientBase, r: { id: CycleRunId; cycle: string; business: string | null; planned: number; deadline: number; started: number | null; state: "completed" | "missed"; output: unknown; reason: string | null; at: Instant }): Promise<boolean> {
@@ -84,13 +92,15 @@ export function loop(cfg: LoopConfig) {
 		if (!c0) return { ok: false, reason: "unknown_cycle" };
 		const p = Date.parse(planned);
 		const deadline = deadlineOf(c0, p, cfg.tz);
-		const late = Date.parse(at) > deadline;
-		const problems = late ? [] : outputProblems(c0, output);
-		const missed = late ? { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late" } } : problems.length ? { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } } : null;
+		let missed: { reason: string; event: object } | null = null;
+		if (Date.parse(at) > deadline) missed = { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late" } };
+		else {
+			const problems = outputProblems(c0, output);
+			if (problems.length) missed = { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } };
+		}
 		const state = missed ? "missed" : "completed";
 		const id = newId("cycle_run") as CycleRunId;
-		const r = await tx(pool, async (c): Promise<Recorded> => {
-			await c.query("select lock_chain_heads()");
+		const r = await locked(async (c): Promise<Recorded> => {
 			if (!(await insertRun(c, { id, cycle: name, business, planned: p, deadline, started: started === null ? null : Date.parse(started), state, output: missed ? null : output, reason: missed?.reason ?? null, at })))
 				return { ok: false, reason: "already_recorded" };
 			await append(c, missed ? "cycle.missed" : "cycle.completed", business, { cycle: name, cycle_run: id, planned_at: planned, ...missed?.event });
@@ -127,13 +137,13 @@ export function loop(cfg: LoopConfig) {
 	// The weekly treasury review: treasury.reviewed, then the card backstop against the envelopes it left (G-17).
 	async function review(planned: Instant, at: Instant): Promise<{ outcome: Outcome; card: OwnerExceptionId | null; recorded: Recorded }> {
 		const outcome = await treasury(pool, entity).review({ key: `${entity}/review/${planned}`, at });
-		const card = await tx(pool, async (c) => (await c.query("select lock_chain_heads()"), cardBackstop(c, entity, at)));
+		const card = await locked((c) => cardBackstop(c, entity, at, append));
 		const recorded = await complete("treasury.weekly_review", null, planned, { event: outcome.kind === "rejected" ? `treasury.rejected ${outcome.reason}` : "treasury.reviewed" }, at);
 		return { outcome, card, recorded };
 	}
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
-	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => tx(pool, async (c) => (await c.query("select lock_chain_heads()"), recordCardLimit(c, entity, r)));
+	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
 
 	// G-33: a GM whose daily review of a business missed today dispatches no new P1 to P3 task for it that day.
 	// Customer obligations, P0, still run. PR-12a's task creation asks this before it creates a task.
@@ -163,16 +173,14 @@ export function loop(cfg: LoopConfig) {
 		const directors = new Set((await pool.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
 		// Tasks carry no priority class until PR-12a's task system, so the P0 check reads none yet. A task was created when
 		// its task.created event was written.
-		const created = new Map(
-			(await pool.query("select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1", [entity])).rows.map((r) => [String(r.task), ms(r.at)]),
-		);
 		const tasks = (
 			await pool.query(
-				`select t.id, t.business, r.name as owner, t.state, t.deadline from task t join role r on r.id = t.owner_role left join business b on b.id = t.business
+				`select t.id, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join role r on r.id = t.owner_role left join business b on b.id = t.business
+				left join (select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1) c on c.task = t.id
 				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or t.business is null)`,
 				[entity],
 			)
-		).rows.map((t) => ({ id: String(t.id), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: created.get(String(t.id)) ?? null, deadline: ms(t.deadline) }));
+		).rows.map((t) => ({ id: String(t.id), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
 		const feed = (await pool.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
 		const exceptions = (
 			await pool.query(
@@ -220,8 +228,7 @@ export function loop(cfg: LoopConfig) {
 		if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at);
 		const now = new Set(alerts.map((a) => a.key));
 		const cleared = [...before].filter((k) => !now.has(k));
-		await tx(pool, async (c) => {
-			await c.query("select lock_chain_heads()");
+		await locked(async (c) => {
 			const events: Pending[] = [];
 			for (const a of alerts)
 				for (const x of a.acts) {
@@ -243,10 +250,9 @@ export function loop(cfg: LoopConfig) {
 	// each once, so a pass that raises 10,000 alerts costs one round trip and time in proportion to its events.
 	async function appendAll(c: pg.ClientBase, events: readonly Pending[]): Promise<void> {
 		if (!events.length) return;
-		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
 		await c.query("select count(*) from append_events($1, $2, $3, $4, $5, $6::jsonb[])", [
 			entity,
-			policy,
+			await policyOf(c),
 			events.map(() => newId("event")),
 			events.map((e) => e.type),
 			events.map((e) => e.business),

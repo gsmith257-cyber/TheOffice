@@ -42,6 +42,33 @@ test("the alert reads each heartbeat with its policy window, every watchdog inte
 	assert.match(template.variables.query ?? "", /where container == "heartbeats"/);
 });
 
+// The query's own trim and parse of ObjectKey, applied as KQL applies them: trim() removes leading and trailing matches
+// of its regex, and a simple-mode parse matches its literals from the start, each column up to the next literal and
+// the last to the end (learn.microsoft.com/kusto/query/trim-function and /parse-operator, read 7 December 2026).
+function heartbeatOf(objectKey: string): { container: string; beat: string } | null {
+	const query = template.variables.query ?? "";
+	const trim = /\| extend key = trim\(@'([^']*)', ObjectKey\)/.exec(query);
+	const parse = /\| parse key with (.+)\n/.exec(query);
+	assert.ok(trim && parse, "the query trims ObjectKey into key and parses key");
+	const strip = new RegExp(`^(?:${trim[1]})|(?:${trim[1]})$`, "g");
+	const tokens = [...(parse[1] ?? "").matchAll(/"([^"]*)"|(\w+)/g)];
+	const names = tokens.filter((t) => t[2]).map((t) => t[2] as string);
+	const source = tokens.map((t, i) => (t[2] ? (i === tokens.length - 1 ? "(.*)" : "(.*?)") : (t[1] ?? "").replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"))).join("");
+	const m = new RegExp(`^${source}$`).exec(objectKey.replace(strip, ""));
+	if (!m) return null;
+	const cols = Object.fromEntries(names.map((n, i) => [n, m[i + 1]]));
+	return { container: String(cols.container), beat: String(cols.beat) };
+}
+
+test("the query finds the heartbeat in ObjectKey with or without the quotes and the leading slash Learn shows", () => {
+	// StorageBlobLogs documents ObjectKey "in quotes"; the log format shows /account/container/blob; the Blob monitoring
+	// reference shows account/container/blob.
+	for (const key of ['"/deadmanab12/heartbeats/watchdog"', "/deadmanab12/heartbeats/watchdog", "deadmanab12/heartbeats/watchdog"])
+		assert.deepEqual(heartbeatOf(key), { container: "heartbeats", beat: "watchdog" }, key);
+	assert.deepEqual(heartbeatOf('"/deadmanab12/heartbeats/daily-report"'), { container: "heartbeats", beat: "daily-report" });
+	assert.notEqual(heartbeatOf('"/deadmanab12/other/watchdog"')?.container, "heartbeats");
+});
+
 test("only an Entra identity with a role on the heartbeat container can write a heartbeat, and the switch is locked", () => {
 	const account = one("Microsoft.Storage/storageAccounts").properties;
 	assert.equal(account.allowSharedKeyAccess, false);
@@ -56,4 +83,5 @@ test("only an Entra identity with a role on the heartbeat container can write a 
 test("the template records its price with the date it was read", () => {
 	assert.match(template.metadata.price, /read \d{1,2} [A-Z][a-z]+ \d{4}/);
 	assert.match(template.metadata.price, /0\.50 a month/);
+	assert.match(template.metadata.price, /0\.05 a month per time series/, "the rule splits by beat, and each time series is charged");
 });
