@@ -958,15 +958,18 @@ test("What a charge has left counts a refund Stripe reported from outside the sy
 	ok(await w.submit("gm", refund(w, charge, 2400)));
 	assert.equal(reason(await w.submit("gm", refund(w, charge, 1))), "refund_above_charge");
 
-	const sent = await sale(w, 4900);
-	const sub = ok(await w.submit("gm", refund(w, sent, 1000)));
-	ok(await w.a.decide({ request: sub.request, approver: w.role[(sub.approvers[0] ?? "director") as RoleTitle], outcome: approve(), at: T1 }));
-	ok(await w.a.reserve({ request: sub.request, at: T1 }));
-	await executorClaims(w, sub.request, ok(await w.a.issue({ request: sub.request, at: T1 })).capability);
-	ok(await w.a.claimed({ request: sub.request }));
-	assert.equal(await w.stateOf(sub.request), "executing");
-	assert.equal(reason(await w.submit("gm", refund(w, sent, 3901))), "refund_above_charge", "a refund sent and not yet reported counts");
-	await reportedRefunded(w, sent, 1000);
-	assert.equal(reason(await w.submit("gm", refund(w, sent, 3901))), "refund_above_charge");
-	ok(await w.submit("gm", refund(w, sent, 3900)));
+	// A refund the executor sent counts once, whether control has moved it to executing yet or not.
+	for (const seen of [false, true]) {
+		const sent = await sale(w, 4900);
+		const sub = ok(await w.submit("gm", refund(w, sent, 1000)));
+		ok(await w.a.decide({ request: sub.request, approver: w.role[(sub.approvers[0] ?? "director") as RoleTitle], outcome: approve(), at: T1 }));
+		ok(await w.a.reserve({ request: sub.request, at: T1 }));
+		await executorClaims(w, sub.request, ok(await w.a.issue({ request: sub.request, at: T1 })).capability);
+		if (seen) ok(await w.a.claimed({ request: sub.request }));
+		assert.equal(await w.stateOf(sub.request), seen ? "executing" : "ready");
+		assert.equal(reason(await w.submit("gm", refund(w, sent, 3901))), "refund_above_charge", "a refund sent and not yet reported counts");
+		await reportedRefunded(w, sent, 1000);
+		assert.equal(reason(await w.submit("gm", refund(w, sent, 3901))), "refund_above_charge");
+		ok(await w.submit("gm", refund(w, sent, 3900)));
+	}
 });

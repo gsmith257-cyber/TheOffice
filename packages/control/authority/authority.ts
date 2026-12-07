@@ -149,6 +149,32 @@ const STANDING_RETURN = `select q.id from action_request q where q.action ->> 'k
 		and x.action ->> 'kind' = 'billing.resume' and x.action ->> 'pause' = q.action ->> 'pause')
 	and not exists (select from event e where e.type = 'action.requested' and e.payload -> 'supersedes' ? q.id)`;
 
+// What a charge of the business has left to refund (docs/spec/05-treasury.md#payment-rails), or null for no such
+// charge. Stripe's charge.refunded reports the charge's refunds to date, the system's and any made outside it, such as
+// from Stripe's dashboard. So the charge less the larger of that report and the open or done refund requests that may
+// have reached Stripe, which count until their webhook arrives, and less those not yet sent, which no report holds. A
+// request may have reached Stripe once the executor claimed its capability, which it records with its provider call,
+// before control moves the request to executing. The authority checks each refund against this in the transaction that
+// records the refund; G-51 refunds what it returns.
+export async function refundLeft(c: pg.Pool | pg.PoolClient, entity: LegalEntityId, business: BusinessId, charge: string): Promise<number | null> {
+	const r = (
+		await c.query(
+			`with q as (
+				select (q.action ->> 'amount_cents')::bigint as amount,
+					q.state <> 'pending_approval' and q.state <> 'approved' and (q.state <> 'ready' or exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)) as sent
+				from action_request q where q.action ->> 'kind' = 'refund' and q.action ->> 'original_charge' = $3
+					and q.state in ('pending_approval', 'approved', 'ready', 'executing', 'succeeded', 'ambiguous'))
+			select s.amount_cents - greatest(
+				coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0),
+				coalesce((select sum(amount) from q where sent), 0))
+				- coalesce((select sum(amount) from q where not sent), 0) as left_cents
+			from processor_event s where s.entity = $1 and s.business = $2 and s.charge = $3 and s.type = 'charge.succeeded'`,
+			[entity, business, charge],
+		)
+	).rows[0];
+	return r ? Number(r.left_cents) : null;
+}
+
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
@@ -232,7 +258,7 @@ export function authority(cfg: Config) {
 			case "venture.wind_down":
 				return d;
 			case "refund":
-				return resolveRefund(d);
+				return resolveRefund(pool, d);
 			case "billing.pause":
 				// The stop runbook pauses billing on a live connector of the request's own business, for the stop in force.
 				return { ...d, provider: await liveProvider(pool, d), stop: await stopFor(d) };
@@ -360,22 +386,13 @@ export function authority(cfg: Config) {
 	}
 
 	// The charge registry is the processor's own record of its sales, as the executor stored them from verified
-	// webhooks. A refund names a charge of its own business, for no more than the charge has left to refund, and its
-	// destination is that charge (docs/spec/05-treasury.md#payment-rails). What is left counts the refunds Stripe
-	// reported, or, if more, the refund requests still open or done, so two requests before a webhook cannot both pass.
-	async function resolveRefund(d: DraftOf<"refund">): Promise<ActionOf<"refund">> {
-		const c = await one(
-			pool,
-			`select s.charge, s.amount_cents, greatest(
-				coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0),
-				coalesce((select sum((q.action ->> 'amount_cents')::bigint) from action_request q where q.action ->> 'kind' = 'refund' and q.action ->> 'original_charge' = s.charge
-					and q.state in ('pending_approval', 'approved', 'ready', 'executing', 'succeeded', 'ambiguous')), 0)) as refunded
-			from processor_event s where s.entity = $1 and s.business = $2 and s.charge = $3 and s.type = 'charge.succeeded'`,
-			[entity, d.business, d.charge],
-		);
-		if (!c) return refuse("unknown_charge");
-		if (d.amount_cents <= 0 || d.amount_cents > Number(c.amount_cents) - Number(c.refunded)) return refuse("refund_above_charge");
-		return { ...d, original_charge: String(c.charge), currency: "USD" };
+	// webhooks. A refund names a charge of its own business, for no more than the charge has left to refund
+	// (refundLeft), and its destination is that charge (docs/spec/05-treasury.md#payment-rails).
+	async function resolveRefund(c: Db | pg.Pool, d: DraftOf<"refund">): Promise<ActionOf<"refund">> {
+		const left = await refundLeft(c, entity, d.business, d.charge);
+		if (left === null) return refuse("unknown_charge");
+		if (d.amount_cents <= 0 || d.amount_cents > left) return refuse("refund_above_charge");
+		return { ...d, original_charge: d.charge, currency: "USD" };
 	}
 
 	// The amount routing and materiality judge.
@@ -434,12 +451,14 @@ export function authority(cfg: Config) {
 		}
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
-		// A billing.resume resolves again in the transaction that records it, which lock_chain_heads() runs one at a time
-		// with every other authority transaction, so two resumes of one pause never open at once. Only the fields a
-		// submitter may set reach record(): a caller's object can carry others, such as `supersedes`, which only
-		// owner.resume sets.
+		// A billing.resume and a refund resolve again in the transaction that records them, which lock_chain_heads() runs
+		// one at a time with every other authority transaction, so two resumes of one pause never open at once and two
+		// refunds of one charge never commit more than it has left. A refund that resolves at all resolves to the same
+		// action, so its routing stands. Only the fields a submitter may set reach record(): a caller's object can carry
+		// others, such as `supersedes`, which only owner.resume sets.
 		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
-		return run(async (c) => record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed }));
+		const again = async (c: Db): Promise<Action> => (d.kind === "billing.resume" ? resolveResume(c, d, asked) : d.kind === "refund" ? resolveRefund(c, d) : action);
+		return run(async (c) => record(c, { ...asked, action: await again(c), routed }));
 	}
 
 	// Record a resolved, routed request: the request, its first hop and their events.
