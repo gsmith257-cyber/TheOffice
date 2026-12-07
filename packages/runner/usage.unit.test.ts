@@ -50,7 +50,7 @@ test("with every account past the switch threshold, P2 and P3 work queues, and P
 	assert.deepEqual(place(near, work("P0", 61), policy, NOW), { kind: "queue", reason: "no_room" });
 });
 
-test("runs reserved since the tool's last report count on top of it, so placements between two reports add up (G-56)", () => {
+test("runs the tool's last report may not cover count on top of it, so placements between two reports add up (G-56)", () => {
 	const reported = account("claude-1", 1, 7950, { since_report_bps: 40 });
 	assert.equal(usedBps(reported, NOW), 7990);
 	assert.deepEqual(place([reported, account("claude-2", 2, 1000)], work("P2", 20), policy, NOW), { kind: "run", account: "claude-2" });
