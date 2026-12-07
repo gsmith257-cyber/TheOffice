@@ -21,7 +21,7 @@ import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
 import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
-import { type ActionRequestId, type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
@@ -89,6 +89,7 @@ export type Refusal =
 	| "stop_in_force"
 	| "unknown_plan"
 	| "board_pending"
+	| "no_capability"
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -131,6 +132,8 @@ const withSession = (session: OwnerSession | undefined) => (session ? { session 
 
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
+// A change plan an infra.change submit stores with its request (G-55).
+export type NewPlan = { id: ChangePlanId; digest: string; body: ChangePlanBody; store: (c: Db) => Promise<void> };
 type Request = { id: ActionRequestId; task: TaskId; requester: RoleId; digest: string; action: Action; state: string; business: BusinessId | null; resubmits: ActionRequestId | null };
 
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
@@ -215,7 +218,7 @@ export function authority(cfg: Config) {
 	}
 
 	// Resolve a draft from the registries no agent can write (docs/spec/07-security.md#untrusted-input).
-	async function resolve(d: Draft, at: Instant): Promise<Action> {
+	async function resolve(d: Draft, at: Instant, plan?: NewPlan): Promise<Action> {
 		switch (d.kind) {
 			case "purchase":
 				return resolvePurchase(d, at);
@@ -244,7 +247,7 @@ export function authority(cfg: Config) {
 			case "mail.send":
 				return resolveMail(d);
 			case "infra.change":
-				return resolveInfra(d, at);
+				return resolveInfra(d, at, plan);
 			default:
 				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
 				// registries no merged pull request builds yet.
@@ -384,10 +387,14 @@ export function authority(cfg: Config) {
 	}
 
 	// G-55: an infra change names a change plan of its own business, or of company hosting, that the board has not
-	// turned down. It resolves to the plan's digest, the provider's vendor row, ledger account 5400, and the plan's
-	// monthly cost as treasury's terms, whose amount is the recurring cost rule's: the horizon times the monthly cost.
-	async function resolveInfra(d: DraftOf<"infra.change">, at: Instant): Promise<ActionOf<"infra.change">> {
-		const p = await one(pool, "select digest, body from change_plan where id = $1 and entity = $2 and business is not distinct from $3 and state in ('submitted', 'approved')", [d.plan, entity, d.business]);
+	// turned down: a stored one, or the new plan its submit stores. It resolves to the plan's digest, the provider's
+	// vendor row, ledger account 5400, and the plan's monthly cost as treasury's terms, whose amount is the recurring
+	// cost rule's: the horizon times the monthly cost.
+	async function resolveInfra(d: DraftOf<"infra.change">, at: Instant, plan?: NewPlan): Promise<ActionOf<"infra.change">> {
+		const p =
+			plan?.id === d.plan
+				? plan.body.entity === entity && plan.body.business === d.business && plan
+				: await one(pool, "select digest, body from change_plan where id = $1 and entity = $2 and business is not distinct from $3 and state in ('submitted', 'approved')", [d.plan, entity, d.business]);
 		if (!p) return refuse("unknown_plan");
 		const body = p.body as ChangePlanBody;
 		const v = await one(pool, "select merchant from vendor where entity = $1 and key = $2", [entity, body.provider]);
@@ -414,8 +421,10 @@ export function authority(cfg: Config) {
 
 	type Submitted = { request: ActionRequestId; digest: string; state: "pending_approval" | "approved"; approvers: readonly RoleTitle[]; owner_exception: OwnerExceptionId | null; standing: StandingAuthorizationId | null };
 
-	// Submit a draft: resolve it, digest it, route it, and record the request, its first hop and their events.
-	async function submit(r: { requester: RoleId; task: TaskId; draft: unknown; at: Instant; resubmits?: ActionRequestId }): Promise<Result<Submitted>> {
+	// Submit a draft: resolve it, digest it, route it, and record the request, its first hop and their events. An infra
+	// change's submit may bring the new plan it names, which `store` writes in the transaction that records the request,
+	// so a refused request leaves no plan behind (G-55).
+	async function submit(r: { requester: RoleId; task: TaskId; draft: unknown; at: Instant; resubmits?: ActionRequestId }, plan?: NewPlan): Promise<Result<Submitted>> {
 		const parsed = parseDraft(r.draft);
 		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
 		const d = parsed.value;
@@ -435,7 +444,7 @@ export function authority(cfg: Config) {
 			const who = await titleOf(pool, r.requester);
 			if (who.business !== null && d.business !== null && who.business !== d.business) return { ok: false, reason: "requester_in_other_business" };
 			requester = who.title;
-			action = await resolve(d, r.at);
+			action = await resolve(d, r.at, plan);
 			active = await activeTitles(pool);
 			// A refund routes by its amount on the same ladder. It reserves nothing: its sale's holdback already covers it.
 			if (action.kind === "purchase" || action.kind === "refund" || action.kind === "infra.change")
@@ -459,7 +468,10 @@ export function authority(cfg: Config) {
 		// submitter may set reach record(): a caller's object can carry others, such as `supersedes`, which only
 		// owner.resume sets.
 		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
-		return run(async (c) => record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed }));
+		return run(async (c) => {
+			await plan?.store(c);
+			return record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed });
+		});
 	}
 
 	// Record a resolved, routed request: the request, its first hop and their events.
@@ -749,6 +761,13 @@ export function authority(cfg: Config) {
 		return { holds: all.filter((h): h is Hold => h.class !== "stop"), stops: all.filter((h): h is OwnerStop => h.class === "stop"), revoked };
 	}
 
+	// What stops an action of this kind for this business now: the owner's stops and the holds in force, as blockedBy()
+	// judges a capability. It runs in a transaction, so the write freeze stops it too. infra's apply checks it before
+	// each applier call (G-55).
+	async function blockers(x: { business: BusinessId | null; kind: ActionKind }, at: Instant): Promise<Result<Blocker[]>> {
+		return run(async (c) => blockedBy({ entity, business: x.business, kind: x.kind, connector: null, expires_at: null, approvals: [] }, await guards(c, [], x.kind), at));
+	}
+
 	type Issued = { capability: CapabilityId; payload: CapabilityPayload; signature: string };
 
 	// ready: control signs a capability for at most 10 minutes, after blockedBy() and the citations pass (G-20, G-29).
@@ -758,6 +777,9 @@ export function authority(cfg: Config) {
 	async function issue(r: { request: ActionRequestId; at: Instant }): Promise<Result<Issued>> {
 		const out = await run(async (c): Promise<Issued | "expired" | { replaced: Blocker[] }> => {
 			const q = await load(c, r.request);
+			// An infra change runs under its plan's infra grant, never a capability, and its plan frees its cost
+			// (packages/control/infra).
+			if (q.action.kind === "infra.change") return refuse("no_capability");
 			if (q.state !== "ready" && q.state !== "expired") return refuse("wrong_state");
 			if (ACTION_KINDS[q.action.kind].effect === "internal") return refuse("internal_kind");
 			const prior = await one(c, "select payload, signature, claimed_at, expires_at from capability where action_request = $1", [q.id]);
@@ -1169,6 +1191,7 @@ export function authority(cfg: Config) {
 		recordChallenge,
 		reserve,
 		issue,
+		blockers,
 		claimed,
 		finish,
 		placeHold,

@@ -25,6 +25,17 @@ const all: Mutation[] = [
 	{ name: "an applied plan's grant stays live", file: "infra/infra.ts", from: " and p.state = 'delegated'\", [r.worker, entity]", to: '", [r.worker, entity]' },
 	{ name: "a failed apply leaves the plan delegated", file: "infra/infra.ts", from: 'p.state === "delegated" && done.applied.outcome === "failed"', to: "false" },
 	{ name: "the record leaves out the executor's result", file: "infra/infra.ts", from: "from change_result where plan = $1 order by resource", to: "from change_result where false and plan = $1 order by resource" },
+	{ name: "a hold or an owner stop leaves the change to the applier", file: "infra/infra.ts", from: 'if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };', to: "" },
+	{ name: "apply checks nothing before the applier", file: "infra/infra.ts", from: 'const stopped = await cfg.authority.blockers({ business, kind: "infra.change" }, r.at);\n\t\tif (!stopped.ok) return stopped;\n\t\tif (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };', to: "" },
+	{ name: "authority issues a capability for an infra change", file: "authority/authority.ts", from: 'if (q.action.kind === "infra.change") return refuse("no_capability");', to: "" },
+	{ name: "control's restart releases a live plan's reservation", file: "treasury/treasury.ts", from: " and q.action ->> 'kind' <> 'infra.change'", to: "" },
+	{ name: "a board seat votes without its infra delegation", file: "infra/infra.ts", from: "await infraDelegated(c, who.role);\n\t\t\tawait c.query(\"insert into change_vote", to: 'await c.query("insert into change_vote' },
+	{ name: "the CEO approves an S1 plan without its infra delegation", file: "infra/infra.ts", from: "await infraDelegated(c, who.role);\n\t\t\tconst review", to: "const review" },
+	{ name: "a failed plan keeps its cost", file: "infra/infra.ts", from: 'if (!out.ok || out.value.state !== "failed") return out;', to: "return out;" },
+	{ name: "a plan with a changed resource frees its cost", file: "infra/infra.ts", from: "and not exists (select from change_result x where x.plan = $1 and x.outcome = 'succeeded')", to: "" },
+	{ name: "the daily run misses a plan past its expiry", file: "infra/infra.ts", from: "(body ->> 'expires_at')::timestamptz <= $2", to: "(body ->> 'expires_at')::timestamptz > $2" },
+	{ name: "the daily run frees no expired plan's cost", file: "infra/infra.ts", from: "p.state in ('failed', 'expired') and r.state = 'open'", to: "p.state = 'failed' and r.state = 'open'" },
+	{ name: "a refused request leaves its plan stored", file: "infra/infra.ts", from: "const req = await cfg.authority.submit({ requester: r.requester, task: r.task, draft, at: r.at }, { id, digest, body, store });", to: "await run(store);\n\t\tconst req = await cfg.authority.submit({ requester: r.requester, task: r.task, draft, at: r.at }, { id, digest, body, store: async () => {} });" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

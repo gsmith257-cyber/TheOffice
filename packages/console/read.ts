@@ -165,8 +165,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	// the subscription ends.
 	async function kept(): Promise<Map<string, KeptOpen>> {
 		const r = await rows(`select r.id, case when k.action_request is null then 'subscription_month' else 'capability_claimed' end as why
-			from reservation r join business b on b.id = r.business left join capability k on k.action_request = r.action_request and k.claimed_at is not null
-			where b.entity = $1 and r.state = 'open' and (r.subscription is not null or k.action_request is not null)`);
+			from reservation r left join business b on b.id = r.business left join capability k on k.action_request = r.action_request and k.claimed_at is not null
+			where coalesce(r.entity, b.entity) = $1 and r.state = 'open' and (r.subscription is not null or k.action_request is not null)`);
 		return new Map(r.map((x) => [String(x.id), x.why as KeptOpen]));
 	}
 

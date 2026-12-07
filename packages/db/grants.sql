@@ -283,6 +283,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('change.applied', 'office_control', false, false),
 	('change.approved', 'office_control', false, false),
 	('change.delegated', 'office_control', false, false),
+	('change.expired', 'office_control', false, false),
 	('change.failed', 'office_control', false, false),
 	('change.planned', 'office_control', false, false),
 	('change.review_opened', 'office_control', false, false),

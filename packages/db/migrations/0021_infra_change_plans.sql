@@ -73,9 +73,10 @@ alter table subscription add column entity text references entity;
 alter table subscription alter column business drop not null;
 alter table subscription add check (num_nonnulls(business, entity) = 1);
 
--- G-19: the infra.change kind, as ACTION_KINDS holds it. Its spend approver is routed by the reserved amount; the
--- board's two of three is a separate approval that control checks before treasury reserves.
+-- G-19: the infra.change kind, as ACTION_KINDS holds it. Its spend approver is routed by the reserved amount and
+-- decides under its `spend` delegation (decision D3); the board's two of three, under `infra`, is a separate approval
+-- that control checks before treasury reserves.
 insert into action_kind (kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail, runbook) values
-	('infra.change', false, 'infra', 'external', false, 'routed', null, false, null, false);
+	('infra.change', false, 'spend', 'external', false, 'routed', null, false, null, false);
 
 reset role;

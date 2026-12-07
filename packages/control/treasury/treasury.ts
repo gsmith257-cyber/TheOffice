@@ -582,12 +582,15 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		// to finish it. Settle it when the bank shows the charge, keyed by the bank transaction, and otherwise release
 		// it. A claimed capability belongs to the executor, which waits out the provider's landing bound (G-16).
 		// The read takes no lock, so an executor can claim a capability after it, and the release checks again.
+		// An infra change takes no capability: its change plan holds its reservation, and frees it when the plan fails
+		// or expires (packages/control/infra), so a restart leaves it alone.
 		async recover(at: Instant): Promise<{ reservation: string; as: "settled" | "released"; outcome: Outcome }[]> {
 			const orphans = await pool.query(
 				`select r.id, t.id as txn, abs(t.amount_cents) as amount from reservation r
 				left join business b on b.id = r.business
 				left join external_transaction t on t.entity = $1 and t.provider_ref = r.id
-				where coalesce(r.entity, b.entity) = $1 and r.state = 'open' and r.subscription is null
+				join action_request q on q.id = r.action_request
+				where coalesce(r.entity, b.entity) = $1 and r.state = 'open' and r.subscription is null and q.action ->> 'kind' <> 'infra.change'
 				and not exists (select from capability k where k.action_request = r.action_request and k.claimed_at is not null)`,
 				[entity],
 			);

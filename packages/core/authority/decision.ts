@@ -70,9 +70,7 @@ export function route(r: RouteInput): Route {
 		const t = a.titles.find((x) => x !== r.requester && (x === "owner" || r.active.includes(x)));
 		return t ? { route: "approvers", titles: [t] } : { route: "owner_exception", reason: "no_approver" };
 	}
-	// An infra change commits its plan's cost, so its spend approver is routed by that amount like a purchase's. The
-	// review board's approval of the plan is separate (G-55).
-	if (rule.permission === "spend" || rule.permission === "infra") {
+	if (rule.permission === "spend") {
 		if (r.spend === null) return { route: "owner_exception", reason: "no_approver" };
 		// A standing authorization's cover is decided after routing, by PR-07a.
 		return { route: "approvers", titles: [r.spend === "standing" ? "owner" : r.spend] };

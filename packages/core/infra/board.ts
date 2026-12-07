@@ -1,7 +1,7 @@
 // The review board (docs/spec/16-objectives-and-delivery.md#infrastructure-changes): the Platform lead, the
 // Controller and the independent reviewer. A plan needs two approvals, and its requester is never one of them
 // (SOD-10). In an S1 incident the CEO may approve a plan alone, and the board reviews it within one business day.
-import type { ChangePlanId, RoleId, TicketId } from "../ids.ts";
+import type { BusinessId, ChangePlanId, RoleId, TicketId } from "../ids.ts";
 import type { Parsed } from "../parse.ts";
 import { ROLE_TITLES, type RoleTitle } from "../authority/kinds.ts";
 import type { Digest } from "../authority/digest.ts";
@@ -63,16 +63,18 @@ export function boardState(plan: ChangePlan, votes: readonly Vote[], policy: Boa
 }
 
 // The S1 path. The plan cites the incident's ticket, the ticket is an open S1, and the CEO, who did not request the
-// plan, approves it alone. The board's review of it is due one business day later.
-export type Incident = { ticket: TicketId; severity: string; open: boolean };
+// plan, approves it alone. A venture's plan cites a ticket of its own venture, and company hosting's a ticket of any
+// venture of the entity (decision D5). The board's review of it is due one business day later.
+export type Incident = { ticket: TicketId; business: BusinessId; severity: string; open: boolean };
 export type BoardReview = { plan: ChangePlanId; ticket: TicketId; approved_by: RoleId; opened_at: Instant; due_at: Instant };
-export type S1Refusal = "not_ceo" | "requester" | "other_incident" | "not_s1" | "incident_closed";
+export type S1Refusal = "not_ceo" | "requester" | "other_incident" | "other_business" | "not_s1" | "incident_closed";
 
 export function approveS1(plan: ChangePlan, by: Actor, incident: Incident, at: Instant, tz: string): { ok: true; review: BoardReview } | { ok: false; reason: S1Refusal } {
 	const refuse = (reason: S1Refusal) => ({ ok: false as const, reason });
 	if (by.title !== "ceo") return refuse("not_ceo");
 	if (by.role === plan.requester.role) return refuse("requester");
 	if (plan.body.incident !== incident.ticket) return refuse("other_incident");
+	if (plan.body.business !== null && plan.body.business !== incident.business) return refuse("other_business");
 	if (incident.severity !== "S1") return refuse("not_s1");
 	if (!incident.open) return refuse("incident_closed");
 	return { ok: true, review: { plan: plan.id, ticket: incident.ticket, approved_by: by.role, opened_at: at, due_at: oneBusinessDayAfter(at, tz) } };
@@ -85,15 +87,21 @@ function wall(t: number, tz: string): Date {
 	return new Date(Date.UTC(p("year"), p("month") - 1, p("day"), p("hour"), p("minute"), p("second"), new Date(t).getUTCMilliseconds()));
 }
 
+const DAY = 86_400_000;
+
 // One business day after `at` (docs/spec/16-objectives-and-delivery.md#infrastructure-changes): the same local time
 // on the next Monday-to-Friday day in the control plane's time zone, an IANA name such as "Asia/Tokyo", as the
-// operating loop takes it. Public holidays are not counted out. Across a daylight saving change the local time stays,
-// and a local time the change skips moves forward by the gap.
+// operating loop takes it. Public holidays are not counted out. Across a daylight saving change the local time stays.
+// A local time the change repeats is its earlier instant, and one the change skips moves forward by the gap.
 export function oneBusinessDayAfter(at: Instant, tz: string): Instant {
 	const local = wall(Date.parse(at), tz);
 	do local.setUTCDate(local.getUTCDate() + 1);
 	while (local.getUTCDay() === 0 || local.getUTCDay() === 6);
-	const guess = local.getTime();
-	const first = guess - (wall(guess, tz).getTime() - guess);
-	return new Date(guess - (wall(first, tz).getTime() - first)).toISOString() as Instant;
+	const due = local.getTime();
+	const offset = (t: number) => wall(t, tz).getTime() - t;
+	// The instants of that local time under the offsets a day either side: one offset, or the two a change switches
+	// between. The offset before a skipped time moves it forward by the gap.
+	const [before, after] = [due - offset(due - DAY), due - offset(due + DAY)];
+	const found = [before, after].filter((t) => wall(t, tz).getTime() === due);
+	return new Date(found.length ? Math.min(...found) : before).toISOString() as Instant;
 }

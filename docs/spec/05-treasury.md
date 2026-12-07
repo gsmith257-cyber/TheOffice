@@ -147,7 +147,7 @@ A recurring charge is a commitment for its whole forecast horizon. When a role s
 
 Every recurring charge is also a subscription record with its renewal and cancellation path, and a card charge that matches no active subscription goes to suspense. See [venture infrastructure](18-venture-infrastructure.md).
 
-Hosting is a company cost under this rule, owner decision O-8. Its subscription and its months name only the entity, as [approval limits](#approval-limits) says, and its bank line matches them by the entity. At launch, managed Postgres at about $16 a month reserves $48 of the $60 `tools` envelope, and the CEO moves authority in from `unallocated` when `tools` runs short.
+Hosting is a company cost under this rule, owner decision O-8. Its subscription and its months name only the entity, as [approval limits](#approval-limits) says. Azure bills per subscription invoice, not per change plan, so a hosting bank line has no receipt to match. Until an invoice import exists, in PR-12h or later, the line goes to suspense and the Controller clears it by naming the reservations it covers. Each clearing names one reservation today, so a line that covers several waits for that import. At launch, managed Postgres at about $16 a month reserves $48 of the $60 `tools` envelope, and the CEO moves authority in from `unallocated` when `tools` runs short.
 
 Seats that the owner pays for, such as the supplied subscriptions, are not commitments of the entity. The economic view in [metrics](12-metrics-and-office.md) still charges their allocated cost to the portfolio. Switching a seat to company-paid reserves its charge at once, under the rule above.
 

@@ -40,14 +40,14 @@ const mutations: Mutation[] = [
 	["a doubled quote closes a quoted field", `${LEDGER}/statement.ts`, ["else if (src.charAt(i + 1) !== '\"') state = \"closed\";", 'else if (true) state = "closed";']],
 	["a bank reference does not key its line", `${LEDGER}/statement.ts`, ['key: sha256(reference ? [bank, "ref", reference] : [...content, ordinal])', "key: sha256([...content, ordinal])"]],
 	["a matched record can match the next line too", `${LEDGER}/ledger.ts`, ["(exists (select from statement_line s where s.reservation = r.id)\n\tor exists", "(false\n\tor exists"]],
-	["a line matches another entity's reservation", `${LEDGER}/ledger.ts`, ["where coalesce(r.entity, b.entity) = $1 and not ${TAKEN}", "where $1::text is not null and not ${TAKEN}"]],
+	["a line matches another entity's reservation", `${LEDGER}/ledger.ts`, ["where b.entity = $1 and not ${TAKEN}", "where $1::text is not null and not ${TAKEN}"]],
 	[
 		"a reservation's entity comes from its task's business",
 		`${LEDGER}/ledger.ts`,
-		["\t\tleft join business b on b.id = r.business\n\t\tleft join lateral", "\t\tjoin task t on t.id = q.task\n\t\tjoin business b on b.id = t.business\n\t\tleft join lateral"],
+		["\t\tjoin business b on b.id = r.business\n\t\tleft join lateral", "\t\tjoin task t on t.id = q.task\n\t\tjoin business b on b.id = t.business\n\t\tleft join lateral"],
 	],
-	// PR-09b decision D2: a company reservation names only its entity, and its bank line matches it.
-	["a line never matches a company reservation", `${LEDGER}/ledger.ts`, ["where coalesce(r.entity, b.entity) = $1 and not ${TAKEN}", "where b.entity = $1 and not ${TAKEN}"]],
+	// PR-09b B4: a company hosting line goes to suspense, and the Controller's clearing names the reservation it covers.
+	["a clearing never settles a company reservation", `${LEDGER}/ledger.ts`, ['where r.id = $1 and coalesce(r.entity, b.entity) = $2",', 'where r.id = $1 and b.entity = $2",']],
 	["recordFinancing takes a reference too short to identify a deposit", `${LEDGER}/ledger.ts`, ["if (!identifies(reference)) throw", "if (false) throw"]],
 	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],
 	["the import holds a settled reservation before the chain heads", `${LEDGER}/ledger.ts`, ['} else await db.query("select lock_chain_heads()");', "}"]],

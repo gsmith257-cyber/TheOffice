@@ -1,24 +1,26 @@
 // Infrastructure change plans on Postgres (build plan PR-09b, gate G-55). packages/core/infra decides every rule. This
 // module loads what a rule needs, runs it, and writes the outcome and its event in one transaction, as office_control.
 // The plan's cost goes through the authority path as an `infra.change` request: its spend approver is routed by the
-// reserved amount and treasury reserves it there. The board's two of three, the S1 review, the infra grant and the
-// executor's result are here (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
+// reserved amount and treasury reserves it there. The board's two of three, the S1 review, the infra grant, the
+// executor's result and the daily expiry are here (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
 import type pg from "pg";
 import type { DecisionOutcome } from "../../core/authority/decision.ts";
-import { ACTION_KINDS, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import type { Blocker } from "../../core/authority/hold.ts";
+import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { approveS1, type BoardPolicy, type BoardReview, type BoardState, boardState, type S1Refusal, type Vote, type VoteRefusal, voteRefusal } from "../../core/infra/board.ts";
-import { type Applier, applyChange, type ChangeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Target } from "../../core/infra/grant.ts";
+import { type Applier, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Target } from "../../core/infra/grant.ts";
 import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import type { Digest } from "../../core/authority/digest.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId, type TicketId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
 import type { Authority, Result } from "../authority/authority.ts";
+import { treasury } from "../treasury/treasury.ts";
 
 export type Refusal = "invalid_plan" | "wrong_entity" | "unknown_role" | "unknown_plan" | "wrong_state" | "no_request" | "no_delegation" | "unknown_ticket" | VoteRefusal | S1Refusal | GrantRefusal | ChangeRefusal;
-export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal | Exclude<Result<never>, { ok: true }>["reason"]; treasury?: string };
+export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal | Exclude<Result<never>, { ok: true }>["reason"]; treasury?: string; blockers?: Blocker[] };
 
 export type Config = {
 	pool: pg.Pool;
@@ -62,6 +64,7 @@ const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
 
 export function infra(cfg: Config) {
 	const { pool, entity } = cfg;
+	const t = treasury(pool, entity);
 
 	async function run<T>(body: (c: Db) => Promise<T>): Promise<Outcome<T>> {
 		const c = await pool.connect();
@@ -82,7 +85,7 @@ export function infra(cfg: Config) {
 
 	const one = async (c: Db | pg.Pool, sql: string, values: unknown[]): Promise<Row | undefined> => (await c.query(sql, values)).rows[0];
 
-	async function append(c: Db, type: string, business: BusinessId | null, payload: object, role: RoleId): Promise<void> {
+	async function append(c: Db, type: string, business: BusinessId | null, payload: object, role: RoleId | null): Promise<void> {
 		const p = await one(c, "select id from policy_version where entity = $1 order by version desc limit 1", [entity]);
 		if (!p) refuse("wrong_entity");
 		await c.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), type, entity, business, (p as Row).id, payload, role]);
@@ -92,6 +95,13 @@ export function infra(cfg: Config) {
 		const r = await one(c, "select name, business from role where id = $1", [role]);
 		if (!r || !(ROLE_TITLES as readonly unknown[]).includes(r.name)) return refuse("unknown_role");
 		return { role, title: r.name as RoleTitle, business: (r.business as BusinessId | null) ?? null };
+	}
+
+	// A board seat votes, the CEO approves on the S1 path, and an issuer grants, each under the role's own owner-signed
+	// `infra` delegation. The plan's spend approver decides under `spend`, through authority (decision D3).
+	async function infraDelegated(c: Db, role: RoleId): Promise<void> {
+		const d = await one(c, "select revoked from delegation where role = $1 and kind = 'infra' order by version desc limit 1", [role]);
+		if (!d || d.revoked) return refuse("no_delegation");
 	}
 
 	async function load(c: Db | pg.Pool, plan: ChangePlanId, lock = false): Promise<ChangePlan & { state: PlanState }> {
@@ -120,8 +130,9 @@ export function infra(cfg: Config) {
 			| { id: ActionRequestId; state: string }
 			| undefined;
 
-	// A role writes a plan. control stores it with its digest and submits its cost as an infra.change request, whose
-	// spend approver is routed by the amount treasury will reserve. The board votes on the plan meanwhile.
+	// A role writes a plan. control submits its cost as an infra.change request, whose spend approver is routed by the
+	// amount treasury will reserve, and stores the plan with its digest in the transaction that records the request, so
+	// a request authority refuses leaves no plan. The board votes on the plan meanwhile.
 	async function submit(r: { requester: RoleId; task: TaskId; plan: unknown; category: Category; ceilings?: readonly CeilingId[]; at: Instant }) {
 		const parsed = parsePlan(r.plan);
 		if (!parsed.ok) return { ok: false as const, reason: "invalid_plan" as const };
@@ -129,14 +140,12 @@ export function infra(cfg: Config) {
 		if (body.entity !== entity) return { ok: false as const, reason: "wrong_entity" as const };
 		const id = newId("change_plan") as ChangePlanId;
 		const digest = planDigest(body);
-		const stored = await run(async (c) => {
-			await actor(c, r.requester);
+		const store = async (c: Db) => {
 			await c.query("insert into change_plan (id, business, requester, entity, digest, body, submitted_at) values ($1, $2, $3, $4, $5, $6, $7)", [id, body.business, r.requester, entity, digest, body, r.at]);
 			await append(c, "change.planned", body.business, { plan: id, digest, requester: r.requester, resources: body.resources.map((x) => x.id) }, r.requester);
-		});
-		if (!stored.ok) return stored;
+		};
 		const draft = { kind: "infra.change", entity, business: body.business, plan: id, category: r.category, ceilings: r.ceilings ?? [], expires_at: body.expires_at };
-		const req = await cfg.authority.submit({ requester: r.requester, task: r.task, draft, at: r.at });
+		const req = await cfg.authority.submit({ requester: r.requester, task: r.task, draft, at: r.at }, { id, digest, body, store });
 		if (!req.ok) return req;
 		return { ok: true as const, value: { plan: id, digest, request: req.value.request, approvers: req.value.approvers } };
 	}
@@ -152,6 +161,7 @@ export function infra(cfg: Config) {
 			const earlier = await votesOf(c, p);
 			const why = voteRefusal(p, v, earlier, cfg.board);
 			if (why) return refuse(why);
+			await infraDelegated(c, who.role);
 			await c.query("insert into change_vote (plan, digest, role, title, vote, checks, fields, voted_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
 				p.id,
 				p.digest,
@@ -181,11 +191,12 @@ export function infra(cfg: Config) {
 			if (p.state !== "submitted") return refuse("wrong_state");
 			const who = await actor(c, r.by);
 			const ticket = p.body.incident ?? refuse("other_incident");
-			const t = await one(c, "select t.severity from ticket t join business b on b.id = t.business where t.id = $1 and b.entity = $2", [ticket, entity]);
-			if (!t) return refuse("unknown_ticket");
+			const k = await one(c, "select t.severity, t.business from ticket t join business b on b.id = t.business where t.id = $1 and b.entity = $2", [ticket, entity]);
+			if (!k) return refuse("unknown_ticket");
 			const closed = await one(c, "select from event where entity = $1 and type = 'ticket.transitioned' and payload ->> 'ticket' = $2 and payload ->> 'to' = 'closed'", [entity, ticket]);
-			const s1 = approveS1(p, who, { ticket, severity: String(t.severity), open: !closed }, r.at, cfg.tz);
+			const s1 = approveS1(p, who, { ticket, business: k.business as BusinessId, severity: String(k.severity), open: !closed }, r.at, cfg.tz);
 			if (!s1.ok) return refuse(s1.reason);
+			await infraDelegated(c, who.role);
 			const review = s1.review;
 			await c.query("insert into change_review (plan, ticket, approved_by, opened_at, due_at) values ($1, $2, $3, $4, $5)", [p.id, review.ticket, review.approved_by, review.opened_at, review.due_at]);
 			await step(c, p, "approve");
@@ -226,8 +237,7 @@ export function infra(cfg: Config) {
 			if (why) return refuse(why);
 			// A worker acts for its own business alone, and company hosting's worker for none.
 			if (worker.business !== p.body.business) return refuse("not_a_worker");
-			const d = await one(c, "select revoked from delegation where role = $1 and kind = $2 order by version desc limit 1", [r.by, ACTION_KINDS["infra.change"].permission]);
-			if (!d || d.revoked) return refuse("no_delegation");
+			await infraDelegated(c, r.by);
 			await c.query("insert into infra_grant (plan, digest, worker, region, resources, issued_by, issued_at, expires_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
 				g.plan,
 				g.digest,
@@ -255,13 +265,20 @@ export function infra(cfg: Config) {
 	});
 
 	// The executor's applier changes one resource for a worker. Only a live grant of the worker's own, on a delegated
-	// plan, that lists the resource with that change and size reaches the applier. The result is recorded once per
-	// resource, and once every listed resource succeeded the plan is applied; a failure fails it.
-	async function apply(r: { worker: RoleId; target: Target; applier: Applier; at: Instant }) {
+	// plan, that lists the resource with that change and size reaches the applier, and only while no owner stop, hold
+	// or write freeze stops the plan's business, as blockedBy() stops a capability. The result is recorded once per
+	// resource, and once every listed resource succeeded the plan is applied; a failure fails it and frees its cost.
+	async function apply(r: { worker: RoleId; target: Target; applier: Applier; at: Instant }): Promise<Outcome<{ plan: ChangePlanId; receipt: string; outcome: "succeeded" | "failed"; state: PlanState }>> {
 		const grants = (await pool.query("select g.* from infra_grant g join change_plan p on p.id = g.plan where g.worker = $1 and p.entity = $2 and p.state = 'delegated'", [r.worker, entity])).rows.map(grantOf);
-		const done = await applyChange(r.applier, r.worker, r.target, grants, r.at);
-		if (!done.ok) return { ok: false as const, reason: done.reason };
-		return run(async (c) => {
+		const covered = changeRefusal(r.worker, r.target, grants, r.at);
+		if (!covered.ok) return covered;
+		const { business } = (await one(pool, "select business from change_plan where id = $1", [covered.grant.plan])) as { business: BusinessId | null };
+		const stopped = await cfg.authority.blockers({ business, kind: "infra.change" }, r.at);
+		if (!stopped.ok) return stopped;
+		if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };
+		const done = await applyChange(r.applier, r.worker, r.target, [covered.grant], r.at);
+		if (!done.ok) return done;
+		const out = await run(async (c) => {
 			const p = await load(c, done.plan, true);
 			await c.query("insert into change_result (plan, resource, change, worker, receipt, outcome, applied_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict (plan, resource) do nothing", [
 				p.id,
@@ -284,6 +301,54 @@ export function infra(cfg: Config) {
 			}
 			return { plan: p.id, receipt: done.applied.receipt, outcome: done.applied.outcome, state };
 		});
+		if (!out.ok || out.value.state !== "failed") return out;
+		const freed = await free(out.value.plan, r.at);
+		return freed.ok ? out : freed;
+	}
+
+	// A failed or expired plan frees its cost: treasury releases each open reservation of its infra.change requests,
+	// the latest month first so a subscription stops, each under its own key so a retry releases what is left. A plan
+	// with a resource that already changed keeps its cost, since that resource still costs money.
+	async function free(plan: ChangePlanId, at: Instant): Promise<Outcome<null>> {
+		const open = await pool.query(
+			`select r.id from reservation r join action_request q on q.id = r.action_request
+			where q.action ->> 'kind' = 'infra.change' and q.action ->> 'plan' = $1 and r.state = 'open'
+			and not exists (select from change_result x where x.plan = $1 and x.outcome = 'succeeded') order by r.month desc nulls last`,
+			[plan],
+		);
+		for (const { id } of open.rows) {
+			const o = await t.release({ key: `${plan}/free/${id}`, reservation: id, at });
+			if (o.kind === "rejected") return { ok: false, reason: "treasury_rejected", treasury: o.reason };
+		}
+		return { ok: true, value: null };
+	}
+
+	// control's daily run: each plan whose expiry passed before it was applied moves to expired, and each failed or
+	// expired plan frees its cost. It returns the plans it expired, so a second run returns none.
+	async function expire(r: { at: Instant }): Promise<Outcome<ChangePlanId[]>> {
+		const due = await pool.query("select id from change_plan where entity = $1 and state in ('submitted', 'approved', 'reserved', 'delegated') and (body ->> 'expires_at')::timestamptz <= $2 order by id", [entity, r.at]);
+		const expired: ChangePlanId[] = [];
+		for (const { id } of due.rows) {
+			const moved = await run(async (c) => {
+				const p = await load(c, id, true);
+				if (nextState(p.state, "expire") === null || Date.parse(p.body.expires_at) > Date.parse(r.at)) return false;
+				await step(c, p, "expire");
+				await append(c, "change.expired", p.body.business, { plan: p.id, digest: p.digest, expires_at: p.body.expires_at }, null);
+				return true;
+			});
+			if (!moved.ok) return moved;
+			if (moved.value) expired.push(id);
+		}
+		const ended = await pool.query(
+			`select distinct p.id from change_plan p join action_request q on q.action ->> 'kind' = 'infra.change' and q.action ->> 'plan' = p.id
+			join reservation r on r.action_request = q.id where p.entity = $1 and p.state in ('failed', 'expired') and r.state = 'open'`,
+			[entity],
+		);
+		for (const { id } of ended.rows) {
+			const freed = await free(id, r.at);
+			if (!freed.ok) return freed;
+		}
+		return { ok: true, value: expired };
 	}
 
 	// The board's record of a plan, which links to the executor's result.
@@ -311,7 +376,7 @@ export function infra(cfg: Config) {
 		return q.ok ? cfg.authority.decide({ request: q.value.id, approver: r.approver, outcome: r.outcome, at: r.at }) : q;
 	};
 
-	return { submit, vote, approveIncident, decideSpend, reserve, delegate, apply, record };
+	return { submit, vote, approveIncident, decideSpend, reserve, delegate, apply, expire, record };
 }
 
 export type Infra = ReturnType<typeof infra>;
