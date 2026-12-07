@@ -42,6 +42,18 @@ test("the alert reads each heartbeat with its policy window, every watchdog inte
 	assert.match(template.variables.query ?? "", /where container == "heartbeats"/);
 });
 
+test("the switch deploys watching the watchdog heartbeat only, and watches both once the operator sets watchDailyReport", () => {
+	const param = (template as unknown as { parameters: Record<string, { type: string; defaultValue: unknown }> }).parameters.watchDailyReport;
+	assert.deepEqual([param?.type, param?.defaultValue], ["bool", false], "no daily report can land before the first venture");
+	const rule = one("Microsoft.Insights/scheduledQueryRules").properties as { criteria: { allOf: { query: string }[] } };
+	const query = rule.criteria.allOf[0]?.query ?? "";
+	const watched = /^\[concat\('let watched = dynamic\(', if\(parameters\('watchDailyReport'\), '([^']*)', '([^']*)'\), '\); ', variables\('query'\)\)\]$/.exec(query);
+	assert.ok(watched, query);
+	assert.deepEqual(JSON.parse(watched[1] ?? ""), [...HEARTBEATS], "with the daily report: every heartbeat");
+	assert.deepEqual(JSON.parse(watched[2] ?? ""), ["watchdog"], "at deploy: the watchdog only");
+	assert.match(template.variables.query ?? "", /^let beats = datatable\(beat: string, hours: int\) \[[^\]]*\] \| where beat in \(watched\);\n/);
+});
+
 // The query's own trim and parse of ObjectKey, applied as KQL applies them: trim() removes leading and trailing matches
 // of its regex, and a simple-mode parse matches its literals from the start, each column up to the next literal and
 // the last to the end (learn.microsoft.com/kusto/query/trim-function and /parse-operator, read 7 December 2026).
