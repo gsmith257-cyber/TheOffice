@@ -32,11 +32,25 @@ export const LAUNCH = "launch";
 // How a decision names the playbook it applied.
 export const ref = (p: { id: string; version: number }): string => `${p.id}@${p.version}`;
 
-// Whether `refs` name reviewed playbooks, at their versions in playbooks/, that decide an open case with this reason:
-// the case playbook whose trigger it is, or, for a launch case, launch playbooks. A decision names at least one.
-export function decides(pbs: Playbooks, reason: string, refs: readonly string[]): boolean {
-	const reviewed = new Set((reason === LAUNCH ? pbs.launch : pbs.cases.filter((p) => p.trigger === reason)).map(ref));
-	return refs.length > 0 && refs.every((r) => reviewed.has(r));
+// The outcome a gate run's record gives the launch case of `digest`: allow when no check failed, block otherwise, or
+// null when the record is not a gate run's record of that digest.
+export function gateOutcome(record: unknown, digest: unknown): "allow" | "block" | null {
+	const r = record as { offer_digest?: unknown; failures?: unknown } | null | undefined;
+	if (typeof digest !== "string" || r?.offer_digest !== digest || !Array.isArray(r.failures)) return null;
+	return r.failures.length === 0 ? "allow" : "block";
+}
+
+// Whether reviewed playbooks, at their versions in playbooks/, decide an open case as `d` does. The decision names at
+// least one. The case playbook whose trigger is the case's reason decides with the outcome it states. Launch playbooks
+// decide a launch case only through a gate run's record of the case's offer digest, with the outcome it gives.
+export function decides(pbs: Playbooks, facts: { reason: string; offer_digest?: unknown }, d: { outcome: string; playbooks?: unknown; launch?: unknown }): boolean {
+	const refs: unknown[] = Array.isArray(d.playbooks) ? d.playbooks : [];
+	if (facts.reason === LAUNCH) {
+		const reviewed = new Set(pbs.launch.map(ref));
+		return refs.length > 0 && refs.every((r) => reviewed.has(r as string)) && gateOutcome(d.launch, facts.offer_digest) === d.outcome;
+	}
+	const reviewed = new Set(pbs.cases.filter((p) => p.trigger === facts.reason && p.outcome === d.outcome).map(ref));
+	return refs.length > 0 && refs.every((r) => reviewed.has(r as string));
 }
 
 export function loadPlaybooks(): Playbooks {

@@ -1,17 +1,19 @@
 // The launch gate (docs/spec/11-legal-compliance.md#launch-gate, G-49). Each offer digest has one launch case. A gate
 // run in rehearsal evaluates every check that applies to the offer under its playbook and decides the case: allow
 // when every check passes, block otherwise, recording the digest, the rehearsal run and each playbook at its version.
-// That decision is the pass. control opens a checkout only while the launch case of the offer's current digest stands
-// decided allow with a pass under every playbook that applies, at its current version; in production, counsel must
-// also have confirmed every source and template the passing playbooks rest on. The environment is the processor
-// connector's own. Campaigns are meant to ask launchBlockers too; no sender does yet (spec 11, "What is not wired").
+// That decision is the pass, and only a gate run makes one: a decision without the run's record of the digest, or
+// whose record shows a failure, is none. control opens a checkout only while the launch case of the offer's current
+// digest stands decided allow with a pass under every playbook that applies, at its current version; in production,
+// counsel must also have confirmed every source and template the passing playbooks rest on. The environment is the
+// processor connector's own. Campaigns are meant to ask launchBlockers too; no sender does yet (spec 11, "What is not
+// wired").
 import type pg from "pg";
 import { openCheckout as stripeCheckout, type Receiver } from "../../connectors/processor/receive.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CHECKS } from "./checks.ts";
 import { type Ctx, dayAfter, decideCase, openCase, reopenCase, tx } from "./cases.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
-import { evaluate, type Failure, IN_FORCE, LAUNCH, type Playbooks, ref } from "./playbook.ts";
+import { evaluate, type Failure, gateOutcome, IN_FORCE, LAUNCH, type Playbooks, ref } from "./playbook.ts";
 import { type Offer, offerDigest, type Venture } from "./venture.ts";
 
 const LIB = loadLibrary();
@@ -19,18 +21,18 @@ const LIB = loadLibrary();
 // again well inside it.
 export const LAUNCH_REVIEW_DAYS = 30;
 
-type Pass = { case: string; state: string; outcome: string | null; playbooks: string[] };
+type Pass = { case: string; state: string; outcome: string | null; playbooks: string[]; launch: unknown };
 async function launchCase(c: pg.Pool | pg.PoolClient, o: Offer, digest: string): Promise<Pass | null> {
 	const r = (
 		await c.query(
-			`select c.id, c.state, d.payload ->> 'outcome' as outcome, coalesce(d.payload -> 'playbooks', '[]') as playbooks
+			`select c.id, c.state, d.payload ->> 'outcome' as outcome, coalesce(d.payload -> 'playbooks', '[]') as playbooks, d.payload -> 'launch' as launch
 			from event e join compliance_case c on c.id = e.payload ->> 'case'
 			left join lateral (select x.payload from event x where x.type = 'case.decided' and x.payload ->> 'case' = c.id order by x.seq desc limit 1) d on true
 			where e.type = 'case.opened' and e.business = $1 and e.payload ->> 'reason' = $2 and e.payload ->> 'offer_digest' = $3`,
 			[o.business, LAUNCH, digest],
 		)
 	).rows[0];
-	return r ? { case: String(r.id), state: String(r.state), outcome: r.outcome ?? null, playbooks: r.playbooks as string[] } : null;
+	return r ? { case: String(r.id), state: String(r.state), outcome: r.outcome ?? null, playbooks: r.playbooks as string[], launch: r.launch } : null;
 }
 
 export type LaunchRun = { case: string; digest: string; passed: boolean; failures: Failure[] };
@@ -56,8 +58,9 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 
 // Why checkout and campaigns for this offer are refused now under the playbooks in force; empty when they may run.
 export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
-	const pass = await launchCase(pool, o, offerDigest(LIB, o));
-	const allowed = pass?.state === "decided" && pass.outcome === "allow";
+	const digest = offerDigest(LIB, o);
+	const pass = await launchCase(pool, o, digest);
+	const allowed = pass?.state === "decided" && pass.outcome === "allow" && gateOutcome(pass.launch, digest) === "allow";
 	const due = pbs.launch.filter((p) => CHECKS[p.check].applies(o));
 	const out = due.filter((p) => !allowed || !pass.playbooks.includes(ref(p))).map((p) => `no_pass:${p.check}`);
 	if (environment === "production") {

@@ -18,7 +18,12 @@ const pb: CasePlaybook =
 		throw new Error(`playbooks/cases.json has no playbook for ${TRIGGER}`);
 	})();
 
-export type CountryRun = { submitted: { case: string; request: ActionRequestId; amount_cents: number }[]; decided: string[]; refused: { case: string; reason: string }[] };
+// The refund requests of the business on the charge that are open or done, which is what covers a charge with nothing
+// left beside the refunds Stripe reported.
+const COVERING = `select id from action_request where action ->> 'kind' = 'refund' and action ->> 'business' = $1 and action ->> 'original_charge' = $2
+	and state not in ('rejected', 'returned', 'expired', 'failed') order by id collate "C"`;
+
+export type CountryRun ={ submitted: { case: string; request: ActionRequestId; amount_cents: number }[]; decided: string[]; refused: { case: string; reason: string }[] };
 
 export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, o: { task: (business: BusinessId) => TaskId; at: Instant; expires_at: Instant }): Promise<CountryRun> {
 	const run: CountryRun = { submitted: [], decided: [], refused: [] };
@@ -28,22 +33,26 @@ export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, 
 		[ctx.entity, pb.trigger],
 	);
 	const review_on = dayAfter(o.at, pb.review_days);
+	const left = async (k: { business: BusinessId; charge: string }) => (await refundLeft(pool, ctx.entity, k.business, k.charge)) ?? 0;
 	for (const k of open.rows) {
-		const left = (await refundLeft(pool, ctx.entity, k.business, k.charge)) ?? 0;
 		let refund: { request: ActionRequestId; amount_cents: number } | null = null;
-		if (left > 0) {
-			const r = await a.submit({ requester: ctx.role, task: o.task(k.business), draft: { kind: "refund", entity: ctx.entity, business: k.business, charge: k.charge, amount_cents: left, expires_at: o.expires_at }, at: o.at });
-			if (!r.ok) {
+		const amount = await left(k);
+		if (amount > 0) {
+			const r = await a.submit({ requester: ctx.role, task: o.task(k.business), draft: { kind: "refund", entity: ctx.entity, business: k.business, charge: k.charge, amount_cents: amount, expires_at: o.expires_at }, at: o.at });
+			if (r.ok) {
+				refund = { request: r.value.request, amount_cents: amount };
+				run.submitted.push({ case: k.id, ...refund });
+			} else if (r.reason !== "refund_above_charge" || (await left(k)) > 0) {
 				run.refused.push({ case: k.id, reason: r.reason });
 				continue;
 			}
-			refund = { request: r.value.request, amount_cents: left };
-			run.submitted.push({ case: k.id, ...refund });
+			// Otherwise another run's refund, recorded since, covers the charge.
 		}
-		const conditions = [refund ? `refund ${refund.request} returns ${refund.amount_cents} cents to ${k.charge}` : `${k.charge} has nothing left to refund`];
+		const covering = refund ? [] : (await pool.query<{ id: string }>(COVERING, [k.business, k.charge])).rows.map((r) => r.id);
+		const conditions = [refund ? `refund ${refund.request} returns ${refund.amount_cents} cents to ${k.charge}` : `${k.charge} has nothing left to refund${covering.length ? `: ${covering.join(", ")} covers it` : ""}`];
 		// The transaction holds the chain heads, so no other run decides the case between the check and the decision.
 		const decided = await tx(pool, async (c) => {
-			if ((await caseState(c, k.id)) !== "open") return false;
+			if ((await caseState(c, ctx.entity, k.id)) !== "open") return false;
 			await decideCase(c, ctx, k.id, { outcome: pb.outcome, playbooks: [ref(pb)], conditions, review_on, refund }, o.at);
 			return true;
 		});

@@ -1,9 +1,10 @@
 // Compliance cases on Postgres, as office_control (docs/spec/03-domain-model.md#compliance-case-lifecycle, G-48).
 // A case's facts are its case.opened payload. Opening a case that names an affected action kind holds that action
-// class for the business in the same transaction; the hold.placed payload names the case. An open case is decided only
-// under reviewed playbooks that match it, and a referred case only by the human decision the owner records. Allow and
-// allow with conditions release the case's holds and record the conditions on the release; block and a referral keep
-// them. A decided case reopens at its review date and when a source it cites changes, and holds its action again.
+// class for the business in the same transaction; the hold.placed payload names the case. Every call acts only on a
+// case of its own entity. An open case is decided only under reviewed playbooks that match it, with the outcome they
+// give, and a referred case only by the human decision the owner records. Allow and allow with conditions release the
+// case's holds and record the conditions on the release; block and a referral keep them. A decided case reopens at its
+// review date and when a source it cites changes, and holds its action again.
 //
 // Lock order: every transaction calls lock_chain_heads() first (docs/spec/17-audit-and-transcripts.md).
 import type pg from "pg";
@@ -29,24 +30,39 @@ export type Decision = { outcome: Outcome; conditions: readonly string[]; review
 export const dayAfter = (at: Instant, days: number): string => new Date(Date.parse(at) + days * 86_400_000).toISOString().slice(0, 10);
 
 export class CaseRefused extends Error {
-	readonly reason: "wrong_state" | "no_matching_playbook" | "no_human_decision";
+	readonly reason: "unknown_case" | "wrong_state" | "no_matching_playbook" | "no_human_decision";
 	constructor(reason: CaseRefused["reason"], id: string) {
 		super(`${reason}: case ${id}`);
 		this.reason = reason;
 	}
 }
 
-const isHuman = (h: unknown): h is HumanDecision => {
-	const x = h as Partial<HumanDecision> | null | undefined;
-	return !!x && ["counsel", "accountant", "owner"].includes(x.by ?? "") && !!x.name?.trim() && /^\d{4}-\d{2}-\d{2}$/.test(x.decided_on ?? "");
+// A human decision on a case referred to `to`, recorded at `at`: by that person, with a name, on a real calendar day no
+// later than the day `at` falls on anywhere on Earth (UTC+14), since an entity has no time zone yet.
+const isHuman = (h: unknown, to: unknown, at: Instant): h is HumanDecision => {
+	const x = h as Record<keyof HumanDecision, unknown> | null | undefined;
+	const on = x?.decided_on;
+	const day = typeof on === "string" && /^\d{4}-\d{2}-\d{2}$/.test(on) ? Date.parse(`${on}T00:00:00.000Z`) : Number.NaN;
+	return (
+		!!x &&
+		["counsel", "accountant", "owner"].includes(x.by as string) &&
+		x.by === to &&
+		typeof x.name === "string" &&
+		x.name.trim() !== "" &&
+		!Number.isNaN(day) &&
+		new Date(day).toISOString().slice(0, 10) === on &&
+		day <= Date.parse(at) + 14 * 3_600_000
+	);
 };
 
-// Why the acting role may not make this decision on a case in this state, or null when it may.
-async function refusal(c: Db, ctx: Ctx, k: Row, d: Decision): Promise<CaseRefused["reason"] | null> {
+// Why the acting role may not make this decision on a case in this state, or null when it may. The owner is the role
+// named owner, as the authority's hold release reads it: roles carry no entity, and load() checked the case's.
+async function refusal(c: Db, ctx: Ctx, id: string, k: Row, d: Decision, at: Instant): Promise<CaseRefused["reason"] | null> {
 	if (k.state === "decided") return "wrong_state";
-	if (k.state === "open") return decides(IN_FORCE, k.facts.reason, Array.isArray(d.playbooks) ? d.playbooks : []) ? null : "no_matching_playbook";
+	if (k.state === "open") return decides(IN_FORCE, k.facts, d) ? null : "no_matching_playbook";
 	const owner = (await c.query("select from role where id = $1 and name = 'owner'", [ctx.role])).rowCount === 1;
-	return owner && isHuman(d.human) ? null : "no_human_decision";
+	const to = (await c.query("select payload ->> 'to' as to from event where type = 'case.referred' and payload ->> 'case' = $1 order by seq desc limit 1", [id])).rows[0]?.to;
+	return owner && isHuman(d.human, to, at) ? null : "no_human_decision";
 }
 
 export async function tx<T>(pool: pg.Pool, body: (c: Db) => Promise<T>): Promise<T> {
@@ -76,20 +92,21 @@ async function hold(c: Db, ctx: Ctx, id: string, business: BusinessId, kind: Act
 	return h;
 }
 
+// A case of the entity. A case of another entity is no case of the caller's, whatever its role.
 type Row = { business: BusinessId; state: CaseState; facts: Facts };
-async function load(c: Db | pg.Pool, id: string, lock: boolean): Promise<Row> {
+async function load(c: Db | pg.Pool, entity: LegalEntityId, id: string, lock: boolean): Promise<Row> {
 	const r = (
 		await c.query(
 			`select c.business, c.state, e.payload as facts from compliance_case c join event e on e.type = 'case.opened' and e.payload ->> 'case' = c.id
-			where c.id = $1${lock ? " for update of c" : ""}`,
-			[id],
+			where c.id = $1 and e.entity = $2${lock ? " for update of c" : ""}`,
+			[id, entity],
 		)
 	).rows[0];
-	if (!r) throw new CaseRefused("wrong_state", id);
+	if (!r) throw new CaseRefused("unknown_case", id);
 	return r as Row;
 }
 
-export const caseState = async (c: Db | pg.Pool, id: string): Promise<CaseState> => (await load(c, id, false)).state;
+export const caseState = async (c: Db | pg.Pool, entity: LegalEntityId, id: string): Promise<CaseState> => (await load(c, entity, id, false)).state;
 
 export async function openCase(c: Db, ctx: Ctx, business: BusinessId, facts: Facts, at: Instant): Promise<{ case: string; hold: string | null }> {
 	const id = newId("compliance_case");
@@ -102,8 +119,8 @@ const activeHolds = async (c: Db, id: string): Promise<string[]> =>
 	(await c.query("select h.id from hold h join event e on e.type = 'hold.placed' and e.payload ->> 'hold' = h.id where e.payload ->> 'case' = $1 and h.released_at is null", [id])).rows.map((r) => String(r.id));
 
 export async function decideCase(c: Db, ctx: Ctx, id: string, d: Decision, at: Instant): Promise<void> {
-	const k = await load(c, id, true);
-	const refused = await refusal(c, ctx, k, d);
+	const k = await load(c, ctx.entity, id, true);
+	const refused = await refusal(c, ctx, id, k, d, at);
 	if (refused) throw new CaseRefused(refused, id);
 	await c.query("update compliance_case set state = 'decided', review_on = $2 where id = $1", [id, d.review_on]);
 	await append(c, ctx, "case.decided", k.business, { case: id, ...d });
@@ -116,7 +133,7 @@ export async function decideCase(c: Db, ctx: Ctx, id: string, d: Decision, at: I
 
 // A referral goes to counsel or the owner as an owner exception; the action stays held until the human decision.
 export async function referCase(c: Db, ctx: Ctx, id: string, r: { to: "counsel" | "accountant" | "owner"; reason: string }, at: Instant): Promise<void> {
-	const k = await load(c, id, true);
+	const k = await load(c, ctx.entity, id, true);
 	if (k.state !== "open") throw new CaseRefused("wrong_state", id);
 	await c.query("update compliance_case set state = 'referred' where id = $1", [id]);
 	await append(c, ctx, "case.referred", k.business, { case: id, ...r });
@@ -127,7 +144,7 @@ export async function referCase(c: Db, ctx: Ctx, id: string, r: { to: "counsel" 
 }
 
 export async function reopenCase(c: Db, ctx: Ctx, id: string, reason: string, at: Instant): Promise<void> {
-	const k = await load(c, id, true);
+	const k = await load(c, ctx.entity, id, true);
 	if (k.state !== "decided") throw new CaseRefused("wrong_state", id);
 	await c.query("update compliance_case set state = 'open' where id = $1", [id]);
 	await append(c, ctx, "case.reopened", k.business, { case: id, reason });
@@ -147,7 +164,7 @@ export async function reopenDue(pool: pg.Pool, ctx: Ctx, at: Instant, changed: r
 	const out: string[] = [];
 	for (const r of due.rows)
 		await tx(pool, async (c) => {
-			if ((await load(c, r.id, true)).state !== "decided") return;
+			if ((await load(c, ctx.entity, r.id, true)).state !== "decided") return;
 			await reopenCase(c, ctx, r.id, r.dated ? "review_date" : "source_changed", at);
 			out.push(r.id);
 		});

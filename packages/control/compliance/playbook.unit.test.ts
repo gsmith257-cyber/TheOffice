@@ -5,7 +5,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { dayAfter } from "./cases.ts";
 import { CHECK_IDS, CHECKS } from "./checks.ts";
 import { loadLibrary, placeholders, render, sha256, sourceConfirmed, TemplateError, templateConfirmed } from "./library.ts";
-import { evaluate, lint, loadPlaybooks, mergePatch, runCheck } from "./playbook.ts";
+import { decides, evaluate, LAUNCH, lint, loadPlaybooks, mergePatch, ref, runCheck } from "./playbook.ts";
 import { offerDigest, type Venture } from "./venture.ts";
 
 const lib = loadLibrary();
@@ -79,6 +79,29 @@ test("Live: a source or template is confirmed exactly while counsel's record has
 		assert.equal(templateConfirmed({ ...t, counsel: record }), true, t.id);
 		assert.equal(templateConfirmed({ ...t, text: `${t.text}\nAmended.`, counsel: record }), false, `${t.id}: a changed template is unconfirmed again`);
 	}
+});
+
+test("A decision names reviewed playbooks at their versions in force, with the outcome they give: a case playbook's own, and for a launch case its gate run's record of the case's digest", () => {
+	const billing = { reason: "billing_country_outside_checkout_countries" };
+	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: ["case.billing_country@1"] }), true);
+	assert.equal(decides(pbs, billing, { outcome: "allow", playbooks: ["case.billing_country@1"] }), false, "its playbook states block");
+	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: ["case.billing_country@2"] }), false, "a version not in force");
+	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: [] }), false, "no playbook named");
+	assert.equal(decides(pbs, { reason: "refund_policy_question" }, { outcome: "block", playbooks: ["case.billing_country@1"] }), false, "another trigger");
+
+	const launch = { reason: LAUNCH, offer_digest: "d1" };
+	const refs = pbs.launch.map(ref);
+	const passed = { offer_digest: "d1", rehearsal: "rehearsal_1", failures: [] };
+	const failed = { ...passed, failures: [{ check: "refund_policy", reason: "processor_differs" }] };
+	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs, launch: passed }), true);
+	assert.equal(decides(pbs, launch, { outcome: "block", playbooks: refs, launch: failed }), true);
+	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs, launch: failed }), false, "its run failed");
+	assert.equal(decides(pbs, launch, { outcome: "block", playbooks: refs, launch: passed }), false, "its run passed");
+	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs }), false, "no gate run's record");
+	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs, launch: { ...passed, offer_digest: "d2" } }), false, "a record of another digest");
+	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: ["case.billing_country@1"], launch: passed }), false, "a case playbook");
+	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: pbs.launch.map((p) => `${p.id}@${p.version + 1}`), launch: passed }), false, "versions not in force");
+	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: refs, launch: failed }), false, "launch playbooks decide only a launch case");
 });
 
 test("A review date is the UTC day the given number of days after the instant", () => {

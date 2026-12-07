@@ -178,17 +178,17 @@ test("Lifecycle: an open case is decided only under a reviewed playbook that mat
 	await assert.rejects(decide(w.cx, { playbooks: [] }), /no_matching_playbook/);
 	await assert.rejects(decide(w.cx, { playbooks: ["case.billing_country@1"] }), /no_matching_playbook/, "a playbook whose trigger is another reason");
 	await assert.rejects(decide(w.ox, { human: counsel }), /no_matching_playbook/, "an open case goes to a human only by referral");
-	assert.equal(await caseState(s.control, opened.case), "open");
+	assert.equal(await caseState(s.control, w.entity, opened.case), "open");
 
 	await tx(s.control, (c) => referCase(c, w.cx, opened.case, { to: "counsel", reason: "no playbook covers it" }, T1));
 	await assert.rejects(decide(w.cx, { human: counsel }), /no_human_decision/, "Compliance cannot record the human decision");
 	await assert.rejects(decide(w.ox, {}), /no_human_decision/);
 	await assert.rejects(decide(w.ox, { playbooks: ["case.billing_country@1"] }), /no_human_decision/);
-	assert.equal(await caseState(s.control, opened.case), "referred");
+	assert.equal(await caseState(s.control, w.entity, opened.case), "referred");
 	assert.deepEqual((await activeHolds(opened.case)).map((h) => h.kind), ["refund"], "nothing refused released the hold");
 
 	await decide(w.ox, { human: counsel });
-	assert.equal(await caseState(s.control, opened.case), "decided");
+	assert.equal(await caseState(s.control, w.entity, opened.case), "decided");
 	assert.deepEqual(await activeHolds(opened.case), []);
 	assert.deepEqual((await events(w, "case.decided", opened.case)).map((d) => d.human), [counsel]);
 });
@@ -224,7 +224,7 @@ test("Lifecycle: a playbook decides with the outcome it states at its version, a
 		{ ...counsel, decided_on: dayAfterLatest },
 	])
 		await assert.rejects(decide(w.ox, referred, { human }), refusedFor("no_human_decision"), JSON.stringify(human));
-	assert.equal(await caseState(s.control, referred), "referred");
+	assert.equal(await caseState(s.control, w.entity, referred), "referred");
 	await decide(w.ox, referred, { human: { ...counsel, decided_on: latest } });
 
 	// A human decision names counsel, the accountant or the owner, whatever the referral named.
@@ -244,6 +244,7 @@ test("Lifecycle: no caller decides, refers or reopens a case of another entity, 
 	await assert.rejects(tx(s.control, (c) => decideCase(c, b.ox, held.case, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, T1)), refusedFor("unknown_case"));
 	assert.equal((await s.admin.query("select from event where type = 'case.decided' and payload ->> 'case' = any($1)", [[billing.case, held.case]])).rowCount, 0);
 	assert.deepEqual((await activeHolds(held.case)).map((h) => h.kind), ["refund"]);
+	await assert.rejects(caseState(s.control, b.entity, held.case), refusedFor("unknown_case"));
 
 	await tx(s.control, (c) => decideCase(c, a.ox, held.case, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, T1));
 	await assert.rejects(tx(s.control, (c) => reopenCase(c, b.cx, held.case, "source_changed", T1)), refusedFor("unknown_case"));
@@ -288,7 +289,7 @@ test("G-48: opening a case holds its action class in the same transaction, a cap
 	assert.deepEqual((await activeHolds(opened.case)).map((h) => h.kind), ["refund"]);
 	assert.equal((await s.admin.query("select from event where type = 'hold.placed' and payload ->> 'case' = $1", [opened.case])).rowCount, 1);
 	await tx(s.control, (c) => referCase(c, w.cx, opened.case, { to: "counsel", reason: "no playbook covers it" }, T1));
-	assert.equal(await caseState(s.control, opened.case), "referred");
+	assert.equal(await caseState(s.control, w.entity, opened.case), "referred");
 	assert.equal((await s.admin.query("select from event where type = 'owner.exception_opened' and payload ->> 'case' = $1", [opened.case])).rowCount, 1);
 
 	const sub = ok(await w.a.submit({ requester: w.role.gm, task: w.task, draft: { kind: "refund", entity: w.entity, business: w.business, charge: sale.charge, amount_cents: 100, expires_at: WEEK }, at: T1 }));
@@ -318,7 +319,7 @@ test("G-48: a decided case reopens at its review date and when a source it cites
 	await decideByCounsel(w, citing.case, "allow", [], "2027-06-01");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-06T23:59:59.000Z" as Instant, []), []);
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, []), [dated.case]);
-	assert.equal(await caseState(s.control, dated.case), "open");
+	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
 	assert.deepEqual((await activeHolds(dated.case)).map((h) => h.kind), ["mail.send"], "the reopened case holds its action again");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, ["cfr-16-316.2p"]), [], "a source it does not cite");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, ["cfr-16-316.5"]), [citing.case]);
@@ -348,16 +349,16 @@ test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout co
 	// A refund the authority refuses leaves the case open for the next run.
 	const refused = await refundCountryCases(s.control, w.cx, w.a, { task: () => "task_00000000000000000000000000" as TaskId, at: T1, expires_at: WEEK });
 	assert.deepEqual(refused, { submitted: [], decided: [], refused: [{ case: id, reason: "wrong_business" }] });
-	assert.equal(await caseState(s.control, id), "open");
+	assert.equal(await caseState(s.control, w.entity, id), "open");
 	assert.deepEqual(await events(w, "case.decided", id), []);
 
 	const run = await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK });
 	assert.deepEqual(run.submitted.map((x) => [x.case, x.amount_cents]), [[id, 3900]]);
 	assert.deepEqual([run.decided, run.refused], [[id], []]);
-	assert.equal(await caseState(s.control, other.case), "open", "the run leaves a case of another reason alone");
+	assert.equal(await caseState(s.control, w.entity, other.case), "open", "the run leaves a case of another reason alone");
 	const q = (await s.admin.query("select requester, state, action from action_request where id = $1", [run.submitted[0]?.request])).rows[0];
 	assert.deepEqual([q.requester, q.state, q.action.kind, q.action.original_charge, Number(q.action.amount_cents)], [w.role.compliance, "pending_approval", "refund", sale.charge, 3900]);
-	assert.equal(await caseState(s.control, id), "decided");
+	assert.equal(await caseState(s.control, w.entity, id), "decided");
 	const [decided] = await events(w, "case.decided", id);
 	assert.deepEqual([decided.outcome, decided.playbooks, decided.review_on], ["block", ["case.billing_country@1"], daysAfterT1(7)]);
 	assert.deepEqual(await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK }), { submitted: [], decided: [], refused: [] }, "a second run submits nothing");
@@ -376,6 +377,7 @@ test("G-51: two runs at once submit one refund of what the charge has left, deci
 	const { sale, id } = await caSale(w);
 	const runs = await Promise.allSettled([0, 1].map(() => refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK })));
 	assert.deepEqual(runs.map((r) => r.status), ["fulfilled", "fulfilled"], JSON.stringify(runs.map((r) => (r.status === "rejected" ? String(r.reason) : null))));
+	assert.deepEqual(runs.map((r) => (r.status === "fulfilled" ? r.value.refused : null)), [[], []], "the refund that covers the charge is no refusal of the case");
 	const requested = (await s.admin.query("select (action ->> 'amount_cents')::int as amount from action_request where action ->> 'original_charge' = $1", [sale.charge])).rows.map((r) => r.amount);
 	assert.deepEqual(requested, [4900]);
 	assert.equal((await events(w, "case.decided", id)).length, 1);
