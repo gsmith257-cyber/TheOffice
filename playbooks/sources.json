@@ -1,0 +1,114 @@
+{
+	"note": "The sources the launch-gate playbooks cite, with the text each quotes and the date it was read. Quotes are not legal advice. Every source is unconfirmed by counsel until counsel fills its `counsel` record: who confirmed it, on which day, and the SHA-256 of the quote they confirmed. A changed quote no longer matches that hash, so it reads as unconfirmed again.",
+	"sources": [
+		{
+			"id": "cfr-16-316.2p",
+			"cite": "16 C.F.R. § 316.2(p)",
+			"url": "https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-316/section-316.2",
+			"read_on": "2026-12-07",
+			"quote": "“Valid physical postal address” means the sender's current street address, a Post Office box the sender has accurately registered with the United States Postal Service, or a private mailbox the sender has accurately registered with a commercial mail receiving agency that is established pursuant to United States Postal Service regulations.",
+			"counsel": null
+		},
+		{
+			"id": "cfr-16-316.5",
+			"cite": "16 C.F.R. § 316.5",
+			"url": "https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-316/section-316.5",
+			"read_on": "2026-12-07",
+			"quote": "Neither a sender nor any person acting on behalf of a sender may require that any recipient pay any fee, provide any information other than the recipient's electronic mail address and opt-out preferences, or take any other steps except sending a reply electronic mail message or visiting a single Internet Web page, in order to:",
+			"counsel": null
+		},
+		{
+			"id": "usc-15-7704",
+			"cite": "15 U.S.C. § 7704 (CAN-SPAM)",
+			"url": "https://uscode.house.gov/view.xhtml?req=granuleid:USC-prelim-title15-section7704&num=0&edition=prelim",
+			"read_on": null,
+			"quote": null,
+			"unread": "uscode.house.gov, govinfo.gov and law.cornell.edu did not answer from the builder environment on 2026-12-07",
+			"counsel": null
+		},
+		{
+			"id": "cfr-16-465.2",
+			"cite": "16 C.F.R. § 465.2(a)",
+			"url": "https://www.ecfr.gov/current/title-16/chapter-I/subchapter-D/part-465/section-465.2",
+			"read_on": "2026-12-07",
+			"quote": "It is an unfair or deceptive act or practice and a violation of this part for a business to write, create, or sell a consumer review, consumer testimonial, or celebrity testimonial that materially misrepresents, expressly or by implication: (1) That the reviewer or testimonialist exists; (2) That the reviewer or testimonialist used or otherwise had experience with the product, service, or business that is the subject of the review or testimonial; or (3) The reviewer's or testimonialist's experience with the product, service, or business that is the subject of the review or testimonial.",
+			"counsel": null
+		},
+		{
+			"id": "cfr-16-465.4",
+			"cite": "16 C.F.R. § 465.4",
+			"url": "https://www.ecfr.gov/current/title-16/chapter-I/subchapter-D/part-465/section-465.4",
+			"read_on": "2026-12-07",
+			"quote": "It is an unfair or deceptive act or practice and a violation of this part for a business to provide compensation or other incentives in exchange for, or conditioned expressly or by implication on, the writing or creation of consumer reviews expressing a particular sentiment, whether positive or negative, regarding the product, service, or business that is the subject of the review.",
+			"counsel": null
+		},
+		{
+			"id": "cfr-16-465.7b",
+			"cite": "16 C.F.R. § 465.7(b)",
+			"url": "https://www.ecfr.gov/current/title-16/chapter-I/subchapter-D/part-465/section-465.7",
+			"read_on": "2026-12-07",
+			"quote": "For a business to materially misrepresent, expressly or by implication, that the consumer reviews of one or more of the products or services it sells displayed in a portion of its website or platform dedicated in whole or in part to receiving and displaying consumer reviews represent most or all the reviews submitted to the website or platform when reviews are being suppressed ( i.e., not displayable) based upon their ratings or their negative sentiment.",
+			"counsel": null
+		},
+		{
+			"id": "cfr-16-435.2a",
+			"cite": "16 C.F.R. § 435.2(a)(1)",
+			"url": "https://www.ecfr.gov/current/title-16/chapter-I/subchapter-D/part-435/section-435.2",
+			"read_on": "2026-12-07",
+			"quote": "To solicit any order for the sale of merchandise to be ordered by the buyer through the mail, via the Internet, or by telephone unless, at the time of the solicitation, the seller has a reasonable basis to expect that it will be able to ship any ordered merchandise to the buyer: (i) Within that time clearly and conspicuously stated in any such solicitation; or (ii) If no time is clearly and conspicuously stated, within thirty (30) days after receipt of a properly completed order from the buyer.",
+			"counsel": null
+		},
+		{
+			"id": "cfr-16-435.2b",
+			"cite": "16 C.F.R. § 435.2(b)(1)",
+			"url": "https://www.ecfr.gov/current/title-16/chapter-I/subchapter-D/part-435/section-435.2",
+			"read_on": "2026-12-07",
+			"quote": "Where a seller is unable to ship merchandise within the applicable time set forth in paragraph (a)(1) of this section, to fail to offer to the buyer, clearly and conspicuously and without prior demand, an option either to consent to a delay in shipping or to cancel the buyer`s order and receive a prompt refund.",
+			"counsel": null
+		},
+		{
+			"id": "utah-13-77-103",
+			"cite": "Utah Code § 13-77-103(1)(a), effective 7 May 2025",
+			"url": "https://le.utah.gov/xcode/Title13/Chapter77/C13-77-S103_2025050720250507.html",
+			"read_on": "2026-12-07",
+			"quote": "A supplier that uses generative artificial intelligence to interact with an individual in connection with a consumer transaction shall disclose to the individual that the individual is interacting with generative artificial intelligence and not a human, if the individual asks or otherwise prompts the supplier about whether artificial intelligence is being used.",
+			"counsel": null
+		},
+		{
+			"id": "cal-bpc-17941",
+			"cite": "Cal. Bus. & Prof. Code § 17941",
+			"url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=BPC&sectionNum=17941",
+			"read_on": null,
+			"quote": null,
+			"unread": "leginfo.legislature.ca.gov answers the builder environment with a bot challenge (HTTP 403, 2026-12-07); counsel or the Legislature's bulk download supplies the text",
+			"counsel": null
+		},
+		{
+			"id": "provider-usage-policy",
+			"cite": "The model provider's usage policy on consumer-facing agents",
+			"url": null,
+			"read_on": null,
+			"quote": null,
+			"unread": "the operator records the policy's URL and the clause that requires the disclosure",
+			"counsel": null
+		},
+		{
+			"id": "usc-15-8403",
+			"cite": "15 U.S.C. § 8403 (ROSCA)",
+			"url": "https://uscode.house.gov/view.xhtml?req=granuleid:USC-prelim-title15-section8403&num=0&edition=prelim",
+			"read_on": null,
+			"quote": null,
+			"unread": "uscode.house.gov, govinfo.gov and law.cornell.edu did not answer from the builder environment on 2026-12-07",
+			"counsel": null
+		},
+		{
+			"id": "cal-bpc-17602",
+			"cite": "Cal. Bus. & Prof. Code § 17602, as amended effective 1 July 2025",
+			"url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=BPC&sectionNum=17602",
+			"read_on": null,
+			"quote": null,
+			"unread": "leginfo.legislature.ca.gov answers the builder environment with a bot challenge (HTTP 403, 2026-12-07); counsel or the Legislature's bulk download supplies the text",
+			"counsel": null
+		}
+	]
+}
