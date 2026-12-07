@@ -3,7 +3,8 @@
 // left, through the ordinary approval path: the routed approver decides it as any refund, so no person files it and
 // no one skips approval. A refund the authority refuses leaves the case open for the next run. The authority checks
 // what is left again when it records the refund, so two runs at once submit one refund, and a case another run
-// decided meanwhile is left as that run decided it.
+// decided meanwhile is left as that run decided it. A refund another run's refund made too large is no refusal: the
+// decision names the refund that covers the charge.
 import type pg from "pg";
 import { type Authority, refundLeft } from "../authority/authority.ts";
 import type { ActionRequestId, BusinessId, TaskId } from "../../core/ids.ts";
@@ -23,7 +24,7 @@ const pb: CasePlaybook =
 const COVERING = `select id from action_request where action ->> 'kind' = 'refund' and action ->> 'business' = $1 and action ->> 'original_charge' = $2
 	and state not in ('rejected', 'returned', 'expired', 'failed') order by id collate "C"`;
 
-export type CountryRun ={ submitted: { case: string; request: ActionRequestId; amount_cents: number }[]; decided: string[]; refused: { case: string; reason: string }[] };
+export type CountryRun = { submitted: { case: string; request: ActionRequestId; amount_cents: number }[]; decided: string[]; refused: { case: string; reason: string }[] };
 
 export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, o: { task: (business: BusinessId) => TaskId; at: Instant; expires_at: Instant }): Promise<CountryRun> {
 	const run: CountryRun = { submitted: [], decided: [], refused: [] };

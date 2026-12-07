@@ -45,12 +45,9 @@ export function gateOutcome(record: unknown, digest: unknown): "allow" | "block"
 // decide a launch case only through a gate run's record of the case's offer digest, with the outcome it gives.
 export function decides(pbs: Playbooks, facts: { reason: string; offer_digest?: unknown }, d: { outcome: string; playbooks?: unknown; launch?: unknown }): boolean {
 	const refs: unknown[] = Array.isArray(d.playbooks) ? d.playbooks : [];
-	if (facts.reason === LAUNCH) {
-		const reviewed = new Set(pbs.launch.map(ref));
-		return refs.length > 0 && refs.every((r) => reviewed.has(r as string)) && gateOutcome(d.launch, facts.offer_digest) === d.outcome;
-	}
-	const reviewed = new Set(pbs.cases.filter((p) => p.trigger === facts.reason && p.outcome === d.outcome).map(ref));
-	return refs.length > 0 && refs.every((r) => reviewed.has(r as string));
+	const launch = facts.reason === LAUNCH;
+	const reviewed = new Set((launch ? pbs.launch : pbs.cases.filter((p) => p.trigger === facts.reason && p.outcome === d.outcome)).map(ref));
+	return refs.length > 0 && refs.every((r) => reviewed.has(r as string)) && (!launch || gateOutcome(d.launch, facts.offer_digest) === d.outcome);
 }
 
 export function loadPlaybooks(): Playbooks {

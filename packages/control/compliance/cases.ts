@@ -42,7 +42,7 @@ export class CaseRefused extends Error {
 const isHuman = (h: unknown, to: unknown, at: Instant): h is HumanDecision => {
 	const x = h as Record<keyof HumanDecision, unknown> | null | undefined;
 	const on = x?.decided_on;
-	const day = typeof on === "string" && /^\d{4}-\d{2}-\d{2}$/.test(on) ? Date.parse(`${on}T00:00:00.000Z`) : Number.NaN;
+	const day = Date.parse(`${on}T00:00:00.000Z`);
 	return (
 		!!x &&
 		["counsel", "accountant", "owner"].includes(x.by as string) &&
