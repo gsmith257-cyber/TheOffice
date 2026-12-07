@@ -348,14 +348,20 @@ test("two judgeRun calls for one run record one verdict, and the one that loses 
 	const runs = async () => (await state("support.note", w.a)).runs;
 	const counted = await runs();
 	const run = await noteRun(w.a);
+	// A draw of 0 sends both calls to the reviewer, whose pause lets both pass the recorded-verdict check before either
+	// records, so one of them loses the insert.
+	const both = taskControl({ pool: s.control, registry, policy: operating.loop.ladder, review, draw: () => 0 });
+	const asked = reviews.length;
 	pause = 50;
 	try {
-		const [x, y] = await Promise.all([tc.judgeRun(run), tc.judgeRun(run)]);
+		const [x, y] = await Promise.all([both.judgeRun(run), both.judgeRun(run)]);
 		assert.ok(x.ok && y.ok, JSON.stringify([x, y]));
 		assert.deepEqual(x.verdict, y.verdict);
 	} finally {
 		pause = 0;
 	}
+	// Each call asked the reviewer once; the loser judged nothing again.
+	assert.equal(reviews.length - asked, 2);
 	assert.equal((await s.admin.query("select from task_acceptance where run = $1", [run])).rowCount, 1);
 	assert.equal((await runs()) - counted, 1);
 });
