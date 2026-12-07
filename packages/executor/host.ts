@@ -1,0 +1,79 @@
+// The mail connector's two public HTTPS endpoints, served together on one host (build plan PR-09a): PR-11's
+// change-notification webhook at each subscription's notification URL, and its unsubscribe endpoint at the base the
+// adapter's Config.unsubscribe names. A notification is answered first, within Graph's 10 seconds, and the wakes it
+// verified run after, one at a time. The unsubscribe route goes to control's port, which writes mail_suppression as
+// office_control; the executor never writes that table.
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { Instant } from "../core/treasury/keys.ts";
+import { type Subscription, type Wake, webhook } from "../connectors/m365-mail/inbound.ts";
+
+export type Page = { status: number; contentType: string; body: string };
+export type HostRequest = { method: string; url: string; body: string };
+
+export type HostConfig<S extends Subscription> = {
+	// The path of every subscription's notification URL, such as /graph/notify.
+	notifyPath: string;
+	// The path of Config.unsubscribe.base, such as /unsubscribe. A link is <base>/<token>.
+	unsubscribePath: string;
+	subscriptions: () => Promise<readonly S[]>;
+	wake: (w: Wake & { subscription: S }) => Promise<unknown>;
+	unsubscribe: (req: { method: string; url: string }, at: Instant) => Promise<Page>;
+	now: () => Instant;
+	// A wake that threw. Its notification was answered already, so Graph does not resend it; the hourly
+	// mail.subscriptions cycle and the next notification's delta round recover what it missed.
+	failed: (e: unknown) => void;
+};
+
+const text = (status: number, body: string): Page => ({ status, contentType: "text/plain; charset=utf-8", body });
+
+export function mailHost<S extends Subscription>(cfg: HostConfig<S>): (req: HostRequest) => Promise<{ page: Page; after: () => Promise<void> }> {
+	let queue: Promise<void> = Promise.resolve();
+	const none = async () => {};
+	return async (req) => {
+		const url = new URL(req.url, "https://host.invalid");
+		if (url.pathname === cfg.notifyPath) {
+			// A validation request is answered before any read, so a slow database cannot fail it.
+			const subs = url.searchParams.has("validationToken") ? new Map<string, S>() : new Map((await cfg.subscriptions()).map((s) => [s.id, s]));
+			const r = webhook(req, subs);
+			const wakes = r.wakes as (Wake & { subscription: S })[];
+			const after = () => {
+				for (const w of wakes) queue = queue.then(() => cfg.wake(w)).then(none, cfg.failed);
+				return queue;
+			};
+			return { page: { status: r.status, contentType: r.contentType, body: r.body }, after };
+		}
+		if (url.pathname.startsWith(`${cfg.unsubscribePath}/`)) return { page: await cfg.unsubscribe(req, cfg.now()), after: none };
+		return { page: text(404, "not found"), after: none };
+	};
+}
+
+// The largest body the host reads. A Graph notification collection is far smaller.
+export const MAX_BODY_BYTES = 1 << 20;
+
+async function bodyOf(req: IncomingMessage): Promise<string | null> {
+	const parts: Buffer[] = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += (chunk as Buffer).length;
+		if (size > MAX_BODY_BYTES) return null;
+		parts.push(chunk as Buffer);
+	}
+	return Buffer.concat(parts).toString("utf8");
+}
+
+// The HTTP listener. TLS ends in front of it, at the host's ingress.
+export function serve(handle: ReturnType<typeof mailHost>, failed: (e: unknown) => void): Server {
+	return createServer((req, res) => {
+		(async () => {
+			const body = await bodyOf(req);
+			const { page, after } = body === null ? { page: text(413, "too large"), after: async () => {} } : await handle({ method: req.method ?? "GET", url: req.url ?? "/", body });
+			res.writeHead(page.status, { "content-type": page.contentType });
+			res.end(page.body);
+			await after();
+		})().catch((e) => {
+			failed(e);
+			if (!res.headersSent) res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+			res.end();
+		});
+	});
+}

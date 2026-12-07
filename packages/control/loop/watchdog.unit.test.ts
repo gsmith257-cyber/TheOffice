@@ -1,0 +1,151 @@
+// The watchdog's checks and the cycle registry, on fixtures (build plan PR-09a, Unit; gate G-33). Each check fires on a
+// fixture that trips it and stays silent on one that does not.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { CYCLES, cron, cycleNamed, deadlineOf, outputProblems, plan, supervisor, zoned } from "./cycles.ts";
+import { type Alert, CHECKS, type Limits, limitsOf, pass, type Run, type Snapshot } from "./watchdog.ts";
+
+const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const L: Limits = limitsOf(operating, { bank_feed_max_age_hours: 48 });
+const H = 3_600_000;
+const DAY = 24 * H;
+const NOW = Date.parse("2026-12-09T15:00:00.000Z");
+const TZ = "America/Denver";
+
+const empty: Snapshot = { now: NOW, runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null };
+const fire = (check: keyof typeof CHECKS, s: Partial<Snapshot>): Alert[] => CHECKS[check]({ ...empty, ...s }, L);
+const to = (a: readonly Alert[]) => a.flatMap((x) => x.to.map((r) => r.title)).sort();
+const run = (over: Partial<Run> = {}): Run => ({ cycle: "reconcile.daily", business: null, planned: NOW - 10 * H, deadline: NOW - 3 * H, owner: "controller", state: null, ...over });
+
+test("the limits come from the operating policy", () => {
+	assert.equal(L.p0_ceo_hours, operating.loop.watchdog.p0_ceo_hours);
+	assert.equal(L.idle_worker_days, operating.staffing.idle_days_before_retirement);
+	assert.equal(L.route_switch_bps, operating.plan_usage.switch_at_bps);
+});
+
+test("Unit: a cycle past its deadline records cycle.missed and alerts the cycle owner's supervisor", () => {
+	const a = fire("cycles", { runs: [run()] });
+	assert.deepEqual(to(a), ["ceo"], "the Controller's supervisor is the CEO");
+	assert.deepEqual(a[0]?.acts, [{ act: "record_missed", run: { cycle: "reconcile.daily", business: null, planned: NOW - 10 * H, deadline: NOW - 3 * H } }]);
+	// A GM's review goes to the business's director when it has one, and to the CEO while it has none.
+	const gm = run({ cycle: "venture.daily_review", business: "biz_a", owner: "gm" });
+	assert.deepEqual(to(fire("cycles", { runs: [gm] })), ["ceo"]);
+	assert.deepEqual(to(fire("cycles", { runs: [gm], directors: new Set(["biz_a"]) })), ["director"]);
+	assert.deepEqual(to(fire("cycles", { runs: [run({ owner: "control", cycle: "money.invariants" })] })), ["platform_lead"]);
+	// Silent: the run completed, or its deadline has not passed.
+	assert.deepEqual(fire("cycles", { runs: [run({ state: "completed" })] }), []);
+	assert.deepEqual(fire("cycles", { runs: [run({ deadline: NOW + H })] }), []);
+	// An earlier miss stays recorded, but once the next run completes the alert clears.
+	assert.deepEqual(fire("cycles", { runs: [run({ planned: NOW - 34 * H, deadline: NOW - 27 * H, state: "missed" }), run({ state: "completed" })] }), []);
+});
+
+test("Unit: a second miss of a cycle in a week alerts the owner", () => {
+	const first = run({ planned: NOW - 6 * DAY - 10 * H, deadline: NOW - 6 * DAY - 3 * H, state: "missed" });
+	assert.deepEqual(to(fire("cycles", { runs: [first, run()] })), ["ceo", "owner"]);
+	const old = run({ planned: NOW - 8 * DAY - 10 * H, deadline: NOW - 8 * DAY - 3 * H, state: "missed" });
+	assert.deepEqual(to(fire("cycles", { runs: [old, run()] })), ["ceo"], "a miss more than a week before does not count");
+	const other = run({ cycle: "subscription.daily_review", owner: "control", planned: NOW - 2 * DAY, deadline: NOW - 2 * DAY + H, state: "missed" });
+	assert.deepEqual(to(fire("cycles", { runs: [other, run()] })).filter((t) => t === "owner"), [], "another cycle's miss does not count");
+});
+
+const task = (over: Partial<Snapshot["tasks"][number]> = {}): Snapshot["tasks"][number] => ({ id: "task_1", business: "biz_a", owner: "worker", priority: "P2", state: "open", created: NOW - H, deadline: NOW + H, ...over });
+
+test("Unit: the P0 queue check goes to the CEO after 2 hours and the owner after 8", () => {
+	assert.deepEqual(to(fire("p0", { tasks: [task({ priority: "P0", created: NOW - 3 * H })] })), ["ceo"]);
+	assert.deepEqual(to(fire("p0", { tasks: [task({ priority: "P0", created: NOW - 9 * H })] })), ["ceo", "owner"]);
+	assert.deepEqual(fire("p0", { tasks: [task({ priority: "P0", created: NOW - H }), task({ priority: "P1", created: NOW - 9 * H }), task({ priority: "P0", created: NOW - 9 * H, state: "done" })] }), []);
+});
+
+test("Unit: the tasks check alerts the task owner's supervisor when a task passes its deadline", () => {
+	assert.deepEqual(to(fire("tasks", { tasks: [task({ deadline: NOW - 1 })] })), ["gm"]);
+	assert.deepEqual(fire("tasks", { tasks: [task(), task({ deadline: NOW - 1, state: "cancelled" })] }), []);
+});
+
+const account = (over: Partial<Snapshot["accounts"][number]> = {}): Snapshot["accounts"][number] => ({ id: "acct_1", used_bps: 1000, week_start: NOW - 5 * DAY, warning: false, suspended: false, ...over });
+
+test("Unit: the plan routes check fires when every account passed its threshold, one burns 80% early, or one is warned", () => {
+	assert.deepEqual(to(fire("routes", { accounts: [account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 9000 })] })), ["ceo"]);
+	assert.deepEqual(to(fire("routes", { accounts: [account({ used_bps: 8100, week_start: NOW - 2 * DAY }), account({ id: "acct_2" })] })), ["ceo"]);
+	const warned = fire("routes", { accounts: [account({ warning: true }), account({ id: "acct_2" })] });
+	assert.deepEqual(to(warned), ["ceo", "owner"]);
+	assert.deepEqual(warned[0]?.acts, [{ act: "leave_routing", account: "acct_1" }]);
+	assert.deepEqual(fire("routes", { accounts: [account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 7000 })] }), []);
+	assert.deepEqual(fire("routes", { accounts: [] }), []);
+});
+
+test("Unit: the bank feed check goes to the Controller and the owner once the feed is stale", () => {
+	assert.deepEqual(to(fire("feed", { feed: { as_of: NOW - 49 * H } })), ["controller", "owner"]);
+	assert.deepEqual(to(fire("feed", { feed: { as_of: null } })), ["controller", "owner"]);
+	assert.deepEqual(fire("feed", { feed: { as_of: NOW - 47 * H } }), []);
+});
+
+test("Unit: an owner exception older than 7 days goes to the top of the owner's weekly batch", () => {
+	assert.deepEqual(to(fire("owner_queue", { exceptions: [{ id: "ox_1", opened: NOW - 8 * DAY }] })), ["owner_batch"]);
+	assert.deepEqual(fire("owner_queue", { exceptions: [{ id: "ox_1", opened: NOW - 6 * DAY }] }), []);
+});
+
+test("Unit: a cap hit goes to the Platform lead", () => {
+	assert.deepEqual(to(fire("caps", { caps: [{ cap: "children_per_task", subject: "task_1", at: NOW - H }] })), ["platform_lead"]);
+	assert.deepEqual(fire("caps", { caps: [] }), []);
+});
+
+test("Unit: a staffing request waiting a business day, or a worker idle 14 days, goes to the CEO, and the idle worker is retired", () => {
+	// 2026-12-09 is a Wednesday: a request opened Monday at 15:00 has waited two business days.
+	assert.deepEqual(to(fire("staffing", { requests: [{ id: "stf_1", opened: NOW - 2 * DAY, answered: false }] })), ["ceo"]);
+	const idle = fire("staffing", { workers: [{ role: "role_w", business: "biz_a", last_task: NOW - 15 * DAY }] });
+	assert.deepEqual(to(idle), ["ceo"]);
+	assert.deepEqual(idle[0]?.acts, [{ act: "retire", role: "role_w" }]);
+	// A request opened Friday 15:00 has waited no business day by Monday 09:00.
+	const monday = Date.parse("2026-12-14T09:00:00.000Z");
+	assert.deepEqual(CHECKS.staffing({ ...empty, now: monday, requests: [{ id: "stf_2", opened: Date.parse("2026-12-11T15:00:00.000Z"), answered: false }] }, L), []);
+	assert.deepEqual(fire("staffing", { requests: [{ id: "stf_1", opened: NOW - 2 * DAY, answered: true }], workers: [{ role: "role_w", business: null, last_task: NOW - 13 * DAY }] }), []);
+});
+
+test("Unit: a failed money invariant check places a treasury hold and goes to the owner at once", () => {
+	const a = fire("money", { money: { planned: NOW - 8 * H, problems: ["envelopes differ: research 100 in the rows, 1100 replayed"] } });
+	assert.deepEqual(to(a), ["owner"]);
+	assert.deepEqual(a[0]?.acts, [{ act: "treasury_hold" }]);
+	assert.deepEqual(fire("money", { money: { planned: NOW - 8 * H, problems: [] } }), []);
+	assert.deepEqual(fire("money", { money: null }), []);
+});
+
+test("a watchdog pass runs every check, and each alert's key names what it is about once", () => {
+	const s: Snapshot = { ...empty, runs: [run()], tasks: [task({ deadline: NOW - 1 })], feed: { as_of: null } };
+	const keys = pass(s, L).map((a) => a.key);
+	assert.deepEqual(new Set(keys).size, keys.length);
+	assert.deepEqual(pass(s, L).map((a) => a.check).sort(), ["cycles", "feed", "tasks"]);
+});
+
+test("G-33: the registry plans each cycle's runs with deadlines in the entity's time zone, and generates the cron entries", () => {
+	const from = zoned("2026-12-07", "00:00", TZ);
+	const week = plan(cycleNamed("reconcile.daily") as never, TZ, from, from + 7 * DAY);
+	assert.equal(week.length, 7);
+	assert.equal(new Date(week[0]?.deadline ?? 0).toISOString(), "2026-12-07T14:00:00.000Z", "07:00 in Denver is 14:00 UTC");
+	const gm = plan(cycleNamed("venture.daily_review") as never, TZ, from, from + DAY, ["biz_a", "biz_b"]);
+	assert.deepEqual(gm.map((r) => r.business), ["biz_a", "biz_b"]);
+	assert.deepEqual(plan(cycleNamed("treasury.weekly_review") as never, TZ, from, from + 7 * DAY).map((r) => new Date(r.planned).toISOString()), ["2026-12-07T13:00:00.000Z"]);
+	const close = plan(cycleNamed("close.monthly") as never, TZ, zoned("2026-11-28", "00:00", TZ), zoned("2027-01-05", "00:00", TZ));
+	assert.deepEqual(close.map((r) => new Date(r.planned).toISOString()), ["2026-12-01T07:00:00.000Z", "2027-01-01T07:00:00.000Z"]);
+	assert.equal(new Date(deadlineOf(cycleNamed("close.monthly") as never, close[0]?.planned ?? 0, TZ)).toISOString(), "2026-12-08T06:59:00.000Z", "the end of the fifth business day");
+	const lines = cron(CYCLES, TZ);
+	assert.equal(lines[0], `CRON_TZ=${TZ}`);
+	assert.equal(lines.length, CYCLES.length + 1);
+	assert.ok(lines.includes("0 6 * * 1 treasury.weekly_review"));
+	assert.ok(lines.includes("*/15 * * * * audit.segment"));
+	assert.ok(lines.includes("0 0 1-5 * * close.monthly"), "a monthly run picks its business day itself");
+});
+
+test("G-33: an output parses only with every field of its schema, and a daily report that does not parse is refused", () => {
+	const c = cycleNamed("venture.daily_review");
+	assert.ok(c);
+	assert.deepEqual(outputProblems(c, { state: "live", metric_changes: [], exceptions: [], tasks: [], staffing_requests: [], decisions: [] }), []);
+	assert.deepEqual(outputProblems(c, { state: "live", metric_changes: [], exceptions: [], tasks: "none", staffing_requests: [], decisions: [] }), ["venture.daily_report.tasks is string, not array"]);
+	assert.deepEqual(outputProblems(c, null), ["venture.daily_report is not an object"]);
+	assert.ok(outputProblems(c, {}).length === 6);
+});
+
+test("supervisor follows the chain: worker to GM, GM to director or CEO, agents to the CEO, the CEO to the owner", () => {
+	assert.deepEqual(["worker", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
+	assert.equal(supervisor("gm", true), "director");
+});

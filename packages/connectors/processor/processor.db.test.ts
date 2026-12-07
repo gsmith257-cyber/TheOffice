@@ -24,6 +24,7 @@ import { FakeStripe, fee } from "./fake.ts";
 import { backfill, openCheckout, receive } from "./receive.ts";
 import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
 import { fileURLToPath } from "node:url";
+import { MAIL_FREE_WRITES } from "../../executor/entry.ts";
 import { processorWorld } from "./world.ts";
 
 const launch = JSON.parse(readFileSync(new URL("../../../spec/treasury/policy.launch.json", import.meta.url), "utf8"));
@@ -1708,7 +1709,7 @@ test("Live: the fake run passes, and with a balance transaction no payout carrie
 
 // The writes each adapter sends without a capability. A connector missing here has none, so each of its writes needs a
 // row, and a row the database lacks fails this test rather than letting the write record without its action request.
-const FREE_WRITES: Record<string, readonly string[]> = { stripe: new Stripe().writesWithoutCapability };
+const FREE_WRITES: Record<string, readonly string[]> = { stripe: new Stripe().writesWithoutCapability, "m365-mail": MAIL_FREE_WRITES };
 
 test("17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability", async () => {
 	const connectors = new URL("../", import.meta.url);
