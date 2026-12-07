@@ -12,13 +12,14 @@ import pg from "pg";
 import { type LegalEntityId, newId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { close, type Scratch, scratch } from "../control/treasury/fixture.ts";
+import { authority } from "../control/authority/authority.ts";
 import { toolServer, Unrecorded } from "../control/tools/server.ts";
 import { test } from "../db/db-test.ts";
 import { type AccountConfig, dbLedger, type Ledger, passedEvaluation } from "./ledger.ts";
 import { launchFor } from "./launch.ts";
 import { parseRegistry } from "./registry.ts";
 import { evaluate } from "./eval.ts";
-import { type Deps, evaluationKey, type RunRequest, runAgent } from "./run.ts";
+import { type Deps, evaluationKey, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { managedSettings } from "./sandbox.ts";
 import { loadSkill } from "./skills.ts";
 import { localStore, type TranscriptStore } from "./transcript.ts";
@@ -47,14 +48,17 @@ before(async () => {
 	u.username = "office_runner";
 	runnerPool = new pg.Pool({ connectionString: u.toString(), max: 4 });
 	tmp = mkdtempSync(join(tmpdir(), "runner-"));
-	// The fake CLIs, with the sandbox's managed hooks next to them.
-	mkdirSync(join(tmp, "bin"));
-	cpSync(join(here, "fake-cli.ts"), join(tmp, "bin", "fake-cli.ts"));
-	for (const b of ["claude", "codex"]) {
-		writeFileSync(join(tmp, "bin", b), `#!/bin/sh\nexec "${process.execPath}" "${join(tmp, "bin", "fake-cli.ts")}" "$@"\n`);
-		chmodSync(join(tmp, "bin", b), 0o755);
+	// The fake CLIs, with the sandbox's managed hooks next to them: in bin/ the real hook, in bin-broken/ a hook that
+	// cannot start. claude-ignores-tools loads the default built-in tools whatever --tools says.
+	for (const [dir, hook] of [["bin", `"${process.execPath}" "${join(repo, "packages/control/tools/hook.ts")}"`], ["bin-broken", join(tmp, "no-such-hook")]] as const) {
+		mkdirSync(join(tmp, dir));
+		cpSync(join(here, "fake-cli.ts"), join(tmp, dir, "fake-cli.ts"));
+		for (const [b, env] of [["claude", ""], ["codex", ""], ["claude-ignores-tools", "FAKE_IGNORE_TOOLS=1 "]]) {
+			writeFileSync(join(tmp, dir, b!), `#!/bin/sh\n${env}exec "${process.execPath}" "${join(tmp, dir, "fake-cli.ts")}" "$@"\n`);
+			chmodSync(join(tmp, dir, b!), 0o755);
+		}
+		writeFileSync(join(tmp, dir, "managed-settings.json"), JSON.stringify(managedSettings(hook)));
 	}
-	writeFileSync(join(tmp, "bin", "managed-settings.json"), JSON.stringify(managedSettings(`"${process.execPath}" "${join(repo, "packages/control/tools/hook.ts")}"`)));
 	// The pinned third-party copies the image bakes in, as fixtures.
 	const pstack = thirdParty.find((t) => t.name === "pstack")!;
 	const pdir = join(tmp, "third", "pstack", pstack.commit, pstack.path);
@@ -160,10 +164,20 @@ const devRun = (steps: unknown[], o: Partial<RunRequest> = {}): RunRequest =>
 const transcriptOf = (run: string) => readFileSync(join(tmp, "transcripts", `${run}.jsonl`), "utf8");
 const lines = (run: string) => transcriptOf(run).trim().split("\n").map((l) => JSON.parse(l));
 const events = async (run: string) => (await s.admin.query("select seq, type, payload from event where payload ->> 'run' = $1 order by seq", [run])).rows;
+// Every account back in routing with no report. A removal is final for every role, so the fixture lifts the trigger.
 async function resetAccounts() {
-	await s.admin.query("update plan_account set used_bps = null, week_resets_at = null, paused_until = null, removed = null");
-	await s.admin.query("delete from plan_usage where false");
+	await s.admin.query("alter table plan_account disable trigger user");
+	await s.admin.query("update plan_account set used_bps = null, week_resets_at = null, paused_until = null, removed = null, reported_at = null");
+	await s.admin.query("alter table plan_account enable trigger user");
 }
+// A finished run opened again under a known key, so a test can call control as that run.
+async function reopen(run: string, key: string) {
+	await s.admin.query("alter table agent_run disable trigger agent_run_final");
+	await s.admin.query("update agent_run set finished_at = null, tool_key_sha256 = $2 where id = $1", [run, sha256(key)]);
+	await s.admin.query("alter table agent_run enable trigger agent_run_final");
+}
+const count = async (sql: string, p: unknown[]) => (await s.admin.query(sql, p)).rows[0].n as number;
+const inAWeek = () => new Date(Date.now() + 7 * 86_400_000).toISOString();
 const finished = (o: Awaited<ReturnType<typeof runAgent>>) => {
 	assert.equal(o.kind, "finished", JSON.stringify(o));
 	return o as Extract<typeof o, { kind: "finished" }>;
@@ -429,4 +443,141 @@ test("control answers no call whose agent.tool_called row did not commit, though
 	} finally {
 		srv.close();
 	}
+});
+
+test("an action whose agent.tool_called row cannot commit does not happen: a report, a mail.send and a request through authority (G-70)", async () => {
+	await resetAccounts();
+	const o = finished(await runAgent(gmRun([{ print: "x" }]), deps()));
+	const key = "e".repeat(64);
+	await reopen(o.run, key);
+	const [owner, signing] = [generateKeyPairSync("ed25519"), generateKeyPairSync("ed25519")];
+	const a = authority({ pool: s.control, entity: world.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	const tools = toolServer({ pool: s.control, authority: a, now: () => new Date().toISOString() as Instant });
+	const body = `A reply that must not be stored, for ${o.run}.`;
+	const wind = { kind: "venture.wind_down", entity: world.entity, business: world.business, reason: `thesis falsified, ${o.run}`, expires_at: inAWeek() };
+	const calls: [string, Record<string, unknown>][] = [
+		["report", { kind: "venture.daily_report", body: { state: "unrecorded" } }],
+		["request_action", { draft: { kind: "mail.send", entity: world.entity, business: world.business, to: { customer: "cus_1" }, data: ["customer_personal"], expires_at: inAWeek() }, body }],
+		["request_action", { draft: wind }],
+	];
+	// The database refuses control's agent.tool_called row, as it would for any append that cannot commit.
+	await s.admin.query("update event_type set inserter = 'office_runner' where type = 'agent.tool_called'");
+	try {
+		for (const [tool, input] of calls) await assert.rejects(tools.call({ run: o.run, key, tool, input }), Unrecorded, tool);
+	} finally {
+		await s.admin.query("update event_type set inserter = 'office_control' where type = 'agent.tool_called'");
+	}
+	const effects = async () => ({
+		task_report: await count("select count(*)::int as n from task_report where run = $1", [o.run]),
+		mail_body: await count("select count(*)::int as n from mail_body where sha256 = $1", [sha256(body)]),
+		action_request: await count("select count(*)::int as n from action_request where action ->> 'reason' = $1", [wind.reason]),
+		tool_called: await count("select count(*)::int as n from event where type = 'agent.tool_called' and payload ->> 'run' = $1", [o.run]),
+	});
+	assert.deepEqual(await effects(), { task_report: 0, mail_body: 0, action_request: 0, tool_called: 0 });
+	// With the row able to commit, the same request records, so the path above was a live one.
+	const ok = await tools.call({ run: o.run, key, tool: "request_action", input: { draft: wind } });
+	assert.equal(ok.ok, true, JSON.stringify(ok));
+	assert.deepEqual(await effects(), { task_report: 0, mail_body: 0, action_request: 1, tool_called: 1 });
+});
+
+test("office_runner cannot rewrite a finished run's usage, nor bring a warned or suspended account back into routing", async () => {
+	await resetAccounts();
+	const o = finished(await runAgent(gmRun([{ print: "x" }]), deps()));
+	await assert.rejects(runnerPool.query("update plan_usage set used_bps = 0 where run = $1", [o.run]), /final/);
+	await assert.rejects(runnerPool.query("delete from plan_usage where run = $1", [o.run]), /permission denied/);
+	for (const removed of ["warned", "suspended"]) {
+		await resetAccounts();
+		await runnerPool.query("update plan_account set removed = $1 where id = 'claude-2'", [removed]);
+		await assert.rejects(runnerPool.query("update plan_account set removed = null where id = 'claude-2'"), /owner/, removed);
+	}
+	await resetAccounts();
+});
+
+test("two runs placed at the same time never push an account past its class's cap: the start checks again under a lock, counting runs reserved since the tool's report (G-56)", async () => {
+	await resetAccounts();
+	const reset = new Date(Date.now() + 3 * 86_400_000);
+	await s.admin.query("update plan_account set used_bps = 9485, week_resets_at = $1, reported_at = now() where tool = 'claude-code'", [reset]);
+	const runs = await Promise.all([1, 2].map(() => runAgent(gmRun([{ print: "x" }], { priority: "P1", estimate_bps: 10 }), deps())));
+	assert.deepEqual(runs.map((r) => finished(r).account).sort(), ["claude-1", "claude-2"], "9485 + 10 + 10 is past p0_p1_only_at_bps");
+	await resetAccounts();
+});
+
+test("an account's agent usage counts only the runs of its current week (G-56)", async () => {
+	const home = join(tmp, "accounts", "week");
+	mkdirSync(home, { recursive: true });
+	const weekly = await dbLedger(runnerPool, [{ id: "week", tool: "codex", order: 99, home }]);
+	const used = async (bps: number, daysAgo: number) => {
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role) values ($1, $2, $3)", [run, world.task, world.gm]);
+		await s.admin.query("insert into plan_usage (run, account, priority, estimate_bps, used_bps, reserved_at) values ($1, 'week', 'P1', $2, $2, now() - $3 * interval '1 day')", [run, bps, daysAgo]);
+	};
+	await used(4000, 8);
+	await used(1000, 6);
+	await used(300, 1);
+	const week = async () => (await weekly.accounts(Date.now()))[0]!;
+	// With no report, the week is the last seven days.
+	assert.equal((await week()).agent_bps, 1300);
+	// With a report, the week ends at the reset the tool named: here it started five days ago.
+	await s.admin.query("update plan_account set used_bps = 500, week_resets_at = now() + interval '2 days', reported_at = now() where id = 'week'");
+	assert.equal((await week()).agent_bps, 300);
+});
+
+test("the evaluation key covers everything a run loads: COMMON.md, the skill, the tools, the binding's model, agent model and effort, and the third-party pins (G-36)", async () => {
+	await resetAccounts();
+	const roles = join(tmp, "roles-key");
+	cpSync(join(repo, "roles"), roles, { recursive: true });
+	const evaluated = deps({ rolesDir: roles, passedEvaluation: passedEvaluation(runnerPool) });
+	const record = async (e: { key: string; stage: string; passed: boolean }) => {
+		await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'dev.fix', $2, $3, $4, now())", [newId("evaluation"), e.key, e.stage, e.passed]);
+	};
+	const cases = [{ name: "dev", request: devRun([{ print: "x" }]) }];
+	for (const stage of ["replay", "shadow", "canary"] as const) assert.equal((await evaluate({ stage, tool: "claude-code", cases, pass_bps: 10_000, deps: evaluated, accept: async () => true, record })).passed, true);
+	assert.equal(finished(await runAgent(devRun([{ print: "x" }]), evaluated)).outcome, "succeeded");
+	const waits = async (what: string, o: Promise<RunOutcome>) => {
+		const r = await o;
+		assert.deepEqual([r.kind, (r as { reason?: string }).reason], ["refused", "no_evaluation"], `a run with a changed ${what} ran on the old key`);
+	};
+	const copy = (name: string, edit: (dir: string) => void) => {
+		const dir = join(tmp, `roles-key-${name}`);
+		cpSync(roles, dir, { recursive: true });
+		edit(dir);
+		return dir;
+	};
+	const rebind = (f: (b: (typeof registry.bindings)[number]) => object) => parseRegistry({ api_key_route: { enabled: false }, bindings: registry.bindings.map((b) => ({ ...b, ...f(b) })) });
+	await waits("tool list", runAgent(devRun([{ print: "x" }], { tools: ["query", "report"] }), evaluated));
+	await waits("effort", runAgent(devRun([{ print: "x" }]), { ...evaluated, registry: rebind(() => ({ effort: "low" })) }));
+	await waits("agent model", runAgent(devRun([{ print: "x" }]), { ...evaluated, registry: rebind((b) => ({ agent_model: `${b.agent_model}-next` })) }));
+	await waits("COMMON.md", runAgent(devRun([{ print: "x" }]), { ...evaluated, rolesDir: copy("common", (d) => writeFileSync(join(d, "COMMON.md"), `${readFileSync(join(d, "COMMON.md"), "utf8")}\n- An edited rule.\n`)) }));
+	// pstack moved to another commit, whose copy the image holds.
+	const pstack = thirdParty.find((t) => t.name === "pstack")!;
+	const moved = "0".repeat(40);
+	cpSync(join(tmp, "third", "pstack", pstack.commit), join(tmp, "third", "pstack", moved), { recursive: true });
+	const pinned = copy("pin", (d) => writeFileSync(join(d, "third-party.json"), readFileSync(join(d, "third-party.json"), "utf8").replace(pstack.commit, moved)));
+	await waits("third-party pin", runAgent(devRun([{ print: "x" }]), { ...evaluated, rolesDir: pinned }));
+});
+
+test("in a sandbox, a hook that cannot answer blocks the call, since only exit 2 blocks unless the hook sets onFailure to block", async () => {
+	const bins = { "claude-code": join(tmp, "bin-broken", "claude"), codex: join(tmp, "bin-broken", "codex") };
+	const o = finished(await runAgent(devRun([{ builtin: "Bash", input: { command: "id" } }, { subagent: "anything" }]), deps({ bins })));
+	const t = transcriptOf(o.run);
+	assert.ok(t.includes("denied Bash") && t.includes("denied Agent"), "a hook that cannot start let a call run");
+	assert.ok(!t.includes("ran Bash") && !t.includes("subagent says"));
+});
+
+test("the sandbox hook denies a run that is not sandboxed, and records the denial", async () => {
+	const o = finished(await runAgent(gmRun([{ print: "x" }]), deps()));
+	const key = "f".repeat(64);
+	await reopen(o.run, key);
+	const tools = toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant });
+	assert.deepEqual(await tools.hook({ run: o.run, key, event: "PreToolUse", tool: "Bash", input: { command: "id" } }), { allowed: false, reason: "not_sandboxed" });
+	const hooks = (await events(o.run)).filter((e) => e.type === "agent.tool_called" && e.payload.via === "hook");
+	assert.deepEqual(hooks.map((e) => [e.payload.tool, e.payload.allowed, e.payload.reason]), [["Bash", false, "not_sandboxed"]]);
+});
+
+test("outside a sandbox, a session whose first event shows a built-in tool is stopped, whatever its command line said", async () => {
+	await resetAccounts();
+	const bins = { "claude-code": join(tmp, "bin", "claude-ignores-tools"), codex: join(tmp, "bin", "codex") };
+	const o = finished(await runAgent(gmRun([{ print: "x" }]), deps({ bins })));
+	assert.equal(o.outcome, "failed");
+	assert.match(o.reason ?? "", /^builtin_tools_loaded: Bash/);
 });

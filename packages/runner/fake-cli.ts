@@ -2,7 +2,9 @@
 // passes and behaves as the documentation says the real tool does with them: built-in tools per --tools, only the MCP
 // servers it was given, a session file on disk unless --no-session-persistence or --ephemeral, subagent text only with
 // --forward-subagent-text, a plugin from --plugin-dir, and the managed hooks in a managed-settings.json next to this
-// file. The prompt carries the steps to act out after a `FAKE:` marker, as JSON.
+// file, run as the hooks reference says (code.claude.com/docs/en/hooks.md, read 7 December 2026). The prompt carries the
+// steps to act out after a `FAKE:` marker, as JSON. FAKE_IGNORE_TOOLS=1 makes it load the default built-in tools
+// whatever --tools says, as a CLI that ignored the flag would.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -67,16 +69,20 @@ function mcpClient(cfg: { command: string; args: string[]; env: Record<string, s
 	return { ask, close: () => child.kill() };
 }
 
-const builtins = codex ? (argv.includes("features.shell_tool=false") ? [] : ["shell"]) : val("--tools") === null ? ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent"] : val("--tools")!.split(",").filter(Boolean);
+const DEFAULT_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent"];
+const builtins = codex ? (argv.includes("features.shell_tool=false") ? [] : ["shell"]) : val("--tools") === null || process.env.FAKE_IGNORE_TOOLS ? DEFAULT_TOOLS : val("--tools")!.split(",").filter(Boolean);
 const settingsFile = join(dirname(process.argv[1]!), "managed-settings.json");
 const managed = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, "utf8")) : { hooks: {} };
 
-// Runs the managed hooks for one event; any exit other than 0 blocks the call.
+// Runs the managed hooks for one event. Exit 0 lets the call run and exit 2 blocks it. Any other failure, such as
+// another exit code, a hook that cannot start or one that times out, lets the call run unless the hook sets
+// "onFailure": "block". SubagentStart cannot block: the subagent starts whatever its hook answers.
 function hooksAllow(event: string, input: Record<string, unknown>): boolean {
 	for (const group of managed.hooks[event] ?? [])
 		for (const h of group.hooks) {
-			const r = spawnSync("sh", ["-c", h.command], { input: JSON.stringify({ hook_event_name: event, ...input }), env: process.env, encoding: "utf8" });
-			if (r.status !== 0) return false;
+			const r = spawnSync("sh", ["-c", h.command], { input: JSON.stringify({ hook_event_name: event, ...input }), env: process.env, encoding: "utf8", timeout: (h.timeout ?? 600) * 1000 });
+			const failed = r.status !== 0 && r.status !== 2;
+			if (event !== "SubagentStart" && (r.status === 2 || (failed && h.onFailure === "block"))) return false;
 		}
 	return true;
 }
