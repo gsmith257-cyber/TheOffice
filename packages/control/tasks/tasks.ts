@@ -35,6 +35,9 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 
 // A task type's state row in one business: $1 the task type's name, $2 the entity, $3 the business or null.
 const STATE = "task_type = (select id from task_type where name = $1) and entity = $2 and coalesce(business, '') = coalesce($3, '')";
+// A task's entity, with `t` the task and `b` its business: the business's entity, or for work outside any business the
+// entity whose task.created event opened it.
+const ENTITY = "coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1))";
 
 const event = (c: pg.ClientBase, type: string, w: Who, payload: Record<string, unknown>) =>
 	c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, w.entity, w.business, payload, w.role ?? null, w.task ?? null]);
@@ -60,21 +63,21 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 
 	// The task type's rung in one business, locked for this transaction. A first run there starts it at initialLevel.
 	async function rung(c: pg.ClientBase, s: Scope, t: TaskType): Promise<Rung> {
-		const read = async () => (await c.query(`select level, level_runs, level_accepted, held from task_type_state where ${STATE} for update`, [s.task_type, s.entity, s.business])).rows[0];
+		const read = async () => (await c.query(`select level, level_runs, level_accepted, incident from task_type_state where ${STATE} for update`, [s.task_type, s.entity, s.business])).rows[0];
 		let r = await read();
 		if (!r) {
 			const elsewhere = (await c.query("select level from task_type_state where task_type = (select id from task_type where name = $1) and entity = $2 and coalesce(business, '') <> coalesce($3, '')", [s.task_type, s.entity, s.business])).rows.map((x) => x.level as Level);
 			await c.query("insert into task_type_state (task_type, entity, business, level) select id, $2, $3, $4 from task_type where name = $1 on conflict do nothing", [s.task_type, s.entity, s.business, initialLevel(t.touches, elsewhere)]);
 			r = await read();
 		}
-		return { level: r.level, runs: r.level_runs, accepted: r.level_accepted, held: r.held };
+		return { level: r.level, runs: r.level_runs, accepted: r.level_accepted, incident: r.incident };
 	}
 
 	async function save(c: pg.ClientBase, s: Scope, r: Rung, judged: { accepted: boolean; usage_bps: number } | null) {
 		await c.query(
-			`update task_type_state set level = $4, level_runs = $5, level_accepted = $6, held = $7, runs = runs + $8, accepted = accepted + $9, usage_bps = usage_bps + $10, changed_at = now()
+			`update task_type_state set level = $4, level_runs = $5, level_accepted = $6, incident = $7, runs = runs + $8, accepted = accepted + $9, usage_bps = usage_bps + $10, changed_at = now()
 			where ${STATE}`,
-			[s.task_type, s.entity, s.business, r.level, r.runs, r.accepted, r.held, judged ? 1 : 0, judged?.accepted ? 1 : 0, judged?.usage_bps ?? 0],
+			[s.task_type, s.entity, s.business, r.level, r.runs, r.accepted, r.incident, judged ? 1 : 0, judged?.accepted ? 1 : 0, judged?.usage_bps ?? 0],
 		);
 	}
 
@@ -83,7 +86,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const w = { entity: s.entity, business: s.business };
 		for (const e of effects) {
 			if (e.kind === "promoted") await event(c, "task_type.promoted", w, { task_type: s.task_type, business: s.business, from: e.from, to: e.to });
-			else if (e.kind === "demoted") await event(c, "task_type.demoted", w, { task_type: s.task_type, business: s.business, from: e.from, to: e.to, incident: e.incident, held: r.held });
+			else if (e.kind === "demoted") await event(c, "task_type.demoted", w, { task_type: s.task_type, business: s.business, from: e.from, to: e.to, incident: e.incident, held: r.incident !== null });
 			else {
 				const id = newId("improvement_item");
 				await c.query(
@@ -118,8 +121,8 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		} catch (e) {
 			return refuse("bad_adhoc", (e as Error).message);
 		}
-		if (!x.description.trim() || x.description.length > 500) return refuse("bad_input", "an adhoc task describes its work in 1 to 500 characters");
-		const key = adhocKey(x.identity, x.skill, x.description);
+		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
+		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");
 		const task = newId("task");
 		return tx(pool, async (c) => {
 			const w = { entity: x.entity, business: x.business, task, role: x.owner };
@@ -172,13 +175,18 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	}
 
 	// Judges a finished run's result (G-34) and counts it on the ladder, in one transaction with task.judged. A result
-	// that fails its output schema is rejected before any reviewer is asked. A run already judged returns its verdict.
+	// that fails its output schema is rejected before any reviewer is asked. The verdict is recorded only at the level
+	// the rung holds when it is written: a level that changed since the read drops the verdict, and the run is judged
+	// again, once. A run already judged, also by a concurrent call that recorded first, returns its recorded verdict.
 	async function judgeRun(run: string): Promise<{ ok: true; verdict: Verdict; level: Level; effects: Effect[] } | Refusal> {
+		const judged = async () => {
+			const x = (await pool.query("select row_to_json(x) as v from task_acceptance x where x.run = $1", [run])).rows[0]?.v;
+			return x && { ok: true as const, verdict: recorded(x), level: x.level as Level, effects: [] };
+		};
 		const r = (
 			await pool.query(
-				`select a.role as claimant, a.finished_at, a.entity, t.id as task, t.business, t.input, tt.name, w.role, w.skill, coalesce(u.used_bps, u.estimate_bps, 0) as usage_bps,
-					(select row_to_json(x) from task_acceptance x where x.run = a.id) as judged
-				from agent_run a join task t on t.id = a.task join task_type tt on tt.id = t.task_type left join adhoc_work w on w.task = t.id left join plan_usage u on u.run = a.id where a.id = $1`,
+				`select a.role as claimant, a.finished_at, a.entity as run_entity, ${ENTITY} as entity, t.id as task, t.business, t.input, tt.name, w.role, w.skill, coalesce(u.used_bps, u.estimate_bps, 0) as usage_bps
+				from agent_run a join task t on t.id = a.task join task_type tt on tt.id = t.task_type left join business b on b.id = t.business left join adhoc_work w on w.task = t.id left join plan_usage u on u.run = a.id where a.id = $1`,
 				[run],
 			)
 		).rows[0];
@@ -186,41 +194,89 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const t = typeOf(r.name, r.role ? { role: r.role, skill: r.skill } : null);
 		if (!t) return refuse("unknown_task_type", `${r.name} is not a registered task type`);
 		if (!r.finished_at) return refuse("run_open", `run ${run} has not finished`);
+		const earlier = await judged();
+		if (earlier) return earlier;
+		// The ladder's scope is the task's entity, and the run must have been recorded under it.
+		if (!r.run_entity) return refuse("run_without_entity", `run ${run} names no entity`);
+		if (r.run_entity !== r.entity) return refuse("entity_mismatch", `run ${run} was recorded under ${r.run_entity}, and its task belongs to ${r.entity ?? "no entity"}`);
 		const s: Scope = { task_type: r.name, entity: r.entity, business: r.business };
-		if (r.judged) return { ok: true, verdict: recorded(r.judged), level: r.judged.level, effects: [] };
 		const output = (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
-		const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
-		let verdict: Verdict;
-		try {
-			verdict = output === undefined ? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` } : await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
-		} catch (e) {
-			if (e instanceof SelfReview) return refuse("self_review", e.message);
-			throw e;
+		for (let round = 0; round < 2; round++) {
+			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
+			let verdict: Verdict;
+			try {
+				verdict = output === undefined ? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` } : await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
+			} catch (e) {
+				if (e instanceof SelfReview) return refuse("self_review", e.message);
+				throw e;
+			}
+			if (verdict.via === "person") return refuse("waiting_on_person", `${t.name} is accepted by ${verdict.waiting_on}`);
+			const v = verdict;
+			const out = await tx(pool, async (c) => {
+				const before = await rung(c, s, t);
+				if (before.level !== level) return "level_changed" as const;
+				if (v.via === "reviewer" && !(await c.query("select from role where id = $1", [v.reviewer])).rowCount) return refuse("unknown_reviewer", `the reviewer ${v.reviewer} is not a role id`);
+				const draw_bps = v.via === "sample" || v.via === "reviewer" ? v.draw : null;
+				const inserted = await c.query(
+					`insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, reviewer, draw_bps, level, usage_bps)
+					select $1, $2, id, $4, $5, $6, $7, $8, $9, $10, $11 from task_type where name = $3 on conflict (run) do nothing`,
+					[run, r.task, s.task_type, r.claimant, v.via, v.accepted, v.reason, v.via === "reviewer" ? v.reviewer : null, draw_bps, level, r.usage_bps],
+				);
+				if (!inserted.rowCount) return "lost" as const;
+				// adhoc never steps the ladder: a reviewer accepts every adhoc result, whatever its stats.
+				const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
+				await save(c, s, next.rung, { accepted: v.accepted, usage_bps: Number(r.usage_bps) });
+				await event(c, "task.judged", { entity: s.entity, business: s.business, task: r.task, role: r.claimant }, { run, task: r.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
+				await apply(c, s, next.effects, next.rung);
+				return { ok: true as const, verdict: v, level, effects: next.effects };
+			});
+			if (out === "lost") return (await judged())!;
+			if (out !== "level_changed") return out;
 		}
-		if (verdict.via === "person") return refuse("waiting_on_person", `${t.name} is accepted by ${verdict.waiting_on}`);
-		const v = verdict;
-		return tx(pool, async (c) => {
-			const before = await rung(c, s, t);
-			const draw_bps = v.via === "sample" || v.via === "reviewer" ? v.draw : null;
-			await c.query(
-				`insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, reviewer, draw_bps, level, usage_bps)
-				select $1, $2, id, $4, $5, $6, $7, $8, $9, $10, $11 from task_type where name = $3`,
-				[run, r.task, s.task_type, r.claimant, v.via, v.accepted, v.reason, v.via === "reviewer" ? v.reviewer : null, draw_bps, level, r.usage_bps],
-			);
-			const next = step(before, { kind: "judged", accepted: v.accepted }, policy);
-			await save(c, s, next.rung, { accepted: v.accepted, usage_bps: Number(r.usage_bps) });
-			await event(c, "task.judged", { entity: s.entity, business: s.business, task: r.task, role: r.claimant }, { run, task: r.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
-			await apply(c, s, next.effects, next.rung);
-			return { ok: true as const, verdict: v, level, effects: next.effects };
-		});
+		return refuse("level_changed", `${t.name} changed level twice while run ${run} was judged; judge it again`);
 	}
 
-	// An incident, the incident review's decision, or a replay of the code built for an L2 task type.
+	// A person's acceptance of a task (G-34): for a task type whose file says a person accepts it, and for a task of a
+	// type outside the registry, which the owner accepts. It names no run and moves no ladder. The person is never the
+	// task's owner role, and belongs to the entity or to the task's business.
+	async function acceptByPerson(x: { task: string; by: string; accepted: boolean; reason: string | null }): Promise<{ ok: true } | Refusal> {
+		const r = (
+			await pool.query(
+				`select t.owner_role, t.business, tt.name, ${ENTITY} as entity, exists (select from adhoc_work w where w.task = t.id) as adhoc
+				from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1`,
+				[x.task],
+			)
+		).rows[0];
+		if (!r) return refuse("unknown_task", `no task ${x.task}`);
+		const t = registry.types.get(r.name);
+		if (r.adhoc || (t && t.acceptance.kind !== "person")) return refuse("not_person_accepted", `a person does not accept ${r.name} results`);
+		if (!r.entity) return refuse("no_entity", `task ${x.task} has no business and no task.created event`);
+		const person = t && t.acceptance.kind === "person" ? t.acceptance.role : "owner";
+		const by = (await pool.query("select name, business from role where id = $1", [x.by])).rows[0];
+		if (!by) return refuse("unknown_reviewer", `${x.by} is not a role id`);
+		if (x.by === r.owner_role) return refuse("self_review", `${x.by} owns task ${x.task} and may not accept it`);
+		if (by.name !== person || (by.business !== null && by.business !== r.business)) return refuse("wrong_person", `${r.name} is accepted by the ${person}`);
+		await tx(pool, async (c) => {
+			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
+			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });
+		});
+		return { ok: true };
+	}
+
+	// An incident, the incident review's decision, or a replay of the code built for an L2 task type. Only a review of the
+	// incident that holds the task type releases it, by a role that has never claimed one of its runs.
 	async function ladder(s: Scope, e: Exclude<LadderEvent, { kind: "judged" }>, by: string | null): Promise<{ ok: true; level: Level; effects: Effect[] } | Refusal> {
 		const t = registry.types.get(s.task_type);
 		if (!t) return refuse("unknown_task_type", `${s.task_type} is not a registered task type`);
+		if (e.kind === "incident_reviewed" && !by) return refuse("no_reviewer", "an incident review names its reviewer");
 		return tx(pool, async (c) => {
-			const next = step(await rung(c, s, t), e, policy);
+			const before = await rung(c, s, t);
+			if (e.kind === "incident_reviewed") {
+				if (e.ref !== before.incident) return refuse("wrong_incident", before.incident ? `${s.task_type} is held by incident ${before.incident}` : `${s.task_type} is not held`);
+				if (!(await c.query("select from role where id = $1", [by])).rowCount) return refuse("unknown_reviewer", `${by} is not a role id`);
+				if ((await c.query("select from task_acceptance where task_type = (select id from task_type where name = $1) and claimant = $2 limit 1", [s.task_type, by])).rowCount) return refuse("self_review", `${by} has claimed runs of ${s.task_type} and may not review its incident`);
+			}
+			const next = step(before, e, policy);
 			await save(c, s, next.rung, null);
 			if (e.kind === "incident_reviewed") await event(c, "task_type.incident_reviewed", { entity: s.entity, business: s.business, role: by }, { task_type: s.task_type, business: s.business, incident: e.ref });
 			await apply(c, s, next.effects, next.rung);
@@ -228,5 +284,5 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		});
 	}
 
-	return { sync, open, openAdhoc, request, judgeRun, ladder };
+	return { sync, open, openAdhoc, request, judgeRun, acceptByPerson, ladder };
 }

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkHire, loadRegistry, type Registry } from "./registry.ts";
-import { context, files, object, taskType } from "./fixture.ts";
+import { context, files, object, taskType, text } from "./fixture.ts";
 
 const load = (...raws: Record<string, unknown>[]) => loadRegistry(files(...raws), context(files(...raws)));
 const errors = (...raws: Record<string, unknown>[]) => {
@@ -69,15 +69,15 @@ test("whether a task type touches money or customer data comes from its schemas"
 	const refund = taskType("support.refund", {
 		role: "worker",
 		skill: "support",
-		input: object({ business: { type: "string", pattern: "^biz_[0-9A-HJKMNP-TV-Z]{26}$" }, customer_email: { type: "string", "x-data-class": "customer_personal" } }),
-		output: { kind: "refund.draft", schema: object({ amount_cents: { type: "integer", minimum: 1, "x-money": true } }) },
+		input: object({ business: text({ pattern: "^biz_[0-9A-HJKMNP-TV-Z]{26}$" }), customer_email: text({ "x-data-class": "customer_personal" }) }),
+		output: { kind: "refund.draft", schema: object({ amount_cents: { type: "integer", minimum: 1, "x-data-class": "payment_reference", "x-money": true } }) },
 		eval_set: "refund.eval.json",
 	});
 	const ctx = context(files(refund), { "refund.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "biz_01JF0000000000000000000000", customer_email: "a@example.com" }, output: { amount_cents: 500 }, accepted: true }] }) });
 	const r = loadRegistry(files(refund), ctx);
 	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
-	assert.deepEqual(r.registry.types.get("support.refund")!.touches, { money: true, customer_data: true, data_classes: ["customer_personal"] });
-	assert.deepEqual(registry(taskType("gm.daily_review")).types.get("gm.daily_review")!.touches, { money: false, customer_data: false, data_classes: [] });
+	assert.deepEqual(r.registry.types.get("support.refund")!.touches, { money: true, customer_data: true, data_classes: ["business_internal", "customer_personal", "payment_reference"] });
+	assert.deepEqual(registry(taskType("gm.daily_review")).types.get("gm.daily_review")!.touches, { money: false, customer_data: false, data_classes: ["business_internal"] });
 });
 
 test("an adhoc task gets half the usual budget, and a reviewer model must accept it", () => {

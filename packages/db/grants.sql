@@ -241,7 +241,7 @@ grant select on table task_type to office_console;
 grant select, insert on table task_type to office_control;
 grant select on table task_type to office_runner;
 grant select on table task_type_state to office_console;
-grant select, insert, update (level, level_runs, level_accepted, held, runs, accepted, usage_bps, changed_at) on table task_type_state to office_control;
+grant select, insert, update (level, level_runs, level_accepted, incident, runs, accepted, usage_bps, changed_at) on table task_type_state to office_control;
 grant select on table task_type_state to office_runner;
 grant select on table ticket to office_console;
 grant select, insert on table ticket to office_control;

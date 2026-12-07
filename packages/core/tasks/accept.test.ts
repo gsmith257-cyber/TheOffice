@@ -6,12 +6,12 @@ import { judge, type Reviewer, SelfReview } from "./accept.ts";
 import type { LadderPolicy } from "./ladder.ts";
 import { loadRegistry } from "./registry.ts";
 import { parseSchema, validate } from "./schema.ts";
-import { context, files, object, taskType } from "./fixture.ts";
+import { context, files, object, taskType, text } from "./fixture.ts";
 
 const policy: LadderPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.ladder;
 const report = taskType("gm.daily_review", {
-	input: object({ business: { type: "string" }, state: { type: "string", enum: ["operating", "watch"] } }),
-	output: { kind: "venture.daily_report", schema: object({ state: { type: "string", enum: ["operating", "watch"] }, tasks_planned: { type: "array", items: object({ task_type: { type: "string" } }) } }) },
+	input: object({ business: text(), state: text({ enum: ["operating", "watch"] }) }),
+	output: { kind: "venture.daily_report", schema: object({ state: text({ enum: ["operating", "watch"] }), tasks_planned: { type: "array", items: object({ task_type: text() }) } }) },
 	acceptance: { kind: "check", check: "venture.daily_report" },
 	eval_set: "report.eval.json",
 });
@@ -78,6 +78,6 @@ test("an output key named like an Object.prototype member is rejected on its sch
 	}
 	assert.equal(s.calls.length, 0);
 	// A required key is the value's own: an inherited toString does not satisfy it.
-	const own = parseSchema({ type: "object", properties: { toString: { type: "string", "x-data-class": "business_internal", "x-money": false } }, required: ["toString"], additionalProperties: false });
+	const own = parseSchema(object({ toString: text() }));
 	assert.deepEqual(validate(own, {}), ["$.toString is missing"]);
 });

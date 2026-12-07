@@ -54,14 +54,14 @@ function fixtureTypes(dir: string) {
 	cpSync(join(REPO, "task-types"), dir, { recursive: true });
 	mkdirSync(join(dir, "support"));
 	const object = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
-	const text = { type: "string" };
-	const input = object({ business: { type: "string" }, customer_email: { type: "string", "x-data-class": "customer_personal" } });
+	const text = { type: "string", "x-data-class": "business_internal", "x-money": false };
+	const input = object({ business: text, customer_email: { ...text, "x-data-class": "customer_personal" } });
 	writeFileSync(
 		join(dir, "support", "refund.json"),
 		JSON.stringify({
 			name: "support.refund", role: "worker", skill: "support", opens_with: null, sandbox: false, reusable_kind: null, tier: "fast",
 			budget: { calls: 10, tokens: 20000, usage_bps: 10 }, tools: ["query", "report", "request_action"], input,
-			output: { kind: "refund.draft", schema: object({ amount_cents: { type: "integer", minimum: 1, "x-money": true } }) },
+			output: { kind: "refund.draft", schema: object({ amount_cents: { type: "integer", minimum: 1, "x-data-class": "payment_reference", "x-money": true } }) },
 			acceptance: { kind: "reviewer", tier: "strong" }, eval_set: "support/refund.eval.json", playbook: "support/refund.md",
 		}),
 	);
@@ -121,7 +121,7 @@ const report = (state = "operating") => ({ state, feed_as_of: `${day}T06:40:00Z`
 const deadline = () => new Date(Date.now() + 86_400_000).toISOString();
 const events = async (type: string) => (await s.admin.query("select payload from event where type = $1 order by seq", [type])).rows.map((r) => r.payload);
 const state = async (type: string, business: string | null) =>
-	(await s.admin.query("select s.level, s.runs, s.accepted, s.held, s.level_runs from task_type_state s join task_type t on t.id = s.task_type where t.name = $1 and coalesce(s.business, '') = coalesce($2, '')", [type, business])).rows[0];
+	(await s.admin.query("select s.level, s.runs, s.accepted, s.incident is not null as held, s.level_runs from task_type_state s join task_type t on t.id = s.task_type where t.name = $1 and coalesce(s.business, '') = coalesce($2, '')", [type, business])).rows[0];
 
 // A finished run of a task that attached `body`, written as the runner and the report tool would, without a session.
 async function ran(task: string, role: string, kind: string, body: unknown, entity: string | null = w.entity): Promise<string> {
@@ -364,7 +364,8 @@ test("a reviewer given by name is refused by name, not by a database error (prob
 	const run = await noteRun(w.a);
 	verdictOf = () => ({ accepted: true, reviewer: "independent-reviewer" });
 	try {
-		assert.equal(refusal(await tc.judgeRun(run)), "unknown_reviewer");
+		// A draw of 0 is always in the sample, at any level.
+		assert.equal(refusal(await taskControl({ pool: s.control, registry, policy: operating.loop.ladder, review, draw: () => 0 }).judgeRun(run)), "unknown_reviewer");
 	} finally {
 		verdictOf = () => ({ accepted: true });
 	}
@@ -381,6 +382,10 @@ test("adhoc never steps the ladder or files the L2 item, and every adhoc result 
 	assert.equal(reviews.length - before, 21);
 	assert.deepEqual(await state("adhoc", w.b), { level: "L1", runs: 21, accepted: 21, held: false, level_runs: 0 });
 	assert.equal((await s.admin.query("select from improvement_item i join task_type t on t.id = i.task_type where t.name = 'adhoc'")).rowCount, 0);
+	// The console shows adhoc with its rate and no level.
+	const html = taskTypesPage((await reads(consolePool, w.entity as never).taskTypes()).filter((r) => r.taskType === "adhoc")).html;
+	assert.match(html, /<td class="level"><span class="pill">none<\/span>/);
+	assert.doesNotMatch(html, /level-l\d/);
 });
 
 test("only a reviewer who is not a claimant, reviewing the incident that holds the task type, releases it (probe PL3)", async () => {

@@ -62,26 +62,29 @@ Every task names a task type from the registry in [`task-types/`](../../task-typ
 | `reusable_kind` | the library kind its output belongs to, if any. A result then needs a library search record, as the [company library](19-company-library.md) says. |
 | `tier` | the model tier, per [agents and models](06-agents-and-models.md#model-tiers) |
 | `budget` | calls, tokens and usage per run |
-| `input`, `output` | JSON schemas, and the report kind the result is attached as. A field marked `x-money`, or with the data class `customer_personal` or `payment_reference`, makes the task type touch money or customer data. |
-| `acceptance` | how a result is accepted: a deterministic check, a reviewer model, or a person. Prefer the deterministic check. |
+| `input`, `output` | JSON schemas, and the report kind the result is attached as. Every field fails closed on what it holds: each string, integer and boolean names one of the [data classes](04-authority.md#data-flow-table) in `x-data-class`, and each string and integer states `x-money: true` or `false`. A file with a field that lacks either fails to load, and an object or a list names neither. A field with `x-money: true` or the data class `customer_personal` or `payment_reference` makes the task type touch money or customer data. So does a grant of a tool that can move money: every agent tool that reaches authority, `request_action` and `decide` today, whatever the schemas say. |
+| `acceptance` | how a result is accepted: a deterministic check, a reviewer model, or a person. Prefer the deterministic check. A person's acceptance is recorded with the person's role, names no run and moves no ladder. |
 | `eval_set` | held-out inputs with expected results |
 | `playbook` | the versioned prompt file |
 | `level` | its place on the automation ladder, per business. `control` keeps it, never the file. |
 | `stats` | runs, acceptance rate and usage per accepted result, per business, updated by `control` as it judges each run |
 
-Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual budget, and a reviewer model must accept its result. When the same `adhoc` work happens three times, `control` proposes a new task type to the improvement backlog, once. The same work is the same role and skill with the same description, once case, punctuation and every word that holds a digit are set aside.
+Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual budget, and a reviewer model must accept every result, so `adhoc` has no level and never moves on the ladder. When the same `adhoc` work happens three times, `control` proposes a new task type to the improvement backlog, once. The same work is the same role and skill with the same description, once case, punctuation and every word that holds a digit are set aside. A hyphen joins the word it is in, so "e-mail" is "email", and a description of punctuation alone is refused. Setting aside every digit-holding word also joins work that a number tells apart, such as "the S1 ticket" and "the S3 ticket".
+
+Two task types are outside the registry: `mail.inbound` and `mail.draft_left`, which the [mail connector](08-connectors.md) opens for an inbound message and for a draft a reply may have left. No task-type file describes their work yet: no agent tool reads a message, since `query` has only the task view, and a person deletes a left draft in the mailbox. A task of a type outside the registry reaches `done` when `control` records the owner's acceptance of it, the way it records a person's acceptance for a task type whose file names one. The owner role of the task never accepts it. Test fixtures insert other task types that run only in tests.
 
 ### The automation ladder
 
 | Level | Who does the work | Who checks it |
 |---|---|---|
-| L1 | an agent | a reviewer checks every result |
-| L2 | an agent | a reviewer checks a random 10% sample |
+| L1 | an agent | every result is checked: by the task type's deterministic check, or by a reviewer |
+| L2 | an agent | a deterministic check still checks every result; a reviewer checks a random 10% sample |
 | L3 | code | the agent handles only the exceptions that the code raises |
 
 - A task type moves from L1 to L2 after 20 runs with at least 95% accepted, and no money or data incident.
 - On entering L2, `control` files an improvement item to turn it into code, and the Platform lead ranks it in the weekly improvement review. It reaches L3 when the code passes the task type's evaluation set and replays the last 50 runs with the same accepted outputs.
-- Any money or data incident moves a task type back one level, or holds it at L1, and only the incident review's decision lets it move up again.
+- Any money or data incident moves a task type back one level, or holds it at L1. `control` keeps the ref of the incident that holds it, and only the review of that incident, by a role that has never claimed one of its runs, lets it move up again.
+- `control` counts a run in its task's business, or for work outside any business in the entity that opened the task, and refuses a run recorded under another entity or none. It records a verdict only at the level the task type holds when the verdict is written: when the level changed while the result was judged, it drops the verdict and judges the run again, once.
 - A task type that touches money or customer data starts at L1 in each business, whatever its history elsewhere. Any other starts at the lowest level it holds in the entity's other businesses, or at L1.
 
 The share of runs at L3 is the loop's main efficiency measure. See [metrics](12-metrics-and-office.md).

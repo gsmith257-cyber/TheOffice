@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { initialLevel, type LadderEvent, type LadderPolicy, type Rung, sampled, step } from "./ladder.ts";
 
 const policy: LadderPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.ladder;
-const L1: Rung = { level: "L1", runs: 0, accepted: 0, held: false };
+const L1: Rung = { level: "L1", runs: 0, accepted: 0, incident: null };
 function run(r: Rung, events: LadderEvent[], p = policy) {
 	const effects = [];
 	for (const e of events) {
@@ -37,7 +37,7 @@ test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no in
 	// An incident at L1 holds it there until the incident review decides, whatever the runs after.
 	const held = run(L1, [...judged(10), { kind: "incident", class: "data", ref: "inc-1" }, ...judged(40)]);
 	assert.equal(held.rung.level, "L1");
-	assert.equal(held.rung.held, true);
+	assert.equal(held.rung.incident, "inc-1");
 	assert.equal(run(held.rung, [{ kind: "incident_reviewed", ref: "inc-1" }, ...judged(20)]).rung.level, "L2");
 });
 

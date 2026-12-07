@@ -21,13 +21,17 @@
 			"properties": {
 				"summary": {
 					"type": "string",
-					"maxLength": 2000
+					"maxLength": 2000,
+					"x-data-class": "business_internal",
+					"x-money": false
 				},
 				"artifacts": {
 					"type": "array",
 					"items": {
 						"type": "string",
-						"maxLength": 200
+						"maxLength": 200,
+						"x-data-class": "business_internal",
+						"x-money": false
 					},
 					"maxItems": 20
 				}

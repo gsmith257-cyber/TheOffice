@@ -9,7 +9,7 @@ test("the same adhoc work is the same role, skill and description, apart from id
 	assert.notEqual(adhocKey("worker", "support", "Reconcile PayPal payout po_1Q2w3E for 2026-12-01"), a);
 	assert.notEqual(adhocKey("worker", "accounting-clerk", "Reconcile Stripe payout po_1Q2w3E for 2026-12-01"), a);
 	assert.notEqual(adhocKey("gm", "support", "Reconcile Stripe payout po_1Q2w3E for 2026-12-01"), a);
-	assert.match(a, /^[0-9a-f]{64}$/);
+	assert.match(a ?? "", /^[0-9a-f]{64}$/);
 });
 
 test("a hyphen joins a word, and a description of punctuation alone has no key (punctuation is set aside)", () => {

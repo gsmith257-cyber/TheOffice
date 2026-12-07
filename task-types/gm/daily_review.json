@@ -21,11 +21,15 @@
 		"properties": {
 			"business": {
 				"type": "string",
-				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$"
+				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
 			},
 			"day": {
 				"type": "string",
-				"pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+				"pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+				"x-data-class": "business_internal",
+				"x-money": false
 			},
 			"state": {
 				"type": "string",
@@ -37,7 +41,9 @@
 					"winding_down",
 					"commercially_closed",
 					"financially_closed"
-				]
+				],
+				"x-data-class": "business_internal",
+				"x-money": false
 			}
 		},
 		"required": [
@@ -45,8 +51,7 @@
 			"day",
 			"state"
 		],
-		"additionalProperties": false,
-		"x-data-class": "business_internal"
+		"additionalProperties": false
 	},
 	"output": {
 		"kind": "venture.daily_report",
@@ -64,12 +69,16 @@
 						"commercially_closed",
 						"financially_closed"
 					],
-					"description": "the business state the report finds"
+					"description": "the business state the report finds",
+					"x-data-class": "business_internal",
+					"x-money": false
 				},
 				"feed_as_of": {
 					"type": "string",
 					"pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?Z$",
-					"description": "when the bank feed behind reconciliation.daily last synced"
+					"description": "when the bank feed behind reconciliation.daily last synced",
+					"x-data-class": "business_internal",
+					"x-money": false
 				},
 				"metric_changes": {
 					"type": "array",
@@ -78,11 +87,15 @@
 						"properties": {
 							"metric": {
 								"type": "string",
-								"maxLength": 80
+								"maxLength": 80,
+								"x-data-class": "business_internal",
+								"x-money": false
 							},
 							"change": {
 								"type": "string",
-								"maxLength": 300
+								"maxLength": 300,
+								"x-data-class": "business_internal",
+								"x-money": false
 							}
 						},
 						"required": [
@@ -97,7 +110,9 @@
 					"type": "array",
 					"items": {
 						"type": "string",
-						"maxLength": 300
+						"maxLength": 300,
+						"x-data-class": "business_internal",
+						"x-money": false
 					},
 					"maxItems": 50
 				},
@@ -108,17 +123,23 @@
 						"properties": {
 							"task_type": {
 								"type": "string",
-								"maxLength": 80
+								"maxLength": 80,
+								"x-data-class": "business_internal",
+								"x-money": false
 							},
 							"title": {
 								"type": "string",
-								"maxLength": 200
+								"maxLength": 200,
+								"x-data-class": "business_internal",
+								"x-money": false
 							},
 							"budget_bps": {
 								"type": "integer",
 								"minimum": 0,
 								"maximum": 10000,
-								"description": "the plan usage the task may take, in basis points of a weekly limit"
+								"description": "the plan usage the task may take, in basis points of a weekly limit",
+								"x-data-class": "business_internal",
+								"x-money": false
 							}
 						},
 						"required": [
@@ -137,13 +158,17 @@
 						"properties": {
 							"skill": {
 								"type": "string",
-								"maxLength": 64
+								"maxLength": 64,
+								"x-data-class": "business_internal",
+								"x-money": false
 							},
 							"task_types": {
 								"type": "array",
 								"items": {
 									"type": "string",
-									"maxLength": 80
+									"maxLength": 80,
+									"x-data-class": "business_internal",
+									"x-money": false
 								},
 								"maxItems": 20
 							}
@@ -163,11 +188,15 @@
 						"properties": {
 							"worker": {
 								"type": "string",
-								"maxLength": 40
+								"maxLength": 40,
+								"x-data-class": "business_internal",
+								"x-money": false
 							},
 							"reason": {
 								"type": "string",
-								"maxLength": 300
+								"maxLength": 300,
+								"x-data-class": "business_internal",
+								"x-money": false
 							}
 						},
 						"required": [
@@ -182,7 +211,9 @@
 					"type": "array",
 					"items": {
 						"type": "string",
-						"maxLength": 40
+						"maxLength": 40,
+						"x-data-class": "business_internal",
+						"x-money": false
 					},
 					"maxItems": 10
 				},
@@ -193,11 +224,15 @@
 						"properties": {
 							"decision": {
 								"type": "string",
-								"maxLength": 300
+								"maxLength": 300,
+								"x-data-class": "business_internal",
+								"x-money": false
 							},
 							"of": {
 								"type": "string",
-								"maxLength": 40
+								"maxLength": 40,
+								"x-data-class": "business_internal",
+								"x-money": false
 							}
 						},
 						"required": [
@@ -215,11 +250,15 @@
 						"properties": {
 							"key_result": {
 								"type": "string",
-								"maxLength": 40
+								"maxLength": 40,
+								"x-data-class": "business_internal",
+								"x-money": false
 							},
 							"progress": {
 								"type": "string",
-								"maxLength": 300
+								"maxLength": 300,
+								"x-data-class": "business_internal",
+								"x-money": false
 							}
 						},
 						"required": [
@@ -234,7 +273,9 @@
 					"type": "array",
 					"items": {
 						"type": "string",
-						"maxLength": 200
+						"maxLength": 200,
+						"x-data-class": "business_internal",
+						"x-money": false
 					},
 					"maxItems": 10
 				},
@@ -242,7 +283,9 @@
 					"type": "array",
 					"items": {
 						"type": "string",
-						"maxLength": 40
+						"maxLength": 40,
+						"x-data-class": "business_internal",
+						"x-money": false
 					},
 					"maxItems": 10
 				}

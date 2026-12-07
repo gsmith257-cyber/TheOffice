@@ -62,6 +62,9 @@ export type Context = {
 const FIELDS = ["name", "role", "skill", "opens_with", "sandbox", "reusable_kind", "tier", "budget", "tools", "input", "output", "acceptance", "eval_set", "playbook"];
 const ADHOC_FIELDS = ["name", "usual_budget", "tools", "acceptance", "output", "playbook"];
 const CUSTOMER = new Set<DataClass>(["customer_personal", "payment_reference"]);
+// The agent tools that never reach authority (packages/control/tools/server.ts). Every other tool, request_action and
+// decide today, can move money, so a task type granted one touches money whatever its schemas say.
+export const NO_MONEY_TOOLS: readonly string[] = ["query", "report", "submit", "consult", "propose_claim", "propose_improvement"];
 const NAME = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
 
 class Bad extends Error {}
@@ -108,10 +111,10 @@ function playbook(v: unknown, ctx: Context) {
 	need(text?.trim(), `playbook ${String(v)} does not exist or is empty`);
 	return { file: v as string, text: text as string };
 }
-function touches(input: Schema, out: Schema): TaskType["touches"] {
+function touches(input: Schema, out: Schema, granted: readonly string[]): TaskType["touches"] {
 	const [a, b] = [holds(input), holds(out)];
 	const classes = [...new Set([...a.dataClasses, ...b.dataClasses])].sort();
-	return { money: a.money || b.money, customer_data: classes.some((c) => CUSTOMER.has(c)), data_classes: classes };
+	return { money: a.money || b.money || granted.some((t) => !NO_MONEY_TOOLS.includes(t)), customer_data: classes.some((c) => CUSTOMER.has(c)), data_classes: classes };
 }
 
 // The evaluation set: held-out inputs, each with the output it expects and whether that output is accepted. Every case
@@ -161,6 +164,7 @@ function taskType(path: string, raw: unknown, ctx: Context, checks: readonly str
 	need(typeof f.sandbox === "boolean", "sandbox is true or false");
 	const input = schema(f.input, "input");
 	const out = output(f.output);
+	const granted = tools(f.tools, ctx);
 	const t = {
 		name: f.name as string,
 		role: f.role as string,
@@ -170,12 +174,12 @@ function taskType(path: string, raw: unknown, ctx: Context, checks: readonly str
 		reusable_kind: f.reusable_kind === null ? null : oneOf(f.reusable_kind, REUSABLE_KINDS, "reusable_kind"),
 		tier: oneOf(f.tier, TIERS, "tier"),
 		budget: budget(f.budget, "budget"),
-		tools: tools(f.tools, ctx),
+		tools: granted,
 		input,
 		output: out,
 		acceptance: acceptance(f.acceptance, checks),
 		playbook: playbook(f.playbook, ctx),
-		touches: touches(input, out.schema),
+		touches: touches(input, out.schema, granted),
 		adhoc: false,
 	};
 	return { ...t, eval_set: evalSet(f.eval_set, ctx, t) };
@@ -189,11 +193,12 @@ function adhocRules(raw: unknown, ctx: Context): Omit<Adhoc, "type"> & { base: O
 	const usual = budget(f.usual_budget, "usual_budget");
 	const accept = acceptance(f.acceptance, []);
 	need(accept.kind === "reviewer", "a reviewer model accepts every adhoc result");
-	const input = schema({ type: "object", properties: { description: { type: "string", maxLength: 500 } }, required: ["description"], additionalProperties: false }, "input");
+	const input = schema({ type: "object", properties: { description: { type: "string", maxLength: 500, "x-data-class": "business_internal", "x-money": false } }, required: ["description"], additionalProperties: false }, "input");
 	const out = output(f.output);
+	const granted = tools(f.tools, ctx);
 	const half = (n: number) => Math.max(1, Math.floor(n / 2));
 	const b = { calls: half(usual.calls), tokens: half(usual.tokens), usage_bps: half(usual.usage_bps) };
-	return { budget: b, base: { reusable_kind: null, budget: b, tools: tools(f.tools, ctx), input, output: out, acceptance: accept, playbook: playbook(f.playbook, ctx), touches: touches(input, out.schema), adhoc: true } };
+	return { budget: b, base: { reusable_kind: null, budget: b, tools: granted, input, output: out, acceptance: accept, playbook: playbook(f.playbook, ctx), touches: touches(input, out.schema, granted), adhoc: true } };
 }
 
 export function loadRegistry(files: readonly TaskTypeFile[], ctx: Context, checks: readonly string[] = Object.keys(CHECKS)): { ok: true; registry: Registry } | { ok: false; errors: string[] } {

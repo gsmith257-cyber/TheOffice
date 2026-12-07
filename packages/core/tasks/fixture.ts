@@ -11,6 +11,8 @@ const SKILLS: Record<string, { runs_as: string[]; uses: string[]; tier: string }
 };
 
 export const object = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
+// A business-internal string field that is not money, with any other keywords.
+export const text = (extra: Record<string, unknown> = {}) => ({ type: "string", "x-data-class": "business_internal", "x-money": false, ...extra });
 
 export function taskType(name: string, o: Record<string, unknown> = {}): Record<string, unknown> {
 	return {
@@ -23,8 +25,8 @@ export function taskType(name: string, o: Record<string, unknown> = {}): Record<
 		tier: "strong",
 		budget: { calls: 20, tokens: 60000, usage_bps: 20 },
 		tools: ["query", "report"],
-		input: object({ business: { type: "string", pattern: "^biz_[0-9A-HJKMNP-TV-Z]{26}$" } }),
-		output: { kind: "fixture.result", schema: object({ summary: { type: "string", maxLength: 200 } }) },
+		input: object({ business: text({ pattern: "^biz_[0-9A-HJKMNP-TV-Z]{26}$" }) }),
+		output: { kind: "fixture.result", schema: object({ summary: text({ maxLength: 200 }) }) },
 		acceptance: { kind: "reviewer", tier: "strong" },
 		eval_set: `${name.replace(".", "/")}.eval.json`,
 		playbook: `${name.replace(".", "/")}.md`,
@@ -37,7 +39,7 @@ export const ADHOC = {
 	usual_budget: { calls: 20, tokens: 60000, usage_bps: 20 },
 	tools: ["query", "report", "propose_improvement"],
 	acceptance: { kind: "reviewer", tier: "strong" },
-	output: { kind: "adhoc.result", schema: object({ summary: { type: "string", maxLength: 2000 } }) },
+	output: { kind: "adhoc.result", schema: object({ summary: text({ maxLength: 2000 }) }) },
 	playbook: "adhoc.md",
 };
 

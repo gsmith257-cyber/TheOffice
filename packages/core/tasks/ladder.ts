@@ -8,10 +8,10 @@ export type Level = (typeof LEVELS)[number];
 // spec/policy/operating.launch.json `loop.ladder`.
 export type LadderPolicy = { l2_min_runs: number; l2_min_accepted_bps: number; l2_sample_bps: number; l3_replay_runs: number };
 
-// A task type's place in one business. `runs` and `accepted` count the judged runs since it entered `level`. `held`
-// is set by an incident and cleared only by the incident review's decision; a held rung never moves up. An incident at L1
-// stays at L1 and is held, and its effect still says so.
-export type Rung = { level: Level; runs: number; accepted: number; held: boolean };
+// A task type's place in one business. `runs` and `accepted` count the judged runs since it entered `level`.
+// `incident` is the ref of the incident that holds it: set by an incident, and cleared only by that incident's review.
+// A held rung never moves up. An incident at L1 stays at L1 and is held, and its effect still says so.
+export type Rung = { level: Level; runs: number; accepted: number; incident: string | null };
 
 export type LadderEvent =
 	| { kind: "judged"; accepted: boolean }
@@ -31,18 +31,18 @@ type Transition<E extends LadderEvent> = (r: Rung, e: E, p: LadderPolicy) => Ste
 type On<K extends LadderEvent["kind"]> = Transition<Extract<LadderEvent, { kind: K }>>;
 type Table = { [L in Level]: { [K in LadderEvent["kind"]]: On<K> } };
 
-const at = (level: Level, held: boolean): Rung => ({ level, runs: 0, accepted: 0, held });
+const at = (level: Level, incident: string | null): Rung => ({ level, runs: 0, accepted: 0, incident });
 const stay = (r: Rung): Step => ({ rung: r, effects: [] });
 const count: On<"judged"> = (r, e) => stay({ ...r, runs: r.runs + 1, accepted: r.accepted + (e.accepted ? 1 : 0) });
-const down = (to: Level): On<"incident"> => (r, e) => ({ rung: at(to, true), effects: [{ kind: "demoted", from: r.level, to, incident: e.ref }] });
-const release: On<"incident_reviewed"> = (r) => stay({ ...r, held: false });
+const down = (to: Level): On<"incident"> => (r, e) => ({ rung: at(to, e.ref), effects: [{ kind: "demoted", from: r.level, to, incident: e.ref }] });
+const release: On<"incident_reviewed"> = (r, e) => stay(e.ref === r.incident ? { ...r, incident: null } : r);
 const noReplay: On<"replayed"> = stay;
 
 export const LADDER: Table = {
 	L1: {
 		judged: (r, e, p) => {
 			const n = count(r, e, p).rung;
-			return n.held || n.runs < p.l2_min_runs || n.accepted * 10_000 < p.l2_min_accepted_bps * n.runs ? stay(n) : { rung: at("L2", false), effects: [{ kind: "promoted", from: "L1", to: "L2" }, { kind: "file_improvement", why: "turn_into_code" }] };
+			return n.incident !== null || n.runs < p.l2_min_runs || n.accepted * 10_000 < p.l2_min_accepted_bps * n.runs ? stay(n) : { rung: at("L2", null), effects: [{ kind: "promoted", from: "L1", to: "L2" }, { kind: "file_improvement", why: "turn_into_code" }] };
 		},
 		incident: down("L1"),
 		incident_reviewed: release,
@@ -52,7 +52,7 @@ export const LADDER: Table = {
 		judged: count,
 		incident: down("L1"),
 		incident_reviewed: release,
-		replayed: (r, e, p) => (!r.held && e.eval_passed && e.runs >= p.l3_replay_runs && e.matched === e.runs ? { rung: at("L3", false), effects: [{ kind: "promoted", from: "L2", to: "L3" }] } : stay(r)),
+		replayed: (r, e, p) => (r.incident === null && e.eval_passed && e.runs >= p.l3_replay_runs && e.matched === e.runs ? { rung: at("L3", null), effects: [{ kind: "promoted", from: "L2", to: "L3" }] } : stay(r)),
 	},
 	L3: { judged: count, incident: down("L2"), incident_reviewed: release, replayed: noReplay },
 };
