@@ -349,14 +349,15 @@ test("cycle_run: a completed run holds its output and no reason, and a missed ru
 	await run("missed", null, "late");
 });
 
-test("Unit: the snapshot dates each task from its task.created event", async () => {
+test("Unit: the snapshot dates each task from its task.created event and names its task type", async () => {
 	const w = await world();
 	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
 	const task = newId("task");
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, w.biz, tty, w.role.ceo, at(NOW + 24 * H)]);
 	const e = await s.control.query("select (append_event($1, 'task.created', $2, $3, $4, $5)).at", [newId("event"), w.entity, w.biz, w.policyId, { task, task_type: tty }]);
 	const snap = await w.l.snapshot(at(NOW));
-	assert.deepEqual(snap.tasks.map((t) => [t.id, t.created, t.deadline]), [[task, e.rows[0].at.getTime(), NOW + 24 * H]]);
+	const type = (await s.admin.query("select name from task_type where id = $1", [tty])).rows[0]?.name;
+	assert.deepEqual(snap.tasks.map((t) => [t.id, t.type, t.created, t.deadline]), [[task, type, e.rows[0].at.getTime(), NOW + 24 * H]]);
 });
 
 test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {

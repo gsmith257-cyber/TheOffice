@@ -176,12 +176,13 @@ export function loop(cfg: LoopConfig) {
 		// its task.created event was written.
 		const tasks = (
 			await pool.query(
-				`select t.id, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join role r on r.id = t.owner_role left join business b on b.id = t.business
+				`select t.id, tt.name as type, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
+				join role r on r.id = t.owner_role left join business b on b.id = t.business
 				left join (select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1) c on c.task = t.id
 				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or t.business is null)`,
 				[entity],
 			)
-		).rows.map((t) => ({ id: String(t.id), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
+		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
 		const feed = (await pool.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
 		const exceptions = (
 			await pool.query(

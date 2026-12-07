@@ -17,8 +17,9 @@ export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; s
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
 export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null };
-// created: when its task.created event was written; null for a task with none.
-export type Task = { id: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number | null; deadline: number };
+// type: its task type's name, which says what the task is: tasks carry no title. created: when its task.created event
+// was written; null for a task with none.
+export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number | null; deadline: number };
 export type Account = { id: string; used_bps: number; week_start: number; warning: boolean; suspended: boolean };
 
 export type Snapshot = {
@@ -62,6 +63,8 @@ const DAY = 24 * H;
 const OPEN = new Set(["open", "claimed", "waiting"]);
 const at = (r: RoleTitle | "owner_batch", business: string | null = null): Recipient => ({ title: r, business });
 const iso = (t: number) => new Date(t).toISOString();
+// A time as a subject shows it, to the minute in UTC. Keys keep iso(), so a subject's wording never changes a key.
+const when = (t: number) => `${iso(t).slice(0, 16).replace("T", " ")} UTC`;
 
 // Missed cycles. Every run past its deadline with nothing recorded is recorded missed. While a cycle's latest due run
 // is missed, its owner's supervisor has an alert, and the owner too when the cycle missed another run in the week before.
@@ -80,7 +83,7 @@ function cycles(s: Snapshot, l: Limits): Alert[] {
 		const to = [at(supervisor(last.owner, last.business !== null && s.directors.has(last.business)), last.business)];
 		if (missed.length >= 2 && !to.some((r) => r.title === "owner")) to.push(at("owner"));
 		const acts: Act[] = same.filter((r) => r.state === null).map(({ cycle, business, planned, deadline }) => ({ act: "record_missed", run: { cycle, business, planned, deadline } }));
-		out.push({ check: "cycles", key: `cycles/${k}/${iso(last.planned)}`, to, subject: `${last.cycle} missed its deadline ${iso(last.deadline)}`, acts });
+		out.push({ check: "cycles", key: `cycles/${k}/${iso(last.planned)}`, to, subject: `${last.cycle} missed its deadline at ${when(last.deadline)}`, acts });
 	}
 	return out;
 }
@@ -98,7 +101,7 @@ function p0(s: Snapshot, l: Limits): Alert[] {
 function tasks(s: Snapshot): Alert[] {
 	return s.tasks
 		.filter((t) => OPEN.has(t.state) && t.deadline < s.now)
-		.map((t) => ({ check: "tasks", key: `tasks/${t.id}`, to: [at(supervisor(t.owner, t.business !== null && s.directors.has(t.business)), t.business)], subject: `task ${t.id} passed its deadline ${iso(t.deadline)}`, acts: [] }));
+		.map((t) => ({ check: "tasks", key: `tasks/${t.id}`, to: [at(supervisor(t.owner, t.business !== null && s.directors.has(t.business)), t.business)], subject: `${t.type} task ${t.id} passed its deadline at ${when(t.deadline)}`, acts: [] }));
 }
 
 function routes(s: Snapshot, l: Limits): Alert[] {
@@ -116,13 +119,13 @@ function routes(s: Snapshot, l: Limits): Alert[] {
 function feed(s: Snapshot, l: Limits): Alert[] {
 	const asOf = s.feed.as_of;
 	if (asOf !== null && s.now - asOf <= l.feed_max_age_hours * H) return [];
-	return [{ check: "feed", key: `feed/${asOf === null ? "never" : iso(asOf)}`, to: [at("controller"), at("owner")], subject: asOf === null ? "the bank feed has never synced" : `the bank feed is stale since ${iso(asOf)}`, acts: [] }];
+	return [{ check: "feed", key: `feed/${asOf === null ? "never" : iso(asOf)}`, to: [at("controller"), at("owner")], subject: asOf === null ? "the bank feed has never synced" : `the bank feed is stale since ${when(asOf)}`, acts: [] }];
 }
 
 function ownerQueue(s: Snapshot, l: Limits): Alert[] {
 	return s.exceptions
 		.filter((x) => s.now - x.opened > l.owner_queue_days * DAY)
-		.map((x) => ({ check: "owner_queue", key: `owner_queue/${x.id}`, to: [at("owner_batch")], subject: `owner exception ${x.id} has waited since ${iso(x.opened)}`, acts: [] }));
+		.map((x) => ({ check: "owner_queue", key: `owner_queue/${x.id}`, to: [at("owner_batch")], subject: `owner exception ${x.id} has waited since ${when(x.opened)}`, acts: [] }));
 }
 
 function caps(s: Snapshot): Alert[] {
@@ -142,7 +145,7 @@ function staffing(s: Snapshot, l: Limits): Alert[] {
 		.map((r): Alert => ({ check: "staffing", key: `staffing/request/${r.id}`, to: [at("ceo")], subject: `staffing request ${r.id} waits for the Controller's input`, acts: [] }));
 	const idle = s.workers
 		.filter((w) => s.now - w.last_task >= l.idle_worker_days * DAY)
-		.map((w): Alert => ({ check: "staffing", key: `staffing/idle/${w.role}`, to: [at("ceo", w.business)], subject: `worker ${w.role} has had no task since ${iso(w.last_task)}`, acts: [{ act: "retire", role: w.role }] }));
+		.map((w): Alert => ({ check: "staffing", key: `staffing/idle/${w.role}`, to: [at("ceo", w.business)], subject: `worker ${w.role} has had no task since ${when(w.last_task)}`, acts: [{ act: "retire", role: w.role }] }));
 	return [...waiting, ...idle];
 }
 

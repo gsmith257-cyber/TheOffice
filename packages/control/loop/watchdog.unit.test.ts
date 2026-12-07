@@ -49,7 +49,7 @@ test("Unit: a second miss of a cycle in a week alerts the owner", () => {
 	assert.deepEqual(to(fire("cycles", { runs: [other, run()] })).filter((t) => t === "owner"), [], "another cycle's miss does not count");
 });
 
-const task = (over: Partial<Snapshot["tasks"][number]> = {}): Snapshot["tasks"][number] => ({ id: "task_1", business: "biz_a", owner: "worker", priority: "P2", state: "open", created: NOW - H, deadline: NOW + H, ...over });
+const task = (over: Partial<Snapshot["tasks"][number]> = {}): Snapshot["tasks"][number] => ({ id: "task_1", type: "support.reply", business: "biz_a", owner: "worker", priority: "P2", state: "open", created: NOW - H, deadline: NOW + H, ...over });
 
 test("Unit: the P0 queue check goes to the CEO after 2 hours and the owner after 8", () => {
 	assert.deepEqual(to(fire("p0", { tasks: [task({ priority: "P0", created: NOW - 3 * H })] })), ["ceo"]);
@@ -60,6 +60,21 @@ test("Unit: the P0 queue check goes to the CEO after 2 hours and the owner after
 test("Unit: the tasks check alerts the task owner's supervisor when a task passes its deadline", () => {
 	assert.deepEqual(to(fire("tasks", { tasks: [task({ deadline: NOW - 1 })] })), ["gm"]);
 	assert.deepEqual(fire("tasks", { tasks: [task(), task({ deadline: NOW - 1, state: "cancelled" })] }), []);
+});
+
+test("Unit: alert subjects read plainly, with UTC times to the minute and the task's type, and keys keep their exact times", () => {
+	const at = Date.parse("2026-12-07T02:57:30.404Z");
+	const [overdue] = fire("tasks", { tasks: [task({ id: "task_01M", type: "mail.draft_left", deadline: at })] });
+	assert.deepEqual([overdue?.key, overdue?.subject], ["tasks/task_01M", "mail.draft_left task task_01M passed its deadline at 2026-12-07 02:57 UTC"]);
+	const [missed] = fire("cycles", { runs: [run({ deadline: at })] });
+	assert.deepEqual([missed?.key, missed?.subject], [`cycles/reconcile.daily/-/${new Date(NOW - 10 * H).toISOString()}`, "reconcile.daily missed its deadline at 2026-12-07 02:57 UTC"]);
+	const [stale] = fire("feed", { feed: { as_of: at } });
+	assert.deepEqual([stale?.key, stale?.subject], ["feed/2026-12-07T02:57:30.404Z", "the bank feed is stale since 2026-12-07 02:57 UTC"]);
+	const subjects = [
+		...fire("owner_queue", { exceptions: [{ id: "ox_1", opened: at - 8 * DAY }] }),
+		...fire("staffing", { workers: [{ role: "role_1", business: null, last_task: at - 15 * DAY }] }),
+	].map((a) => a.subject);
+	assert.deepEqual(subjects, ["owner exception ox_1 has waited since 2026-11-29 02:57 UTC", "worker role_1 has had no task since 2026-11-22 02:57 UTC"]);
 });
 
 const account = (over: Partial<Snapshot["accounts"][number]> = {}): Snapshot["accounts"][number] => ({ id: "acct_1", used_bps: 1000, week_start: NOW - 5 * DAY, warning: false, suspended: false, ...over });
