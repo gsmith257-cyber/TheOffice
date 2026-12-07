@@ -202,6 +202,28 @@ test("Unit and G-15: a planted invariant break places a treasury hold, and movin
 	assert.equal((await holds(w.entity)).length, 2, "each failed day's alert places its hold");
 });
 
+test("G-15: a money check that finishes after its deadline and finds problems is recorded missed and still places the treasury hold", async () => {
+	const w = await world({ "money.invariants": at(NOW - 2 * H) });
+	await s.admin.query("update envelope set remaining_cents = remaining_cents - 1000 where entity = $1 and category = 'research'", [w.entity]);
+	await s.admin.query("update envelope set remaining_cents = remaining_cents + 1000 where entity = $1 and category = 'pilot'", [w.entity]);
+	// Due at 08:00, done at 08:30.
+	const planned = at(zoned("2026-12-09", "07:00", TZ));
+	const late = await w.l.moneyCheck(planned, at(zoned("2026-12-09", "08:30", TZ)));
+	assert.equal(late.problems.length, 2, late.problems.join("; "));
+	const run = (await s.admin.query("select state, reason from cycle_run where entity = $1 and loop = 'money.invariants'", [w.entity])).rows;
+	assert.deepEqual(run, [{ state: "missed", reason: `output after its deadline ${at(zoned("2026-12-09", "08:00", TZ))}` }]);
+	assert.deepEqual(await holds(w.entity), [{ scope: "entity", scope_ref: w.entity, class: "treasury" }]);
+	assert.deepEqual(late.alerts.map((x) => x.check).sort(), ["cycles", "money"]);
+	// The money alert stays open on the next pass, and the next day's clean check on time clears it.
+	assert.deepEqual((await w.l.watch(at(zoned("2026-12-09", "08:45", TZ)))).cleared, []);
+	await s.admin.query("update envelope set remaining_cents = remaining_cents + 1000 where entity = $1 and category = 'research'", [w.entity]);
+	await s.admin.query("update envelope set remaining_cents = remaining_cents - 1000 where entity = $1 and category = 'pilot'", [w.entity]);
+	const clean = await w.l.moneyCheck(at(zoned("2026-12-10", "07:00", TZ)), at(zoned("2026-12-10", "07:30", TZ)));
+	assert.deepEqual(clean.problems, []);
+	assert.deepEqual((await loopStatus(consolePool, w.entity)).alerts.map((a) => a.check), []);
+	assert.equal((await holds(w.entity)).length, 1, "the hold stays until the owner releases it");
+});
+
 test("G-15: on a world with a reservation, a ceiling, an obligation and suspense, the check finds nothing and holds nothing; a hand change to each, and an event that no longer replays, are each found", async () => {
 	const w = await world({ "money.invariants": at(NOW - 2 * H) });
 	const T = at(NOW - H);
