@@ -28,7 +28,12 @@ const WEEK = hoursAfter(T0, 24 * 7);
 const SALE_AT = Math.floor((Date.now() - 6 * DAY) / 1000) * 1000;
 const offerOf: OfferOf = () => ({ refund_window_days: 30, delivered_at: null });
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
-const BASES = loadPlaybooks().bases;
+const PLAYBOOKS = loadPlaybooks();
+const BASES = PLAYBOOKS.bases;
+// The UTC day `days` after T1, counted here rather than with the code's own helper.
+const daysAfterT1 = (days: number) => new Date(Date.parse(T1) + days * DAY).toISOString().slice(0, 10);
+// What counsel decided on a referred case, as the owner records it.
+const counsel = { by: "counsel", name: "Counsel Fixture", decided_on: "2026-12-08" } as const;
 
 let s: Scratch;
 let execPool: pg.Pool;
@@ -53,30 +58,39 @@ async function world() {
 	const clock = virtualClock(new Date(Date.parse(T1) + 1000).toISOString());
 	const w = await processorWorld({ s, execPool, transport: fake, credential: TEST_KEY, webhookSecret: SECRET, now: () => Math.floor(salesClock.t / 1000), clock, at: T1, fundedAt: new Date(SALE_AT - DAY).toISOString() as Instant, expires: WEEK });
 	clients.push(w.db);
-	// Compliance acts as itself: policy's automatic case work runs under the compliance role.
+	// Compliance acts as itself: policy's automatic case work runs under the compliance role. The owner records the
+	// human decision on a referred case.
 	const cx = { entity: w.entity, policyVersion: w.ctx.policyVersion, role: w.role.compliance };
+	const ox = { ...cx, role: w.role.owner };
 	const task = (await s.admin.query("select id from task where business = $1", [w.business])).rows[0]?.id as TaskId;
-	return { ...w, fake, cx, task };
+	return { ...w, fake, cx, ox, task };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
 const ventureOf = (w: W, patch: unknown = {}): Venture => mergePatch(BASES.digital, mergePatch({ offer: { business: w.business } }, patch)) as Venture;
+// The digital offer sold once, with no renewal.
+const onceOf = (w: W, patch: unknown = {}): Venture => mergePatch(ventureOf(w, { offer: { renewal: null, documents: { renewal_terms: null } } }), patch) as Venture;
 const checkouts = (w: W) => w.fake.received.filter((r) => r.path === "/v1/checkout/sessions").length;
 const order = (n: string) => ({ order: n, success_url: "https://example.com/thanks", cancel_url: "https://example.com/cart" });
 const events = async (w: W, type: string, c: string) => (await s.admin.query("select payload from event where entity = $1 and type = $2 and payload ->> 'case' = $3 order by seq", [w.entity, type, c])).rows.map((r) => r.payload);
 const activeHolds = async (c: string) =>
 	(await s.admin.query("select h.id, h.kind from hold h join event e on e.type = 'hold.placed' and e.payload ->> 'hold' = h.id where e.payload ->> 'case' = $1 and h.released_at is null", [c])).rows;
+// A case no playbook covers goes to counsel, and the owner records counsel's decision.
+const decideByCounsel = async (w: W, id: string, outcome: "allow" | "allow_with_conditions" | "block", conditions: string[], review_on: string) => {
+	await tx(s.control, (c) => referCase(c, w.cx, id, { to: "counsel", reason: "no playbook covers it" }, T1));
+	await tx(s.control, (c) => decideCase(c, w.ox, id, { outcome, human: counsel, conditions, review_on }, T1));
+};
 
 test("Result: checkout stays blocked until every launch gate check passes, and a changed refund window blocks it again (G-49)", async () => {
 	const w = await world();
 	const broken = ventureOf(w, { checkout: { consent: "terms_link_only" } });
 	assert.ok((await launchBlockers(s.control, broken.offer, "development")).includes("no_pass:automatic_renewal"));
-	assert.deepEqual(await openCheckout(s.control, w.receiver, broken.offer, order("ord_1"), "development"), { ok: false, reason: "launch_gate", blockers: await launchBlockers(s.control, broken.offer, "development") });
+	assert.deepEqual(await openCheckout(s.control, w.receiver, broken.offer, order("ord_1")), { ok: false, reason: "launch_gate", blockers: await launchBlockers(s.control, broken.offer, "development") });
 	assert.equal(checkouts(w), 0, "nothing reached Stripe");
 
 	const first = await runLaunchGate(s.control, w.cx, broken, "rehearsal_1", T1);
 	assert.deepEqual([first.passed, first.failures.map((f) => `${f.check}:${f.reason}`)], [false, ["automatic_renewal:no_express_consent"]]);
-	assert.equal((await openCheckout(s.control, w.receiver, broken.offer, order("ord_2"), "development")).ok, false, "a failed run is no pass");
+	assert.equal((await openCheckout(s.control, w.receiver, broken.offer, order("ord_2"))).ok, false, "a failed run is no pass");
 
 	const fixed = ventureOf(w);
 	const second = await runLaunchGate(s.control, w.cx, fixed, "rehearsal_2", T1);
@@ -84,26 +98,83 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	assert.deepEqual((await events(w, "case.decided", second.case)).map((d) => [d.outcome, d.launch.rehearsal]), [["block", "rehearsal_1"], ["allow", "rehearsal_2"]]);
 	assert.equal((await events(w, "case.reopened", second.case)).length, 1);
 	assert.deepEqual(await launchBlockers(s.control, fixed.offer, "development"), []);
-	const opened = await openCheckout(s.control, w.receiver, fixed.offer, order("ord_3"), "development");
+	// Stripe's one-time checkout cannot take a renewal's consent or bill it again, so a renewal offer opens none.
+	assert.deepEqual(await openCheckout(s.control, w.receiver, fixed.offer, order("ord_3")), { ok: false, reason: "no_subscription_checkout" });
+	assert.equal(checkouts(w), 0);
+
+	const once = onceOf(w);
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_4"))).ok, false, "an offer without renewal is a new digest with no pass yet");
+	const onceRun = await runLaunchGate(s.control, w.cx, once, "rehearsal_3", T1);
+	assert.ok(onceRun.passed && onceRun.case !== second.case);
+	const opened = await openCheckout(s.control, w.receiver, once.offer, order("ord_5"));
 	assert.ok(opened.ok && opened.url.startsWith("https://checkout.stripe.com/"), JSON.stringify(opened));
 	assert.equal(checkouts(w), 1);
 	const body = w.fake.received.find((r) => r.path === "/v1/checkout/sessions")?.body as Record<string, unknown> | undefined;
 	assert.equal(JSON.stringify(body?.line_items).includes('"unit_amount":1900'), true, "Stripe charges the price that was checked");
 
-	// Production also needs counsel's confirmation of every source and template the passing playbooks rest on.
-	const live = await launchBlockers(s.control, fixed.offer, "production");
+	// G-49: a changed refund window is a new digest, which has no pass until the gate runs on it.
+	const shorter = onceOf(w, { offer: { refund_window_days: 14, documents: { refund_policy: { vars: { refund_window_days: "14" } } } }, processor: { refund_window_days: 14 }, holdback: { refund_window_days: 14 } });
+	const refused = await openCheckout(s.control, w.receiver, shorter.offer, order("ord_7"));
+	assert.ok(!refused.ok && refused.reason === "launch_gate" && refused.blockers.includes("no_pass:refund_policy"), JSON.stringify(refused));
+	assert.equal(checkouts(w), 1);
+	const third = await runLaunchGate(s.control, w.cx, shorter, "rehearsal_4", T1);
+	assert.ok(third.passed && third.digest !== onceRun.digest && third.case !== onceRun.case);
+	assert.equal((await openCheckout(s.control, w.receiver, shorter.offer, order("ord_8"))).ok, true);
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_9"))).ok, true, "the earlier offer keeps its own pass");
+});
+
+test("Result in production: checkout also needs counsel's confirmation of every source and template, and the environment is the processor connector's own", async () => {
+	const w = await world();
+	const once = onceOf(w);
+	assert.ok((await runLaunchGate(s.control, w.cx, once, "rehearsal_1", T1)).passed);
+	const live = await launchBlockers(s.control, once.offer, "production");
 	assert.ok(live.includes("unconfirmed_source:cfr-16-316.2p") && live.includes("unconfirmed_template:refund-policy"), live.join());
 	assert.ok(!live.some((b) => b.startsWith("no_pass")));
+	assert.deepEqual(await openCheckout(s.control, { ...w.receiver, environment: "production" }, once.offer, order("ord_1")), { ok: false, reason: "launch_gate", blockers: live });
+	assert.equal(checkouts(w), 0, "nothing reached Stripe");
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_2"))).ok, true, "the same offer opens on a development connector");
+});
 
-	// G-49: a changed refund window is a new digest, which has no pass until the gate runs on it.
-	const shorter = ventureOf(w, { offer: { refund_window_days: 14, documents: { refund_policy: { vars: { refund_window_days: "14" } } } }, processor: { refund_window_days: 14 }, holdback: { refund_window_days: 14 } });
-	const refused = await openCheckout(s.control, w.receiver, shorter.offer, order("ord_4"), "development");
-	assert.ok(!refused.ok && refused.blockers.includes("no_pass:refund_policy"), JSON.stringify(refused));
-	assert.equal(checkouts(w), 1);
-	const third = await runLaunchGate(s.control, w.cx, shorter, "rehearsal_3", T1);
-	assert.ok(third.passed && third.digest !== second.digest && third.case !== second.case);
-	assert.equal((await openCheckout(s.control, w.receiver, shorter.offer, order("ord_5"), "development")).ok, true);
-	assert.equal((await openCheckout(s.control, w.receiver, fixed.offer, order("ord_6"), "development")).ok, true, "the earlier offer keeps its own pass");
+test("G-49: a pass stands for the playbook versions it ran under, and until the launch case reopens at its review date", async () => {
+	const w = await world();
+	const once = onceOf(w);
+	const run = await runLaunchGate(s.control, w.cx, once, "rehearsal_1", T1);
+	assert.ok(run.passed);
+	const [decided] = await events(w, "case.decided", run.case);
+	assert.equal(decided.review_on, daysAfterT1(30), "the launch case's review date is 30 days after the run");
+	assert.deepEqual(await launchBlockers(s.control, once.offer, "development", PLAYBOOKS), []);
+	const newer = { ...PLAYBOOKS, launch: PLAYBOOKS.launch.map((p) => (p.check === "refund_policy" ? { ...p, version: p.version + 1 } : p)) };
+	assert.deepEqual(await launchBlockers(s.control, once.offer, "development", newer), ["no_pass:refund_policy"], "a newer playbook version has no pass yet");
+
+	assert.deepEqual(await reopenDue(s.control, w.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, []), [run.case]);
+	const due = PLAYBOOKS.launch.filter((p) => !["automatic_renewal", "shipping", "product_safety", "sales_tax", "service_terms"].includes(p.check)).map((p) => `no_pass:${p.check}`);
+	assert.deepEqual((await launchBlockers(s.control, once.offer, "development")).sort(), due.sort(), "a reopened launch case is no pass");
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_1"))).ok, false);
+	assert.ok((await runLaunchGate(s.control, w.cx, once, "rehearsal_2", T1)).passed);
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_2"))).ok, true);
+});
+
+test("Lifecycle: an open case is decided only under a reviewed playbook that matches it, and a referred case only by the human decision the owner records", async () => {
+	const w = await world();
+	const facts = { reason: "refund_policy_question", activity: "refund", authorities: [], affected: "refund" as const, review_on: "2027-01-07" };
+	const opened = await tx(s.control, (c) => openCase(c, w.cx, w.business, facts, T1));
+	const decide = (ctx: typeof w.cx, d: Record<string, unknown>) => tx(s.control, (c) => decideCase(c, ctx, opened.case, { outcome: "allow", conditions: [], review_on: "2027-01-07", ...d } as never, T1));
+	await assert.rejects(decide(w.cx, { playbooks: [] }), /no_matching_playbook/);
+	await assert.rejects(decide(w.cx, { playbooks: ["case.billing_country@1"] }), /no_matching_playbook/, "a playbook whose trigger is another reason");
+	await assert.rejects(decide(w.ox, { human: counsel }), /no_matching_playbook/, "an open case goes to a human only by referral");
+	assert.equal(await caseState(s.control, opened.case), "open");
+
+	await tx(s.control, (c) => referCase(c, w.cx, opened.case, { to: "counsel", reason: "no playbook covers it" }, T1));
+	await assert.rejects(decide(w.cx, { human: counsel }), /no_human_decision/, "Compliance cannot record the human decision");
+	await assert.rejects(decide(w.ox, {}), /no_human_decision/);
+	await assert.rejects(decide(w.ox, { playbooks: ["case.billing_country@1"] }), /no_human_decision/);
+	assert.equal(await caseState(s.control, opened.case), "referred");
+	assert.deepEqual((await activeHolds(opened.case)).map((h) => h.kind), ["refund"], "nothing refused released the hold");
+
+	await decide(w.ox, { human: counsel });
+	assert.equal(await caseState(s.control, opened.case), "decided");
+	assert.deepEqual(await activeHolds(opened.case), []);
+	assert.deepEqual((await events(w, "case.decided", opened.case)).map((d) => d.human), [counsel]);
 });
 
 test("G-48: opening a case holds its action class in the same transaction, a capability for it is refused while the case is referred, and allow releases the hold with its conditions", async () => {
@@ -126,24 +197,24 @@ test("G-48: opening a case holds its action class in the same transaction, a cap
 	const held = await w.a.issue({ request: sub.request, at: T1 });
 	assert.ok(!held.ok && held.reason === "blocked" && held.blockers?.some((b) => b.blocker === "hold" && b.class === "compliance"), JSON.stringify(held));
 
-	await tx(s.control, (c) => decideCase(c, w.cx, opened.case, { outcome: "allow_with_conditions", playbook: null, conditions: ["refunds name the original charge"], review_on: "2027-01-07" }, T1));
+	await tx(s.control, (c) => decideCase(c, w.ox, opened.case, { outcome: "allow_with_conditions", human: counsel, conditions: ["refunds name the original charge"], review_on: "2027-01-07" }, T1));
 	assert.deepEqual(await activeHolds(opened.case), []);
 	assert.deepEqual((await s.admin.query("select payload -> 'conditions' as c from event where type = 'hold.released' and payload ->> 'case' = $1", [opened.case])).rows[0]?.c, ["refunds name the original charge"]);
 	assert.equal((await w.a.issue({ request: sub.request, at: T1 })).ok, true);
 
 	// Block keeps the hold.
 	const blocked = await tx(s.control, (c) => openCase(c, w.cx, w.business, { ...facts, affected: "mail.send" as const }, T1));
-	await tx(s.control, (c) => decideCase(c, w.cx, blocked.case, { outcome: "block", playbook: null, conditions: [], review_on: "2027-01-07" }, T1));
+	await decideByCounsel(w, blocked.case, "block", [], "2027-01-07");
 	assert.deepEqual((await activeHolds(blocked.case)).map((h) => h.kind), ["mail.send"]);
-	await assert.rejects(tx(s.control, (c) => decideCase(c, w.cx, blocked.case, { outcome: "allow", playbook: null, conditions: [], review_on: "2027-01-07" }, T1)), /wrong_state/, "a decided case is decided again only after it reopens");
+	await assert.rejects(tx(s.control, (c) => decideCase(c, w.ox, blocked.case, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, T1)), /wrong_state/, "a decided case is decided again only after it reopens");
 });
 
 test("G-48: a decided case reopens at its review date and when a source it cites changes, and its action is held again", async () => {
 	const w = await world();
 	const dated = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "terms_change", activity: "campaign", authorities: [], affected: "mail.send" as const, review_on: "2027-01-07" }, T1));
-	await tx(s.control, (c) => decideCase(c, w.cx, dated.case, { outcome: "allow", playbook: null, conditions: [], review_on: "2027-01-07" }, T1));
+	await decideByCounsel(w, dated.case, "allow", [], "2027-01-07");
 	const citing = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "email_footer", activity: "campaign", authorities: ["cfr-16-316.5"], affected: null, review_on: "2027-06-01" }, T1));
-	await tx(s.control, (c) => decideCase(c, w.cx, citing.case, { outcome: "allow", playbook: null, conditions: [], review_on: "2027-06-01" }, T1));
+	await decideByCounsel(w, citing.case, "allow", [], "2027-06-01");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-06T23:59:59.000Z" as Instant, []), []);
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, []), [dated.case]);
 	assert.equal(await caseState(s.control, dated.case), "open");
@@ -153,26 +224,41 @@ test("G-48: a decided case reopens at its review date and when a source it cites
 	assert.deepEqual((await events(w, "case.reopened", citing.case)).map((e) => e.reason), ["source_changed"]);
 });
 
-test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout countries submits, with no person filing it, a refund of what the charge has left through the ordinary approval path", async () => {
-	const w = await world();
+// The sale PR-10's processor posting opens a G-51 case for, and that case.
+const caSale = async (w: W) => {
 	const sale = w.fake.pay(4900, "CA");
 	await w.deliver(sale);
 	await postProcessorEvents(w.db, w.ctx, offerOf);
-	const [opened] = (await s.admin.query("select payload from event where entity = $1 and type = 'case.opened'", [w.entity])).rows.map((r) => r.payload);
+	const [opened] = (await s.admin.query("select payload from event where entity = $1 and type = 'case.opened' and payload ->> 'charge' = $2", [w.entity, sale.charge])).rows.map((r) => r.payload);
 	assert.equal(opened?.reason, "billing_country_outside_checkout_countries");
+	return { sale, id: String(opened.case) };
+};
+
+test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout countries submits, with no person filing it, a refund of what the charge has left through the ordinary approval path", async () => {
+	const w = await world();
+	const { sale, id } = await caSale(w);
+	// A case of another reason is not the run's to decide.
+	const other = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "refund_policy_question", activity: "refund", authorities: [], affected: null, review_on: "2027-01-07", charge: sale.charge }, T1));
 	// A partial refund already went out, so the case refunds what is left.
 	ok(await w.ex.execute(ok(await w.refundRequest(sale.charge, 1000)).cap));
 	await w.deliver(w.fake.refundedDelivery(sale.charge));
 	await postProcessorEvents(w.db, w.ctx, offerOf);
 
+	// A refund the authority refuses leaves the case open for the next run.
+	const refused = await refundCountryCases(s.control, w.cx, w.a, { task: () => "task_00000000000000000000000000" as TaskId, at: T1, expires_at: WEEK });
+	assert.deepEqual(refused, { submitted: [], decided: [], refused: [{ case: id, reason: "wrong_business" }] });
+	assert.equal(await caseState(s.control, id), "open");
+	assert.deepEqual(await events(w, "case.decided", id), []);
+
 	const run = await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK });
-	assert.deepEqual(run.submitted.map((x) => [x.case, x.amount_cents]), [[opened.case, 3900]]);
-	assert.deepEqual(run.refused, []);
+	assert.deepEqual(run.submitted.map((x) => [x.case, x.amount_cents]), [[id, 3900]]);
+	assert.deepEqual([run.decided, run.refused], [[id], []]);
+	assert.equal(await caseState(s.control, other.case), "open", "the run leaves a case of another reason alone");
 	const q = (await s.admin.query("select requester, state, action from action_request where id = $1", [run.submitted[0]?.request])).rows[0];
 	assert.deepEqual([q.requester, q.state, q.action.kind, q.action.original_charge, Number(q.action.amount_cents)], [w.role.compliance, "pending_approval", "refund", sale.charge, 3900]);
-	assert.equal(await caseState(s.control, opened.case), "decided");
-	const [decided] = await events(w, "case.decided", opened.case);
-	assert.deepEqual([decided.outcome, decided.playbook], ["block", "case.billing_country@1"]);
+	assert.equal(await caseState(s.control, id), "decided");
+	const [decided] = await events(w, "case.decided", id);
+	assert.deepEqual([decided.outcome, decided.playbooks, decided.review_on], ["block", ["case.billing_country@1"], daysAfterT1(7)]);
 	assert.deepEqual(await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK }), { submitted: [], decided: [], refused: [] }, "a second run submits nothing");
 
 	// The routed approver approves it as any refund, and the refund reaches the original charge.
@@ -182,4 +268,14 @@ test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout co
 	ok(await w.a.reserve({ request: run.submitted[0]!.request, at: T1 }));
 	ok(await w.ex.execute(ok(await w.a.issue({ request: run.submitted[0]!.request, at: T1 }))));
 	assert.deepEqual(w.fake.refunds.map((r) => [r.charge, r.amount]).sort((x, y) => Number(x[1]) - Number(y[1])), [[sale.charge, 1000], [sale.charge, 3900]]);
+});
+
+test("G-51: two runs at once submit one refund of what the charge has left, decide the case once, and neither fails", async () => {
+	const w = await world();
+	const { sale, id } = await caSale(w);
+	const runs = await Promise.allSettled([0, 1].map(() => refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK })));
+	assert.deepEqual(runs.map((r) => r.status), ["fulfilled", "fulfilled"], JSON.stringify(runs.map((r) => (r.status === "rejected" ? String(r.reason) : null))));
+	const requested = (await s.admin.query("select (action ->> 'amount_cents')::int as amount from action_request where action ->> 'original_charge' = $1", [sale.charge])).rows.map((r) => r.amount);
+	assert.deepEqual(requested, [4900]);
+	assert.equal((await events(w, "case.decided", id)).length, 1);
 });

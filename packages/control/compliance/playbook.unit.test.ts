@@ -1,6 +1,8 @@
 // Unit (build plan PR-14): each launch-gate check fails on a fixture that breaks it, under its playbook's tests.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { dayAfter } from "./cases.ts";
 import { CHECK_IDS, CHECKS } from "./checks.ts";
 import { loadLibrary, placeholders, render, sha256, sourceConfirmed, TemplateError, templateConfirmed } from "./library.ts";
 import { evaluate, lint, loadPlaybooks, mergePatch, runCheck } from "./playbook.ts";
@@ -56,13 +58,30 @@ test("G-49: the offer digest changes with the refund window, the price, the rene
 		assert.notEqual(offerDigest(lib, { ...o, ...changed }), d, JSON.stringify(changed));
 });
 
-test("Live: every source is unconfirmed by counsel until counsel's record hashes its current quote, and every template likewise", () => {
-	for (const s of lib.sources.values()) assert.equal(sourceConfirmed(s), false, s.id);
-	for (const t of lib.templates.values()) assert.equal(templateConfirmed(t), false, t.id);
-	const s = lib.sources.get("cfr-16-316.2p")!;
-	const record = { confirmed_by: "Counsel Fixture", confirmed_on: "2026-12-08", sha256: sha256(s.quote!) };
-	assert.equal(sourceConfirmed({ ...s, counsel: record }), true);
-	assert.equal(sourceConfirmed({ ...s, quote: `${s.quote} (amended)`, counsel: record }), false, "a changed quote is unconfirmed again");
-	assert.equal(sourceConfirmed({ ...lib.sources.get("usc-15-8403")!, counsel: record }), false, "a source nobody read has nothing to confirm");
-	for (const s of lib.sources.values()) assert.equal(s.quote === null, s.read_on === null, `${s.id}: a quote needs the day it was read`);
+// Counsel's records land one by one through reviewed pull requests, so this tests the rule, not which are confirmed today.
+test("Live: a source or template is confirmed exactly while counsel's record hashes its current text", () => {
+	const unconfirmed = { counsel: null };
+	for (const s of lib.sources.values()) {
+		assert.equal(sourceConfirmed({ ...s, ...unconfirmed }), false, `${s.id}: no record, no confirmation`);
+		assert.equal(s.quote === null, s.read_on === null, `${s.id}: a quote needs the day it was read`);
+		if (s.quote === null) {
+			assert.equal(sourceConfirmed({ ...s, counsel: { confirmed_by: "Counsel Fixture", confirmed_on: "2026-12-08", sha256: sha256("") } }), false, `${s.id}: a source nobody read has nothing to confirm`);
+			continue;
+		}
+		const record = { confirmed_by: "Counsel Fixture", confirmed_on: "2026-12-08", sha256: sha256(s.quote) };
+		assert.equal(sourceConfirmed({ ...s, counsel: record }), true, s.id);
+		assert.equal(sourceConfirmed({ ...s, quote: `${s.quote} (amended)`, counsel: record }), false, `${s.id}: a changed quote is unconfirmed again`);
+		if (s.counsel) assert.equal(sourceConfirmed(s), s.counsel.sha256 === sha256(s.quote), s.id);
+	}
+	for (const t of lib.templates.values()) {
+		const record = { confirmed_by: "Counsel Fixture", confirmed_on: "2026-12-08", sha256: sha256(t.text) };
+		assert.equal(templateConfirmed({ ...t, ...unconfirmed }), false, t.id);
+		assert.equal(templateConfirmed({ ...t, counsel: record }), true, t.id);
+		assert.equal(templateConfirmed({ ...t, text: `${t.text}\nAmended.`, counsel: record }), false, `${t.id}: a changed template is unconfirmed again`);
+	}
+});
+
+test("A review date is the UTC day the given number of days after the instant", () => {
+	assert.equal(dayAfter("2026-12-07T23:30:00.000Z" as Instant, 7), "2026-12-14");
+	assert.equal(dayAfter("2026-12-07T00:00:00.000Z" as Instant, 30), "2027-01-06");
 });

@@ -79,6 +79,8 @@
 				{ "name": "the policy states another time than the offer", "base": "physical", "patch": { "offer": { "documents": { "shipping_policy": { "vars": { "shipping_days": "3" } } } } }, "fails": ["no_shipping_policy"] },
 				{ "name": "no fulfillment partner", "base": "physical", "patch": { "fulfillment": null }, "fails": ["no_fulfillment_partner"] },
 				{ "name": "a time the partner cannot meet", "base": "physical", "patch": { "fulfillment": { "partner_max_days": 10 } }, "fails": ["unmeetable_shipping_time"] },
+				{ "name": "the stated time is the partner's maximum", "base": "physical", "patch": { "fulfillment": { "partner_max_days": 7 } }, "fails": [] },
+				{ "name": "the stated time is one day under the partner's maximum", "base": "physical", "patch": { "fulfillment": { "partner_max_days": 8 } }, "fails": ["unmeetable_shipping_time"] },
 				{ "name": "no option to cancel a delayed order", "base": "physical", "patch": { "fulfillment": { "cancel_option": false } }, "fails": ["no_delay_option"] }
 			]
 		},
@@ -88,6 +90,7 @@
 			"tests": [
 				{ "name": "a safety case allowed after counsel's review", "base": "physical", "patch": {}, "fails": [] },
 				{ "name": "no safety case", "base": "physical", "patch": { "safety": null }, "fails": ["no_safety_case"] },
+				{ "name": "a safety case allowed with conditions", "base": "physical", "patch": { "safety": { "outcome": "allow_with_conditions" } }, "fails": [] },
 				{ "name": "a safety case not yet decided", "base": "physical", "patch": { "safety": { "outcome": null } }, "fails": ["safety_case_not_allowed"] },
 				{ "name": "a safety case without counsel's review", "base": "physical", "patch": { "safety": { "counsel_reviewed_on": null } }, "fails": ["no_counsel_review"] }
 			]
@@ -111,6 +114,7 @@
 				{ "name": "deliverable, deadline and remedy stated", "base": "service", "patch": {}, "fails": [] },
 				{ "name": "no service terms", "base": "service", "patch": { "offer": { "documents": { "service_terms": null } } }, "fails": ["no_service_terms"] },
 				{ "name": "no deadline", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "deadline_days": "soon" } } } } }, "fails": ["no_deadline"] },
+				{ "name": "a deadline of zero days", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "deadline_days": "0" } } } } }, "fails": ["no_deadline"] },
 				{ "name": "no remedy", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "remedy": " " } } } } }, "fails": ["no_remedy"] },
 				{ "name": "nothing to deliver", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "deliverable": "" } } } } }, "fails": ["no_deliverable"] }
 			]
