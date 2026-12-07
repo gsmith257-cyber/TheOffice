@@ -24,6 +24,9 @@ export type CasePlaybook = { id: string; version: number; trigger: string; outco
 
 export type Playbooks = { launch: readonly LaunchPlaybook[]; cases: readonly CasePlaybook[]; bases: Readonly<Record<string, Venture>> };
 
+// The reviewed playbooks in force: those in playbooks/, which land only through a reviewed pull request.
+export const IN_FORCE: Playbooks = loadPlaybooks();
+
 // The reason of a launch case (gate.ts), which the launch playbooks decide.
 export const LAUNCH = "launch";
 // How a decision names the playbook it applied.

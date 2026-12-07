@@ -11,11 +11,10 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { CHECKS } from "./checks.ts";
 import { type Ctx, dayAfter, decideCase, openCase, reopenCase, tx } from "./cases.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
-import { evaluate, type Failure, LAUNCH, loadPlaybooks, type Playbooks, ref } from "./playbook.ts";
+import { evaluate, type Failure, IN_FORCE, LAUNCH, type Playbooks, ref } from "./playbook.ts";
 import { type Offer, offerDigest, type Venture } from "./venture.ts";
 
 const LIB = loadLibrary();
-const PLAYBOOKS = loadPlaybooks();
 // A pass stands for this long before the launch case's review date reopens it; the nightly rehearsal runs the gate
 // again well inside it.
 export const LAUNCH_REVIEW_DAYS = 30;
@@ -41,8 +40,8 @@ export type LaunchRun = { case: string; digest: string; passed: boolean; failure
 export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Venture, rehearsal: string, at: Instant): Promise<LaunchRun> {
 	if (r.environment !== "development") throw new Error(`not_rehearsal: a gate run passes only in the rehearsal environment, not ${r.environment}`);
 	const digest = offerDigest(LIB, v.offer);
-	const { applied, failures } = evaluate(v, LIB, PLAYBOOKS);
-	const cites = [...new Set(applied.flatMap((a) => PLAYBOOKS.launch.find((p) => p.id === a.playbook)?.cites ?? []))].sort();
+	const { applied, failures } = evaluate(v, LIB, IN_FORCE);
+	const cites = [...new Set(applied.flatMap((a) => IN_FORCE.launch.find((p) => p.id === a.playbook)?.cites ?? []))].sort();
 	const review_on = dayAfter(at, LAUNCH_REVIEW_DAYS);
 	return tx(pool, async (c) => {
 		const found = await launchCase(c, v.offer, digest);
@@ -56,7 +55,7 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 }
 
 // Why checkout and campaigns for this offer are refused now under the playbooks in force; empty when they may run.
-export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = PLAYBOOKS): Promise<string[]> {
+export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
 	const pass = await launchCase(pool, o, offerDigest(LIB, o));
 	const allowed = pass?.state === "decided" && pass.outcome === "allow";
 	const due = pbs.launch.filter((p) => CHECKS[p.check].applies(o));

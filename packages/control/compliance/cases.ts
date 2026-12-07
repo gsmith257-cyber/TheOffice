@@ -10,9 +10,7 @@ import type pg from "pg";
 import type { ActionKind } from "../../core/authority/kinds.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { decides, loadPlaybooks } from "./playbook.ts";
-
-const PLAYBOOKS = loadPlaybooks();
+import { decides, IN_FORCE } from "./playbook.ts";
 
 export type Db = pg.PoolClient;
 // Who acts: policy's automatic case work runs as the compliance role, which may place and release compliance holds.
@@ -46,7 +44,7 @@ const isHuman = (h: unknown): h is HumanDecision => {
 // Why the acting role may not make this decision on a case in this state, or null when it may.
 async function refusal(c: Db, ctx: Ctx, k: Row, d: Decision): Promise<CaseRefused["reason"] | null> {
 	if (k.state === "decided") return "wrong_state";
-	if (k.state === "open") return decides(PLAYBOOKS, k.facts.reason, Array.isArray(d.playbooks) ? d.playbooks : []) ? null : "no_matching_playbook";
+	if (k.state === "open") return decides(IN_FORCE, k.facts.reason, Array.isArray(d.playbooks) ? d.playbooks : []) ? null : "no_matching_playbook";
 	const owner = (await c.query("select from role where id = $1 and name = 'owner'", [ctx.role])).rowCount === 1;
 	return owner && isHuman(d.human) ? null : "no_human_decision";
 }

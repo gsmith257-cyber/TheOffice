@@ -161,7 +161,7 @@ export async function refundLeft(c: pg.Pool | pg.PoolClient, entity: LegalEntity
 		await c.query(
 			`with q as (
 				select (q.action ->> 'amount_cents')::bigint as amount,
-					q.state <> 'pending_approval' and q.state <> 'approved' and (q.state <> 'ready' or exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)) as sent
+					q.state not in ('pending_approval', 'approved', 'ready') or exists (select from capability k where k.action_request = q.id and k.claimed_at is not null) as sent
 				from action_request q where q.action ->> 'kind' = 'refund' and q.action ->> 'original_charge' = $3
 					and q.state in ('pending_approval', 'approved', 'ready', 'executing', 'succeeded', 'ambiguous'))
 			select s.amount_cents - greatest(

@@ -9,11 +9,11 @@ import { type Authority, refundLeft } from "../authority/authority.ts";
 import type { ActionRequestId, BusinessId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { caseState, type Ctx, dayAfter, decideCase, tx } from "./cases.ts";
-import { type CasePlaybook, loadPlaybooks, ref } from "./playbook.ts";
+import { type CasePlaybook, IN_FORCE, ref } from "./playbook.ts";
 
 const TRIGGER = "billing_country_outside_checkout_countries";
 const pb: CasePlaybook =
-	loadPlaybooks().cases.find((p) => p.trigger === TRIGGER) ??
+	IN_FORCE.cases.find((p) => p.trigger === TRIGGER) ??
 	(() => {
 		throw new Error(`playbooks/cases.json has no playbook for ${TRIGGER}`);
 	})();
