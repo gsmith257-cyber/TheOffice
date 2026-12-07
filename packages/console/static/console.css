@@ -151,3 +151,10 @@ body.signin .banner { color: oklch(38% 0.14 28); }
 .passkeys li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .passkeys code { overflow-wrap: anywhere; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Task types: the level pill steps from the neutral L1 to the reserve blue of a sampled L2 and the free green of L3. */
+main:has(.tasktypes-wrap) { min-width: 0; }
+.tasktypes-wrap { overflow-x: auto; }
+table.tasktypes td:nth-child(-n + 2), table.tasktypes .pill { white-space: nowrap; }
+table.tasktypes td:first-child { font-weight: 600; }
+.pill.level-l2 { background: oklch(93% 0.03 240); color: oklch(38% 0.07 240); }
+.pill.level-l3 { background: var(--ok-tint); color: oklch(38% 0.09 155); }

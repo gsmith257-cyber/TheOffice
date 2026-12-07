@@ -1,0 +1,42 @@
+{
+	"name": "adhoc",
+	"usual_budget": {
+		"calls": 20,
+		"tokens": 60000,
+		"usage_bps": 20
+	},
+	"tools": [
+		"query",
+		"report",
+		"propose_improvement"
+	],
+	"acceptance": {
+		"kind": "reviewer",
+		"tier": "strong"
+	},
+	"output": {
+		"kind": "adhoc.result",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"summary": {
+					"type": "string",
+					"maxLength": 2000
+				},
+				"artifacts": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"maxLength": 200
+					},
+					"maxItems": 20
+				}
+			},
+			"required": [
+				"summary"
+			],
+			"additionalProperties": false
+		}
+	},
+	"playbook": "adhoc.md"
+}

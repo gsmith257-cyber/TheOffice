@@ -1,0 +1,247 @@
+// The task-type registry (docs/spec/14-operating-loop.md#task-types, build plan PR-12a). A task-type file in
+// `task-types/` holds the definition only: control keeps each task type's level and stats per business (G-35). Load is
+// all or nothing: one bad file fails it, so no run starts from a half-loaded registry. The file reader, the role skills
+// and the agent tools come in through Context, so this stays pure.
+import type { DataClass } from "../authority/kinds.ts";
+import { CHECKS } from "./accept.ts";
+import { BadSchema, holds, isObj, parseSchema, type Schema, validate } from "./schema.ts";
+
+export const TIERS = ["small", "fast", "strong", "frontier"] as const;
+export type Tier = (typeof TIERS)[number];
+// The company library's kinds (docs/spec/19-company-library.md, spec/library/library.ts).
+export const REUSABLE_KINDS = ["legal", "brand", "design", "code", "infra", "vendor", "support"] as const;
+// The command a development session opens with (G-80).
+export const POTETO_MODE = "/pstack:poteto-mode";
+
+export type Budget = { calls: number; tokens: number; usage_bps: number };
+// How a result is accepted: a named deterministic check in accept.ts, a reviewer model of a tier, or a person.
+export type Acceptance = { kind: "check"; check: string } | { kind: "reviewer"; tier: Tier } | { kind: "person"; role: string };
+export type EvalCase = { name: string; input: unknown; output: unknown; accepted: boolean | null };
+export type EvalSet = { file: string; pass_bps: number; cases: readonly EvalCase[] };
+
+export type TaskType = {
+	name: string;
+	// The role identity that runs it, which must be in the skill's runs_as.
+	role: string;
+	skill: string;
+	// The command a session opens with: /pstack:poteto-mode for development work, or null.
+	opens_with: string | null;
+	sandbox: boolean;
+	reusable_kind: (typeof REUSABLE_KINDS)[number] | null;
+	tier: Tier;
+	budget: Budget;
+	// The agent tools its runs are granted.
+	tools: readonly string[];
+	input: Schema;
+	// The report kind its result is attached as, and that report body's schema.
+	output: { kind: string; schema: Schema };
+	acceptance: Acceptance;
+	eval_set: EvalSet;
+	playbook: { file: string; text: string };
+	// From the schemas' annotations, never declared.
+	touches: { money: boolean; customer_data: boolean; data_classes: readonly DataClass[] };
+	adhoc: boolean;
+};
+
+// Work that fits no task type: half the usual budget, and a reviewer model accepts every result.
+export type Adhoc = { budget: Budget; type(x: { role: string; skill: string; description?: string }): TaskType };
+export type Registry = { types: ReadonlyMap<string, TaskType>; adhoc: Adhoc };
+
+export type TaskTypeFile = { path: string; raw: unknown };
+export type SkillInfo = { name: string; runs_as: readonly string[]; uses: readonly string[]; tier: string };
+export type Context = {
+	// roles/<name>/SKILL.md's frontmatter, or null when roles/ has no such skill.
+	skill(name: string): SkillInfo | null;
+	// The command a pinned third-party skill is invoked with (roles/third-party.json), or null.
+	invoke(thirdParty: string): string | null;
+	tools: readonly string[];
+	// A file under task-types/, or null.
+	read(path: string): string | null;
+};
+
+const FIELDS = ["name", "role", "skill", "opens_with", "sandbox", "reusable_kind", "tier", "budget", "tools", "input", "output", "acceptance", "eval_set", "playbook"];
+const ADHOC_FIELDS = ["name", "usual_budget", "tools", "acceptance", "output", "playbook"];
+const CUSTOMER = new Set<DataClass>(["customer_personal", "payment_reference"]);
+const NAME = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
+
+class Bad extends Error {}
+const need = (ok: unknown, message: string): void => {
+	if (!ok) throw new Bad(message);
+};
+const oneOf = <T extends string>(v: unknown, all: readonly T[], at: string): T => (need(all.includes(v as T), `${at} must be one of ${all.join(", ")}`), v as T);
+const count = (v: unknown, at: string) => (need(Number.isSafeInteger(v) && (v as number) > 0, `${at} is not a positive whole number`), v as number);
+const schema = (v: unknown, at: string): Schema => {
+	try {
+		return parseSchema(v, at);
+	} catch (e) {
+		throw e instanceof BadSchema ? new Bad(e.message) : e;
+	}
+};
+function budget(v: unknown, at: string): Budget {
+	need(isObj(v), `${at} is not an object`);
+	const b = v as Record<string, unknown>;
+	need(Object.keys(b).sort().join() === "calls,tokens,usage_bps", `${at} has calls, tokens and usage_bps`);
+	return { calls: count(b.calls, `${at}.calls`), tokens: count(b.tokens, `${at}.tokens`), usage_bps: count(b.usage_bps, `${at}.usage_bps`) };
+}
+function acceptance(v: unknown, checks: readonly string[]): Acceptance {
+	need(isObj(v), "acceptance is not an object");
+	const a = v as Record<string, unknown>;
+	if (a.kind === "check") return (need(checks.includes(a.check as string), `acceptance.check must be one of ${checks.join(", ")}`), { kind: "check", check: a.check as string });
+	if (a.kind === "reviewer") return { kind: "reviewer", tier: oneOf(a.tier, TIERS, "acceptance.tier") };
+	if (a.kind === "person") return (need(typeof a.role === "string" && a.role, "acceptance.role names the person's role"), { kind: "person", role: a.role as string });
+	throw new Bad("acceptance.kind must be check, reviewer or person");
+}
+function tools(v: unknown, ctx: Context): string[] {
+	need(Array.isArray(v) && v.length, "tools is a non-empty list");
+	for (const t of v as unknown[]) need(ctx.tools.includes(t as string), `${String(t)} is not an agent tool`);
+	return v as string[];
+}
+function output(v: unknown) {
+	need(isObj(v), "output is not an object");
+	const o = v as Record<string, unknown>;
+	need(typeof o.kind === "string" && /^[a-z_]+(\.[a-z_]+)*$/.test(o.kind), "output.kind is a dotted lower-case report kind");
+	return { kind: o.kind as string, schema: schema(o.schema, "output.schema") };
+}
+function playbook(v: unknown, ctx: Context) {
+	need(typeof v === "string" && v.endsWith(".md"), "playbook names a Markdown file");
+	const text = ctx.read(v as string);
+	need(text?.trim(), `playbook ${String(v)} does not exist or is empty`);
+	return { file: v as string, text: text as string };
+}
+function touches(input: Schema, out: Schema): TaskType["touches"] {
+	const [a, b] = [holds(input), holds(out)];
+	const classes = [...new Set([...a.dataClasses, ...b.dataClasses])].sort();
+	return { money: a.money || b.money, customer_data: classes.some((c) => CUSTOMER.has(c)), data_classes: classes };
+}
+
+// The evaluation set: held-out inputs, each with the output it expects and whether that output is accepted. Every case
+// must fit the schemas, and when the task type is accepted by a deterministic check, the check must agree with it.
+function evalSet(v: unknown, ctx: Context, t: Pick<TaskType, "input" | "output">): EvalSet {
+	need(typeof v === "string" && v.endsWith(".eval.json"), "eval_set names a .eval.json file");
+	const text = ctx.read(v as string);
+	need(text, `eval_set ${String(v)} does not exist`);
+	let raw: unknown;
+	try {
+		raw = JSON.parse(text as string);
+	} catch {
+		throw new Bad(`eval_set ${String(v)} is not JSON`);
+	}
+	need(isObj(raw) && Array.isArray(raw.cases) && raw.cases.length, `eval_set ${String(v)} holds a non-empty list of cases`);
+	const r = raw as { pass_bps: unknown; cases: unknown[] };
+	need(Number.isSafeInteger(r.pass_bps) && (r.pass_bps as number) > 0 && (r.pass_bps as number) <= 10_000, "eval_set.pass_bps is between 1 and 10000");
+	const cases = r.cases.map((c, i): EvalCase => {
+		need(isObj(c) && typeof c.name === "string" && c.name, `eval_set case ${i} has a name`);
+		const x = c as Record<string, unknown>;
+		const bad = validate(t.input, x.input);
+		need(!bad.length, `eval_set case ${String(x.name)}: ${bad.join("; ")}`);
+		need(x.accepted === undefined || typeof x.accepted === "boolean", `eval_set case ${String(x.name)}: accepted is true or false`);
+		if (x.output !== undefined && x.accepted !== false) {
+			const out = validate(t.output.schema, x.output);
+			need(!out.length, `eval_set case ${String(x.name)}: its output ${out.join("; ")}`);
+		}
+		return { name: x.name as string, input: x.input, output: x.output ?? null, accepted: (x.accepted as boolean | undefined) ?? null };
+	});
+	return { file: v as string, pass_bps: r.pass_bps as number, cases };
+}
+
+function taskType(path: string, raw: unknown, ctx: Context, checks: readonly string[]): TaskType {
+	need(isObj(raw), "the file is not a JSON object");
+	const f = raw as Record<string, unknown>;
+	for (const k of Object.keys(f)) need(FIELDS.includes(k), `${k} is not a task-type field${k === "level" || k === "stats" ? ": control keeps it per business (G-35)" : ""}`);
+	need(typeof f.name === "string" && NAME.test(f.name), "name is <area>.<task>, lower case");
+	need(path === `${(f.name as string).replace(".", "/")}.json`, `${path} must be named ${path.replace(/\.json$/, "").replace("/", ".")}`);
+	// G-67: every task type names one skill that roles/ holds, and its role may run it.
+	need(typeof f.skill === "string" && f.skill, "skill is missing: every task type names one role skill");
+	const skill = ctx.skill(f.skill as string);
+	if (!skill) throw new Bad(`skill ${String(f.skill)} is not in roles/`);
+	need(typeof f.role === "string" && skill.runs_as.includes(f.role), `${String(f.role)} is not in the runs_as of ${skill.name}`);
+	// G-80: development work opens with poteto-mode, and a session opens only with a command of a skill it loads.
+	if (skill.uses.includes("pstack")) need(f.opens_with === POTETO_MODE, `a development task type opens with ${POTETO_MODE}`);
+	need(f.opens_with === null || skill.uses.some((u) => ctx.invoke(u) === f.opens_with), `opens_with ${String(f.opens_with)} is not the command of a third-party skill ${skill.name} uses`);
+	need(typeof f.sandbox === "boolean", "sandbox is true or false");
+	const input = schema(f.input, "input");
+	const out = output(f.output);
+	const t = {
+		name: f.name as string,
+		role: f.role as string,
+		skill: skill.name,
+		opens_with: f.opens_with as string | null,
+		sandbox: f.sandbox as boolean,
+		reusable_kind: f.reusable_kind === null ? null : oneOf(f.reusable_kind, REUSABLE_KINDS, "reusable_kind"),
+		tier: oneOf(f.tier, TIERS, "tier"),
+		budget: budget(f.budget, "budget"),
+		tools: tools(f.tools, ctx),
+		input,
+		output: out,
+		acceptance: acceptance(f.acceptance, checks),
+		playbook: playbook(f.playbook, ctx),
+		touches: touches(input, out.schema),
+		adhoc: false,
+	};
+	return { ...t, eval_set: evalSet(f.eval_set, ctx, t) };
+}
+
+function adhocRules(raw: unknown, ctx: Context): Omit<Adhoc, "type"> & { base: Omit<TaskType, "name" | "role" | "skill" | "opens_with" | "sandbox" | "tier" | "eval_set"> } {
+	need(isObj(raw), "adhoc.json is not a JSON object");
+	const f = raw as Record<string, unknown>;
+	for (const k of Object.keys(f)) need(ADHOC_FIELDS.includes(k), `${k} is not an adhoc field`);
+	need(f.name === "adhoc", "adhoc.json names adhoc");
+	const usual = budget(f.usual_budget, "usual_budget");
+	const accept = acceptance(f.acceptance, []);
+	need(accept.kind === "reviewer", "a reviewer model accepts every adhoc result");
+	const input = schema({ type: "object", properties: { description: { type: "string", maxLength: 500 } }, required: ["description"], additionalProperties: false }, "input");
+	const out = output(f.output);
+	const half = (n: number) => Math.max(1, Math.floor(n / 2));
+	const b = { calls: half(usual.calls), tokens: half(usual.tokens), usage_bps: half(usual.usage_bps) };
+	return { budget: b, base: { reusable_kind: null, budget: b, tools: tools(f.tools, ctx), input, output: out, acceptance: accept, playbook: playbook(f.playbook, ctx), touches: touches(input, out.schema), adhoc: true } };
+}
+
+export function loadRegistry(files: readonly TaskTypeFile[], ctx: Context, checks: readonly string[] = Object.keys(CHECKS)): { ok: true; registry: Registry } | { ok: false; errors: string[] } {
+	const errors: string[] = [];
+	const types = new Map<string, TaskType>();
+	let adhoc: ReturnType<typeof adhocRules> | null = null;
+	for (const f of files) {
+		const at = isObj(f.raw) && typeof f.raw.name === "string" ? f.raw.name : f.path;
+		try {
+			if (f.path === "adhoc.json") adhoc = adhocRules(f.raw, ctx);
+			else {
+				const t = taskType(f.path, f.raw, ctx, checks);
+				need(!types.has(t.name), `${t.name} is defined twice`);
+				types.set(t.name, t);
+			}
+		} catch (e) {
+			if (!(e instanceof Bad)) throw e;
+			errors.push(`${at}: ${e.message}`);
+		}
+	}
+	// A deterministic check must agree with every evaluation case that gives an output and its verdict.
+	for (const t of types.values())
+		if (t.acceptance.kind === "check")
+			for (const c of t.eval_set.cases.filter((c) => c.output !== null && c.accepted !== null && !validate(t.output.schema, c.output).length)) {
+				const reason = CHECKS[t.acceptance.check]!(c.input, c.output, { types });
+				if ((reason === null) !== c.accepted) errors.push(`${t.name}: eval_set case ${c.name} expects ${c.accepted ? "accepted" : "rejected"}, and the check ${reason === null ? "accepts it" : `rejects it: ${reason}`}`);
+			}
+	if (!adhoc && !errors.length) errors.push("adhoc.json: the adhoc rules are missing");
+	if (errors.length || !adhoc) return { ok: false, errors };
+	const rules = adhoc;
+	// An adhoc task runs under the skill and role that take it, on the skill's default tier.
+	const type: Adhoc["type"] = ({ role, skill: name }) => {
+		const skill = ctx.skill(name);
+		if (!skill) throw new Error(`adhoc: skill ${name} is not in roles/`);
+		if (!skill.runs_as.includes(role)) throw new Error(`adhoc: ${role} is not in the runs_as of ${name}`);
+		const opens = skill.uses.includes("pstack") ? POTETO_MODE : null;
+		return { ...rules.base, name: "adhoc", role, skill: name, opens_with: opens, sandbox: opens !== null, tier: oneOf(skill.tier, TIERS, `${name}'s tier`), eval_set: { file: "", pass_bps: 10_000, cases: [] } };
+	};
+	return { ok: true, registry: { types, adhoc: { budget: rules.budget, type } } };
+}
+
+// A hire names one skill, and every task type in it must name that skill (docs/spec/06-agents-and-models.md#hiring-workers).
+export function checkHire(r: Registry, h: { skill: string; task_types: readonly string[] }): { ok: true } | { ok: false; reason: "no_task_types" | "unknown_task_type" | "skill_mismatch"; message: string } {
+	if (!h.task_types.length) return { ok: false, reason: "no_task_types", message: "a hire names its task types" };
+	const unknown = h.task_types.filter((t) => !r.types.has(t));
+	if (unknown.length) return { ok: false, reason: "unknown_task_type", message: `not registered: ${unknown.join(", ")}` };
+	const other = h.task_types.filter((t) => r.types.get(t)!.skill !== h.skill);
+	if (other.length) return { ok: false, reason: "skill_mismatch", message: `the hire names skill ${h.skill}, and ${other.map((t) => `${t} names ${r.types.get(t)!.skill}`).join(", ")}` };
+	return { ok: true };
+}
+

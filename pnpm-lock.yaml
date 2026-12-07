@@ -77,6 +77,16 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  packages/control/tasks:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/control/tools:
     dependencies:
       pg:

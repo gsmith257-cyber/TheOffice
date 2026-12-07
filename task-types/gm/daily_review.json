@@ -1,0 +1,271 @@
+{
+	"name": "gm.daily_review",
+	"role": "gm",
+	"skill": "gm",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"budget": {
+		"calls": 20,
+		"tokens": 60000,
+		"usage_bps": 20
+	},
+	"tools": [
+		"query",
+		"report",
+		"propose_improvement"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": {
+				"type": "string",
+				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$"
+			},
+			"day": {
+				"type": "string",
+				"pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+			},
+			"state": {
+				"type": "string",
+				"enum": [
+					"incubating",
+					"operating",
+					"watch",
+					"turnaround",
+					"winding_down",
+					"commercially_closed",
+					"financially_closed"
+				]
+			}
+		},
+		"required": [
+			"business",
+			"day",
+			"state"
+		],
+		"additionalProperties": false,
+		"x-data-class": "business_internal"
+	},
+	"output": {
+		"kind": "venture.daily_report",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"state": {
+					"type": "string",
+					"enum": [
+						"incubating",
+						"operating",
+						"watch",
+						"turnaround",
+						"winding_down",
+						"commercially_closed",
+						"financially_closed"
+					],
+					"description": "the business state the report finds"
+				},
+				"feed_as_of": {
+					"type": "string",
+					"pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?Z$",
+					"description": "when the bank feed behind reconciliation.daily last synced"
+				},
+				"metric_changes": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"metric": {
+								"type": "string",
+								"maxLength": 80
+							},
+							"change": {
+								"type": "string",
+								"maxLength": 300
+							}
+						},
+						"required": [
+							"metric",
+							"change"
+						],
+						"additionalProperties": false
+					},
+					"maxItems": 50
+				},
+				"exceptions": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"maxLength": 300
+					},
+					"maxItems": 50
+				},
+				"tasks_planned": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"task_type": {
+								"type": "string",
+								"maxLength": 80
+							},
+							"title": {
+								"type": "string",
+								"maxLength": 200
+							},
+							"budget_bps": {
+								"type": "integer",
+								"minimum": 0,
+								"maximum": 10000,
+								"description": "the plan usage the task may take, in basis points of a weekly limit"
+							}
+						},
+						"required": [
+							"task_type",
+							"title",
+							"budget_bps"
+						],
+						"additionalProperties": false
+					},
+					"maxItems": 50
+				},
+				"hires": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"skill": {
+								"type": "string",
+								"maxLength": 64
+							},
+							"task_types": {
+								"type": "array",
+								"items": {
+									"type": "string",
+									"maxLength": 80
+								},
+								"maxItems": 20
+							}
+						},
+						"required": [
+							"skill",
+							"task_types"
+						],
+						"additionalProperties": false
+					},
+					"maxItems": 10
+				},
+				"retirements": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"worker": {
+								"type": "string",
+								"maxLength": 40
+							},
+							"reason": {
+								"type": "string",
+								"maxLength": 300
+							}
+						},
+						"required": [
+							"worker",
+							"reason"
+						],
+						"additionalProperties": false
+					},
+					"maxItems": 10
+				},
+				"staffing_requests": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"maxLength": 40
+					},
+					"maxItems": 10
+				},
+				"decisions_requested": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"decision": {
+								"type": "string",
+								"maxLength": 300
+							},
+							"of": {
+								"type": "string",
+								"maxLength": 40
+							}
+						},
+						"required": [
+							"decision",
+							"of"
+						],
+						"additionalProperties": false
+					},
+					"maxItems": 20
+				},
+				"key_results": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"key_result": {
+								"type": "string",
+								"maxLength": 40
+							},
+							"progress": {
+								"type": "string",
+								"maxLength": 300
+							}
+						},
+						"required": [
+							"key_result",
+							"progress"
+						],
+						"additionalProperties": false
+					},
+					"maxItems": 20
+				},
+				"low_volume_windows": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"maxLength": 200
+					},
+					"maxItems": 10
+				},
+				"flagged_workers": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"maxLength": 40
+					},
+					"maxItems": 10
+				}
+			},
+			"required": [
+				"state",
+				"feed_as_of",
+				"metric_changes",
+				"exceptions",
+				"tasks_planned",
+				"hires",
+				"retirements",
+				"staffing_requests",
+				"decisions_requested",
+				"key_results"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "check",
+		"check": "venture.daily_report"
+	},
+	"eval_set": "gm/daily_review.eval.json",
+	"playbook": "gm/daily_review.md"
+}

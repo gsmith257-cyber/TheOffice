@@ -30,12 +30,15 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
-| `task_type` | `control` | `control`, only `automation_level`, on `task_type.promoted` and `task_type.demoted` |
+| `task_type` | `control`, when it loads the task-type registry | nobody. A task type's level is per business, in `task_type_state`. |
 | `task` | `control` | `control`, only `state`, through the task lifecycle |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, when the run finishes |
 | `task_report` | `control`, when the `report` tool attaches an artifact or a result to a task | nobody |
+| `task_type_state` | `control`, when a task type first runs in a business, or in an entity outside any business | `control`, only `level`, `level_runs`, `level_accepted`, `held`, `runs`, `accepted`, `usage_bps` and `changed_at`, as it judges each run and moves the task type on the [ladder](14-operating-loop.md#the-automation-ladder) |
+| `task_acceptance` | `control`, when it judges a run's result | nobody |
+| `adhoc_work` | `control`, when it opens an `adhoc` task | nobody |
 | `backfill_run` | `executor`, when the feed cycle's processor backfill finishes | nobody |
 | `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |
 | `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |

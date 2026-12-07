@@ -51,23 +51,25 @@ The first item changes rarely, so it goes first and is cached. The rest varies, 
 
 ## Task types
 
-Every task names a task type from the registry in `task-types/`. A task type (`tty_`) has:
+Every task names a task type from the registry in [`task-types/`](../../task-types/README.md). A task type (`tty_`) has:
 
 | Field | Meaning |
 |---|---|
 | `role` | the role that runs it |
 | `skill` | the role skill in [`roles/`](../../roles/README.md) its runs load. The `role` must be in the skill's `runs_as`. |
+| `opens_with` | the command a session opens with: `/pstack:poteto-mode` for a task type whose skill uses pstack, per [development](16-objectives-and-delivery.md#development-work-runs-in-poteto-mode), or none |
+| `tools`, `sandbox` | the agent tools its runs are granted, and whether they run in a sandbox |
 | `reusable_kind` | the library kind its output belongs to, if any. A result then needs a library search record, as the [company library](19-company-library.md) says. |
 | `tier` | the model tier, per [agents and models](06-agents-and-models.md#model-tiers) |
 | `budget` | calls, tokens and usage per run |
-| `input`, `output` | JSON schemas |
+| `input`, `output` | JSON schemas, and the report kind the result is attached as. A field marked `x-money`, or with the data class `customer_personal` or `payment_reference`, makes the task type touch money or customer data. |
 | `acceptance` | how a result is accepted: a deterministic check, a reviewer model, or a person. Prefer the deterministic check. |
 | `eval_set` | held-out inputs with expected results |
 | `playbook` | the versioned prompt file |
-| `level` | its place on the automation ladder |
-| `stats` | runs, acceptance rate and usage per accepted result, updated by `control` |
+| `level` | its place on the automation ladder, per business. `control` keeps it, never the file. |
+| `stats` | runs, acceptance rate and usage per accepted result, per business, updated by `control` as it judges each run |
 
-Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual budget, and a reviewer model must accept its result. When the same `adhoc` work happens three times, `control` proposes a new task type to the improvement backlog.
+Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual budget, and a reviewer model must accept its result. When the same `adhoc` work happens three times, `control` proposes a new task type to the improvement backlog, once. The same work is the same role and skill with the same description, once case, punctuation and every word that holds a digit are set aside.
 
 ### The automation ladder
 
@@ -78,9 +80,9 @@ Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual
 | L3 | code | the agent handles only the exceptions that the code raises |
 
 - A task type moves from L1 to L2 after 20 runs with at least 95% accepted, and no money or data incident.
-- At L2, the Platform lead files an improvement item to turn it into code. It reaches L3 when the code passes the task type's evaluation set and replays the last 50 runs with the same accepted outputs.
-- Any money or data incident moves a task type back one level, and the incident review decides when it moves up again.
-- A task type that touches money or customer data starts at L1, whatever its history elsewhere.
+- On entering L2, `control` files an improvement item to turn it into code, and the Platform lead ranks it in the weekly improvement review. It reaches L3 when the code passes the task type's evaluation set and replays the last 50 runs with the same accepted outputs.
+- Any money or data incident moves a task type back one level, or holds it at L1, and only the incident review's decision lets it move up again.
+- A task type that touches money or customer data starts at L1 in each business, whatever its history elsewhere. Any other starts at the lowest level it holds in the entity's other businesses, or at L1.
 
 The share of runs at L3 is the loop's main efficiency measure. See [metrics](12-metrics-and-office.md).
 

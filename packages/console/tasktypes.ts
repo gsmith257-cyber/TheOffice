@@ -1,0 +1,39 @@
+// The Task types page (build plan PR-12a): each task type's acceptance rate and its place on the automation ladder,
+// per business, as control's task_type_state holds them (G-35). It reads as office_console and offers no command:
+// only control moves a task type on the ladder.
+import type pg from "pg";
+import type { LadderPolicy, Level } from "../core/tasks/ladder.ts";
+import { type Html, h } from "./page.ts";
+
+export type TaskTypeRow = { taskType: string; businessName: string | null; level: Level; held: boolean; runs: number; accepted: number; usageBps: number; levelRuns: number; levelAccepted: number };
+
+export async function taskTypeRows(pool: pg.Pool, entity: string): Promise<TaskTypeRow[]> {
+	const r = await pool.query(
+		`select tt.name, b.name as business_name, s.level, s.held, s.runs, s.accepted, s.usage_bps, s.level_runs, s.level_accepted
+		from task_type_state s join task_type tt on tt.id = s.task_type left join business b on b.id = s.business
+		where s.entity = $1 order by tt.name collate "C", b.name collate "C" nulls first`,
+		[entity],
+	);
+	return r.rows.map((x) => ({ taskType: x.name, businessName: x.business_name, level: x.level, held: x.held, runs: x.runs, accepted: x.accepted, usageBps: Number(x.usage_bps), levelRuns: x.level_runs, levelAccepted: x.level_accepted }));
+}
+
+const rate = (accepted: number, runs: number) => (runs ? `${Math.floor((100 * accepted) / runs)}%` : "–");
+const LEVEL: Record<Level, string> = { L1: "every result reviewed", L2: "a sample reviewed", L3: "code does the work" };
+
+function next(r: TaskTypeRow, p: LadderPolicy | null): string {
+	if (r.held) return "Held after an incident until the incident review decides";
+	if (r.level === "L3") return "Agents handle only the exceptions code raises";
+	if (r.level === "L2") return p ? `L3 once code passes the evaluation set and replays the last ${p.l3_replay_runs} runs` : "L3 once code passes the evaluation set and the replay";
+	return p ? `${r.levelRuns} of ${p.l2_min_runs} runs, ${rate(r.levelAccepted, r.levelRuns)} accepted of the ${p.l2_min_accepted_bps / 100}% needed for L2` : `${r.levelRuns} runs at L1, ${rate(r.levelAccepted, r.levelRuns)} accepted`;
+}
+
+export function taskTypesPage(rows: readonly TaskTypeRow[], ladder: LadderPolicy | null = null): Html {
+	const intro = ladder
+		? `A task type moves from L1 to L2 after ${ladder.l2_min_runs} runs with at least ${ladder.l2_min_accepted_bps / 100}% accepted and no money or data incident. At L2 a reviewer checks ${ladder.l2_sample_bps / 100}% of results. Any incident moves it back one level.`
+		: "A task type moves up the automation ladder as its results are accepted, and back one level on any money or data incident.";
+	return h`<p class="meta">${intro} Accepted counts every judged run: by its schema, a deterministic check, a reviewer, or an unsampled run at L2. Usage is a share of one plan account's weekly limit.</p>
+${rows.length
+	? h`<section class="panel tasktypes-wrap"><table class="tasktypes"><thead><tr><th scope="col">Task type</th><th scope="col">Business</th><th scope="col">Level</th><th scope="col" class="n">Accepted of runs</th><th scope="col" class="n">Usage per accepted</th><th scope="col">Next</th></tr></thead><tbody>
+${rows.map((r) => h`<tr${r.held ? h` class="held"` : ""}><td>${r.taskType}</td><td>${r.businessName ?? "entity-wide"}</td><td><span class="pill level-${r.level.toLowerCase()}">${r.level}</span> <span class="sub">${LEVEL[r.level]}</span></td><td class="n"><strong data-field="acceptance">${rate(r.accepted, r.runs)}</strong> <span class="sub">${r.accepted} of ${r.runs}</span></td><td class="n">${r.accepted ? `${(r.usageBps / r.accepted / 100).toFixed(2)}%` : "–"}</td><td class="${r.held ? "warn" : ""}">${next(r, ladder)}</td></tr>`)}</tbody></table></section>`
+	: h`<p class="empty">No task type has run yet. Each finished run's result is judged and counted here.</p>`}`;
+}

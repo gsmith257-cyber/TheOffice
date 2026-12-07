@@ -7,6 +7,7 @@ import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
+import { taskTypeRows } from "./tasktypes.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -174,7 +175,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses };
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses, taskTypes: () => taskTypeRows(pool, entity) };
 }
 
 export type Reads = ReturnType<typeof reads>;

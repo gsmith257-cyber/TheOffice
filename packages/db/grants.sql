@@ -44,6 +44,8 @@ grant select on table action_request to office_console;
 grant select, insert, update (state) on table action_request to office_control;
 grant select on table action_request to office_executor;
 grant select on table action_request to office_runner;
+grant select on table adhoc_work to office_console;
+grant select, insert on table adhoc_work to office_control;
 grant select on table agent_run to office_audit;
 grant select on table agent_run to office_console;
 grant select on table agent_run to office_control;
@@ -188,6 +190,7 @@ grant select, insert on table payment_details to office_control;
 grant select on table plan_account to office_console;
 grant select, insert, update (used_bps, week_resets_at, paused_until, removed, reported_at) on table plan_account to office_runner;
 grant select on table plan_usage to office_console;
+grant select on table plan_usage to office_control;
 grant select, insert, update (used_bps) on table plan_usage to office_runner;
 grant select on table policy_version to office_audit;
 grant select on table policy_version to office_console;
@@ -230,11 +233,16 @@ grant select, insert, update (renews_on) on table subscription to office_control
 grant select on table task to office_console;
 grant select, insert, update (state) on table task to office_control;
 grant select on table task to office_runner;
+grant select on table task_acceptance to office_console;
+grant select, insert on table task_acceptance to office_control;
 grant select on table task_report to office_console;
 grant select, insert on table task_report to office_control;
 grant select on table task_type to office_console;
-grant select, insert, update (automation_level) on table task_type to office_control;
+grant select, insert on table task_type to office_control;
 grant select on table task_type to office_runner;
+grant select on table task_type_state to office_console;
+grant select, insert, update (level, level_runs, level_accepted, held, runs, accepted, usage_bps, changed_at) on table task_type_state to office_control;
+grant select on table task_type_state to office_runner;
 grant select on table ticket to office_console;
 grant select, insert on table ticket to office_control;
 grant select on table ticket to office_runner;
@@ -349,8 +357,10 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('task.created', 'office_control', false, false),
 	('task.done', 'office_control', false, false),
 	('task.failed', 'office_control', false, false),
+	('task.judged', 'office_control', false, false),
 	('task.waiting', 'office_control', false, false),
 	('task_type.demoted', 'office_control', false, false),
+	('task_type.incident_reviewed', 'office_control', false, false),
 	('task_type.promoted', 'office_control', false, false),
 	('ticket.transitioned', 'office_control', false, false),
 	('transcript.held', 'office_control', false, false),
