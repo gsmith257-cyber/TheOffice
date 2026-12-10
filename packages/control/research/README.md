@@ -18,6 +18,12 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffic
 DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts
 ```
 
+Each function that applies a limit takes a `ResearchPolicy`. The caller passes `experiments` (`max_false_fail_bps`,
+`max_false_pass_bps`), `loop.wip` (`screen`, `model`, `test`, `live_pilots`) and
+`loop.owner_minutes_per_idea_per_month` from Config's operating policy,
+[`spec/policy/operating.launch.json`](../../../spec/policy/operating.launch.json). Never pass
+`policy_version.document`: it holds only treasury keys.
+
 ## The memo format
 
 An R-01 memo is `research/<name>.md`. The prose is for people. The importer reads only the fenced block that opens

@@ -47,7 +47,7 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `run_` | agent run | One agent session, with its transcript. See [audit](17-audit-and-transcripts.md). |
 | `evt_` | event | One row in the append-only, hash-chained log. |
 | `idea_` | idea | A venture idea and its stage in the [research pipeline](10-research-and-ventures.md#pipeline-stages). |
-| `fct_` | forecast | A prediction the Controller archives when it is made. Nothing changes it later. |
+| `fct_` | forecast | A prediction that `control` archives for the Controller when it is made. Nothing changes it later. |
 
 ## Ownership
 
