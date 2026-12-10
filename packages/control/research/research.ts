@@ -8,7 +8,7 @@ import type pg from "pg";
 import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
-import { archiveReason, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
+import { archiveReason, cut, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
 import { expectedSales, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
 export type Db = pg.PoolClient;
@@ -173,7 +173,7 @@ export async function moveIdea(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, 
 	// The type is not enough for a caller that parses JSON: Test is entered only by a registration.
 	if (r.to !== "model" && r.to !== "archived") return { ok: false, reason: "invalid_field", field: "to" };
 	if (r.reason != null && (typeof r.reason !== "string" || !r.reason.trim())) return { ok: false, reason: "invalid_field", field: "reason" };
-	const reason = r.reason?.trim().slice(0, 500) ?? null;
+	const reason = r.reason == null ? null : cut(r.reason.trim(), 500);
 	if (r.to === "archived" && !reason) return { ok: false, reason: "reason_required", field: "reason" };
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["research_lead"]);

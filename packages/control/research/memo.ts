@@ -52,6 +52,9 @@ export const FIELDS: readonly (readonly [string, Kind])[] = [
 ];
 
 export const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+// The first n code points of s. A cut by UTF-16 unit can split a surrogate pair, and jsonb refuses the half. The first
+// n code points lie within the first 2n units.
+export const cut = (s: string, n: number) => Array.from(s.slice(0, 2 * n)).slice(0, n).join("");
 export const text = (v: unknown) => typeof v === "string" && v.trim() !== "" && v.length <= 2000;
 const VALID: Record<Kind, (v: unknown) => boolean> = {
 	version: (v) => v === 1,
@@ -153,5 +156,5 @@ export const digestOf =(markdown: string) => createHash("sha256").update(markdow
 export function archiveReason(m: Memo): string | null {
 	const no = OPERABILITY.find((l) => m.operability[l].answer === "no");
 	const why = no ? `operability.${no}: ${m.operability[no].evidence}` : m.launch_constraints.passes ? null : `launch_constraints: ${m.launch_constraints.notes}`;
-	return why === null ? null : why.slice(0, 500);
+	return why === null ? null : cut(why, 500);
 }

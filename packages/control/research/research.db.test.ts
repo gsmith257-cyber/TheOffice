@@ -537,6 +537,23 @@ test("an archive needs a reason, and a blank or non-text reason is refused as in
 	assert.equal((await s.admin.query("select archived_reason from idea where id = $1", [idea])).rows[0].archived_reason, "a buyer survey found no demand");
 });
 
+test("an archive reason is cut at 500 code points, so an emoji at the cut is kept whole, not split into a reason jsonb refuses", async () => {
+	const { lead: l } = await company();
+	const reasonOf = async (idea: IdeaId) => (await s.admin.query("select archived_reason from idea where id = $1", [idea])).rows[0].archived_reason;
+	// The import's reason: an operability "no" whose evidence puts an emoji across UTF-16 units 499 and 500.
+	const prefix = "operability.recurring_operations: ";
+	const evidence = `${"a".repeat(499 - prefix.length)}😀 and more`;
+	const markdown = variant((m) => (m.operability.recurring_operations = { answer: "no", evidence }));
+	const filed = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }));
+	assert.equal(await reasonOf(filed.idea), `${prefix}${"a".repeat(499 - prefix.length)}😀`);
+	// A move's reason: the same emoji at the cut, and 600 emoji, which are 1,200 units.
+	for (const reason of [`${"a".repeat(499)}😀 and more`, "😀".repeat(600)]) {
+		const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }));
+		ok(await moveIdea(s.control, l, operating, { idea, to: "archived", reason }));
+		assert.equal(await reasonOf(idea), Array.from(reason).slice(0, 500).join(""));
+	}
+});
+
 test("Test is entered only by registering an experiment: a move names Model or archived", async () => {
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);

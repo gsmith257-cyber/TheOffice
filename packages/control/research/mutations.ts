@@ -161,6 +161,11 @@ const all: Mutation[] = [
 		equivalent: "the draft only reads, so a read-write snapshot returns the same memo",
 	},
 	{ name: "R14 the memo parser checks only its false-pass rate", file: M, from: 'if (percent(r.falseFail) !== m.test.false_fail) return { ok: false, reason: "rate_mismatch", field: "test.false_fail" };', to: "" },
+	// The second re-verification's plants, rv2-1 to rv2-12, re-anchored where the code moved, and the fixes after it.
+	{ name: "reasons are cut by UTF-16 unit", file: M, from: 'Array.from(s.slice(0, 2 * n)).slice(0, n).join("")', to: "s.slice(0, n)" },
+	{ name: "a cut keeps only the code points of its first n units", file: M, from: "s.slice(0, 2 * n)", to: "s.slice(0, n)" },
+	{ name: "rv2-6 an archive reason is not cut at 500", file: R, from: "cut(r.reason.trim(), 500)", to: "r.reason.trim()" },
+	{ name: "rv2-7 an import's archived reason is not cut at 500", file: M, from: "return why === null ? null : cut(why, 500);", to: "return why;" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

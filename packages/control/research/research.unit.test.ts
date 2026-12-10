@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { HOLD, type Option, parseOptions, rank } from "./capital.ts";
-import { parseMemo } from "./memo.ts";
+import { archiveReason, parseMemo } from "./memo.ts";
 import { percent, POWER, ratesBps } from "./power.ts";
 import { parseRegistration } from "./research.ts";
 
@@ -205,6 +205,19 @@ test("a memo whose test needs more than 10,000 sales, or expects more than 10,00
 	sales.test.spend_ceiling_cents = 1_000_100;
 	sales.model.good_cac_cents = 100;
 	assert.deepEqual(parseMemo(withMemo(md, sales)), { ok: false, reason: "design_out_of_range", field: "test.spend_ceiling_cents" });
+});
+
+test("Screen's archive reason is cut at 500 code points, never inside a surrogate pair", () => {
+	const md = fixture("data-digest.md");
+	const prefix = "operability.recurring_operations: ";
+	// An emoji across UTF-16 units 499 and 500, and 600 emoji, which are 1,200 units.
+	for (const evidence of [`${"a".repeat(499 - prefix.length)}😀 and more`, "😀".repeat(600)]) {
+		const m = memoOf(md);
+		m.operability.recurring_operations = { answer: "no", evidence };
+		const memo = parseMemo(withMemo(md, m));
+		assert.ok(memo.ok);
+		assert.equal(archiveReason(memo.value), Array.from(`${prefix}${evidence}`).slice(0, 500).join(""));
+	}
 });
 
 const registration = { experiment: "exp_01JF0000000000000000000000", idea: "idea_01JF0000000000000000000000", hypothesis: "h", metric: "paid_acquisition", pass_at_least: 6, spend_ceiling_cents: 28_000, window_days: 30, refund_policy: "r" };
