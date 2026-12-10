@@ -51,8 +51,14 @@ export type Projections = {
 	// The role's open tasks other than this one, and the requests whose latest hop waits on its title.
 	work: { tasks: readonly { id: string; type: string; priority: string | null; deadline: string }[]; decisions: readonly { request: string; kind: string; business: string | null; hop: number }[] };
 	metrics: readonly { metric: string; target: string; change: string }[] | Missing;
-	// The open watchdog alerts addressed to the role, and the task.capped events that send it work refused at a cap.
-	alerts: { watchdog: readonly { key: string; subject: string; at: string }[]; capped: readonly ({ at: string } & Record<string, unknown>)[] };
+	// The open watchdog alerts addressed to the role, the task.capped events that send it work refused at a cap, and the
+	// exceptions in its scope: open holds and open owner exceptions.
+	alerts: {
+		watchdog: readonly { key: string; subject: string; at: string }[];
+		capped: readonly ({ at: string } & Record<string, unknown>)[];
+		holds: readonly { hold: string; scope: string; scope_ref: string | null; class: string; at: string }[];
+		exceptions: readonly { owner_exception: string; business: string | null; act: string; deadline: string }[];
+	};
 	claims: readonly { path: string; text: string }[] | Missing;
 	budget: { task: { calls: number; tokens: number; usage_bps: number }; role: Missing; route: Missing };
 };
@@ -66,7 +72,7 @@ export function sections(p: Projections): Section[] {
 	const all: Section[] = [
 		{ name: "work", text: lines([...p.work.tasks.map((t) => ({ open_task: t })), ...p.work.decisions.map((d) => ({ decision: d }))]) },
 		{ name: "metrics", text: listed(p.metrics) },
-		{ name: "alerts", text: lines([...p.alerts.watchdog.map((a) => ({ alert: a })), ...p.alerts.capped.map((c) => ({ capped: c }))]) },
+		{ name: "alerts", text: lines([...p.alerts.watchdog.map((a) => ({ alert: a })), ...p.alerts.capped.map((c) => ({ capped: c })), ...p.alerts.holds.map((h) => ({ hold: h })), ...p.alerts.exceptions.map((x) => ({ exception: x }))]) },
 		{ name: "claims", text: listed(p.claims) },
 		{ name: "budget", text: lines([{ task: p.budget.task }, { role: unavailable(p.budget.role) }, { route: unavailable(p.budget.route) }]) },
 	];

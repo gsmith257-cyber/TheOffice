@@ -12,11 +12,11 @@
 - `tokens` is one token per three UTF-8 bytes, rounded up, per section. `compose` adds one token for the blank line between each two parts, so a briefing within the cap is within it by its whole text's count too. A refusal names the fixed part's own count and the total with the note. It needs no vocabulary file and no network and gives the same answer everywhere. It estimates: PR-17's Live run records it beside each provider's reported input tokens.
 
 - `projections` reads only the request's entity. A task outside any business is the entity's whose `task.created` event opened it, so a CEO holding work in two entities sees each entity's in that entity's runs.
-- `projections` reads, for the run's role: its open tasks other than this one, and the requests whose latest hop waits on its title (work); the open watchdog alerts addressed to it, and the `task.capped` events of the last 8 days that send it work refused at a cap (alerts); and the task's own budget. A role over a business sees what is addressed to its title in that business, and a role with no business, such as the CEO, sees what is addressed to its title in the whole entity. So work at a cap reaches the supervisor's briefing.
+- `projections` reads, for the run's role: its open tasks other than this one, and the requests whose latest hop waits on its title (work); the open watchdog alerts addressed to it, the `task.capped` events of the last 8 days that send it work refused at a cap, the open holds that cover its business (a hold on the entity or the portfolio covers every business), and the open owner exceptions of its business (alerts); and the task's own budget. A role over a business sees what is addressed to its title in that business, and a role with no business, such as the CEO, sees what is addressed to its title in the whole entity. So work at a cap reaches the supervisor's briefing.
 
 ## Not yet
 
-- Metrics and claims have no store: their sections say "Not available", naming the metric registry (PR-15b) and the brain (PR-13). So do the role's usage allowance (PR-12c) and the route's share by use (G-30's use-class reservation, which no entry builds yet) in the budget section. Exceptions other than watchdog alerts are not loaded. The policy summary is the caller's text.
+- Metrics and claims have no store: their sections say "Not available", naming the metric registry (PR-15b) and the brain (PR-13). So do the role's usage allowance (PR-12c) and the route's share by use (G-30's use-class reservation, which no entry builds yet) in the budget section. The policy summary is the caller's text.
 
 ## Commands
 

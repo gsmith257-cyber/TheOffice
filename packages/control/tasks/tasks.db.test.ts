@@ -954,6 +954,55 @@ test("SF2: open and openAdhoc refuse an owner or creator of another entity, and 
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[mine, also, elsewhere, theirs.task]]);
 });
 
+// PR-12b fix round 3 (SF3): section 4 holds the exceptions in the role's scope as well as its alerts: the open holds
+// that cover its business, or any in its entity for a role over the whole entity, and the open owner exceptions of its
+// business, or of its whole entity.
+test("SF3: a briefing's alerts hold the open holds and owner exceptions in the role's scope, and none of another entity", async () => {
+	const x = await publishedEntity();
+	const far = await publishedEntity();
+	const [y, ceo] = [newId("business"), newId("role")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Second Shop', 'operating')", [y, x.entity]);
+	await s.admin.query("insert into role values ($1, null, 'ceo')", [ceo]);
+	const hold = async (scope: string, ref: string | null, released = false) => {
+		const id = newId("hold");
+		await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by, kind, released_at, released_by) values ($1, $2, $3, 'compliance', $4, $5, $6, $7)", [id, scope, ref, ceo, scope === "action_class" ? "purchase" : null, released ? new Date() : null, released ? ceo : null]);
+		return id;
+	};
+	const hx = await hold("business", x.business);
+	const hk = await hold("action_class", x.business);
+	const he = await hold("entity", x.entity);
+	const hy = await hold("business", y);
+	await hold("business", x.business, true);
+	await hold("business", far.business);
+	await hold("entity", far.entity);
+	const exception = async (entity: string, business: string | null, cleared = false) => {
+		const id = newId("owner_exception");
+		await s.admin.query("insert into owner_exception (id, business, deadline, act, cleared_at) values ($1, $2, $3, 'review the card limit', $4)", [id, business, deadline(), cleared ? new Date() : null]);
+		await s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), entity, business, { owner_exception: id, act: "review the card limit" }]);
+		return id;
+	};
+	const ox = await exception(x.entity, x.business);
+	const oy = await exception(x.entity, y);
+	const oe = await exception(x.entity, null);
+	await exception(x.entity, x.business, true);
+	await exception(far.entity, far.business);
+	await exception(far.entity, null);
+	const t = registry.types.get("support.note")!;
+	const alerts = async (role: string) => {
+		const p = await projections(s.control, { entity: x.entity, task: "none", role, budget: t.budget, now: Date.now() });
+		return [p.alerts.holds.map((h) => h.hold).sort(), p.alerts.exceptions.map((e) => e.owner_exception).sort()];
+	};
+	assert.deepEqual(await alerts(x.gm), [[hx, hk, he].sort(), [ox]]);
+	assert.deepEqual(await alerts(ceo), [[hx, hk, he, hy].sort(), [ox, oy, oe].sort()]);
+	const g = await tc.open({ type: "support.note", entity: x.entity, business: x.business, owner: x.gm, creator: null, input: { business: x.business }, deadline: deadline() });
+	assert.ok(g.ok, JSON.stringify(g));
+	const req = await tc.request(g.task, { entity: x.entity, policy: "" });
+	assert.ok(!("ok" in req), JSON.stringify(req));
+	for (const part of [hx, hk, he, ox]) assert.ok(req.prompt.includes(part), part);
+	for (const part of [hy, oy, oe]) assert.ok(!req.prompt.includes(part), part);
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [g.task]);
+});
+
 // PR-12b fix round 2 (S6): control loads a run's briefing sections from its rows. The run's role sees its own open
 // tasks, the requests whose latest hop waits on its title in its business, the open watchdog alerts addressed to it,
 // and the work capped for it, so a task at a cap reaches the supervisor's briefing. Metrics, claims and the role's and

@@ -79,7 +79,7 @@ test("each projection renders as its own section, an empty one is left out, and 
 	const s = sections({
 		work: { tasks: [{ id: "tsk_1", type: "gm.daily_review", priority: "P1", deadline: "2026-12-08T09:00:00Z" }], decisions: [] },
 		metrics: [],
-		alerts: { watchdog: [{ key: "routes/early/claude-1", subject: "plan account claude-1 used 81% of its week in its first 4 days", at: "2026-12-08T06:00:00Z" }], capped: [{ cap: "open_tasks_per_role", role: "role_w", at: "2026-12-08T07:00:00Z" }] },
+		alerts: { watchdog: [{ key: "routes/early/claude-1", subject: "plan account claude-1 used 81% of its week in its first 4 days", at: "2026-12-08T06:00:00Z" }], capped: [{ cap: "open_tasks_per_role", role: "role_w", at: "2026-12-08T07:00:00Z" }], holds: [{ hold: "hold_1", scope: "business", scope_ref: "biz_1", class: "compliance", at: "2026-12-08T05:00:00Z" }], exceptions: [{ owner_exception: "ox_1", business: "biz_1", act: "review the card limit", deadline: "2026-12-15T05:00:00Z" }] },
 		claims: { missing: "claims come with the brain, PR-13" },
 		budget,
 	});
@@ -88,8 +88,8 @@ test("each projection renders as its own section, an empty one is left out, and 
 		["work", "alerts", "claims", "budget"],
 	);
 	assert.match(s[0]!.text, /tsk_1/);
-	// Capped work is an alert: it drops after the open work, with the other alerts.
-	assert.deepEqual(s[1]!.text.split("\n").map((l) => Object.keys(JSON.parse(l))[0]), ["alert", "capped"]);
+	// Capped work, holds and owner exceptions are alerts: they drop after the open work, with the other alerts.
+	assert.deepEqual(s[1]!.text.split("\n").map((l) => Object.keys(JSON.parse(l))[0]), ["alert", "capped", "hold", "exception"]);
 	assert.equal(s[2]!.text, "Not available: claims come with the brain, PR-13.");
 	assert.match(s[3]!.text, /Not available: allowances come later\./);
 });

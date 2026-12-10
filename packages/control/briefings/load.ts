@@ -60,5 +60,28 @@ export async function projections(db: Db, x: { entity: string; task: string; rol
 			[x.entity, role.name, role.business, new Date(x.now - CAPPED_MS)],
 		)
 	).rows.map((c) => ({ ...c.payload, at: iso(c.at) }));
-	return { work: { tasks, decisions }, metrics: MISSING.metrics, alerts: { watchdog, capped }, claims: MISSING.claims, budget: { task: x.budget, role: MISSING.role, route: MISSING.route } };
+	// The open holds that cover the role's business, or every open hold in the entity for a role with no business: a hold's
+	// business is the one its scope names, directly or through its connector. A hold on the entity or the portfolio covers
+	// every business.
+	const holds = (
+		await db.query(
+			`select h.id, h.scope, h.scope_ref, h.class, h.placed_at from hold h
+			left join connector c on h.scope = 'connector' and c.id = h.scope_ref
+			left join business b on b.id = case when h.scope in ('action_class', 'business') then h.scope_ref else c.business end
+			where h.released_at is null and (h.scope = 'portfolio' or (h.scope = 'entity' and h.scope_ref = $1) or b.entity = $1) and ($2::text is null or b.id is null or b.id = $2)
+			order by h.placed_at, h.id collate "C"`,
+			[x.entity, role.business],
+		)
+	).rows.map((h) => ({ hold: String(h.id), scope: String(h.scope), scope_ref: (h.scope_ref as string | null) ?? null, class: String(h.class), at: iso(h.placed_at) }));
+	// The open owner exceptions of the role's business, or of the whole entity for a role with no business. An exception
+	// outside any business is the entity's whose owner.exception_opened event opened it.
+	const exceptions = (
+		await db.query(
+			`select x.id, x.business, x.act, x.deadline from owner_exception x left join business b on b.id = x.business
+			where x.cleared_at is null and coalesce(b.entity, (select e.entity from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id limit 1)) = $1
+			and ($2::text is null or x.business = $2) order by x.deadline, x.id collate "C"`,
+			[x.entity, role.business],
+		)
+	).rows.map((o) => ({ owner_exception: String(o.id), business: (o.business as string | null) ?? null, act: String(o.act), deadline: iso(o.deadline) }));
+	return { work: { tasks, decisions }, metrics: MISSING.metrics, alerts: { watchdog, capped, holds, exceptions }, claims: MISSING.claims, budget: { task: x.budget, role: MISSING.role, route: MISSING.route } };
 }

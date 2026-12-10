@@ -67,7 +67,7 @@ function week(seed: number): { day: string; state: string; p: Projections }[] {
 			p: {
 				work: { tasks: Array.from({ length: n(3, 110) }, (_, i) => ({ id: `tsk_${d}_${i}`, type: "support.reply", priority: `P${n(0, 3)}`, deadline: `${day}T17:00:00Z` })), decisions: [] },
 				metrics: Array.from({ length: n(4, 80) }, (_, i) => ({ metric: `metric_${i}`, target: String(n(1, 900)), change: words(r, n(3, 12)) })),
-				alerts: { watchdog: Array.from({ length: n(0, 12) }, (_, i) => ({ key: `tasks/tsk_${d}_${i}`, subject: words(r, n(6, 20)), at: `${day}T06:00:00Z` })), capped: [] },
+				alerts: { watchdog: Array.from({ length: n(0, 12) }, (_, i) => ({ key: `tasks/tsk_${d}_${i}`, subject: words(r, n(6, 20)), at: `${day}T06:00:00Z` })), capped: [], holds: [], exceptions: [] },
 				claims: Array.from({ length: 10 }, (_, i) => ({ path: `ventures/biz_fixture/claims/c${i}.md`, text: words(r, n(30, 400)) })),
 				budget: { task: { calls: 20, tokens: 60000, usage_bps: 20 }, role: MISSING.role, route: MISSING.route },
 			},
