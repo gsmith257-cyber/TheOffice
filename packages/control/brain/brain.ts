@@ -436,7 +436,8 @@ export function brain(cfg: Config) {
 				});
 				const refused = c.scopes.filter((n) => !readable.includes(n));
 				if (!readable.length) return { hits: [], refused };
-				const answer = await cfg.worker.search({ scopes: readable, query: c.query, limit: c.limit, current_at: c.mode === "historical" ? null : c.at });
+				const current = c.mode !== "historical";
+				const answer = await cfg.worker.search({ scopes: readable, query: c.query, limit: c.limit, current_at: current ? c.at : null });
 				const s = await snapshot();
 				const paths = answer.hits.map((h) => h.path).filter((p) => {
 					const w = parseClaimPath(p);
@@ -450,7 +451,7 @@ export function brain(cfg: Config) {
 					const claim = files.get(h.path);
 					const scope = claim && parseScope(claim.scope);
 					if (!claim || !scope || seen.has(h.path) || typeof h.passage !== "string" || !claim.body.includes(h.passage) || !Number.isFinite(h.score)) return [];
-					if (c.mode !== "historical" && !isCurrent(claim, c.at)) return [];
+					if (current && !isCurrent(claim, c.at)) return [];
 					if (claim.status === "proposed" && claim.author !== reader.role && !mayVerify(reader, scope)) return [];
 					seen.add(h.path);
 					return [{ claim: claim.id, path: h.path, title: claim.title, description: claim.description, status: claim.status, passage: h.passage, score: h.score }];
