@@ -65,30 +65,43 @@ const VALID: Record<Kind, (v: unknown) => boolean> = {
 	percent: (v) => typeof v === "string" && /^\d{1,3}\.\d%$/.test(v),
 };
 
-export type MemoReason = "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "design_out_of_range" | "rate_mismatch";
+export type MemoReason = "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "raw_html" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "design_out_of_range" | "rate_mismatch";
 export type MemoParsed = { ok: true; value: Memo } | { ok: false; reason: MemoReason; field: string | null };
 
 const at = (o: unknown, path: string): unknown => path.split(".").reduce<unknown>((x, k) => (isObject(x) && Object.hasOwn(x, k) ? x[k] : undefined), o);
 
-// The memo block: the one block that opens with a line of exactly ```research-memo outside any other fence, with CRLF
-// read as LF. Fences follow CommonMark: three or more backticks or tildes, indented at most three spaces, closed by a
-// line of the same character at least as long with nothing after it. A block inside another fence is an example.
+// CommonMark's HTML block start conditions, types 1 to 7, as its reference parser, commonmark.js 0.31.2, writes them.
+// Type 7 there also takes pre, script, style and textarea, which only widens the refusal.
+const ATTRIBUTE = `\\s+[A-Za-z_:][A-Za-z0-9:._-]*(?:\\s*=\\s*(?:[^"'=<>\`\\x00-\\x20]+|'[^']*'|"[^"]*"))?`;
+const HTML_START = [
+	/^<(?:script|pre|textarea|style)(?:\s|>|$)/i,
+	/^<!--/,
+	/^<\?/,
+	/^<![A-Za-z]/,
+	/^<!\[CDATA\[/,
+	/^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i,
+	new RegExp(`^(?:<[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*\\s*\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*\\s*>)\\s*$`),
+];
+// A line that opens an HTML block: indented at most three spaces, then a start condition.
+const opensHtml = (line: string) => /^ {0,3}</.test(line) && HTML_START.some((start) => start.test(line.trimStart()));
+
+// The memo block: the one block that opens with a line of exactly ```research-memo outside any other fence. A line ends
+// at LF, CRLF or CR, as in CommonMark. A fence is three or more backticks or tildes, indented at most three spaces,
+// closed by a line of the same character at least as long with nothing after it. A block inside another fence is an
+// example.
+// Raw HTML can hide a block from the rendered memo, so a file with an HTML block start on any line outside the memo
+// block is refused, whatever the paragraph around it. That includes lines inside other fences: a fence in a list item
+// ends with the item, and this scan does not track lists.
 // A file over 256 kB is refused before the scan, so no memo holds the event loop: UTF-8 takes at least a byte for each
 // UTF-16 unit, so a longer string is refused without being read.
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_BLOCK_BYTES = 64 * 1024;
-function memoBlock(markdown: string): { json: string } | { reason: "no_memo_block" | "two_memo_blocks" | "memo_too_large" } {
+function memoBlock(markdown: string): { json: string } | { reason: "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "raw_html" } {
 	if (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };
 	const blocks: string[] = [];
 	let open: { fence: string; lines: string[] | null } | null = null;
-	let comment = false;
-	for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
-		// A top-level HTML comment does not render, so a block inside it is not the memo. It runs from a line that opens
-		// with <!-- to the first line that holds -->, as CommonMark's HTML block of type 2.
-		if (comment || (!open && /^ {0,3}<!--/.test(line))) {
-			comment = !line.includes("-->");
-			continue;
-		}
+	for (const line of markdown.split(/\r\n?|\n/)) {
+		if (!open?.lines && opensHtml(line)) return { reason: "raw_html" };
 		if (!open) {
 			const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
 			if (fence && !(fence[1]!.startsWith("`") && fence[2]!.includes("`"))) open = { fence: fence[1]!, lines: line === "```research-memo" ? [] : null };

@@ -128,7 +128,7 @@ Automatic venture triggers compare a window of results with its target. At launc
 
 The work-in-progress limits in the [operating loop](14-operating-loop.md#scheduling-and-usage) apply to the pipeline: 10 ideas in Screen, 5 in Model, 3 experiments in Test and 1 live pilot at launch. A new idea enters a full stage only when another leaves it.
 
-Until the `runner` exists, the owner runs this pipeline in sessions the owner starts, and each memo goes in `research/`. See the [operating loop](14-operating-loop.md#research-starts-before-the-platform).
+Until the `runner` exists, the owner runs this pipeline in sessions the owner starts, and each memo goes in `research/`. See the [operating loop](14-operating-loop.md#research-starts-before-the-platform). A memo carries no raw HTML, because HTML can hide part of a memo when it renders while the hidden part is still imported. `control` refuses a memo file with an HTML block anywhere outside its memo block as `raw_html`. The [memo format](../../packages/control/research/README.md#the-memo-format) lists the HTML it refuses.
 
 ## Capital review
 

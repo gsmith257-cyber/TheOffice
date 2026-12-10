@@ -111,9 +111,9 @@ test("a memo whose rates are not power.ts's, whose metric has no power function,
 	assert.deepEqual(parseMemo(md.replace("```research-memo", "```json")), { ok: false, reason: "no_memo_block", field: null });
 });
 
-test("the memo is the one top-level research-memo block, of at most 64 kB, in a file with LF or CRLF line ends", () => {
+test("the memo is the one top-level research-memo block, of at most 64 kB, in a file with LF, CRLF or CR line ends", () => {
 	const md = fixture("data-digest.md");
-	assert.equal(buyer(parseMemo(md.replace(/\n/g, "\r\n"))), memoOf(md).buyer);
+	for (const end of ["\r\n", "\r"]) assert.equal(buyer(parseMemo(md.replace(/\n/g, end))), memoOf(md).buyer, JSON.stringify(end));
 	// A block inside another fence is an example, not the memo: alone it is no memo, and beside the memo it is ignored.
 	const example = memoOf(md);
 	example.buyer = "a buyer in an example";
@@ -137,20 +137,24 @@ test("the memo is the one top-level research-memo block, of at most 64 kB, in a 
 	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
 });
 
-test("a memo block inside a top-level HTML comment is not read, since it does not render", () => {
+test("a memo file with raw HTML outside the memo block is refused as raw_html, since HTML can hide the block it imports", () => {
 	const md = fixture("data-digest.md");
-	const other = memoOf(md);
-	other.buyer = "a buyer in a hidden draft";
-	const hidden = `<!-- an older draft\n${withMemo(md, other).match(BLOCK)![0]}\nends here -->\n`;
-	// Alone it is no memo, and beside the visible memo, on either side, it is not a second one.
-	assert.deepEqual(parseMemo(`Notes.\n\n${hidden}`), { ok: false, reason: "no_memo_block", field: null });
-	for (const doc of [`${md}\n${hidden}`, `${hidden}\n${md}`]) assert.equal(buyer(parseMemo(doc)), memoOf(md).buyer);
-	// A comment ends on the first line that holds -->, its own first line included.
-	for (const note of ["<!-- a note -->", "   <!--\n-->", "<!-->"]) assert.equal(buyer(parseMemo(`${note}\n${md}`)), memoOf(md).buyer, note);
-	// One that never closes runs to the end of the file, as CommonMark reads it.
-	assert.deepEqual(parseMemo(`<!-- a draft\n\n${md}`), { ok: false, reason: "no_memo_block", field: null });
-	// Inside a fence, <!-- is code, not a comment.
-	assert.equal(buyer(parseMemo(`~~~\n<!--\n~~~\n\n${md}`)), memoOf(md).buyer);
+	const block = md.match(BLOCK)![0];
+	const raw = { ok: false, reason: "raw_html", field: null };
+	// One line for each of CommonMark's HTML block start conditions, types 1 to 7, that no other type meets. Each hides
+	// the memo after it when the file renders.
+	for (const line of ["<script>let draft = 1;", "<!-- an older draft", "<?x draft", "<!DOCTYPE draft", "<![CDATA[ draft", '<div class="draft">a draft', "<span hidden>"])
+		assert.deepEqual(parseMemo(`${line}\n${block}\n`), raw, line);
+	// Anywhere outside the memo block, whatever the context: after the memo, indented up to three spaces, after a
+	// paragraph line, where type 7 starts no block, and inside an example fence. A fence in a list item ends with the
+	// item, so in the last case CommonMark reads <script> at the top level, and it hides the memo.
+	for (const doc of [`${md}\n<!-- a note -->\n`, `   <div>\n\n${md}`, `Notes.\n<span hidden>\n${block}\n`, `~~~\n<div>\n~~~\n\n${md}`, `- item\n\n  \`\`\`\n<script>\n  \`\`\`\n${block}\n`])
+		assert.deepEqual(parseMemo(doc), raw, doc.slice(0, 40));
+	// A CR alone ends a line, as in CommonMark, so it cannot hide an HTML line in the prose before it.
+	assert.deepEqual(parseMemo(`Notes.\r<script>\n${block}\n</script>\n`), raw);
+	// Not raw HTML: a line indented four spaces is code, and an autolink or a tag after text is inline.
+	for (const doc of [`    <div>\n\n${md}`, `<https://example.com/report>\n\n${md}`, `<owner@example.com>\n\n${md}`, `A <b>bold</b> claim.\n\n${md}`])
+		assert.equal(buyer(parseMemo(doc)), memoOf(md).buyer, doc.slice(0, 30));
 });
 
 test("a backtick fence's info string holds no backtick, as in CommonMark, and a tilde fence's may", () => {

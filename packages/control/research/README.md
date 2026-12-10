@@ -32,12 +32,17 @@ lists. `fixtures/data-digest.md` is a complete example. Every field below is req
 refused with the field's path.
 
 - **One block.** A file with two such blocks is refused (`two_memo_blocks`). A block inside another fence, such as
-  an example inside ` ~~~ ` or a longer backtick fence, is not read. Fences follow CommonMark.
-- **Not in an HTML comment.** A block inside a top-level `<!--` comment does not render, so it is not read, and it
-  is not a second block. The comment runs to the first line that holds `-->`, as CommonMark reads it.
+  an example inside ` ~~~ ` or a longer backtick fence, is not read. A fence is CommonMark's: three or more backticks
+  or tildes indented at most three spaces, closed by a line of the same character at least as long.
+- **No raw HTML.** HTML can hide part of the memo when it renders, and the hidden part would still be imported. So a
+  file is refused (`raw_html`) when any line outside the memo block meets one of CommonMark's HTML block start
+  conditions, types 1 to 7, comments included: a line indented at most three spaces that opens with `<!--`, `<?`,
+  `<!` and a letter, `<![CDATA[`, `<script`, `<pre`, `<style` or `<textarea`, a block tag such as `<div`, or a
+  complete tag alone on its line. That holds whatever the paragraph around it, and inside example fences too, since
+  a fence in a list item ends with the item. Inline HTML after text and autolinks such as `<https://...>` are fine.
 - **At most 256 kB, and a block of at most 64 kB.** A file over 256 kB is refused before it is read, so no memo holds
   control's event loop, and a longer block before it is parsed. Both are `memo_too_large`, and both count bytes.
-- **LF or CRLF.** CRLF line ends are read as LF. The memo's digest is of the file as given.
+- **LF, CRLF or CR.** Each ends a line, as in CommonMark. The memo's digest is of the file as given.
 
 | Field | Holds |
 |---|---|
