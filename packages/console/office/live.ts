@@ -166,9 +166,22 @@ try {
 	assert.equal(await wide.evaluate("window.__xss ?? 0"), 0);
 	step("a hostile task type handed over: the baton and the announcement show it as text");
 
+	// A long task type with no break in it, on a desk, a row and a handoff, wraps where it must: the page never scrolls
+	// sideways.
+	const LONG = `venture.${"unbroken_".repeat(22)}type`;
+	const long = await task(LONG, r.gm, ledger);
+	await append("task.claimed", long, r.gm, ledger);
+	await until(wide, `!!document.querySelector('#office-building [data-task="${long}"]')`, 5000);
+	await append("task.claimed", long, r.worker, ledger);
+	await until(wide, `!!document.querySelector('#office-handoffs [data-task="${long}"]')`, 5000);
+	const sideways = `document.documentElement.scrollWidth - document.documentElement.clientWidth`;
+	assert.equal(await wide.evaluate<number>(sideways), 0, "a long task type does not widen the page at 1280");
+	step(`a ${LONG.length}-character task type with no break: no sideways scroll at 1280`);
+
 	// Phone width, and reduced motion: the handoff marks the desk and is announced, and no baton travels.
 	const phone = await officePage(browser, w.base, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, reducedMotion: "reduce", isMobile: true, hasTouch: true });
 	await phone.screenshot({ path: join(shots, "06-map-390.png"), fullPage: true });
+	assert.equal(await phone.evaluate<number>(sideways), 0, "the long task type does not widen the page at 390");
 	await phone.evaluate(`new MutationObserver(() => { if (document.querySelector(".baton")) window.batonSeen = true; }).observe(document.body, { childList: true })`);
 	await append("task.claimed", close, r.ceo, null);
 	const second_handoff = (await w.s.admin.query("select id from event where type = 'task.claimed' and correlation = $1 order by seq desc limit 1", [close])).rows[0].id;

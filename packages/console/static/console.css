@@ -207,6 +207,7 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 .pill.s-offline { background: oklch(93% 0.005 160); color: oklch(42% 0.01 160); }
 table.timeline tr.selected { background: oklch(94% 0.03 160); }
 table.timeline td:first-child { white-space: nowrap; color: var(--ink-2); }
+table.timeline td, .handoffs li { overflow-wrap: anywhere; }
 .handoffs { margin: 0; padding-left: 1.4rem; display: grid; gap: 0.3rem; font-size: 0.9rem; }
 .handoffs time { color: var(--ink-2); }
 @media (max-width: 1100px) {
@@ -233,6 +234,6 @@ table.timeline td:first-child { white-space: nowrap; color: var(--ink-2); }
 	table.timeline tr { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0 0.6rem; border-bottom: 1px solid var(--line); padding: 0.45rem 0; }
 	table.timeline td { border: 0; padding: 0.1rem 0.3rem; }
 	/* The header row is hidden here, so each cell names its column. */
-	table.timeline td { overflow-wrap: anywhere; } table.timeline td::before { content: attr(data-label); display: block; font-size: 0.72rem; font-weight: 600; color: var(--ink-2); }
+	table.timeline td::before { content: attr(data-label); display: block; font-size: 0.72rem; font-weight: 600; color: var(--ink-2); }
 	dl.facts div { grid-template-columns: 1fr; gap: 0; }
 }
