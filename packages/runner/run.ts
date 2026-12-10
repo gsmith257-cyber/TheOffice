@@ -84,9 +84,10 @@ export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "t
 const PLACEMENTS = 3;
 // Why a request's task_type_sha256 is not the content hash the registry computes, or null when it is. Any other value,
 // missing or empty included, would key every version of the task type alike, so the runner and the evaluation runner
-// refuse it, as no_task_type_hash, before they write anything.
+// refuse it, as no_task_type_hash, before they write anything. The value must be a string itself: a regular expression
+// test turns an array or a String object holding the hash into that hash, and the run's key would then hold no string.
 export const noTaskTypeHash = (r: Pick<RunRequest, "task_type" | "task_type_sha256">): string | null =>
-	/^[0-9a-f]{64}$/.test(r.task_type_sha256) ? null : `task_type_sha256 ${JSON.stringify(r.task_type_sha256)} is not the content hash of ${r.task_type}'s files`;
+	typeof r.task_type_sha256 === "string" && /^[0-9a-f]{64}$/.test(r.task_type_sha256) ? null : `task_type_sha256 ${JSON.stringify(r.task_type_sha256)} is not the content hash of ${r.task_type}'s files`;
 
 export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
 	const unhashed = noTaskTypeHash(req);

@@ -604,14 +604,16 @@ test("request() builds a run under its task's own entity, and refuses a caller o
 	assert.equal(await asked(orphan, w.entity), "no_entity");
 });
 
-test("runAgent and evaluate() refuse a task-type hash that is missing or not 64 hex digits, before any row is written (probes K1 to K3)", async () => {
+test("runAgent and evaluate() refuse a task-type hash that is missing or not a string of 64 lower-case hex digits, before any row is written (probes K1 to K3)", async () => {
 	const req = await tc.request(await gmTask(w.a, "operating"), { entity: w.entity, priority: "P1", briefing: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const deps = await runnerDeps();
 	let recorded = 0;
 	const evaluation = (requests: (typeof req)[]) => evaluate({ stage: "replay", tool: "claude-code", cases: requests.map((request, i) => ({ name: `case ${i}`, request })), pass_bps: 10_000, deps, accept: async () => true, record: async () => void recorded++ });
 	const before = await counts();
-	for (const bad of [undefined, "", "not-a-hash", "A".repeat(64), "0".repeat(63)]) {
+	// The registry's own hash, padded, broken by a line, lengthened, or carried in a type other than a string, is no hash.
+	const h = req.task_type_sha256;
+	for (const bad of [undefined, "", "not-a-hash", "A".repeat(64), "0".repeat(63), " " + h, h + "\n", "0".repeat(65), [h], new String(h)]) {
 		const r = { ...req, task_type_sha256: bad as unknown as string };
 		const o = await runAgent(r, deps);
 		assert.deepEqual([o.kind, (o as { reason?: string }).reason], ["refused", "no_task_type_hash"], `runAgent with ${JSON.stringify(bad)}`);
