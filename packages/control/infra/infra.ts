@@ -384,9 +384,11 @@ export function infra(cfg: Config) {
 		}
 		const ended = await pool.query(
 			`select distinct p.id from change_plan p join action_request q on q.action ->> 'kind' = 'infra.change' and q.action ->> 'plan' = p.id
-			join reservation r on r.action_request = q.id where p.entity = $1 and p.state in ('failed', 'expired') and r.state = 'open'`,
+			join reservation r on r.action_request = q.id where p.entity = $1 and p.state in ('failed', 'expired') and r.state = 'open' order by p.id`,
 			[entity],
 		);
+		// In id order, as plans expire. A refused release means treasury's state disagrees with its rows, so the run stops
+		// there: later plans keep their cost, nothing is recorded, and the watchdog records the run missed.
 		for (const { id } of ended.rows) {
 			const freed = await free(id, r.at);
 			if (!freed.ok) return freed;

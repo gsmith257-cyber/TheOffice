@@ -252,6 +252,8 @@ export function authority(cfg: Config) {
 
 	// Resolve a draft from the registries no agent can write (docs/spec/07-security.md#untrusted-input).
 	async function resolve(d: Draft, at: Instant, plan?: NewPlan): Promise<Action> {
+		// Only an infra change brings a plan (G-55). A plan with any other kind is one no request names.
+		if (plan && d.kind !== "infra.change") return refuse("unknown_plan");
 		switch (d.kind) {
 			case "purchase":
 				return resolvePurchase(d, at);

@@ -624,6 +624,14 @@ const countOf = async (sql: string, values: unknown[]) => (await s.admin.query(s
 const plansOf = (w: W) => countOf("select count(*)::int as n from change_plan where entity = $1", [w.entity]);
 const requestsOf = (plan: ChangePlanId) => countOf("select count(*)::int as n from action_request where action ->> 'plan' = $1", [plan]);
 
+test("G-55: only an infra.change brings a plan: a purchase that brings one is refused and stores no plan", async () => {
+	const w = await world();
+	const p = newPlan(w, { business: w.business });
+	const purchase = { kind: "purchase", entity: w.entity, business: w.business, vendor: "azure", account: "5400", category: "tools", ceilings: [], experiment: null, terms: { period: "once", unit_cents: 1300, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, expires_at: "2026-12-31T00:00:00.000Z" };
+	assert.equal(reason(await w.a.submit({ requester: w.role.platform_lead, task: w.ventureTask, draft: purchase, at: T1 }, p)), "unknown_plan");
+	assert.deepEqual([await plansOf(w), await requestsOf(p.id)], [0, 0]);
+});
+
 test("PR-09b NS3: authority stores a new plan only under its body's own digest", async () => {
 	const w = await world();
 	const submit = (p: ReturnType<typeof newPlan>) => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, p), at: T1 }, p);
