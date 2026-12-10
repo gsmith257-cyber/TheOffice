@@ -75,5 +75,8 @@ test("progress runs from the baseline to the target, and a key result behind its
 	assert.equal(progressBps({ baseline: 300, target: 100, deadline: kr.deadline }, 200), 5000);
 	assert.equal(paceBps("2026-12-01T00:00:00.000Z", "2026-12-31T00:00:00.000Z", "2026-12-16T00:00:00.000Z"), 5000);
 	assert.equal(paceBps("2026-12-01T00:00:00.000Z", "2026-12-31T00:00:00.000Z", "2027-01-16T00:00:00.000Z"), 10000);
-	assert.deepEqual([atRisk(3000, 5000, 1500), atRisk(4000, 5000, 1500)], [true, false]);
+	const p = { kr_grace_bps: 2500, kr_pace_tolerance_bps: 1500 };
+	assert.deepEqual([atRisk(3000, 5000, p), atRisk(4000, 5000, p), atRisk(3500, 5000, p)], [true, false, false]);
+	// Within the grace share of the time nothing is at risk, however far behind.
+	assert.deepEqual([atRisk(0, 2499, p), atRisk(0, 2500, p)], [false, true]);
 });

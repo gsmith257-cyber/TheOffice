@@ -140,4 +140,4 @@ The console shows one board per venture, so the owner can see what each venture 
 - open holds and owner exceptions
 - open follow-ups, who holds each one and how long until it escalates, and each objective at risk with its recovery plan
 
-A portfolio view lists every venture with its objectives' status and its open S1 and S2 count. The boards are read-only projections of the event log, like the office map. A table view and keyboard navigation give the same information.
+A portfolio view lists every venture with its objectives' status and its open S1 and S2 count. The boards are read-only projections of the event log, like the office map. A table view and keyboard navigation give the same information. A board marks an objective at risk by [accountability](14-operating-loop.md#accountability)'s `objective_at_risk` rule, with the grace and pace tolerance of the operating policy's `accountability` section.

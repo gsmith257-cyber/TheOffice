@@ -5,6 +5,7 @@
 // records, never the log. Postgres runs at its own JIT setting. The browser's own load time is measured by the live
 // walkthrough.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/board/perf.ts
+import { readFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { client, harness } from "../harness.ts";
 import { layout } from "../page.ts";
@@ -15,6 +16,7 @@ const RUNS = 20;
 const OPEN = 500;
 const EVENTS = 50_000;
 const TARGET_MS = 1000;
+const { accountability } = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const quantile = (xs: number[], q: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(q * xs.length))] as number;
 const load = () => loadavg().map((x) => x.toFixed(2)).join(" ");
 async function time(f: () => Promise<unknown>): Promise<number[]> {
@@ -41,7 +43,7 @@ try {
 	const c = client(w.base);
 	await c.signIn();
 	const at = new Date().toISOString();
-	const b = (await boardOf(w.consolePool, w.entity, f.biz, at))!;
+	const b = (await boardOf(w.consolePool, w.entity, f.biz, at, accountability))!;
 	if (b.tickets.length !== OPEN) throw new Error(`the board shows ${b.tickets.length} open tickets, not ${OPEN}`);
 	const html = layout({ title: b.name, path: `/ventures/${f.biz}`, owner: "Owner", csrf: "x", notice: null, stops: 0 }, boardPage(b, "board")).length;
 	console.log(`${OPEN} open tickets, ${(html / 1024).toFixed(0)} KiB of HTML, ${RUNS} runs each`);
@@ -51,7 +53,7 @@ try {
 				const r = await c.get(`/ventures/${f.biz}${view === "table" ? "?view=table" : ""}`);
 				if (r.status !== 200) throw new Error(`status ${r.status}`);
 			}));
-		const reads = report(`${label}reads alone`, await time(() => boardOf(w.consolePool, w.entity, f.biz, at)));
+		const reads = report(`${label}reads alone`, await time(() => boardOf(w.consolePool, w.entity, f.biz, at, accountability)));
 		report(`${label}portfolio HTTP load`, await time(() => c.get("/ventures")));
 		return quantile(reads, 0.5);
 	};

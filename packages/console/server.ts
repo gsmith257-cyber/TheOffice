@@ -18,6 +18,7 @@ import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopP
 import { unapproved } from "../control/treasury/treasury.ts";
 import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
+import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
 import { boardPage, portfolioPage } from "./board/board.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
@@ -36,6 +37,9 @@ export type ConsoleConfig = {
 	rpId: string;
 	// Secure cookies need HTTPS. Only the local test harness turns them off.
 	secureCookies: boolean;
+	// The operating policy's sections the console reads, from spec/policy/operating.launch.json: never from a
+	// policy_version document, which holds only treasury keys.
+	operating: { accountability: AtRiskPolicy };
 	now?: () => Instant;
 };
 
@@ -183,11 +187,11 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
 				case "/ventures":
-					return show("Ventures", portfolioPage(await cfg.reads.ventures(at)));
+					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
 			}
 			// A venture's board, only for a business of the signed-in entity.
 			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
-			const board = venture ? await cfg.reads.board(venture, at) : null;
+			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability) : null;
 			if (board) return show(board.name, boardPage(board, url.searchParams.get("view") === "table" ? "table" : "board"));
 			return send(404, "text/plain", "not found");
 		}

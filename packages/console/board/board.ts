@@ -2,7 +2,7 @@
 // Read-only projections, as office_console, of what control records for objectives, tickets and tasks: the board
 // offers no command. Every venture and record is the signed-in entity's; another entity's business is not found.
 import type pg from "pg";
-import { atRisk, paceBps, progressBps } from "../../core/objectives/objectives.ts";
+import { type AtRiskPolicy, atRisk, paceBps, progressBps } from "../../core/objectives/objectives.ts";
 import { holdsCheckout, type Severity, type TicketState } from "../../core/tickets/tickets.ts";
 import { type Html, h, role } from "../page.ts";
 
@@ -20,15 +20,9 @@ const OPEN = "('new', 'triaged', 'in_progress', 'in_review', 'verifying')";
 // marked while its P0 task is in flight, and a task while it is a ticket's P0 task.
 const LIVE = "('open', 'claimed', 'waiting')";
 
-// The pace tolerance of the policy in force, or null when its document has none: then nothing is marked at risk.
-async function tolerance(pool: pg.Pool, entity: string): Promise<number | null> {
-	const t = (await pool.query("select document -> 'accountability' ->> 'kr_pace_tolerance_bps' as t from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.t;
-	return t === null || t === undefined ? null : Number(t);
-}
-
-// Each key result of the entity's draft and active objectives, or of one business's, with its latest reading.
-async function objectives(pool: pg.Pool, entity: string, business: string | null, at: string): Promise<(ObjectiveView & { business: string | null })[]> {
-	const tol = await tolerance(pool, entity);
+// Each key result of the entity's draft and active objectives, or of one business's, with its latest reading. `policy`
+// is the operating policy's accountability section, which the console's config carries.
+async function objectives(pool: pg.Pool, entity: string, business: string | null, at: string, policy: AtRiskPolicy): Promise<(ObjectiveView & { business: string | null })[]> {
 	const rows = (
 		await pool.query(
 			`select o.id, o.business, o.level, o.statement, o.state, o.deadline, coalesce(o.started_at, o.proposed_at) as start,
@@ -47,12 +41,12 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 		const value = x.value === null ? null : Number(x.value);
 		const progress = progressBps(k, value);
 		const pace = paceBps(o.start, k.deadline, at);
-		o.krs.push({ metric: x.metric, ...k, value, asOf: x.as_of ? iso(x.as_of) : null, progress, pace, atRisk: o.state === "active" && tol !== null && atRisk(progress, pace, tol) });
+		o.krs.push({ metric: x.metric, ...k, value, asOf: x.as_of ? iso(x.as_of) : null, progress, pace, atRisk: o.state === "active" && atRisk(progress, pace, policy) });
 	}
 	return [...out.values()];
 }
 
-export async function portfolioRows(pool: pg.Pool, entity: string, at: string): Promise<VentureRow[]> {
+export async function portfolioRows(pool: pg.Pool, entity: string, at: string, policy: AtRiskPolicy): Promise<VentureRow[]> {
 	const [ventures, objs] = await Promise.all([
 		pool.query(
 			`select b.id, b.name, b.state,
@@ -63,7 +57,7 @@ export async function portfolioRows(pool: pg.Pool, entity: string, at: string): 
 			from business b where b.entity = $1 order by b.name collate "C", b.id`,
 			[entity],
 		),
-		objectives(pool, entity, null, at),
+		objectives(pool, entity, null, at, policy),
 	]);
 	return ventures.rows.map((b) => ({
 		id: b.id, name: b.name, stage: b.state, s1: b.s1, s2: b.s2, checkoutHeld: b.held,
@@ -72,11 +66,11 @@ export async function portfolioRows(pool: pg.Pool, entity: string, at: string): 
 	}));
 }
 
-export async function boardOf(pool: pg.Pool, entity: string, business: string, at: string): Promise<Board | null> {
+export async function boardOf(pool: pg.Pool, entity: string, business: string, at: string, policy: AtRiskPolicy): Promise<Board | null> {
 	const b = (await pool.query("select id, name, state, checkout_held(id) as held from business where id = $1 and entity = $2", [business, entity])).rows[0];
 	if (!b) return null;
 	const [objs, tickets, done, tasks, holds] = await Promise.all([
-		objectives(pool, entity, business, at),
+		objectives(pool, entity, business, at, policy),
 		pool.query(
 			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, k.state in ${LIVE} as p0
 			from ticket t join role r on r.id = t.owner_role left join task k on k.id = t.p0_task

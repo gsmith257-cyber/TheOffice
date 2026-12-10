@@ -100,6 +100,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		entra: entra({ authority: idp.authority, tenantId: idp.tenantId, clientId: idp.clientId, clientSecret: idp.clientSecret, redirectUri: `${base}/auth/callback`, ownerObjectId: OWNER.oid }),
 		rpId: "localhost",
 		secureCookies: false,
+		operating,
 		now,
 	});
 	await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));

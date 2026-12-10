@@ -22,9 +22,6 @@ export async function seed(w: Harness, extra = 0) {
 	const qa = newId("role");
 	const gmOther = newId("role");
 	await w.s.admin.query("insert into role values ($1, $2, 'qa'), ($3, $4, 'gm')", [qa, biz, gmOther, other]);
-	// The policy in force gains the operating policy's accountability and ticket sections, so the board marks pace.
-	const now = (await w.s.admin.query("select document, version from policy_version where entity = $1 order by version desc limit 1", [w.entity])).rows[0];
-	await w.s.admin.query("insert into policy_version values ($1, $2, $3, $4, 'fixture')", [newId("policy_version"), w.entity, now.version + 1, { ...now.document, accountability: operating.accountability, tickets: operating.tickets }]);
 	const tasks = taskControl({ pool: w.s.control, registry: loadTaskTypes(), policy: operating.loop.ladder, review: async () => ({ reviewer: qa, accepted: true, reason: null }) });
 	await tasks.sync();
 	const d = delivery({ pool: w.s.control, tasks, policy: operating });
