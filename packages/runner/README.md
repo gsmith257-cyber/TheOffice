@@ -17,6 +17,8 @@
 | `feed.ts` | the processor backfill's schedule in the feed cycle |
 | `fake-cli.ts` | a fake `claude` and `codex` for the tests. No test starts a real CLI or uses an account. |
 | `perf.ts` | the Perf item: overhead per tool call |
+| `scheduler/schedule.ts` | PR-12b's scheduler round: the queue by priority class and deadline, each item placed by `usage.ts`, P3 only late in an account's week |
+| `scheduler/perf.ts` | PR-12b's Perf item: usage per accepted GM daily review with and without the briefing cap, on the fake CLI's stated usage model |
 
 ## One run
 
