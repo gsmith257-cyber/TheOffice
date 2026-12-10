@@ -1,6 +1,7 @@
 // The office page (build plan PR-16): the building, the selected desk, the timeline table and the handoffs. Server
 // rendered like every console page: each value goes through the console's h`` template, which escapes it. The live
 // endpoint sends the same regions, so the browser never builds markup from data.
+import { createHash } from "node:crypto";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { h, type Html } from "../page.ts";
 import { type AvatarState, type Desk, formatCursor, type HandoffView, type Office, type OfficeType, type Room, type TaskView } from "./project.ts";
@@ -84,17 +85,29 @@ export function handoffList(hs: readonly HandoffView[]): Html {
 	return h`<ol class="handoffs">${hs.map((x) => h`<li data-handoff="${x.event}" data-task="${x.task}">${time(x.at)} <strong>${x.taskType}</strong> from ${title(x.fromName)} to ${title(x.toName)}${x.room ? `, ${x.room}` : ""}</li>`)}</ol>`;
 }
 
-export function status(o: Office, now: Instant): Html {
+function counts(o: Office): Html {
 	const desks = o.rooms.reduce((n, r) => n + r.desks.length, 0);
-	return h`${o.tasks.length} open ${o.tasks.length === 1 ? "task" : "tasks"} at ${desks} ${desks === 1 ? "desk" : "desks"}. Updated ${time(now)} UTC.`;
+	return h`${o.tasks.length} open ${o.tasks.length === 1 ? "task" : "tasks"} at ${desks} ${desks === 1 ? "desk" : "desks"}.`;
 }
 
-export function officePage(o: Office, selected: string | null, now: Instant): Html {
-	return h`<p class="meta" id="office-status">${status(o, now)}</p>
+// The parts of the page that change, each with a hash of its markup. A poll sends back the hashes its page shows, and
+// the live endpoint sends only the regions whose markup differs.
+export const REGIONS = ["counts", "building", "panel", "timeline", "handoffs"] as const;
+export type Region = (typeof REGIONS)[number];
+export type Rendered = Record<Region, { html: string; hash: string }>;
+export function regions(o: Office, selected: string | null, now: Instant): Rendered {
+	const html: Record<Region, string> = { counts: counts(o).html, building: building(o, selected).html, panel: panel(o, selected, now).html, timeline: timeline(o, selected).html, handoffs: handoffList(o.handoffs).html };
+	const hashed = (k: Region) => ({ html: html[k], hash: createHash("sha256").update(html[k]).digest("base64url").slice(0, 16) });
+	return { counts: hashed("counts"), building: hashed("building"), panel: hashed("panel"), timeline: hashed("timeline"), handoffs: hashed("handoffs") };
+}
+
+export function officePage(o: Office, r: Rendered, selected: string | null, now: Instant): Html {
+	const region = (k: Region) => h`data-region="${k}" data-hash="${r[k].hash}">${{ html: r[k].html }}`;
+	return h`<p class="meta" id="office-status"><span id="office-counts" ${region("counts")}</span> <span id="office-updated">Updated ${time(now)} UTC.</span></p>
 <div class="office" id="office" data-cursor="${formatCursor(o.cursor)}" data-desk="${selected ?? ""}">
-<section class="building" aria-labelledby="map-title"><h2 id="map-title" class="sr">Room map</h2><div id="office-building">${building(o, selected)}</div></section>
-<aside class="desk-panel" id="desk-panel" aria-labelledby="desk-title">${panel(o, selected, now)}</aside></div>
-<section class="panel" aria-labelledby="timeline-title"><h2 id="timeline-title">Timeline</h2><p class="meta">Every open task on the map, the latest change first.</p><div id="office-timeline">${timeline(o, selected)}</div></section>
-<section class="panel" aria-labelledby="handoffs-title"><h2 id="handoffs-title">Handoffs</h2><div id="office-handoffs">${handoffList(o.handoffs)}</div></section>
+<section class="building" aria-labelledby="map-title"><h2 id="map-title" class="sr">Room map</h2><div id="office-building" ${region("building")}</div></section>
+<aside class="desk-panel" id="desk-panel" aria-labelledby="desk-title" ${region("panel")}</aside></div>
+<section class="panel" aria-labelledby="timeline-title"><h2 id="timeline-title">Timeline</h2><p class="meta">Every open task on the map, the latest change first.</p><div id="office-timeline" ${region("timeline")}</div></section>
+<section class="panel" aria-labelledby="handoffs-title"><h2 id="handoffs-title">Handoffs</h2><div id="office-handoffs" ${region("handoffs")}</div></section>
 <div class="sr" aria-live="polite" id="office-announce"></div>`;
 }

@@ -54,7 +54,7 @@ const signedIn = async () => {
 const live = async (c: Awaited<ReturnType<typeof signedIn>>, since: string) => {
 	const r = await c.raw(`/office/live?since=${since}`);
 	assert.equal(r.status, 200);
-	return (await r.json()) as { cursor: string; regions: Record<string, string>; handoffs: { event: string; from: string; to: string; text: string }[] };
+	return (await r.json()) as { cursor: string; regions: Record<string, { html: string; hash: string }>; handoffs: { event: string; from: string; to: string; text: string }[] };
 };
 const cursorOf = (html: string) => /data-cursor="([^"]+)"/.exec(html)?.[1] as string;
 
@@ -84,8 +84,36 @@ test("Result on Postgres: a replayed event stream shows its handoffs in order, a
 	const quiet = await live(c, sent.cursor);
 	assert.deepEqual(quiet.handoffs, [], "events that move no task between roles animate nothing");
 	assert.notEqual(quiet.cursor, sent.cursor);
-	assert.match(quiet.regions.timeline as string, /venture\.refresh/);
+	assert.match(quiet.regions.timeline?.html ?? "", /venture\.refresh/);
 	assert.equal((await c.raw("/office/live?since=nonsense")).status, 400);
+});
+
+test("An idle poll sends the cursor alone, and a change sends only the regions it changed", async () => {
+	const c = await signedIn();
+	const t = await newTask(w.role.gm, "venture.idle_check");
+	await append("task.claimed", t, w.role.gm);
+	const page = (await c.get("/office")).html;
+	// The page carries a hash of each region it shows. The script sends them back with each poll.
+	const hashes = Object.fromEntries([...page.matchAll(/data-region="(\w+)" data-hash="([^"]+)"/g)].map((m) => [m[1], m[2]]));
+	assert.deepEqual(Object.keys(hashes).sort(), ["building", "counts", "handoffs", "panel", "timeline"]);
+	const poll = async (since: string, have: Record<string, string>) => {
+		const r = await c.raw(`/office/live?${new URLSearchParams({ since, ...have })}`);
+		assert.equal(r.status, 200);
+		const body = await r.text();
+		return { bytes: body.length, ...(JSON.parse(body) as { cursor: string; regions: Record<string, { html: string; hash: string }>; handoffs: unknown[] }) };
+	};
+	const idle = await poll(cursorOf(page), hashes);
+	assert.deepEqual(idle.regions, {}, "nothing changed, so no region is sent");
+	assert.equal(idle.cursor, cursorOf(page));
+	assert.ok(idle.bytes < 100, `an idle poll is ${idle.bytes} bytes`);
+	await append("task.waiting", t, w.role.gm);
+	const moved = await poll(idle.cursor, hashes);
+	assert.deepEqual(Object.keys(moved.regions).sort(), ["building", "timeline"], "a wait changes the desk and the row, not the counts, the panel or the handoffs");
+	assert.match(moved.regions.timeline?.html ?? "", /venture\.idle_check<\/a><\/td><td><span class="pill s-waiting">/);
+	const after = await poll(moved.cursor, { ...hashes, building: moved.regions.building?.hash ?? "", timeline: moved.regions.timeline?.hash ?? "" });
+	assert.deepEqual(after.regions, {});
+	// Without hashes, as after a desk changes, every region is sent.
+	assert.deepEqual(Object.keys((await poll(after.cursor, {})).regions).sort(), ["building", "counts", "handoffs", "panel", "timeline"]);
 });
 
 test("The map and the table show the same tasks, read as office_console", async () => {

@@ -17,7 +17,7 @@ import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
 import { after, formatCursor, parseCursor } from "./office/project.ts";
-import { building, handoffList, liveHandoff, officePage, panel, status, timeline } from "./office/page.ts";
+import { liveHandoff, officePage, REGIONS } from "./office/page.ts";
 import { previewPolicy } from "./preview.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
@@ -176,18 +176,19 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
 				case "/office": {
+					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
-					return show("Office", officePage(cfg.reads.office.view(), url.searchParams.get("desk"), at));
+					const { office, rendered } = cfg.reads.office.office(desk, at);
+					return show("Office", officePage(office, rendered, desk, at));
 				}
 				case "/office/live": {
-					// The regions the page swaps in, and the handoffs whose events committed after the page's cursor: the
-					// only ones it animates.
+					// The regions whose markup differs from the hashes the page sent, and the handoffs whose events committed
+					// after the page's cursor: the only ones it animates. An idle poll gets the cursor alone.
 					const since = parseCursor(url.searchParams.get("since"));
 					if (!since) return send(400, "text/plain", "since must be a cursor such as g0.a0");
 					await cfg.reads.office.refresh();
-					const o = cfg.reads.office.view();
-					const desk = url.searchParams.get("desk");
-					const regions = { status: status(o, at).html, building: building(o, desk).html, panel: panel(o, desk, at).html, timeline: timeline(o, desk).html, handoffs: handoffList(o.handoffs).html };
+					const { office: o, rendered } = cfg.reads.office.office(url.searchParams.get("desk"), at);
+					const regions = Object.fromEntries(REGIONS.filter((k) => url.searchParams.get(k) !== rendered[k].hash).map((k) => [k, rendered[k]]));
 					return send(200, "application/json", JSON.stringify({ cursor: formatCursor(o.cursor), regions, handoffs: after(o.handoffs, since).map(liveHandoff) }));
 				}
 			}

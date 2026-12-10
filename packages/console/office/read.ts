@@ -1,9 +1,11 @@
 // The office's read side (build plan PR-16). It runs as office_console, which may only SELECT. It folds the entity's
-// office events into one projection per console process, reading only what committed after its cursor on each refresh.
+// office events into one projection per console process, reading only what committed after its cursor on each refresh,
+// and renders each version of the office once per desk and minute, however many pages poll it.
 import type pg from "pg";
 import type { BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { type Chain, type EventRow, type Facts, initial, OFFICE_TYPES, type Office, parseEvent, replay, type TaskFacts, view } from "./project.ts";
+import { regions, type Rendered } from "./page.ts";
+import { type Chain, type EventRow, type Facts, formatCursor, initial, OFFICE_TYPES, type Office, parseEvent, replay, type TaskFacts, view } from "./project.ts";
 
 // Events of the office's types after the cursor. The left join names the task of the request an action or approval
 // event carries, since those events correlate to no task. replay() puts each chain in seq order.
@@ -17,6 +19,9 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 	const roles = new Map<RoleId, string>();
 	let businesses = new Map<BusinessId, string>();
 	let running: Promise<void> | null = null;
+	// Moves when a refresh moves the cursor or the entity's ventures change: nothing else changes what the office shows.
+	let version = 0;
+	let shown: { version: number; office: Office; rendered: Map<string, Rendered> } | null = null;
 
 	async function pull() {
 		const rows: EventRow[] = (await pool.query(EVENTS, [entity, OFFICE_TYPES, s.cursor.general, s.cursor.accounting])).rows;
@@ -32,10 +37,13 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 		}
 		const newRoles = [...new Set([...events.map((e) => e.role), ...newTasks.map((t) => tasks.get(t)?.owner)].filter((r): r is RoleId => !!r && !roles.has(r)))];
 		if (newRoles.length) for (const r of (await pool.query("select id, name from role where id = any($1)", [newRoles])).rows) roles.set(r.id, r.name);
-		businesses = new Map((await pool.query("select id, name from business where entity = $1", [entity])).rows.map((b) => [b.id, b.name]));
+		const ventures = new Map<BusinessId, string>((await pool.query("select id, name from business where entity = $1", [entity])).rows.map((b) => [b.id, b.name]));
+		const before = `${formatCursor(s.cursor)} ${JSON.stringify([...businesses])}`;
+		businesses = ventures;
 		replay(events, s);
 		// A row parseEvent refused still moves the cursor, so it is read once.
 		for (const r of rows) s.cursor[r.chain as Chain] = Math.max(s.cursor[r.chain as Chain], Number(r.seq));
+		if (`${formatCursor(s.cursor)} ${JSON.stringify([...businesses])}` !== before) version++;
 	}
 
 	return {
@@ -46,9 +54,21 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 			});
 			return running;
 		},
-		view(): Office {
-			const facts: Facts = { tasks, roles, businesses };
-			return view(s, facts);
+		// The office as of the last refresh, and its regions rendered for a desk. A region that shows the time is right
+		// to the minute.
+		office(desk: string | null, now: Instant): { office: Office; rendered: Rendered } {
+			if (shown?.version !== version) {
+				const facts: Facts = { tasks, roles, businesses };
+				shown = { version, office: view(s, facts), rendered: new Map() };
+			}
+			const key = `${now.slice(0, 16)} ${desk ?? ""}`;
+			let rendered = shown.rendered.get(key);
+			if (!rendered) {
+				if (shown.rendered.size >= 32) shown.rendered.clear();
+				rendered = regions(shown.office, desk, now);
+				shown.rendered.set(key, rendered);
+			}
+			return { office: shown.office, rendered };
 		},
 	};
 }

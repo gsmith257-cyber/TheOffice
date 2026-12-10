@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { officePage } from "./page.ts";
+import { officePage, regions } from "./page.ts";
 import { after, type EventRow, type Facts, initial, type OfficeEvent, parseEvent, replay, type TaskFacts, view } from "./project.ts";
 
 const E = newId("legal_entity") as LegalEntityId;
@@ -84,9 +84,10 @@ const STREAM: EventRow[] = [
 const HANDOFF_EVENTS = [STREAM[4], STREAM[7], STREAM[9]].map((r) => (r as EventRow).id);
 
 const parse = (rows: EventRow[]) => rows.map((r) => parseEvent(r, E)).filter((e): e is OfficeEvent => e !== null);
-const render = (rows: EventRow[], desk: string | null = null) => {
+const pageOf = (o: ReturnType<typeof view>, desk: string | null = null) => officePage(o, regions(o, desk, NOW), desk, NOW).html;
+const render =(rows: EventRow[], desk: string | null = null) => {
 	const o = view(replay(parse(rows)), facts);
-	return { o, html: officePage(o, desk, NOW).html };
+	return { o, html: pageOf(o, desk) };
 };
 const region = (html: string, id: string, until: string) => html.slice(html.indexOf(`id="${id}"`), html.indexOf(until, html.indexOf(`id="${id}"`)));
 const tasksIn = (html: string) => new Set([...html.matchAll(/data-task="([^"]+)"/g)].map((m) => m[1]));
@@ -129,7 +130,7 @@ test("Unit: a handoff animates only when its event exists", () => {
 	assert.deepEqual(after(o.handoffs, o.cursor), [], "no handoff to animate once the page has seen every event");
 	replay(parse([ev("task.waiting", { task: T.close, role: role.ceo }), ev("task.created", { task: newId("task") as TaskId, role: role.gm })]), s);
 	assert.deepEqual(after(view(s, facts).handoffs, o.cursor), [], "events that move tasks without a handoff animate nothing");
-	assert.match(region(officePage(o, null, NOW).html, "office-building", 'class="ground"'), /id="desk-[^"]+"/, "the desks a baton travels between carry their ids");
+	assert.match(region(pageOf(o), "office-building", 'class="ground"'), /id="desk-[^"]+"/, "the desks a baton travels between carry their ids");
 });
 
 test("Unit: the map and the table show the same tasks", () => {
@@ -169,7 +170,7 @@ test("Each avatar state comes from its event and looks different", () => {
 	assert.ok(Object.values(by(view(s, f))).every((x) => x === "held"), "an entity stop holds every desk");
 	replay(parse([ev("cycle.started", { business: B2, payload: { cycle: "venture.daily_review" } }), ev("hold.released", { business: null, payload: { hold } })]), s);
 	assert.equal(by(view(s, f))[t.w], "held", "the stop still holds after the hold is released");
-	const html = officePage(view(s, f), null, NOW).html;
+	const html = pageOf(view(s, f));
 	assert.match(html, /class="desk s-held"/);
 });
 

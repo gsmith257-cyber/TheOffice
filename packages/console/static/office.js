@@ -1,16 +1,15 @@
-// The office's browser code (build plan PR-16). It polls /office/live, swaps in the regions the server rendered and
-// escaped, and animates each handoff the server names. The server names a handoff only when its event committed after
-// this page's cursor, so nothing moves without an event. Reduced motion keeps the outline and the announcement and
-// drops the travel.
+// The office's browser code (build plan PR-16). It polls /office/live with the hash of each region it shows, swaps in
+// the regions the server rendered, escaped and found changed, and animates each handoff the server names. The server
+// names a handoff only when its event committed after this page's cursor, so nothing moves without an event. Reduced
+// motion keeps the outline and the announcement and drops the travel.
 export const POLL_MS = 500;
-const REGIONS = { status: "office-status", building: "office-building", panel: "desk-panel", timeline: "office-timeline", handoffs: "office-handoffs" };
 
 export function office() {
 	const root = document.querySelector("#office");
 	if (!root) return;
 	let cursor = root.dataset.cursor;
 	let desk = root.dataset.desk || "";
-	const shown = new Map();
+	const regions = new Map([...document.querySelectorAll("[data-region]")].map((el) => [el.dataset.region, el]));
 	const still = matchMedia("(prefers-reduced-motion: reduce)");
 	let busy = false;
 	let stopped = false;
@@ -37,19 +36,20 @@ export function office() {
 		if (stopped || busy || document.visibilityState === "hidden") return;
 		busy = true;
 		try {
-			const r = await fetch(`/office/live?${new URLSearchParams({ since: cursor, desk })}`, { headers: { accept: "application/json" }, redirect: "manual" });
+			const shown = Object.fromEntries([...regions].map(([k, el]) => [k, el.dataset.hash]));
+			const r = await fetch(`/office/live?${new URLSearchParams({ since: cursor, desk, ...shown })}`, { headers: { accept: "application/json" }, redirect: "manual" });
 			if (r.type === "opaqueredirect" || r.status === 401 || (r.ok && !r.headers.get("content-type")?.startsWith("application/json"))) return signedOut();
 			if (!r.ok) return;
 			const live = await r.json();
 			const before = new Map(live.handoffs.map((x) => [x.event, document.getElementById(x.from)?.getBoundingClientRect() ?? null]));
 			const focused = document.activeElement?.id;
-			for (const [k, id] of Object.entries(REGIONS)) {
-				const el = document.getElementById(id);
-				if (el && shown.get(k) !== live.regions[k]) {
-					el.innerHTML = live.regions[k];
-					shown.set(k, live.regions[k]);
-				}
+			for (const [k, region] of Object.entries(live.regions)) {
+				const el = regions.get(k);
+				if (!el) continue;
+				el.innerHTML = region.html;
+				el.dataset.hash = region.hash;
 			}
+			document.getElementById("office-updated").textContent = `Updated ${new Date().toISOString().slice(11, 19)} UTC.`;
 			if (focused && document.activeElement?.id !== focused) document.getElementById(focused)?.focus({ preventScroll: true });
 			for (const x of live.handoffs) {
 				const to = document.getElementById(x.to);
@@ -78,7 +78,6 @@ export function office() {
 		desk = a.dataset.desk;
 		root.dataset.desk = desk;
 		history.replaceState(null, "", a.href);
-		shown.clear();
 		const go = () => (busy ? setTimeout(go, 50) : poll(true));
 		go();
 	});
