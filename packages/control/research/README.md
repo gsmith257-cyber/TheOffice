@@ -90,8 +90,9 @@ all of them in one read-only `repeatable read` transaction, so they agree with e
 
 The options are an array of at most 100, and the CEO's ranking an array of subjects: anything else is refused
 (`invalid_option`). Each option names its subject once, and a second option for the same subject is refused (`invalid_option`). A
-subject is an idea in Pitch or a current venture: an unknown one is refused (`unknown_subject`), and an idea in any
-other stage (`not_in_pitch`).
+subject is an idea in Pitch or a current venture, one that is `incubating`, `operating`, `watch` or `turnaround`. An
+unknown subject is refused (`unknown_subject`), an idea in any other stage (`not_in_pitch`), and a venture that is
+winding down or closed (`not_current`), in the draft and again in the filing.
 It ranks the options by expected incremental cash per dollar committed: the probability-weighted low, base and high
 cases over the commitment, compared as exact integers. Holding cash commits nothing and expects nothing, so an option
 ranks above it only when it expects to add cash, and a tie goes to holding cash. Then, keeping the order, it marks an

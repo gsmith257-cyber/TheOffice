@@ -121,6 +121,9 @@ const all: Mutation[] = [
 	{ name: "a capital memo takes more than 100 options", file: C, from: "!Array.isArray(raw) || raw.length > MAX_OPTIONS", to: "!Array.isArray(raw)" },
 	{ name: "capital options that are not an array throw", file: C, from: "!Array.isArray(raw) || raw.length > MAX_OPTIONS", to: "raw.length > MAX_OPTIONS" },
 	{ name: "a ranking that is not an array of strings throws", file: C, from: '\tif (!Array.isArray(m.ranking) || !m.ranking.every((s) => typeof s === "string")) return { ok: false, reason: "invalid_option", field: "ranking" };\n', to: "" },
+	{ name: "a capital option may be a venture that is not current", file: C, from: '\t\tif (k.state !== null && !CURRENT.includes(k.state)) throw new Refusal<CapitalReason>("not_current", o.subject);\n', to: "" },
+	{ name: "a winding-down venture counts as current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch", "turnaround", "winding_down"];' },
+	{ name: "a turnaround venture is not current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch"];' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

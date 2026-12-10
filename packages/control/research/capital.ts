@@ -25,7 +25,7 @@ export type Option = {
 export const HOLD = "hold_cash";
 export type Flag = "exceeds_free_cash" | "live_pilot_limit";
 export type Ranked = { subject: string; commitment_cents: number; expected_cents: number; flags: Flag[] };
-export type CapitalReason = "invalid_option" | "unknown_subject" | "not_in_pitch" | "not_permitted" | "hold_cash_missing" | "out_of_order" | "stale_review";
+export type CapitalReason = "invalid_option" | "unknown_subject" | "not_in_pitch" | "not_current" | "not_permitted" | "hold_cash_missing" | "out_of_order" | "stale_review";
 
 const int = (v: unknown, min: number) => Number.isSafeInteger(v) && (v as number) >= min;
 
@@ -110,18 +110,23 @@ export type CapitalMemo = {
 	ranking: Ranked[];
 };
 
+// A current venture: one in the lifecycle's live states (docs/spec/03-domain-model.md#venture-lifecycle), not winding
+// down or closed.
+const CURRENT = ["incubating", "operating", "watch", "turnaround"];
+
 // The memo the CEO receives, read on c. Every number is read: the treasury's state, the latest treasury.reviewed event,
-// and the ledger's postings. An option names an idea in Pitch or a venture to expand.
+// and the ledger's postings. An option names an idea in Pitch or a current venture to expand.
 async function draftOn(c: Db, entity: LegalEntityId, policy: ResearchPolicy, options: Option[], at: Instant): Promise<CapitalMemo> {
 	const known = await c.query(
-		`select id, stage from idea where entity = $1 and id = any($2::text[])
-		union all select id, null as stage from business where entity = $1 and not research and id = any($2::text[])`,
+		`select id, stage, null as state from idea where entity = $1 and id = any($2::text[])
+		union all select id, null as stage, state from business where entity = $1 and not research and id = any($2::text[])`,
 		[entity, options.map((o) => o.subject)],
 	);
 	for (const o of options) {
 		const k = known.rows.find((r) => r.id === o.subject);
 		if (!k) throw new Refusal<CapitalReason>("unknown_subject", o.subject);
 		if (k.stage !== null && k.stage !== "pitch") throw new Refusal<CapitalReason>("not_in_pitch", o.subject);
+		if (k.state !== null && !CURRENT.includes(k.state)) throw new Refusal<CapitalReason>("not_current", o.subject);
 	}
 	const review = (await c.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity])).rows[0];
 	const { state, policy: money } = await stateOn(c, entity, at);

@@ -134,7 +134,7 @@ Until the `runner` exists, the owner runs this pipeline in sessions the owner st
 
 The CEO runs the capital review weekly. It starts from the latest treasury review event, which sets the reserve and the limit basis. A review waits until suspense is empty, so while an item is open treasury rejects it, the reserve and the limit basis stay where the last review left them, and the memo says how old that review is. See [treasury review](05-treasury.md#treasury-review).
 
-A proposed tranche is for an idea in Pitch or for expanding a current venture. For each one, the memo shows:
+A proposed tranche is for an idea in Pitch or for expanding a current venture, one that is `incubating`, `operating`, `watch` or `turnaround`. `control` refuses an option for a venture that is winding down or closed. For each one, the memo shows:
 
 - incremental operating cash over the same forecast window, in low, base and high cases, with the probability assumptions
 - the maximum cash at risk and the time to the next evidence

@@ -205,6 +205,30 @@ test("a capital option for an idea needs the idea in Pitch: options come from Pi
 	assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(idea, 1_000, 0, 0, 0)], T1)).options.map((o) => o.subject), [idea]);
 });
 
+test("a capital option for a venture needs it current: incubating, operating, watch or turnaround", async () => {
+	const { w: c, ceo: boss } = await company();
+	const venture = async (state: string) => {
+		const id = newId("business");
+		await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, $3, $3)", [id, c.entity, state]);
+		return id;
+	};
+	for (const state of ["incubating", "operating", "watch", "turnaround"]) {
+		const biz = await venture(state);
+		assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(biz, 1_000, 0, 2_000, 0)], T1)).options.map((o) => o.subject), [biz], state);
+	}
+	for (const state of ["winding_down", "commercially_closed", "financially_closed"]) {
+		const biz = await venture(state);
+		assert.deepEqual(await draftCapitalMemo(s.control, c.entity, operating, [pitch(biz, 1_000, 0, 2_000, 0)], T1), { ok: false, reason: "not_current", field: biz }, state);
+	}
+	// The filing drafts again, so a venture that starts winding down after the draft is refused there too.
+	const biz = await venture("operating");
+	const options = [pitch(biz, 1_000, 0, 2_000, 0)];
+	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, options, T1));
+	await s.admin.query("update business set state = 'winding_down' where id = $1", [biz]);
+	const filing = { options, ranking: memo.ranking.map((o) => o.subject), review: memo.review?.event ?? null };
+	assert.deepEqual(await fileCapitalMemo(s.control, boss, operating, filing, T1), { ok: false, reason: "not_current", field: biz });
+});
+
 test("the CEO's memo is drafted inside the filing transaction, so a review committed meanwhile makes it stale", async () => {
 	const { w: c, ceo: boss } = await company();
 	await fund(c, 30_000, T0);
