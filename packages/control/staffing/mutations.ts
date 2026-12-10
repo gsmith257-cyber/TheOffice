@@ -161,6 +161,8 @@ const all: Mutation[] = [
 	{ name: "RV3-2 staffing.decided lists only the first carried route", file: CONTROL, from: "{ pool: target.pool, carried }", to: "{ pool: target.pool, carried: carried.slice(0, 1) }" },
 	{ name: "RV3-3 core checks over_pool on the first other route only", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))" },
 	{ name: "RV3-3c core checks over_pool on the first other route only (core suite)", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", core: true },
+	{ name: "RV3-5 the director-title check runs on insert only", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name", to: "if tg_op = 'INSERT' and coalesce(new.director, new.pool) is not null and (select name" },
+	{ name: "RV3-6 an assignment rewrites the venture's rows on every route, moved or not", file: CONTROL, from: "const carried = elsewhere.filter((l) => moves(l, target))", to: 'const carried = elsewhere.filter((l) => target.kind === "venture")' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

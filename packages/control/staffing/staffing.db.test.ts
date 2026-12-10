@@ -567,6 +567,13 @@ test("director routing: a supervised venture's request on a route where it holds
 	// And dA sets the venture's allowance on a third route, inside its pool there, with no move.
 	ok(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b }, route: r3, amount_bps: 20, at: T0 }));
 	assert.deepEqual(await rowsOf(v.b, w.route, r2, r3), [[0, dA, 100], [1, dA, 350], [2, dA, 20]]);
+	// A director's plain amount change moves nothing: it carries no route, and the venture's other rows keep who set
+	// them and when.
+	const setOn = async () => (await s.admin.query("select route, set_by, set_at from staffing_allowance where business = $1 and route <> $2 order by route", [v.b, r3])).rows;
+	const before = await setOn();
+	ok(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b }, route: r3, amount_bps: 30, at: after_(T0, DAY) }));
+	assert.deepEqual((await w.events("staffing.decided")).at(-1).carried, []);
+	assert.deepEqual(await setOn(), before);
 });
 
 test("one supervisor: the CEO pool is no supervisor: a venture with CEO-pool allowance on one route joins a director's pool on another, through control and by direct SQL", async () => {
@@ -603,6 +610,9 @@ test("director routing: a director pool and a venture's pool name a role titled 
 	const d = await director(w);
 	await insert("director", d);
 	await insert("venture", d);
+	assert.deepEqual(await rowsOf(v.b, w.route), [[0, d, 0]]);
+	// An update meets the same check: the CEO's move of the venture into a controller's "pool" is refused.
+	await assert.rejects(s.control.query("update staffing_allowance set pool = $2, set_by = $3 where business = $1", [v.b, w.role.controller, w.role.ceo]), (e: { code?: string; message: string }) => e.code === "23514" && /names a role titled controller, not a director/.test(e.message));
 	assert.deepEqual(await rowsOf(v.b, w.route), [[0, d, 0]]);
 });
 
