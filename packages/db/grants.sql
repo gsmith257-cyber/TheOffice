@@ -234,7 +234,7 @@ grant select, insert on table role to office_control;
 grant select on table role to office_executor;
 grant select on table role to office_runner;
 grant select on table staffing_allowance to office_console;
-grant select, insert, update (amount_bps, set_by, set_at) on table staffing_allowance to office_control;
+grant select, insert, update (pool, amount_bps, set_by, set_at) on table staffing_allowance to office_control;
 grant select on table staffing_input to office_console;
 grant select, insert on table staffing_input to office_control;
 grant select on table staffing_request to office_console;

@@ -66,10 +66,9 @@ const all: Mutation[] = [
 	{ name: "an approval passes a need grown past the one approved", file: CORE, from: 'if (need > x.terms.need_bps) return { ok: false, reason: "over_allowance" };', to: "" },
 	// Director routing: the CEO puts a venture in a director's pool, only that director decides its requests, and the
 	// title that decided moves the pools.
-	{ name: "a director puts a venture in its own pool", file: CORE, from: 'if (!held && t.kind === "venture" && t.pool !== null && x.by !== "ceo") return "not_allocator";', to: "" },
-	{ name: "a venture moves pools", file: CORE, from: 'if (held && t.kind === "venture" && held.pool !== t.pool) return "pool_fixed";', to: "" },
-	{ name: "the database lets a director put a venture in its pool", file: DB, from: "elsif new.pool is not null and (select name from role where id = new.set_by) is distinct from 'ceo'", to: "elsif false" },
-	{ name: "the database lets a venture change pools", file: DB, from: "if new.pool is distinct from old.pool then", to: "if false then" },
+	{ name: "a director puts a venture in its own pool or moves it", file: CORE, from: 'if (moves && x.by !== "ceo") return "not_allocator";', to: "" },
+	{ name: "the database lets a director put a venture in its pool", file: DB, from: "if moved and (select name from role where id = new.set_by) is distinct from 'ceo' then", to: "if false then" },
+	{ name: "the database lets a write the CEO did not set change a venture's pool", file: DB, from: "moved := new.pool is distinct from old.pool;", to: "moved := false;" },
 	{ name: "any director decides a staffing request", file: "control/authority/authority.ts", from: 'if (q.action.kind === "staffing.request" && title === "director" && q.action.terms.director !== role) return refuse("not_routed");', to: "" },
 	{ name: "the database records another director's staffing decision", file: DB, from: "if title = 'director' and (select director from staffing_request where id = stf) is distinct from new.approver then", to: "if false then" },
 	{ name: "a request names no pool director", file: CONTROL, from: 'const director = x.holder.kind === "venture" ? poolOf(layers, x.holder.business) : null;', to: "const director = null;" },
@@ -80,7 +79,7 @@ const all: Mutation[] = [
 	// The PR-12c verifier's plants (v1), kept. V3 targets the CEO's named pool, since a director no longer places one.
 	{ name: "V1 the database takes an input from any role", file: DB, from: "if (select name from role where id = new.controller) is distinct from 'controller' then", to: "if false then" },
 	{ name: "V2 control takes an input on a decided request", file: CONTROL, from: 'if (r.state !== "pending_approval") refuse("wrong_state");', to: "" },
-	{ name: "V3 the CEO's named pool is dropped on a venture's first assignment", file: CONTROL, from: "pool: t.pool ?? (", to: "pool: (" },
+	{ name: "V3 the CEO's named pool is dropped on a venture's first assignment", file: CONTROL, from: "pool: t.pool === undefined ? poolOf(layers, t.business) : t.pool", to: "pool: poolOf(layers, t.business)" },
 	{ name: "V4 a director's approval draws on the CEO pool", file: CORE, from: '(x.decider === "director" || short > unassigned', to: "(short > unassigned" },
 	{ name: "V5 the watchdog's input check watches director requests only", file: CONTROL, from: "&& array['ceo', 'owner']", to: "&& array['director']" },
 	{ name: "V6 idleness counts from the hire, never the last task", file: CONTROL, from: "last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0)", to: "last_task: r.hired_at.getTime()" },
@@ -100,6 +99,15 @@ const all: Mutation[] = [
 	{ name: "F2 authority decides a staffing request with no apply registered", file: AUTHORITY, from: 'if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");', to: "" },
 	{ name: "F3 a refused apply leaves its decision recorded", file: AUTHORITY, from: "if (applied && !applied.ok) return refuse(applied.reason);", to: "" },
 	{ name: "F4 staffing.decided leaves out the owner's console session", file: CONTROL, from: "...done.value, ...withSession(d.session) }", to: "...done.value }", console: true },
+	// SF2: the CEO moves a venture between pools, a venture has one supervisor, and a request filed before a move is
+	// refused when approved.
+	{ name: "F5 an approval of a request filed under the venture's old pool draws on its new one", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director) return { ok: false, reason: "pool_moved" };', to: "" },
+	{ name: "F6 a move leaves the venture in its old pool", file: CONTROL, from: "do update set pool = excluded.pool, amount_bps", to: "do update set amount_bps" },
+	{ name: "F7 core puts a venture in a second director's pool on another route", file: CORE, from: 'if (t.kind === "venture" && t.pool !== null && x.supervisors.some((d) => d !== t.pool)) return "two_supervisors";', to: "" },
+	{ name: "F8 control reads no other route's supervisor", file: CONTROL, from: "and route <> $3 and pool is not null", to: "and route = $3 and pool is not null" },
+	{ name: "F9 the database puts a venture in a second director's pool on another route", file: DB, from: "a.route <> new.route and a.pool is not null and a.pool <> new.pool) then", to: "a.route <> new.route and false) then" },
+	{ name: "F10 two direct writes that put a venture in two pools do not take turns", file: DB, from: "\t\t\tperform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));\n", to: "" },
+	{ name: "F11 a venture that moves pools keeps its allowance counted against the pool it joins", file: CORE, from: "x.amount_bps - (moves ? 0 : amountOf(x.layers, t))", to: "x.amount_bps - amountOf(x.layers, t)" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

@@ -373,8 +373,10 @@ async function venture(w: W, name: string) {
 	return { b, gm, task, raise, amount };
 }
 const pool = async (d: RoleId) => (await s.admin.query("select amount_bps from staffing_allowance where director = $1", [d])).rows[0]?.amount_bps;
+// The staffing.decided events of one action request.
+const decidedOf = async (w: W, request: string) => (await w.events("staffing.decided")).filter((e) => e.action_request === request);
 
-test("director routing: only the CEO puts a venture in a director's pool, and the venture keeps it", async () => {
+test("director routing: only the CEO puts a venture in a director's pool or moves it, and a venture has one supervisor", async () => {
 	const w = await world();
 	const [dA, dB] = [await director(w), await director(w)];
 	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 500, at: T0 }));
@@ -394,11 +396,60 @@ test("director routing: only the CEO puts a venture in a director's pool, and th
 	// dA's pool never drops below what its ventures hold.
 	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 149, at: T0 })), "below_assigned");
 	await assert.rejects(s.control.query("update staffing_allowance set amount_bps = 149 where director = $1", [dA]), /below the 150 bps its ventures hold/);
-	// The venture keeps its pool, whoever asks, and the database refuses a move.
-	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dB }, route: w.route, amount_bps: 150, at: T0 })), "pool_fixed");
-	// control holds no update on the column, and a write past the grants meets the trigger.
-	await assert.rejects(s.control.query("update staffing_allowance set pool = $2 where business = $1", [v.b, dB]), /permission denied/);
-	await assert.rejects(s.admin.query("update staffing_allowance set pool = $2 where business = $1", [v.b, dB]), /keeps the pool it was put in/);
+	// Only the CEO moves the venture, and it brings its whole 150 into the pool it joins: dB has none yet.
+	const move = (by: RoleId, pool: RoleId | null, amount_bps = 150, route = w.route, business: string = v.b) => w.x.assign({ by, target: { kind: "venture", business, pool }, route, amount_bps, at: T0 });
+	assert.equal(reason(await move(dA, dB)), "not_allocator");
+	assert.equal(reason(await move(w.role.ceo, dB)), "over_pool");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 150, at: T0 }));
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dB }, route: w.route, amount_bps: 300, at: T0 }));
+	ok(await move(w.role.ceo, dB));
+	assert.deepEqual(await v.amount(), { amount_bps: 150, pool: dB });
+	assert.equal((await w.events("staffing.decided")).at(-1).pool, dB);
+	// dB supervises it now, and dA no longer does.
+	assert.equal(reason(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b }, route: w.route, amount_bps: 160, at: T0 })), "not_allocator");
+	ok(await w.x.assign({ by: dB, target: { kind: "venture", business: v.b }, route: w.route, amount_bps: 160, at: T0 }));
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 0, at: T0 }));
+	// The CEO takes it back to the CEO pool, and puts a venture that held CEO-pool allowance in a director's pool.
+	assert.equal(reason(await move(dB, null, 160)), "not_allocator");
+	ok(await move(w.role.ceo, null, 160));
+	assert.deepEqual(await v.amount(), { amount_bps: 160, pool: null });
+	ok(await move(w.role.ceo, dB, 100, w.route, w.business));
+	assert.equal((await s.admin.query("select pool from staffing_allowance where business = $1", [w.business])).rows[0].pool, dB);
+	// Past control, the trigger lets only a write the CEO set move a venture.
+	await assert.rejects(s.control.query("update staffing_allowance set pool = $2, set_by = $2 where business = $1", [v.b, dB]), /only the CEO puts a venture in a director's pool or moves it/);
+	await s.control.query("update staffing_allowance set pool = $2, set_by = $3 where business = $1", [v.b, dB, w.role.ceo]);
+	// One supervisor: on a second route the venture joins dB's pool or the CEO pool, never dA's, by control or past it.
+	const r2 = `${w.route}-b`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'codex', $2)", [r2, process.pid * 100 + 90 + routes]);
+	for (const d of [dA, dB]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route: r2, amount_bps: 300, at: T0 }));
+	assert.equal(reason(await move(w.role.ceo, dA, 100, r2)), "two_supervisors");
+	await assert.rejects(
+		s.control.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 100, $5, now())", [w.entity, r2, v.b, dA, w.role.ceo]),
+		/a venture has one supervisor/,
+	);
+	ok(await move(w.role.ceo, dB, 100, r2));
+	ok(await move(w.role.ceo, null, 100, r2, w.business));
+	assert.deepEqual((await s.admin.query("select route, pool from staffing_allowance where business = $1 order by route", [v.b])).rows, [{ route: w.route, pool: dB }, { route: r2, pool: dB }]);
+});
+
+test("director routing: a request filed under the venture's old pool is refused when approved, and can still be rejected", async () => {
+	const w = await world();
+	const [dA, dB] = [await director(w), await director(w)];
+	for (const d of [dA, dB]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route: w.route, amount_bps: 300, at: T0 }));
+	const v = await venture(w, "Moved");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dA }, route: w.route, amount_bps: 100, at: T0 }));
+	const filed = ok(await v.raise(50));
+	assert.equal(filed.decider, "director");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dB }, route: w.route, amount_bps: 100, at: T0 }));
+	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: dA, outcome: approve, at: T0 })), "pool_moved");
+	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: dB, outcome: approve, at: T0 })), "not_routed");
+	ok(await w.a.escalate({ request: filed.action_request, by: dA, at: T0 }));
+	ok(await answer(w, filed.request));
+	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "pool_moved");
+	assert.equal((await s.admin.query("select state from action_request where id = $1", [filed.action_request])).rows[0].state, "pending_approval");
+	ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: { outcome: "rejected", reason: "the venture moved pools" }, at: T0 }));
+	assert.deepEqual([await v.amount(), await pool(dA), await pool(dB)], [{ amount_bps: 100, pool: dB }, 300, 300]);
+	assert.deepEqual((await decidedOf(w, filed.action_request)).map((e) => [e.outcome, e.applied]), [["rejected", null]]);
 });
 
 test("director routing: only the venture's pool director decides its request, by authority and the database", async () => {
@@ -437,9 +488,6 @@ test("director routing: a director's approval its pool no longer holds is refuse
 	assert.equal(ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })).applied?.applied, "raised");
 	assert.deepEqual([(await v.amount()).amount_bps, await pool(dA)], [200, 200]);
 });
-
-// The staffing.decided events of one action request.
-const decidedOf = async (w: W, request: string) => (await w.events("staffing.decided")).filter((e) => e.action_request === request);
 
 test("authority's decide runs staffing's apply in the decision's transaction: an approval hires and records staffing.decided", async () => {
 	const w = await world();
@@ -536,6 +584,38 @@ test("concurrency: two direct worker writes for the last of an allowance take tu
 		await close(timed);
 	}
 	assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [300, 100]);
+});
+
+test("concurrency: two direct writes that put a venture in two directors' pools on two routes take turns, and the second is refused", async () => {
+	const w = await world();
+	const [dA, dB] = [await director(w), await director(w)];
+	const r2 = `${w.route}-b`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'codex', $2)", [r2, process.pid * 100 + 90 + routes]);
+	for (const [d, route] of [[dA, w.route], [dB, r2]] as const) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route, amount_bps: 300, at: T0 }));
+	const v = await venture(w, "Contested");
+	const timed = new pg.Pool({ connectionString: (s.control as unknown as { options: { connectionString: string } }).options.connectionString, max: 2, options: "-c lock_timeout=5000" });
+	const [a, b] = [await timed.connect(), await timed.connect()];
+	const insert = (c: pg.PoolClient, route: string, pool: RoleId) =>
+		c.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 100, $5, now())", [w.entity, route, v.b, pool, w.role.ceo]);
+	try {
+		await a.query("begin");
+		await b.query("begin");
+		await insert(a, w.route, dA);
+		const second = insert(b, r2, dB).then(
+			() => "written",
+			(e: Error) => e.message,
+		);
+		// The second write waits on the venture's lock the first took; give it up to 2 s to get there.
+		for (let i = 0; i < 100 && !(await s.admin.query("select from pg_stat_activity where wait_event_type = 'Lock' and query like 'insert into staffing_allowance%'")).rowCount; i++) await new Promise((r) => setTimeout(r, 20));
+		await a.query("commit");
+		assert.match(await second, /a venture has one supervisor/);
+		await b.query("rollback");
+	} finally {
+		a.release();
+		b.release();
+		await close(timed);
+	}
+	assert.deepEqual((await s.admin.query("select route, pool from staffing_allowance where business = $1", [v.b])).rows, [{ route: w.route, pool: dA }]);
 });
 
 // The triggers' sums read after the row lock taken before them, which READ COMMITTED gives each statement. Under

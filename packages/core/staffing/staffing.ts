@@ -123,13 +123,15 @@ export function routeRequest(x: { holder: Holder; tier: Tier | null; need_bps: n
 // The allowance moves an approval makes: the holder rises by what the request needs now, from its director's pool, and
 // the CEO tops the director's pool up from the CEO pool when it decides. A need grown past the one approved, because
 // the holder spent its room since filing, is refused `over_allowance`; an approval the pool no longer holds is refused
-// `pool_short`; and the owner's approval of a policy change moves nothing here.
+// `pool_short`; a venture the CEO moved to another pool since filing is refused `pool_moved`; and the owner's approval
+// of a policy change moves nothing here.
 export type Raise = { need_bps: number; holder_to: number; director: { director: string; to: number } | null };
 // Why an approval cannot take effect, so the decision is not recorded.
-export type ApplyRefusal = "pool_short" | "over_allowance" | "worker_cap";
-export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act" | "holder" | "allowance_bps" | "need_bps">; layers: Layers }): { ok: true; value: Raise } | { ok: false; reason: "pool_short" | "over_allowance" | "policy_change" } {
+export type ApplyRefusal = "pool_short" | "over_allowance" | "worker_cap" | "pool_moved";
+export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act" | "holder" | "allowance_bps" | "need_bps" | "director">; layers: Layers }): { ok: true; value: Raise } | { ok: false; reason: "pool_short" | "over_allowance" | "pool_moved" | "policy_change" } {
 	if (x.decider === "owner") return { ok: false, reason: "policy_change" };
 	const { holder } = x.terms;
+	if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director) return { ok: false, reason: "pool_moved" };
 	const need = needOf({ ...x.terms, layers: x.layers });
 	if (need > x.terms.need_bps) return { ok: false, reason: "over_allowance" };
 	const holder_to = amountOf(x.layers, holder) + need;
@@ -142,18 +144,20 @@ export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act"
 
 // The CEO's and a director's allocations: a director pool, a venture's or a department's staffing allowance.
 export type Target = { kind: "director"; director: string } | { kind: "venture"; business: string; pool: string | null } | { kind: "department"; department: Department };
-// Only the CEO puts a venture in a director's pool, the pool of the ventures that director supervises, and a venture
-// keeps that pool: a director allocates only to ventures already in its own.
-export type AssignRefusal = "not_allocator" | "over_pool" | "below_assigned" | "pool_fixed";
-export function assignRefusal(x: { by: RoleTitle; role: string; target: Target; amount_bps: number; layers: Layers }): AssignRefusal | null {
+// Only the CEO puts a venture in a director's pool, the pool of the ventures that director supervises, moves it to
+// another, or takes it back to the CEO pool: a director allocates only to ventures already in its own. A venture has one
+// supervisor, so its pool names the same director on every route: `supervisors` are the directors whose pools hold it
+// on the entity's other routes. A venture that moves brings its whole allowance into the pool it joins.
+export type AssignRefusal = "not_allocator" | "over_pool" | "below_assigned" | "two_supervisors";
+export function assignRefusal(x: { by: RoleTitle; role: string; target: Target; amount_bps: number; layers: Layers; supervisors: readonly string[] }): AssignRefusal | null {
 	const t = x.target;
-	const held = t.kind === "venture" ? x.layers.ventures.find((v) => v.business === t.business) : undefined;
-	if (held && t.kind === "venture" && held.pool !== t.pool) return "pool_fixed";
-	if (!held && t.kind === "venture" && t.pool !== null && x.by !== "ceo") return "not_allocator";
+	const moves = t.kind === "venture" && t.pool !== poolOf(x.layers, t.business);
+	if (moves && x.by !== "ceo") return "not_allocator";
+	if (t.kind === "venture" && t.pool !== null && x.supervisors.some((d) => d !== t.pool)) return "two_supervisors";
 	const above: Layer = t.kind === "venture" && t.pool !== null ? { kind: "director", director: t.pool } : { kind: "ceo" };
 	const allowed = x.by === "ceo" || (above.kind === "director" && x.by === "director" && x.role === above.director);
 	if (!allowed) return "not_allocator";
-	if (x.amount_bps - amountOf(x.layers, t) > unassigned(x.layers, above)) return "over_pool";
+	if (x.amount_bps - (moves ? 0 : amountOf(x.layers, t)) > unassigned(x.layers, above)) return "over_pool";
 	if (x.amount_bps < assignedOf(x.layers, t)) return "below_assigned";
 	return null;
 }

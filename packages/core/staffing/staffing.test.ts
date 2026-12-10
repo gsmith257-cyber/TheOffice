@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { checkLifecycle } from "../lifecycle/lifecycle.ts";
-import { assignRefusal, DAY_MS, forecastBps, type Holder, hireRefusal, isIdle, managerTitle, type Layers, nextWorkerState, parseInput, parsePolicy, raiseFor, routeRequest, tierOf, unassigned, workerLifecycle } from "./staffing.ts";
+import { assignRefusal, DAY_MS, forecastBps, type Holder, hireRefusal, isIdle, managerTitle, type Layers, nextWorkerState, parseInput, parsePolicy, poolOf, raiseFor, routeRequest, tierOf, unassigned, workerLifecycle } from "./staffing.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const parsed = parsePolicy(operating);
@@ -27,7 +27,8 @@ const layers = (over: Partial<Layers> = {}): Layers => ({
 });
 const hire = (over: Partial<Parameters<typeof hireRefusal>[0]> = {}) => hireRefusal({ holder: V, tier: "strong", allowance_bps: 100, workers: 2, layers: layers(), policy, ...over });
 // An approval of an allowance request for `need_bps` more.
-const raise = (decider: "director" | "ceo" | "owner", need_bps: number, l = layers()) => raiseFor({ decider, terms: { act: "allowance", holder: V, allowance_bps: need_bps, need_bps }, layers: l });
+// The request names the pool director it was filed under: the venture's pool in `l`, unless `director` is given.
+const raise = (decider: "director" | "ceo" | "owner", need_bps: number, l = layers(), director = poolOf(l, "biz_A")) => raiseFor({ decider, terms: { act: "allowance", holder: V, allowance_bps: need_bps, need_bps, director }, layers: l });
 
 test("the route's Workers share is the workers split of what the builder reserve leaves: 1,750 bps at launch", () => {
 	assert.equal(workers_share_bps, 1750);
@@ -86,11 +87,17 @@ test("an approval raises the holder from its pool, and is refused once the pool 
 	assert.deepEqual(raise("director", 201, directed), { ok: false, reason: "pool_short" });
 	// The CEO tops the director's pool up by what it lacks.
 	assert.deepEqual(raise("ceo", 300, directed), { ok: true, value: { need_bps: 300, holder_to: 700, director: { director: "role_D", to: 700 } } });
+	// A request filed under another pool than the venture's now is refused, whoever decides it; the owner's policy change
+	// moves no pool.
+	assert.deepEqual(raise("director", 10, directed, "role_E"), { ok: false, reason: "pool_moved" });
+	assert.deepEqual(raise("ceo", 10, directed, null), { ok: false, reason: "pool_moved" });
+	assert.deepEqual(raise("ceo", 10, layers(), "role_D"), { ok: false, reason: "pool_moved" });
+	assert.deepEqual(raise("owner", 10, directed, null), { ok: false, reason: "policy_change" });
 });
 
 test("an approved hire needs what the holder lacks now: more than approved is refused, less raises less", () => {
 	// The venture has 100 unassigned. A 300 hire filed when it had none needs 200 now.
-	const hire = (allowance_bps: number, need_bps: number) => raiseFor({ decider: "ceo", terms: { act: "hire", holder: V, allowance_bps, need_bps }, layers: layers() });
+	const hire = (allowance_bps: number, need_bps: number) => raiseFor({ decider: "ceo", terms: { act: "hire", holder: V, allowance_bps, need_bps, director: null }, layers: layers() });
 	assert.deepEqual(hire(300, 300), { ok: true, value: { need_bps: 200, holder_to: 600, director: null } });
 	assert.deepEqual(hire(300, 200), { ok: true, value: { need_bps: 200, holder_to: 600, director: null } });
 	assert.deepEqual(hire(300, 199), { ok: false, reason: "over_allowance" });
@@ -98,23 +105,31 @@ test("an approved hire needs what the holder lacks now: more than approved is re
 });
 
 test("allocations: the CEO sets pools and allowances inside its unassigned pool, never below what is assigned", () => {
-	const a = (over: Partial<Parameters<typeof assignRefusal>[0]> = {}) => assignRefusal({ by: "ceo", role: "role_C", target: { kind: "venture", business: "biz_A", pool: null }, amount_bps: 500, layers: layers(), ...over });
+	const a = (over: Partial<Parameters<typeof assignRefusal>[0]> = {}) => assignRefusal({ by: "ceo", role: "role_C", target: { kind: "venture", business: "biz_A", pool: null }, amount_bps: 500, layers: layers(), supervisors: [], ...over });
 	assert.equal(a(), null);
 	assert.equal(a({ amount_bps: 400 + 750 }), null);
 	assert.equal(a({ amount_bps: 400 + 751 }), "over_pool");
 	assert.equal(a({ amount_bps: 299 }), "below_assigned");
 	assert.equal(a({ by: "gm" }), "not_allocator");
 	const directed = layers({ directors: [{ director: "role_D", amount_bps: 600 }], ventures: [{ business: "biz_A", pool: "role_D", amount_bps: 400 }] });
-	const d = (role: string, amount_bps: number) => assignRefusal({ by: "director", role, target: { kind: "venture", business: "biz_A", pool: "role_D" }, amount_bps, layers: directed });
+	const d = (role: string, amount_bps: number) => assignRefusal({ by: "director", role, target: { kind: "venture", business: "biz_A", pool: "role_D" }, amount_bps, layers: directed, supervisors: [] });
 	assert.equal(d("role_D", 600), null);
 	assert.equal(d("role_D", 601), "over_pool");
 	assert.equal(d("role_E", 500), "not_allocator");
-	// Only the CEO puts a venture in a director's pool, and the venture keeps it.
-	const join = (by: "ceo" | "director", business: string, pool: string | null) => assignRefusal({ by, role: "role_D", target: { kind: "venture", business, pool }, amount_bps: 100, layers: directed });
+	// Only the CEO puts a venture in a director's pool, moves it to another, or takes it back to the CEO pool, and the
+	// venture brings its whole allowance: biz_A's 400 fits role_E's empty 400 pool, and not a 399 one.
+	const pools = (e: number) => layers({ directors: [{ director: "role_D", amount_bps: 600 }, { director: "role_E", amount_bps: e }], ventures: [{ business: "biz_A", pool: "role_D", amount_bps: 400 }] });
+	const join = (by: "ceo" | "director", business: string, pool: string | null, l = directed, supervisors: string[] = []) => assignRefusal({ by, role: "role_D", target: { kind: "venture", business, pool }, amount_bps: business === "biz_A" ? 400 : 100, layers: l, supervisors });
 	assert.equal(join("director", "biz_B", "role_D"), "not_allocator");
 	assert.equal(join("ceo", "biz_B", "role_D"), null);
-	assert.equal(join("ceo", "biz_A", null), "pool_fixed");
-	assert.equal(join("ceo", "biz_A", "role_E"), "pool_fixed");
+	assert.equal(join("director", "biz_A", null), "not_allocator");
+	assert.equal(join("ceo", "biz_A", null), null);
+	assert.equal(join("ceo", "biz_A", "role_E", pools(400)), null);
+	assert.equal(join("ceo", "biz_A", "role_E", pools(399)), "over_pool");
+	// One supervisor: a venture in role_D's pool on another route joins no other director's pool here.
+	assert.equal(join("ceo", "biz_B", "role_E", directed, ["role_D"]), "two_supervisors");
+	assert.equal(join("ceo", "biz_B", "role_D", directed, ["role_D"]), null);
+	assert.equal(join("ceo", "biz_B", null, directed, ["role_D"]), null);
 });
 
 test("the worker lifecycle is the transition table of 03, and retired is terminal", () => {
