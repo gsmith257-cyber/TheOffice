@@ -13,7 +13,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { messageOf, type Write, writeOf } from "./brain.ts";
-import { ACTS, type ClaimFile, isCurrent, mayAuthor, mayRead, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, scan, serialize } from "./claim.ts";
+import { ACTS, type ClaimFile, isCurrent, KIND_WINDOW_DAYS, mayAuthor, mayRead, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, scan, serialize } from "./claim.ts";
 import { brainLint, type Resource, templates } from "./lint.ts";
 import { httpWorker, managedIdentityToken } from "./worker.ts";
 
@@ -111,6 +111,13 @@ test("the lifecycle is 03's table, and review windows follow the claim's kind", 
 	assert.equal(reviewByFits({ kind: "price", review_by: "2027-01-10" as ClaimFile["review_by"] }, from), false, "31 days");
 	assert.equal(reviewByFits({ kind: "other", review_by: "2027-06-08" as ClaimFile["review_by"] }, from), true);
 	assert.equal(reviewByFits({ kind: "other", review_by: from }, from), false, "a review date in the past");
+	// 09's review windows: law, sanctions lists and provider terms are capped at 180 days, and also rechecked at each
+	// transaction that depends on them.
+	assert.deepEqual(KIND_WINDOW_DAYS, { price: 30, provider_capability: 30, model_availability: 30, law: 180, sanctions: 180, provider_terms: 180, other: 180 });
+	for (const kind of ["law", "sanctions", "provider_terms"] as const) {
+		assert.equal(reviewByFits({ kind, review_by: "2027-06-08" as ClaimFile["review_by"] }, from), true);
+		assert.equal(reviewByFits({ kind, review_by: "2027-06-09" as ClaimFile["review_by"] }, from), false, `${kind}: 181 days`);
+	}
 });
 
 test("the pre-commit scan names each rule a file breaks, and passes a clean claim file", () => {

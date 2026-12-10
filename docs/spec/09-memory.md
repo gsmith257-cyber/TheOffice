@@ -121,7 +121,7 @@ The `brain` worker is a Python process that builds and searches the indexes. It 
 | Claim kind | Review deadline |
 |---|---|
 | Prices, provider capabilities, model availability | 30 days, or at once on a provider notice |
-| Law, sanctions lists, provider terms | rechecked at each transaction that depends on them, whatever the calendar says |
+| Law, sanctions lists, provider terms | 180 days, and rechecked at each transaction that depends on them, whatever the calendar says |
 | Other claims | 180 days |
 
 The claim's `kind` picks its row. The publisher refuses a `review_by` later than the window allows, counted from the day of proposal and again from the day of verification.
