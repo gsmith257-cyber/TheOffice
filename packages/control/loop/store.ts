@@ -205,13 +205,13 @@ export function loop(cfg: LoopConfig) {
 		});
 		const directors = new Set((await db.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
 		// A task's priority class is the one it opened with (PR-12b); a task opened before it has none. A task was created when
-		// its task.created event was written.
+		// its task.created event was written, and a task outside any business is the entity's whose event opened it.
 		const tasks = (
 			await db.query(
 				`select t.id, tt.name as type, t.priority, t.business, r.name as owner, t.owner_role as role, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
 				join role r on r.id = t.owner_role left join business b on b.id = t.business
 				left join (select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1) c on c.task = t.id
-				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or t.business is null)`,
+				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or (t.business is null and c.task is not null))`,
 				[entity],
 			)
 		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, role: String(t.role), priority: (t.priority as Priority | null) ?? null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));

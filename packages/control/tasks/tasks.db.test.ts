@@ -923,6 +923,37 @@ test("SF1: a role cannot pass its daily cap by labelling its tasks P0; only a P0
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
 });
 
+// PR-12b fix round 3 (SF2, probe RV1-f): a task's owner and creator are roles of its entity, and a run's briefing holds
+// only its own entity's rows. A role over no business has no entity of record, so only the briefing's scope keeps its
+// other entities' work out.
+test("SF2: open and openAdhoc refuse an owner or creator of another entity, and a briefing lists only its entity's tasks", async () => {
+	const other = await publishedEntity();
+	const theirs = await childOf(other);
+	assert.ok(theirs.ok, JSON.stringify(theirs));
+	const before = await counts();
+	const note = (o: { owner?: string; creator?: string | null }) => tc.open({ type: "support.note", entity: w.entity, business: w.a, owner: o.owner ?? w.worker, creator: o.creator ?? null, input: { business: w.a }, deadline: deadline() });
+	const adhoc = (o: { owner?: string; creator?: string | null }) => tc.openAdhoc({ entity: w.entity, business: w.a, owner: o.owner ?? w.worker, creator: o.creator ?? null, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline() });
+	for (const o of [{ owner: other.gm }, { creator: other.gm }]) assert.deepEqual([refusal(await note(o)), refusal(await adhoc(o))], ["entity_mismatch", "entity_mismatch"], JSON.stringify(o));
+	for (const o of [{ owner: newId("role") }, { creator: newId("role") }]) assert.deepEqual([refusal(await note(o)), refusal(await adhoc(o))], ["unknown_role", "unknown_role"], JSON.stringify(o));
+	assert.deepEqual(await counts(), before);
+	// A CEO holds work in two entities: each run's briefing lists the work of its own entity only.
+	const ceo = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'ceo')", [ceo]);
+	const open = async (entity: string) => {
+		const o = await tc.open({ type: "support.note", entity, business: null, owner: ceo, creator: null, input: { business: "none" }, deadline: deadline() });
+		assert.ok(o.ok, JSON.stringify(o));
+		return o.task;
+	};
+	const [mine, also, elsewhere] = [await open(w.entity), await open(w.entity), await open(other.entity)];
+	const t = registry.types.get("support.note")!;
+	const work = async (entity: string, task: string) => (await projections(s.control, { entity, task, role: ceo, budget: t.budget, now: Date.now() })).work.tasks.map((x) => x.id);
+	assert.deepEqual([await work(w.entity, mine), await work(other.entity, elsewhere)], [[also], []]);
+	const req = await tc.request(mine, { entity: w.entity, policy: "" });
+	assert.ok(!("ok" in req), JSON.stringify(req));
+	assert.ok(req.prompt.includes(also) && !req.prompt.includes(elsewhere) && !req.prompt.includes(theirs.task));
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[mine, also, elsewhere, theirs.task]]);
+});
+
 // PR-12b fix round 2 (S6): control loads a run's briefing sections from its rows. The run's role sees its own open
 // tasks, the requests whose latest hop waits on its title in its business, the open watchdog alerts addressed to it,
 // and the work capped for it, so a task at a cap reaches the supervisor's briefing. Metrics, claims and the role's and

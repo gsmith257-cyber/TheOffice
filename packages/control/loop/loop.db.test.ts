@@ -682,6 +682,29 @@ test("Unit: a role past its open-task cap by mail the connector opened has the c
 	}
 });
 
+// PR-12b fix round 3 (SF2): a task outside any business is its entity's by its task.created event, so one entity's pass
+// neither sees nor counts another entity's.
+test("Unit: a pass counts only its own entity's tasks outside any business, so another entity's role raises no caps alert there (SF2)", async () => {
+	const [a, b] = [await world(), await world()];
+	const tty = (await s.admin.query("select task_type from task where business = $1", [b.biz])).rows[0]?.task_type;
+	const now = Date.now();
+	const tasks: string[] = [];
+	try {
+		for (let i = 0; i <= operating.loop.wip.open_tasks_per_role; i++) {
+			const task = newId("task");
+			await s.control.query("select append_event($1, 'task.created', $2, null, $3, $4)", [newId("event"), b.entity, b.policyId, { task, task_type: "x" }]);
+			await s.control.query("insert into task (id, business, task_type, owner_role, deadline, priority) values ($1, null, $2, $3, $4, 'P2')", [task, tty, b.role.ceo, at(now + 48 * H)]);
+			tasks.push(task);
+		}
+		const caps = async (w: typeof a) => (await w.l.watch(at(now))).raised.filter((x) => x.check === "caps").map((x) => x.key);
+		assert.deepEqual((await a.l.snapshot(at(now))).tasks.filter((t) => tasks.includes(t.id)), []);
+		assert.deepEqual(await caps(a), []);
+		assert.deepEqual(await caps(b), [`caps/open_tasks_per_role/${b.role.ceo}/${dayOf(now, TZ)}`]);
+	} finally {
+		await s.admin.query("update task set state = 'cancelled' where id = any($1)", [tasks]);
+	}
+});
+
 test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {
 	const w = await world(Object.fromEntries(["reconcile.daily", "venture.daily_review", "audit.segment", "money.invariants"].map((c) => [c, at(NOW - 7 * 24 * H)])));
 	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;

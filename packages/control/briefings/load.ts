@@ -22,14 +22,18 @@ const iso = (t: unknown) => new Date(t as string).toISOString();
 export async function projections(db: Db, x: { entity: string; task: string; role: string; budget: Projections["budget"]["task"]; now: number }): Promise<Projections> {
 	const role = (await db.query("select name, business from role where id = $1", [x.role])).rows[0];
 	if (!role) throw new Error(`no role ${x.role}`);
-	// $2 the role's title, $3 its business or null: addressed to the title, in that business unless the role has none.
+	// The role's tasks in this entity: a task's entity is its business's, or for work outside any business the one whose
+	// task.created event opened it.
 	const tasks = (
 		await db.query(
-			`select t.id, tt.name as type, t.priority, t.deadline from task t join task_type tt on tt.id = t.task_type
-			where t.owner_role = $1 and t.id <> $2 and t.state in ('open', 'claimed', 'waiting') order by t.priority nulls last, t.deadline, t.id collate "C"`,
-			[x.role, x.task],
+			`select t.id, tt.name as type, t.priority, t.deadline from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business
+			where t.owner_role = $1 and t.id <> $2 and t.state in ('open', 'claimed', 'waiting')
+			and coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1)) = $3
+			order by t.priority nulls last, t.deadline, t.id collate "C"`,
+			[x.role, x.task, x.entity],
 		)
 	).rows.map((t) => ({ id: String(t.id), type: String(t.type), priority: (t.priority as string | null) ?? null, deadline: iso(t.deadline) }));
+	// $2 the role's title, $3 its business or null: addressed to the title, in that business unless the role has none.
 	const decisions = (
 		await db.query(
 			`select r.id, r.action ->> 'kind' as kind, r.action ->> 'business' as business, h.hop from action_request r
