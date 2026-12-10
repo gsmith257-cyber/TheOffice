@@ -128,7 +128,7 @@ async function receipts(request: string): Promise<[string, string, string | null
 }
 const calls = async (request: string): Promise<number> => (await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n;
 const actionOf = async (request: string) => (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
-const contacts = async (business: BusinessId) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = 'cus_1' order by recorded_at", [business])).rows.map((r) => [r.address, r.state]);
+const contacts = async (business: BusinessId) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = 'cus_1' order by recorded_at, seq", [business])).rows.map((r) => [r.address, r.state]);
 const linkIn = (content: string | undefined, base: string): string => new RegExp(`(${base.replaceAll(".", "\\.")}/\\S+)`).exec(content ?? "")?.[1] ?? assert.fail(`no link under ${base}`);
 
 test("Result: a new message to a customer sends through SendGrid with PR-11's footer, its one-click headers and its key", async () => {
@@ -286,9 +286,42 @@ test("G-23: a link mailed for an earlier change confirms no later change to the 
 	const again = await recordContact(s.control, { business: w.business, customer: "cus_1", address: X, at: hoursAfter(T1, 2) });
 	assert.deepEqual((await actionOf((await w.approved({ body_sha256: again.confirmation_sha256 })).request)).recipients, [NEW]);
 	// Change 1's link, mailed to OLD, is posted: change 2 stays pending, and only its own link, to NEW, goes.
-	await confirmEndpoint(s.control, LINK_KEY, { method: "POST", url: new URL(mailedToOld).pathname }, hoursAfter(T1, 3));
+	const before = await contacts(w.business);
+	assert.equal((await confirmEndpoint(s.control, LINK_KEY, { method: "POST", url: new URL(mailedToOld).pathname }, hoursAfter(T1, 3))).status, 409);
+	assert.deepEqual(await contacts(w.business), before, "nothing written");
 	assert.equal(await w.submit(), "contact_pending");
 	assert.deepEqual((await actionOf((await w.approved({ body_sha256: again.confirmation_sha256 })).request)).recipients, [NEW]);
+});
+
+// rv1's H2 and H3: the endpoint and control agree on the latest contact, so the POST never says mail goes to an address
+// that control does not send to.
+test("G-23: only the latest contact's link confirms; an earlier change's link answers that a newer change replaced it, and writes nothing", async () => {
+	const B = "b@customer.example.net";
+	const C = "c@customer.example.net";
+	const T2 = hoursAfter(T1, 1);
+	const post = async (business: BusinessId, recorded: { confirmation_sha256: string | null }) =>
+		await confirmEndpoint(s.control, LINK_KEY, { method: "POST", url: new URL(confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_1", sha256: recorded.confirmation_sha256 ?? "" })).pathname }, hoursAfter(T1, 5));
+	// H2: B, then C, both pending. B's link is posted.
+	const h2 = await world();
+	const b = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: B, at: T1 });
+	const c = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: C, at: T2 });
+	const replaced = await post(h2.business, b);
+	assert.equal(replaced.status, 409);
+	assert.match(replaced.body, /newer change/);
+	assert.deepEqual(await contacts(h2.business), [[OLD, "confirmed"], [B, "pending"], [C, "pending"]]);
+	assert.equal(await h2.submit(), "contact_pending");
+	assert.deepEqual((await actionOf((await h2.approved({ body_sha256: c.confirmation_sha256 })).request)).recipients, [OLD]);
+	assert.equal((await post(h2.business, c)).status, 200);
+	assert.deepEqual((await actionOf((await h2.approved()).request)).recipients, [C]);
+	// H3: B pending, then a return to OLD at the same instant, which is the latest. B's link is posted.
+	const h3 = await world();
+	const b3 = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: B, at: T1 });
+	const back = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: OLD, at: T1 });
+	assert.equal((await post(h3.business, b3)).status, 409);
+	assert.deepEqual(await contacts(h3.business), [[OLD, "confirmed"], [B, "pending"], [OLD, "pending"]]);
+	assert.deepEqual((await actionOf((await h3.approved({ body_sha256: back.confirmation_sha256 })).request)).recipients, [OLD]);
+	assert.equal((await post(h3.business, back)).status, 200);
+	assert.deepEqual((await actionOf((await h3.approved()).request)).recipients, [OLD]);
 });
 
 test("G-23: one confirmation names one contact: control cannot record a second contact under a confirmation on file", async () => {

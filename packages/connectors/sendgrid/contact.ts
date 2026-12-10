@@ -5,7 +5,7 @@
 // the one message a pending contact allows, and control sends it to the latest confirmed contact. The SendGrid adapter
 // puts the link in, signed for the business, the customer and the body's hash, which names the one contact it confirms,
 // with a key derived from the unsubscribe key. Opening the link shows a form and writes nothing, since mail
-// gateways fetch links; posting the form confirms that contact, as office_control.
+// gateways fetch links; posting the form confirms that contact while it is the latest, as office_control.
 import { hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import type { BusinessId } from "../../core/ids.ts";
@@ -74,20 +74,33 @@ export async function recordContact(pool: pg.Pool, c: { business: BusinessId; cu
 
 const FORM = `<!doctype html><meta charset="utf-8"><title>Confirm your new address</title><form method="post"><p>Send this business's mail to your new address from now on?</p><button type="submit">Confirm</button></form>`;
 
+// What a POST of a valid link did. It confirms only the customer's latest contact, by the order control routes mail by,
+// so the answer never says mail goes where control does not send it. A link for an earlier change is `replaced`.
+type Posted = "confirmed" | "replaced" | "unknown";
+const POSTED: Record<Posted, [status: number, body: string]> = {
+	confirmed: [200, "Your new address is confirmed. This business's mail goes there from now on."],
+	replaced: [409, "A newer change of address replaced this one, so this link confirms nothing."],
+	unknown: [404, "this confirmation link is not valid"],
+};
+
 // The endpoint at <base>/<token>. A GET with a valid link answers the form, which posts back to the same URL. A POST
-// confirms the pending contact whose confirmation body the link names; posting again changes nothing. A link whose
-// contact is gone, or any other request, writes nothing.
+// confirms the contact the link names when it is the latest and pending; posting again changes nothing. A link whose
+// contact is gone or no longer the latest, or any other request, writes nothing.
 export async function confirmEndpoint(pool: pg.Pool, key: Buffer, req: { method: string; url: string }, at: Instant): Promise<{ status: number; contentType: string; body: string }> {
 	const text = (status: number, body: string) => ({ status, contentType: "text/plain; charset=utf-8", body });
 	if (req.method !== "GET" && req.method !== "POST") return text(405, "method not allowed");
 	const c = verifyConfirm(key, new URL(req.url, "https://confirm.invalid").pathname.split("/").at(-1) ?? "");
-	if (!c) return text(404, "this confirmation link is not valid");
+	if (!c) return text(...POSTED.unknown);
 	if (req.method === "GET") return { status: 200, contentType: "text/html; charset=utf-8", body: FORM };
-	const confirmed = await tx(pool, async (db) => {
+	const posted = await tx(pool, async (db): Promise<Posted> => {
 		await db.query("select lock_chain_heads()");
-		const where = "business = $1 and customer = $2 and confirmation_sha256 = $3";
-		await db.query(`update customer_contact set state = 'confirmed', confirmed_at = $4 where ${where} and state = 'pending'`, [c.business, c.customer, c.sha256, at]);
-		return ((await db.query(`select from customer_contact where ${where} and state = 'confirmed'`, [c.business, c.customer, c.sha256])).rowCount ?? 0) > 0;
+		const latest = (await db.query(`select seq, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
+		if (latest?.confirmation_sha256 === c.sha256) {
+			if (latest.state === "pending") await db.query("update customer_contact set state = 'confirmed', confirmed_at = $2 where seq = $1", [latest.seq, at]);
+			return "confirmed";
+		}
+		const named = await db.query("select from customer_contact where business = $1 and customer = $2 and confirmation_sha256 = $3", [c.business, c.customer, c.sha256]);
+		return named.rowCount ? "replaced" : "unknown";
 	});
-	return confirmed ? text(200, "Your new address is confirmed. This business's mail goes there from now on.") : text(404, "this confirmation link is not valid");
+	return text(...POSTED[posted]);
 }
