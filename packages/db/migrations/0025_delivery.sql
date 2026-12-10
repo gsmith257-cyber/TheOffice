@@ -168,14 +168,25 @@ begin
 end $$;
 create trigger key_result_rules before insert on key_result for each row execute function key_result_rules();
 
--- G-54: a ticket is filed new and moves only along the ticket lifecycle. A claimant joins `fixers`, a
--- reopening clears the claim, the fix and the verification, only a QA role closes a ticket, on the released code, and a
--- duplicate links a ticket of its own venture.
+-- G-54: a ticket is filed new and moves only along the ticket lifecycle, each move changing only its own columns:
+-- triage sets the severity, what an S1 breaks, the owner (a role of the ticket's venture), the due time and the P0
+-- task; a reopening restarts the due time and may open a P0 task; a review names its pull request, shipping its
+-- release, verifying its verifier and check, a duplicate its original and won't-fix its reason. A claimant joins
+-- `fixers`, a reopening clears the claim, the fix and the verification, only a QA role closes a ticket, on the released
+-- code, and a duplicate links a ticket of its own venture. A ticket control files is owned by a role of its venture,
+-- and an S1 comes with its P0 task. Rows the owner role writes, as migrations and fixtures do, keep the defaults.
 create function ticket_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
+declare
+	changed text[];
+	allowed text[];
 begin
 	if tg_op = 'INSERT' then
 		if new.state <> 'new' or new.claimed_by is not null or cardinality(new.fixers) > 0 or new.verified_by is not null then
 			raise exception 'ticket %: a ticket is filed new, unclaimed and unverified (G-54)', new.id using errcode = '23514';
+		end if;
+		if current_user = 'office_control' and (new.severity = 'S1' and new.p0_task is null
+			or not exists (select from public.role r where r.id = new.owner_role and r.business = new.business)) then
+			raise exception 'ticket %: a ticket is filed for a role of its venture, and an S1 with its P0 task (G-54)', new.id using errcode = '23514';
 		end if;
 		return new;
 	end if;
@@ -184,6 +195,36 @@ begin
 		('in_review', 'verifying'), ('verifying', 'closed'), ('verifying', 'triaged'), ('closed', 'triaged'), ('new', 'wont_fix'), ('triaged', 'wont_fix')
 	) then
 		raise exception 'ticket %: no transition from % to % (docs/spec/16-objectives-and-delivery.md#qa-and-tickets)', new.id, old.state, new.state using errcode = '23514';
+	end if;
+	changed := array_remove(array[
+		case when new.severity is distinct from old.severity then 'severity' end,
+		case when new.breaks is distinct from old.breaks then 'breaks' end,
+		case when new.owner_role is distinct from old.owner_role then 'owner_role' end,
+		case when new.due_at is distinct from old.due_at then 'due_at' end,
+		case when new.p0_task is distinct from old.p0_task then 'p0_task' end,
+		case when new.pull_request is distinct from old.pull_request then 'pull_request' end,
+		case when new.released_in is distinct from old.released_in then 'released_in' end,
+		case when new.verified_by is distinct from old.verified_by then 'verified_by' end,
+		case when new.verified_on is distinct from old.verified_on then 'verified_on' end,
+		case when new.duplicate_of is distinct from old.duplicate_of then 'duplicate_of' end,
+		case when new.reason is distinct from old.reason then 'reason' end
+	], null);
+	-- A claim's claimed_by is not listed: any move that sets it makes the claimant a fixer (SOD-11, below).
+	allowed := case
+		when old.state = 'new' and new.state = 'triaged' then array['severity', 'breaks', 'owner_role', 'due_at', 'p0_task']
+		when new.state = 'triaged' then array['due_at', 'p0_task']
+		when new.state = 'duplicate' then array['duplicate_of']
+		when new.state = 'in_review' then array['pull_request']
+		when new.state = 'verifying' then array['released_in']
+		when new.state = 'closed' then array['verified_by', 'verified_on']
+		when new.state = 'wont_fix' then array['reason']
+		else array[]::text[]
+	end;
+	if not changed <@ allowed then
+		raise exception 'ticket %: a move from % to % changes only %, not % (G-54)', new.id, old.state, new.state, allowed, changed using errcode = '23514';
+	end if;
+	if new.owner_role is distinct from old.owner_role and not exists (select from public.role r where r.id = new.owner_role and r.business = new.business) then
+		raise exception 'ticket %: its owner is a role of its venture (G-54)', new.id using errcode = '23514';
 	end if;
 	-- SOD-11: every role that ever holds the claim is a fixer, whichever move hands it the claim.
 	new.fixers := case when new.claimed_by is not null and not (new.claimed_by = any (old.fixers)) then old.fixers || new.claimed_by else old.fixers end;

@@ -196,6 +196,33 @@ test("G-54: a ticket closes only when the check that found it passes on the rele
 	assert.deepEqual([filed, ((await s.admin.query("select due_at from ticket where id = $1", [t])).rows[0].due_at as Date).toISOString()], ["2026-12-09T10:00:00.000Z", "2026-12-09T12:00:00.000Z"]);
 });
 
+test("G-54: by direct SQL, each move changes only its own columns, an owner is a role of the ticket's venture, and an S1 is filed with its P0 task", async () => {
+	const at = "2026-12-07T10:00:00.000Z";
+	const s1 = ok(await d.file({ entity: w.entity, business: w.b, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Card form never loads", source: "synthetic_check", found_by: "synthetic check: card form", evidence: { status: 0 }, key_result: null, at }));
+	ok(await d.triage({ entity: w.entity, ticket: s1.ticket, by: w.gmB, severity: "S1", breaks: ["checkout"], owner: w.gmB, at }));
+	ok(await d.claim({ entity: w.entity, ticket: s1.ticket, by: w.gmB, at }));
+	// v1's probe B: lowering the severity on the way to review would release checkout with no fix shipped.
+	const review = (set: string, values: unknown[] = []) => sql(s.control, `update ticket set state = 'in_review', pull_request = 'PR 50', ${set} where id = $1`, [s1.ticket, ...values]);
+	assert.equal(await review("severity = 'S3', breaks = '{}'"), "23514");
+	assert.equal(await review("due_at = now() + interval '1 year'"), "23514");
+	assert.equal(await review("owner_role = $2", [w.gm]), "23514");
+	assert.equal(await review("p0_task = null"), "23514");
+	assert.equal(await d.checkoutHeld(w.b), true);
+	ok(await d.openReview({ entity: w.entity, ticket: s1.ticket, by: w.gmB, pull_request: "PR 50", at }));
+	// The released code is the one recorded when the fix shipped: closing cannot rewrite it to match the check.
+	ok(await d.ship({ entity: w.entity, ticket: s1.ticket, release: "rel_b", at }));
+	assert.equal(await sql(s.control, "update ticket set state = 'closed', released_in = 'rel_x', verified_by = $2, verified_on = 'rel_x' where id = $1", [s1.ticket, w.qa]), "23514");
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', severity = 'S2', breaks = '{}' where id = $1", [s1.ticket]), "23514");
+	// v1's probe C: triage to an owner of another venture, and an S1 filed with no P0 task or owned outside its venture.
+	const t = ok(await d.file({ entity: w.entity, business: w.a, by: w.qa, kind: "bug", severity: "S3", breaks: [], summary: "Tooltip covers the button", source: "release_check", found_by: "release check: tooltip", evidence: { x: 1 }, key_result: null, at }));
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.gmB]), "23514");
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.ceo]), "23514");
+	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, breaks, summary) values ($1, $2, $3, 'S1', '{checkout}', 'x')", [newId("ticket"), w.b, w.gmB]), "23514");
+	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, summary) values ($1, $2, $3, 'S3', 'x')", [newId("ticket"), w.b, w.gm]), "23514");
+	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, summary) values ($1, $2, $3, 'S3', 'x')", [newId("ticket"), w.b, w.gmB]), "ok");
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.dev]), "ok");
+});
+
 test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkout holds checkout until its fix ships", async () => {
 	const at = "2026-12-07T10:00:00.000Z";
 	assert.equal(await checkout(w.a, w.con), "ok");

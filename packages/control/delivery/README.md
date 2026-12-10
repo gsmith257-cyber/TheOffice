@@ -9,7 +9,8 @@
 | G-53: nobody marks an objective `achieved` or `missed` by hand | the lifecycle's `meet` and `miss` rows name `control` only, and `verdict` | `decide` is the only way, and takes no outcome | `objective_rules()` recomputes `objective_verdict()` and refuses a disagreeing state or one before the deadline |
 | SOD-11 and G-54: the developer who wrote the fix never verifies it | `may("verify")` refuses a fixer | `verify` | `fixers`, which only `ticket_rules()` writes, and the check `verified_by <> all (fixers)` |
 | G-54: a bug closes only when its check passes on the released code, by QA | `may("verify")` | `verify` | `ticket_rules()` needs a `qa` role and `verified_on = released_in` |
-| G-54: an S1 opens a P0 task and holds checkout | `needsP0`, `holdsCheckout` | `file`, `triage` and `reopen` open the P0 task through PR-12a's `openAdhoc` in the ticket's transaction | an S1 from triage to review needs `p0_task`. `hold_checkout()` refuses a `provider.called` row for `checkout` while `checkout_held()` |
+| G-54: each move changes only its own columns, and a ticket's owner is a role of its venture | `may` and the lifecycle | each move sets only its own columns; `triage` refuses an owner of another venture | `ticket_rules()` lists the columns each move may change: only triage sets severity, what an S1 breaks and the owner, only triage and reopening the due time and the P0 task. A ticket `office_control` files is owned by a role of its venture |
+| G-54: an S1 opens a P0 task and holds checkout | `needsP0`, `holdsCheckout` | `file`, `triage` and `reopen` open the P0 task through PR-12a's `openAdhoc` in the ticket's transaction | an S1 that `office_control` files, and any S1 from triage to review, needs `p0_task`. `hold_checkout()` refuses a `provider.called` row for `checkout` while `checkout_held()` |
 
 ## Decisions where the spec is silent
 
