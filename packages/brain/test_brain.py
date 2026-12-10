@@ -133,6 +133,21 @@ class Search(Fixture):
         every = named(self.worker.search([A], "lighthouse keepers beam", 20, None))
         self.assertEqual(every, {f"s-{s}.md" for s in states} | {"s-late.md"})
 
+    def test_a_claim_s_passage_is_its_best_fused_chunk(self) -> None:
+        class Stub:
+            def vector_ranks(self, q, depth, current_at):  # noqa: ANN001
+                return [0, 1]
+
+            def keyword_ranks(self, query, depth, current_at):  # noqa: ANN001
+                return [1]
+
+            def chunk(self, n: int) -> tuple[str, str, str]:
+                return f"{B}/offer/x.md", "clm_x", ["first chunk", "second chunk"][n]
+
+        self.worker.store.put(B, Stub())  # type: ignore[arg-type]
+        hits = self.worker.search([B], "anything", 5, None)
+        self.assertEqual([(h.path, h.passage) for h in hits], [(f"{B}/offer/x.md", "second chunk")], "chunk 1 ranks in both lists, chunk 0 in one")
+
     def test_sync_reindexes_only_the_changed_scopes(self) -> None:
         built = []
         original = brain.ScopeIndex.build

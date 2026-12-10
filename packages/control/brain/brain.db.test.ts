@@ -26,7 +26,15 @@ const j = (...parts: string[]) => parts.join("");
 let s: Scratch;
 let entity: string;
 const biz = { a: newId("business") as BusinessId, b: newId("business") as BusinessId };
-const role = { gmA: newId("role") as RoleId, gmB: newId("role") as RoleId, directorA: newId("role") as RoleId, ceo: newId("role") as RoleId, reviewer: newId("role") as RoleId };
+const role = {
+	gmA: newId("role") as RoleId,
+	gmB: newId("role") as RoleId,
+	workerA: newId("role") as RoleId,
+	directorA: newId("role") as RoleId,
+	directorB: newId("role") as RoleId,
+	ceo: newId("role") as RoleId,
+	reviewer: newId("role") as RoleId,
+};
 const A = `ventures/${biz.a}`;
 const B = `ventures/${biz.b}`;
 const stops: (() => void)[] = [];
@@ -39,7 +47,9 @@ before(async () => {
 	const rows: [RoleId, BusinessId | null, string][] = [
 		[role.gmA, biz.a, "gm"],
 		[role.gmB, biz.b, "gm"],
+		[role.workerA, biz.a, "worker"],
 		[role.directorA, biz.a, "director"],
+		[role.directorB, biz.b, "director"],
 		[role.ceo, null, "ceo"],
 		[role.reviewer, null, "independent_reviewer"],
 	];
@@ -298,6 +308,54 @@ test("Unit: two control instances writing at once each land or come back conflic
 	const events = Number((await s.admin.query("select count(*) from event where type = 'claim.proposed' and payload ->> 'path' like $1", [`${A}/offer/race-%`])).rows[0].count);
 	assert.deepEqual([commits, events], [shape.filter((x) => x === "ok").length, shape.filter((x) => x === "ok").length]);
 	assert.ok(shape.includes("ok"), "some write lands");
+});
+
+test("Unit: a proposed claim shows only to its author and the scope's verifiers, in search and in a read", async () => {
+	const { b } = await setup();
+	const path = `${A}/offer/draft-price.md`;
+	value(await b.propose({ role: role.gmA, draft: draft(path, A, "Draft candle price", "Candles may sell at twelve dollars."), at: T0 }));
+	const found = async (who: RoleId) => value(await b.search({ role: who, scopes: [A], query: "candles twelve dollars", limit: 5, mode: "historical", at: T0 })).hits.map((h) => h.path);
+	const read = async (who: RoleId) => reason(await b.read({ role: who, path, mode: "historical", at: T0 }));
+	assert.deepEqual(await found(role.workerA), [], "a reader of A who neither wrote it nor verifies A");
+	assert.equal(await read(role.workerA), "unknown_claim");
+	assert.deepEqual([await found(role.gmA), await found(role.directorA)], [[path], [path]], "its author and A's director");
+	assert.deepEqual([await read(role.gmA), await read(role.directorA)], ["ok", "ok"]);
+});
+
+test("Unit: supersede needs a current claim that names the old one in supersedes", async () => {
+	const { b } = await setup();
+	const old = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/old-price.md`, A, "Old price", "Candles cost ten dollars."));
+	value(await b.transition({ role: role.directorA, claim: old, act: "contest", at: T0 }));
+	const unrelated = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/unrelated.md`, A, "Shipping day", "Candles ship on Thursdays."));
+	const pending = value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/pending-price.md`, A, "Pending price", "Candles cost eleven dollars.", { supersedes: old }), at: T0 })).claim as MemoryClaimId;
+	const supersede = async (by?: MemoryClaimId) => reason(await b.transition({ role: role.directorA, claim: old, act: "supersede", at: T0, ...(by ? { by } : {}) }));
+	assert.equal(await supersede(), "not_superseded", "no superseding claim");
+	assert.equal(await supersede(unrelated), "not_superseded", "a claim that does not name it");
+	assert.equal(await supersede(pending), "not_superseded", "a claim that names it but is not current");
+	const newer = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/new-price.md`, A, "New price", "Candles cost twelve dollars.", { supersedes: old }));
+	assert.equal(await supersede(newer), "ok");
+});
+
+test("Unit: verify and revalidate check review_by against the window from that day, and only the scope's verifier moves a claim", async () => {
+	const { b } = await setup();
+	const priced = (slug: string) => draft(`${A}/offer/${slug}.md`, A, `Price ${slug}`, `Candle price note ${slug}.`, { kind: "price", review_by: "2026-12-30" });
+	const late = value(await b.propose({ role: role.gmA, draft: priced("late"), at: T0 })).claim as MemoryClaimId;
+	assert.equal(reason(await b.transition({ role: role.directorA, claim: late, act: "verify", at: dayAfter(T0, 21) })), "review_by_window", "review_by is already past on the verification day");
+	const far = value(await b.propose({ role: role.gmA, draft: priced("far"), at: T0 })).claim as MemoryClaimId;
+	assert.equal(reason(await b.transition({ role: role.directorA, claim: far, act: "verify", at: T0, review_by: "2027-01-10" })), "review_by_window", "31 days for a price");
+	assert.equal(reason(await b.transition({ role: role.directorB, claim: far, act: "verify", at: T0 })), "not_verifier", "another venture's director");
+	assert.equal(reason(await b.transition({ role: role.directorA, claim: far, act: "verify", at: T0, review_by: "2027-01-09" })), "ok", "30 days fits");
+	value(await b.transition({ role: role.directorA, claim: far, act: "contest", at: T0 }));
+	assert.equal(reason(await b.transition({ role: role.directorA, claim: far, act: "revalidate", at: T0, review_by: "2027-01-10" })), "review_by_window");
+});
+
+test("Unit: expire is control's act: a role that asks for it is refused and the claim stays verified", async () => {
+	const { b } = await setup();
+	const path = `${A}/offer/holiday-cutoff.md`;
+	const claim = await publish(b, role.gmA, role.directorA, draft(path, A, "Holiday order cutoff", "Holiday orders close on the fifteenth.", { review_by: "2026-12-20" }));
+	const later = dayAfter(T0, 11);
+	for (const who of [role.directorA, role.ceo, role.gmA]) assert.equal(reason(await b.transition({ role: who, claim, act: "expire", at: later })), "wrong_state");
+	assert.equal(value(await b.read({ role: role.gmA, path, mode: "historical", at: later })).claim.status, "verified");
 });
 
 test("G-45: a claim one day past review_by is absent from search, its README and a current-mode read", async () => {
