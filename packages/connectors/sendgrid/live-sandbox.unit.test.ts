@@ -14,7 +14,7 @@ test("the check sends a new message and a confirmation link in sandbox mode, as 
 	const seen: { url: string; init: RequestInit }[] = [];
 	const fetchFn = async (url: string | URL | Request, init?: RequestInit) => (seen.push({ url: String(url), init: init ?? {} }), new Response(null, { status: 200 }));
 	const report = await liveSandbox(sendgridTransport({ environment: "development", fetchFn }), o);
-	assert.deepEqual(report, { sent: [{ operation: "mail.send", status: 200 }, { operation: "mail.send", status: 200 }], error: null, code: 0 });
+	assert.deepEqual([report.code, report.error, report.sent.map((s) => [s.operation, s.answer])], [0, null, [["mail.send", { status: 200 }], ["mail.send", { status: 200 }]]]);
 	assert.equal(seen.length, 2);
 	for (const { url, init } of seen) {
 		assert.equal(url, "https://api.sendgrid.com/v3/mail/send");
@@ -27,6 +27,21 @@ test("the check sends a new message and a confirmation link in sandbox mode, as 
 	assert.match(JSON.parse(String(seen[1]?.init.body)).content[0].value, /^https:\/\/example\.com\/confirm\/\S+$/m);
 });
 
+test("Live: the report records each request as it left, without the credential, and SendGrid's answer to it", async () => {
+	const seen: RequestInit[] = [];
+	const answers = ['{"note":"validated"}', ""];
+	const fetchFn = async (_url: string | URL | Request, init?: RequestInit) => (seen.push(init ?? {}), new Response(answers.shift() || null, { status: 200 }));
+	const report = await liveSandbox(sendgridTransport({ environment: "development", fetchFn }), o);
+	assert.equal(report.code, 0);
+	assert.deepEqual(
+		report.sent.map((s) => [s.request.method, s.request.host, s.request.path, s.request.body, s.answer]),
+		seen.map((init, i) => ["POST", "api.sendgrid.com", "/v3/mail/send", JSON.parse(String(init.body)), i ? { status: 200 } : { note: "validated", status: 200 }]),
+	);
+	assert.ok(!JSON.stringify(report).includes(CREDENTIAL) && report.sent.every((s) => !("credential" in s.request)), "no credential in the report");
+	const refused = await liveSandbox(sendgridTransport({ environment: "development", fetchFn: async () => new Response('{"errors":[{"message":"bad sender"}]}', { status: 403 }) }), o);
+	assert.deepEqual(refused.sent.map((s) => s.answer), [{ status: 403, errors: [{ message: "bad sender" }] }], "a refusal is an answer too");
+});
+
 test("against the fake, both sends validate and nothing is delivered", async () => {
 	const fake = new FakeSendGrid(CREDENTIAL);
 	assert.equal((await liveSandbox(fake, o)).code, 0);
@@ -35,9 +50,9 @@ test("against the fake, both sends validate and nothing is delivered", async () 
 
 test("the check fails on a refused send, and on a 202 that says SendGrid ignored sandbox mode", async () => {
 	const refused = await liveSandbox(sendgridTransport({ environment: "development", fetchFn: async () => new Response('{"errors":[{"message":"The from address does not match a verified Sender Identity."}]}', { status: 403 }) }), o);
-	assert.deepEqual([refused.code, refused.sent], [1, []]);
+	assert.deepEqual([refused.code, refused.sent.length], [1, 1]);
 	assert.match(refused.error ?? "", /403/);
 	const delivered = await liveSandbox(sendgridTransport({ environment: "development", fetchFn: async () => new Response(null, { status: 202 }) }), o);
-	assert.deepEqual([delivered.code, delivered.sent], [1, [{ operation: "mail.send", status: 202 }]]);
+	assert.deepEqual([delivered.code, delivered.sent.map((s) => s.answer)], [1, [{ status: 202 }]]);
 	assert.match(delivered.error ?? "", /not a sandbox validation/);
 });

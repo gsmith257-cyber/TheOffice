@@ -46,7 +46,7 @@ A builder holds no SendGrid key, so the sandbox send is an operator step. Builde
 2. Authenticate the business's sending domain (SPF and DKIM), and set the business's sender to an address on it.
 3. Add the Email Activity history add-on. Without it, a send whose answer was lost stays ambiguous until a person checks.
 4. Create an API key with only Mail Send and Email Activity read, and store it in the vault as `sendgrid/api-key`.
-5. Run the sandbox check: `SENDGRID_API_KEY=<key> node packages/connectors/sendgrid/live-sandbox.ts --from <sender> --to <a test address>`. It sends a new message and a confirmation link with sandbox mode on, through a transport that refuses any other send, and passes when SendGrid validates both with 200. SendGrid delivers nothing. Attach its JSON report to the go-live.
+5. Run the sandbox check: `SENDGRID_API_KEY=<key> node packages/connectors/sendgrid/live-sandbox.ts --from <sender> --to <a test address>`. It sends a new message and a confirmation link with sandbox mode on, through a transport that refuses any other send, and passes when SendGrid validates both with 200. SendGrid delivers nothing. Its JSON report holds each request as it left, without the key, and SendGrid's answer to it, which the build plan's Live item asks to record. Attach the report to the go-live.
 6. Set the connector `live`. Control then stops refusing that business's customer mail with `no_sender`.
 
 ## Left open

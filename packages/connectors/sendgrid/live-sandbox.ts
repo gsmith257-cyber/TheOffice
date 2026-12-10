@@ -5,21 +5,23 @@
 //
 // It builds a new message and a confirmation link with the adapter's own write, runs the adapter's check on each request
 // as the executor does, and sends both with mail_settings.sandbox_mode on, through a transport whose switch refuses any
-// send outside sandbox mode. SendGrid validates each and delivers nothing. It prints one JSON report: each request's
-// operation and the status SendGrid answered. Exit 0 when SendGrid validated both with 200; 1 when it refused one or
-// the run failed, which the report's `error` names; 2 on a refused run.
+// send outside sandbox mode. SendGrid validates each and delivers nothing. It prints one JSON report, which build plan
+// PR-11a's Live item asks for: each request as it left, without the credential, and SendGrid's answer to it, a refusal
+// included. Exit 0 when SendGrid validated both with 200; 1 when it refused one or the run failed, which the report's
+// `error` names; 2 on a refused run.
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import type { ActionOf } from "../../core/authority/action.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { requestFor, type Transport } from "../../executor/connector.ts";
+import { type Request, requestFor, type Transport } from "../../executor/connector.ts";
 import { ADDRESS, sha256 } from "../m365-mail/mail.ts";
 import { confirmationBody } from "./contact.ts";
 import { sendgrid } from "./sendgrid.ts";
-import { sendgridTransport } from "./transport.ts";
+import { SendGridError, sendgridTransport } from "./transport.ts";
 
-export type Report = { sent: { operation: string; status: unknown }[]; error: string | null; code: 0 | 1 };
+export type Sent = { operation: string; request: Omit<Request, "credential">; answer: unknown };
+export type Report = { sent: Sent[]; error: string | null; code: 0 | 1 };
 
 export async function liveSandbox(transport: Transport, o: { from: string; to: string; credential: string; now: number }): Promise<Report> {
 	const message = `TheOffice sandbox check\n\nA sandbox-mode test of ${new Date(o.now).toISOString()}. SendGrid delivers nothing.`;
@@ -52,8 +54,15 @@ export async function liveSandbox(transport: Transport, o: { from: string; to: s
 			const call = await adapter.write(action, randomBytes(12).toString("base64url"));
 			const req = requestFor(adapter.parsed, call, o.credential);
 			adapter.check?.(req, action);
-			const answer = (await transport.send(req)) as { status?: unknown } | null;
-			sent.push({ operation: call.operation, status: answer?.status ?? null });
+			const { credential: _, ...request } = req;
+			let answer: { status?: unknown } | null;
+			try {
+				answer = (await transport.send(req)) as { status?: unknown } | null;
+			} catch (e) {
+				if (e instanceof SendGridError) sent.push({ operation: call.operation, request, answer: { status: e.status, errors: e.errors } });
+				throw e;
+			}
+			sent.push({ operation: call.operation, request, answer });
 			if (adapter.read(call, answer) === "unknown") throw new Error(`SendGrid answered ${String(answer?.status)}, not a sandbox validation`);
 		}
 		return { sent, error: null, code: 0 };
