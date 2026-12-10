@@ -821,6 +821,17 @@ test("PR-09b SF2 (G-16): on a plan of two resources, one resource's result does 
 	assert.deepEqual([retry.calls.length, await resultsOf(plan), await w.stateOf(plan)], [0, 1, "delegated"]);
 });
 
+test("PR-09b SF2 (G-16): a resource whose change succeeded is not called again while its plan waits for its other resources", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, two);
+	const azure = fakeAzure();
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 1) })).state, "delegated");
+	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 2) })), "in_flight");
+	assert.deepEqual([azure.calls.length, await resultsOf(plan), await w.stateOf(plan)], [1, 1, "delegated"]);
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: vaultCreate, applier: azure, at: hoursAfter(T1, 2) })).state, "applied");
+	assert.deepEqual(azure.calls.map((c) => c.resource), [server, vault]);
+});
+
 test("PR-09b SF3: a plan that costs nothing, such as a removal, reserves nothing and is applied after its approvals, the board's among them", async () => {
 	const removal = { resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "remove", size: "Standard_B1ms" }], rollback: "restore the server from its backup" };
 	for (const cost of [monthly(0), once(0)]) {

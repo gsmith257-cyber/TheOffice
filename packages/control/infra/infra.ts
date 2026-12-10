@@ -277,12 +277,13 @@ export function infra(cfg: Config) {
 	// plan, that lists the resource with that change and size reaches the applier, and only while authority.blockers
 	// finds nothing that would stop a capability (G-20): an owner stop, hold or write freeze over the plan's business, a
 	// spend approval past its expiry or under a revoked `spend` delegation, or an issuer whose `infra` delegation is
-	// revoked. Then, under the plan's row lock, a resource whose earlier call may still land is refused (G-16), and
-	// treasury rechecks the plan's reservations: a reservation no longer open fails the plan and frees the rest, and a
-	// stale feed, open suspense or cash below commitments leaves it delegated for a retry. The change is in flight from
-	// a row that commits before the call, while the plan is still delegated, so the daily run leaves the plan and its
-	// cost alone until the result is recorded. The result is recorded once per resource, and once every listed resource
-	// succeeded the plan is applied; a failure fails it and frees its cost.
+	// revoked. Then, under the plan's row lock, a resource with an earlier call is refused in_flight: that call may still
+	// land (G-16), or it succeeded, since a failed one fails the plan. Then treasury rechecks the plan's reservations: a
+	// reservation no longer open fails the plan and frees the rest, and a stale feed, open suspense or cash below
+	// commitments leaves it delegated for a retry. The change is in flight from a row that commits before the call, while
+	// the plan is still delegated, so the daily run leaves the plan and its cost alone until the result is recorded. The
+	// result is recorded once per resource, and once every listed resource succeeded the plan is applied; a failure fails
+	// it and frees its cost.
 	async function apply(r: { worker: RoleId; target: Target; applier: Applier; at: Instant }): Promise<Outcome<{ plan: ChangePlanId; receipt: string; outcome: "succeeded" | "failed"; state: PlanState }>> {
 		const grants = (await pool.query("select g.* from infra_grant g join change_plan p on p.id = g.plan where g.worker = $1 and p.entity = $2 and p.state = 'delegated'", [r.worker, entity])).rows.map(grantOf);
 		const covered = changeRefusal(r.worker, r.target, grants, r.at);
@@ -296,7 +297,7 @@ export function infra(cfg: Config) {
 		const started = await run(async (c) => {
 			const p = await load(c, grant.plan, true);
 			if (p.state !== "delegated") return refuse("no_delegation");
-			if (await one(c, "select from change_attempt a where a.plan = $1 and a.resource = $2 and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [p.id, r.target.resource])) return refuse("in_flight");
+			if (await one(c, "select from change_attempt where plan = $1 and resource = $2", [p.id, r.target.resource])) return refuse("in_flight");
 			const checked = await recheckAll(c, q.id, r.at);
 			if (checked === "unknown_reservation") {
 				await step(c, p, "fail");
