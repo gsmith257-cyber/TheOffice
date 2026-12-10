@@ -1,8 +1,8 @@
 // The office's browser code (build plan PR-16). It polls /office/live with the hash of each region it shows, puts in
-// the regions, rows, desks and chips the server rendered, escaped and found changed, keeping every other element as it
-// is, and animates each handoff the server names. The server
-// names a handoff only when its event committed after this page's cursor, so nothing moves without an event. Reduced
-// motion keeps the outline and the announcement and drops the travel.
+// the regions, rows, desks and chips the server rendered, escaped and found changed, keeps every other element as it
+// is, and animates each handoff the server names. The server names a handoff only when its event committed after this
+// page's cursor, so nothing moves without an event. Reduced motion keeps the outline and the announcement and drops
+// the travel.
 export const POLL_MS = 500;
 // A page that comes back after being hidden gets every handoff it missed: it moves at most this many batons and
 // announces how many there were.
