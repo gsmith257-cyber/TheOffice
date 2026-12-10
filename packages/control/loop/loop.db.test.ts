@@ -597,6 +597,27 @@ test("Unit: the routes alert fires once every live plan account passed its thres
 	}
 });
 
+// PR-12b fix round 1 (S4): the mail connector opens its tasks with no class, as packages/connectors/m365-mail/store.ts
+// does. Customer mail is a customer obligation, so the database classes mail.inbound P0, and the P0 check sees it; a
+// left draft is the mailbox's daily upkeep, P1.
+test("Unit: a mail task opened with no class is P0 for inbound mail and P1 for a left draft, so the P0 alert fires for customer mail (S4)", async () => {
+	const w = await world();
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
+	const opened: Record<string, string> = {};
+	for (const type of ["mail.inbound", "mail.draft_left"]) {
+		const tty = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
+		const task = newId("task");
+		await s.control.query("select append_event($1, 'task.created', $2, $3, $4, $5)", [newId("event"), w.entity, w.biz, w.policyId, { task, task_type: type }]);
+		await s.control.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, w.biz, tty, gm, at(Date.now() + 48 * H)]);
+		opened[type] = task;
+	}
+	assert.deepEqual((await s.admin.query("select id, priority from task where id = any($1) order by priority", [Object.values(opened)])).rows, [{ id: opened["mail.inbound"], priority: "P0" }, { id: opened["mail.draft_left"], priority: "P1" }]);
+	const p0 = (await w.l.watch(at(Date.now() + 3 * H))).raised.filter((a) => a.key.startsWith("p0/"));
+	assert.deepEqual(p0.map((a) => [a.key, a.to.map((x) => x.title)]), [[`p0/${opened["mail.inbound"]}/ceo`, ["ceo"]]]);
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [Object.values(opened)]);
+});
+
 test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {
 	const w = await world(Object.fromEntries(["reconcile.daily", "venture.daily_review", "audit.segment", "money.invariants"].map((c) => [c, at(NOW - 7 * 24 * H)])));
 	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;

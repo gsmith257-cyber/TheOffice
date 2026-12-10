@@ -2,9 +2,20 @@ set role office_owner;
 
 -- Build plan PR-12b: the scheduler's priority classes and the fan-out caps (docs/spec/14-operating-loop.md#scheduling-and-usage).
 
--- A task's priority class, set once when it opens (docs/spec/03-domain-model.md#task-lifecycle). Tasks opened before
--- this column, and the mail tasks outside the registry, have none, and the scheduler's queue holds only classed tasks.
+-- A task's priority class, set once when it opens (docs/spec/03-domain-model.md#task-lifecycle). Tasks of other types
+-- opened before this column have none, and the scheduler's queue holds only classed tasks.
 alter table task add column priority text check (priority in ('P0', 'P1', 'P2', 'P3'));
+
+-- The mail connector opens its two task types with no class (packages/connectors/m365-mail/store.ts). An inbound
+-- message is a customer obligation, P0 in docs/spec/14-operating-loop.md#scheduling-and-usage, so the P0 watchdog check
+-- sees it. A draft a reply left is the mailbox's daily upkeep, P1: it stays unsent while it waits.
+create function task_mail_priority() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	new.priority := coalesce(new.priority, (select case name when 'mail.inbound' then 'P0' when 'mail.draft_left' then 'P1' end from task_type where id = new.task_type));
+	return new;
+end $$;
+create trigger task_mail_priority before insert on task for each row when (new.priority is null) execute function task_mail_priority();
+update task t set priority = case y.name when 'mail.inbound' then 'P0' else 'P1' end from task_type y where y.id = t.task_type and y.name in ('mail.inbound', 'mail.draft_left') and t.priority is null;
 
 -- The fan-out caps the trigger below enforces. policy_version holds only the treasury keys publishPolicy reads (G-08),
 -- so the operating policy's loop.fan_out cannot come from it: grants.sql, which every migration run applies, writes
