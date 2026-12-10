@@ -32,7 +32,8 @@ export function errorRates(spend: number, threshold: number, goodCac: number, ba
 // p^i q^(n-i) n! / i!. The series stops at n, 40 standard deviations past the mean, where the rest is below 1e-300.
 function exactBelow(k: number, spend: bigint, cac: bigint): number {
 	const gcd = (a: bigint, b: bigint): bigint => (b ? gcd(b, a % b) : a);
-	const [p, q] = [spend / gcd(spend, cac), cac / gcd(spend, cac)];
+	const g = gcd(spend, cac);
+	const [p, q] = [spend / g, cac / g];
 	const n = Math.ceil(Number(p) / Number(q) + 40 * Math.sqrt(Number(p) / Number(q)) + 50);
 	let term = q ** BigInt(n);
 	for (let i = 2n; i <= BigInt(n); i++) term *= i;

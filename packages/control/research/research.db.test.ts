@@ -9,7 +9,7 @@ import { type IdeaId, newId, type PolicyVersionId, type RoleId } from "../../cor
 import type { EventKey, Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { test } from "../../db/db-test.ts";
-import { close, fund, hoursAfter, type Scratch, scratch, world } from "../treasury/fixture.ts";
+import { close, fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { within } from "../treasury/treasury.ts";
 import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";
 import { designOf, type Memo } from "./memo.ts";
@@ -17,6 +17,8 @@ import { percent, POWER } from "./power.ts";
 import { type Ctx, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
 
 const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+// The launch policy with other error-rate limits.
+const limits = (fail: number, pass: number): ResearchPolicy => ({ ...operating, experiments: { ...operating.experiments, max_false_fail_bps: fail, max_false_pass_bps: pass } });
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 30);
 const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");
@@ -238,7 +240,7 @@ test("V1: racing registrations each take the chain heads first, so the Test limi
 
 // Revenue of $50 and acquisition of $12 for one venture, with $3 of shared overhead and the cash side of each, posted
 // as one journal entry on the table owner's session.
-async function ledger(c: Awaited<ReturnType<typeof world>>, business: string) {
+async function ledger(c: World, business: string) {
 	const lines = [["1000", 5_000], ["4000", -5_000], ["5200", 1_200], ["1000", -1_200], ["6000", 300], ["1000", -300]] as const;
 	const source = (await s.admin.query("select id from event where entity = $1 order by seq limit 1", [c.entity])).rows[0].id;
 	const entry = newId("journal_entry");
@@ -300,7 +302,6 @@ test("V10: an idea that needs exactly the owner's monthly minutes moves to Model
 test("V11: a rate exactly at the policy's limit registers, and one basis point over it is refused", async () => {
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);
-	const limits = (fail: number, pass: number) => ({ ...operating, experiments: { ...operating.experiments, max_false_fail_bps: fail, max_false_pass_bps: pass } });
 	// The example design: 969 and 956 basis points.
 	assert.deepEqual(await registerExperiment(s.control, l, limits(969, 955), registration(idea), T1), { ok: false, reason: "false_pass_above_limit", field: "956" });
 	assert.deepEqual(await registerExperiment(s.control, l, limits(968, 956), registration(idea), T1), { ok: false, reason: "false_fail_above_limit", field: "969" });
@@ -316,7 +317,7 @@ test("Unit: an experiment with a false-pass or false-fail rate above 20% is refu
 	assert.deepEqual([await count("experiment"), await count("forecast"), await count("ceiling")], before);
 	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "model");
 	// The limits are the policy's: under 25% each, the same test registers.
-	const looser = { ...operating, experiments: { max_false_fail_bps: 2_500, max_false_pass_bps: 2_500 } };
+	const looser = limits(2_500, 2_500);
 	assert.equal((await registerExperiment(s.control, lead, looser, registration(idea, { pass_at_least: 5 }), T1)).ok, true);
 });
 
@@ -334,7 +335,7 @@ test("a large mean is computed in log space, never as a 0% false-fail rate, and 
 	// rate. The exact rate is 100%.
 	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(idea, { spend_ceiling_cents: 100_000, pass_at_least: 2_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "10000" });
 	// 746 expected, 800 needed: 97.39% exactly, so 9,740 basis points rounded up, as the unit test's exact sum gives.
-	const any = { ...operating, experiments: { max_false_fail_bps: 10_000, max_false_pass_bps: 10_000 } };
+	const any = limits(10_000, 10_000);
 	const r = registration(idea, { spend_ceiling_cents: 74_600, pass_at_least: 800 });
 	const reg = ok(await registerExperiment(s.control, l, any, r, T1));
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [9_740, 0]);
