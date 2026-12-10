@@ -1456,3 +1456,25 @@ test("SF-2: the daily cap counts the tasks a role created in the control plane's
 	assert.deepEqual([last.cap, last.role, last.day], ["tasks_per_role_per_day", gm, today]);
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
 });
+
+// PR-12b fix round 5 (rv3 SF-3, probe RV3-6, plant Q3): approval routes a request to the title `gm` whatever its
+// business, so a GM's briefing keeps only the decisions of its own business.
+test("SF-3: a GM's briefing holds the requests waiting on `gm` in its own business, and not another business's", async () => {
+	const [x, y] = [newId("business"), newId("business")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'East Shop', 'operating'), ($2, $3, 'West Shop', 'operating')", [x, y, w.entity]);
+	const gms = { [x]: await role(x, "gm"), [y]: await role(y, "gm") };
+	const opened: Record<string, string> = {};
+	const requests: Record<string, string> = {};
+	for (const b of [x, y]) {
+		const o = await tc.open({ type: "support.note", entity: w.entity, business: b, owner: gms[b]!, creator: null, input: { business: b }, deadline: deadline() });
+		assert.ok(o.ok, JSON.stringify(o));
+		const req = newId("action_request");
+		await s.admin.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, o.task, gms[b], sha256(req), { kind: "purchase", entity: w.entity, business: b, expires_at: deadline() }]);
+		await s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{gm}', 'routed')", [req]);
+		[opened[b], requests[b]] = [o.task, req];
+	}
+	const t = registry.types.get("support.note")!;
+	const forX = await projections(s.control, { entity: w.entity, task: opened[x]!, role: gms[x]!, budget: t.budget, now: Date.now() });
+	assert.deepEqual(forX.work.decisions, [{ request: requests[x], kind: "purchase", business: x, hop: 1 }]);
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [Object.values(opened)]);
+});
