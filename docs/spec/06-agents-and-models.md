@@ -136,8 +136,8 @@ The limits are the `staffing` section of `spec/policy/operating.launch.json`.
 
 | Limit | Launch default |
 |---|---|
-| active workers per venture | 5 |
-| active workers per department | 8, so the research launch team of 6 fits |
+| active or paused workers per venture | 5 |
+| active or paused workers per department | 8, so the research launch team of 6 fits |
 | highest tier a GM may hire | strong. A frontier-tier worker needs the CEO. |
 | automatic retirement | after 14 days with no task |
 
