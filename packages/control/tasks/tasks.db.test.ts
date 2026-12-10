@@ -302,6 +302,10 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 	mkdirSync(join(dir, "developer"));
 	writeFileSync(join(dir, "developer", "fix.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "gm", "daily_review.json"), "utf8")), name: "developer.fix", role: "worker", skill: "developer", sandbox: true, opens_with: null, eval_set: "gm/daily_review.eval.json", playbook: "gm/daily_review.md" }));
 	assert.throws(() => loadTaskTypes(dir), (e: Error) => e instanceof BadRegistry && /developer\.fix: a development task type opens with \/pstack:poteto-mode/.test(e.message));
+	// Every identity a skill in roles/ runs as is an agent's, so a person's acceptance names none of them.
+	const gm = join(dir, "gm", "daily_review.json");
+	writeFileSync(gm, JSON.stringify({ ...JSON.parse(readFileSync(gm, "utf8")), acceptance: { kind: "person", role: "independent-reviewer" } }));
+	assert.throws(() => loadTaskTypes(dir), (e: Error) => e instanceof BadRegistry && /gm\.daily_review: acceptance\.role independent-reviewer is an agent identity/.test(e.message));
 });
 
 // Fix round 1: the verifier's probes, as tests.
