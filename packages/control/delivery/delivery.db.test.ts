@@ -12,7 +12,7 @@ import { test } from "../../db/db-test.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { close, type Scratch, scratch } from "../treasury/fixture.ts";
-import { type Delivery, delivery } from "./delivery.ts";
+import { type Delivery, delivery, P0_TASK_TYPE } from "./delivery.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 let s: Scratch;
@@ -321,4 +321,45 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	assert.equal(await d.checkoutHeld(w.b), true);
 	assert.equal(await checkout(w.b, w.conB), "23514");
 	assert.equal(reason(await d.file({ entity: w.entity, business: w.a, by: w.qa, kind: "bug", severity: "S1", breaks: [], summary: "x", source: "release_check", found_by: "x", evidence: { x: 1 }, key_result: null, at })), "bad_breaks");
+});
+
+// A task row written straight into the table, as a fixture of a task the ticket must not name.
+async function taskRow(business: string, type: string, input: unknown, owner: string, state = "open"): Promise<string> {
+	const id = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, input, state) select $1, $2, id, $4, now() + interval '1 day', $5, $6 from task_type where name = $3", [id, business, type, owner, input, state]);
+	return id;
+}
+const ownerOf = async (task: string) => (await s.admin.query("select owner_role from task where id = $1", [task])).rows[0].owner_role as string;
+
+test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and only that task follows the owner triage names (rv1's P7 and P7b)", async () => {
+	const at = "2026-12-07T10:00:00.000Z";
+	const t = ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Card is charged twice", source: "synthetic_check", found_by: "synthetic check: charge", evidence: { charges: 2 }, key_result: null, at }));
+	// rv1's P7, by direct SQL as office_control: another venture's task, another entity's, another ticket's fix, a task
+	// of another type and an ended fix. Triage names none of them, and none changes hands.
+	const far = await taskRow(w.far, "gm.daily_review", {}, w.gmFar);
+	const wrong = [
+		await taskRow(w.b, P0_TASK_TYPE, { ticket: t.ticket, business: w.b }, w.gmB),
+		far,
+		await taskRow(w.a, P0_TASK_TYPE, { ticket: newId("ticket"), business: w.a }, w.gm),
+		await taskRow(w.a, "gm.daily_review", { ticket: t.ticket, business: w.a }, w.gm),
+		await taskRow(w.a, P0_TASK_TYPE, { ticket: t.ticket, business: w.a }, w.gm, "cancelled"),
+	];
+	const owners = await Promise.all(wrong.map(ownerOf));
+	for (const x of wrong) assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now(), p0_task = $3 where id = $1", [t.ticket, w.dev, x]), "23514", x);
+	assert.deepEqual(await Promise.all(wrong.map(ownerOf)), owners);
+	// Its own live P0 task follows the owner triage names. The ticket's event records the hand-off: no task event does.
+	ok(await d.triage({ entity: w.entity, ticket: t.ticket, by: w.qa, severity: "S1", breaks: ["checkout"], owner: w.dev, at }));
+	assert.equal(await ownerOf(t.p0_task!), w.dev);
+	const triaged = (await s.admin.query("select payload from event where type = 'ticket.transitioned' and payload ->> 'ticket' = $1 and payload ->> 'to' = 'triaged'", [t.ticket])).rows[0].payload;
+	assert.deepEqual([triaged.owner_role, triaged.p0_task], [w.dev, t.p0_task]);
+	assert.deepEqual((await s.admin.query("select type from event where correlation = $1 order by seq", [t.p0_task])).rows.map((r) => r.type), ["task.created"]);
+	// rv1's P7b: a reopening that names the owner unchanged moves no task, neither another entity's nor its own.
+	ok(await d.claim({ entity: w.entity, ticket: t.ticket, by: w.dev, at }));
+	ok(await d.openReview({ entity: w.entity, ticket: t.ticket, by: w.dev, pull_request: "PR 60", at }));
+	ok(await d.ship({ entity: w.entity, ticket: t.ticket, release: "rel_60", at }));
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now(), p0_task = $2, owner_role = owner_role where id = $1", [t.ticket, far]), "23514");
+	assert.equal(await ownerOf(far), w.gmFar);
+	await s.admin.query("update task set owner_role = $2 where id = $1", [t.p0_task, w.qa2]);
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now(), owner_role = owner_role where id = $1", [t.ticket]), "ok");
+	assert.equal(await ownerOf(t.p0_task!), w.qa2);
 });

@@ -177,12 +177,20 @@ create trigger key_result_rules before insert on key_result for each row execute
 -- release, verifying its verifier and check, a duplicate its original and won't-fix its reason. A claimant joins
 -- `fixers`, a reopening clears the claim, the fix and the verification, only a QA role closes a ticket, on the released
 -- code, and a duplicate links a ticket of its own venture. A ticket control files is owned by a role of its venture,
--- and an S1 comes with its P0 task. Rows the owner role writes, as migrations and fixtures do, keep the defaults.
+-- and an S1 comes with its P0 task. Rows the owner role writes, as migrations and fixtures do, keep the defaults. A
+-- P0 task a ticket names, from any writer, is its own: a live developer.fix_s1_ticket task of its venture for it.
 create function ticket_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	changed text[];
 	allowed text[];
 begin
+	if new.p0_task is distinct from old.p0_task and new.p0_task is not null and not exists (
+		select from public.task k join public.task_type tt on tt.id = k.task_type
+		where k.id = new.p0_task and k.business = new.business and tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id
+			and k.state in ('open', 'claimed', 'waiting')
+	) then
+		raise exception 'ticket %: its P0 task is a live developer.fix_s1_ticket task of its venture for it (G-54)', new.id using errcode = '23514';
+	end if;
 	if tg_op = 'INSERT' then
 		if new.state <> 'new' or new.claimed_by is not null or cardinality(new.fixers) > 0 or new.verified_by is not null then
 			raise exception 'ticket %: a ticket is filed new, unclaimed and unverified (G-54)', new.id using errcode = '23514';
@@ -251,14 +259,18 @@ begin
 end $$;
 create trigger ticket_rules before insert or update on ticket for each row execute function ticket_rules();
 
--- An S1's P0 task is held by the ticket's owner: when triage names the owner, the live P0 task moves to it. Control
--- may change only a task's state, so the database makes this one move.
+-- An S1's P0 task is held by the ticket's owner: when triage changes the owner, the ticket's own live P0 task moves to
+-- it. Control may change only a task's state, so the database makes this one move, and the ticket's
+-- ticket.transitioned event, which names the owner and the P0 task, is its record.
 create function p0_task_follows_owner() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 begin
-	update public.task set owner_role = new.owner_role where id = new.p0_task and owner_role <> new.owner_role and state in ('open', 'claimed', 'waiting');
+	update public.task k set owner_role = new.owner_role from public.task_type tt
+	where k.id = new.p0_task and tt.id = k.task_type and tt.name = 'developer.fix_s1_ticket' and k.business = new.business and k.input ->> 'ticket' = new.id
+		and k.owner_role <> new.owner_role and k.state in ('open', 'claimed', 'waiting');
 	return null;
 end $$;
-create trigger p0_task_follows_owner after update of owner_role on ticket for each row when (new.p0_task is not null) execute function p0_task_follows_owner();
+create trigger p0_task_follows_owner after update of owner_role on ticket for each row
+when (new.p0_task is not null and old.owner_role is distinct from new.owner_role) execute function p0_task_follows_owner();
 
 -- An S1 that breaks checkout or customer data holds checkout for its venture until its fix ships: from filing until the
 -- ticket reaches verifying, and again when it is reopened. The hold is read from the tickets, so it has no row of its
