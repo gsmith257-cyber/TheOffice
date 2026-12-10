@@ -3,14 +3,13 @@
 import type pg from "pg";
 import type { BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { apply, type Chain, type EventRow, type Facts, initial, OFFICE_TYPES, type Office, parseEvent, type TaskFacts, view } from "./project.ts";
+import { type Chain, type EventRow, type Facts, initial, OFFICE_TYPES, type Office, parseEvent, replay, type TaskFacts, view } from "./project.ts";
 
-// Events of the office's types after the cursor, oldest first. The left join names the task of the request an
-// action or approval event carries, since those events correlate to no task.
+// Events of the office's types after the cursor. The left join names the task of the request an action or approval
+// event carries, since those events correlate to no task. replay() puts each chain in seq order.
 const EVENTS = `select e.id, e.chain, e.seq, e.type, e.at, e.entity, e.business, e.actor, e.correlation, e.payload, q.task as request_task
 	from event e left join action_request q on q.id = e.payload ->> 'action_request'
-	where e.entity = $1 and e.type = any($2) and ((e.chain = 'general' and e.seq > $3) or (e.chain = 'accounting' and e.seq > $4))
-	order by e.at, e.chain desc, e.seq`;
+	where e.entity = $1 and e.type = any($2) and ((e.chain = 'general' and e.seq > $3) or (e.chain = 'accounting' and e.seq > $4))`;
 
 export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 	const s = initial();
@@ -34,7 +33,7 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 		const newRoles = [...new Set([...events.map((e) => e.role), ...newTasks.map((t) => tasks.get(t)?.owner)].filter((r): r is RoleId => !!r && !roles.has(r)))];
 		if (newRoles.length) for (const r of (await pool.query("select id, name from role where id = any($1)", [newRoles])).rows) roles.set(r.id, r.name);
 		businesses = new Map((await pool.query("select id, name from business where entity = $1", [entity])).rows.map((b) => [b.id, b.name]));
-		for (const e of events) apply(s, e);
+		replay(events, s);
 		// A row parseEvent refused still moves the cursor, so it is read once.
 		for (const r of rows) s.cursor[r.chain as Chain] = Math.max(s.cursor[r.chain as Chain], Number(r.seq));
 	}

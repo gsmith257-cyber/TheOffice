@@ -9,7 +9,7 @@ The live office, build plan [PR-16](../../../docs/spec/13-build-plan.md#pr-16-of
 | Part | Shape |
 |---|---|
 | `OfficeEvent` | the envelope `{ id, chain, seq, at, business, role, task }` and, per type, only the payload fields in `READS`. `role` is the actor's role id, the part of `actor` before `@`. `task` is the event's `correlation`, else `payload.task`, else the task of the `action_request` the payload names |
-| `State` | the per-chain cursor `{ general, accounting }`; each open task with its lifecycle, claimant, runs in flight, pending requests, last event and the time of its last change; the tasks that ended; the active holds and their reach; the businesses whose latest cycle was missed; the last 50 handoffs |
+| `State` | the per-chain cursor `{ general, accounting }`; each task with its latest lifecycle event, its claims in order, its runs started and finished, its pending requests and its latest event; the tasks that ended; the holds in force with their reach, and the holds released; each venture's latest cycle event; the last 50 handoffs |
 | `Facts` | from the `task`, `role` and `business` rows: each task's type, owner role, deadline and parent, the role names, and the entity's businesses |
 | `Office` | `view(state, facts)`: the rooms with their desks, the open tasks latest change first, the handoffs with both desks, and the cursor |
 
@@ -23,10 +23,10 @@ A room is a venture of the entity, or one of the four shared rooms: Research, Ex
 | `task.claimed` | none | the task is claimed by the event's role. A claim by a role other than the previous claimant is a handoff |
 | `task.waiting` | none | the task is `waiting` |
 | `task.done`, `task.failed`, `task.cancelled` | none | the task leaves the office |
-| `agent_run.started`, `agent_run.finished` | none | one more, or one fewer, run in flight on the task |
+| `agent_run.started`, `agent_run.finished` | none | a run started, or finished, on the task. The task has a run in flight while it has more starts than finishes |
 | `owner.stop`, `hold.placed` | `hold`, `scope` | a hold is active over its scope |
-| `owner.resume`, `hold.released` | `hold` | the hold ends |
-| `cycle.started`, `cycle.completed`, `cycle.missed` | none | a venture's latest cycle was, or was not, missed. Cycles of the whole entity are ignored |
+| `owner.resume`, `hold.released` | `hold` | the hold ends, even when its release is read first |
+| `cycle.started`, `cycle.completed`, `cycle.missed` | none | a venture's latest cycle event was, or was not, `cycle.missed`. Cycles of the whole entity are ignored |
 | `action.requested`, `approval.requested`, `approval.decided` | `action_request` and `kind`, `approvers`, `outcome` | the request pending on its task, for the desk panel |
 
 The avatar shows the strongest state of its tasks, in this order:
@@ -37,7 +37,7 @@ The avatar shows the strongest state of its tasks, in this order:
 4. `offline`: the venture's latest cycle event is `cycle.missed`.
 5. `idle`: anything else.
 
-A task appears only when a lifecycle event (`task.created`, `task.claimed` or `task.waiting`) is in the log. The task row alone does not place it.
+A task appears only when a lifecycle event (`task.created`, `task.claimed` or `task.waiting`) is in the log. The task row alone does not place it. A terminal event ends the task: a later event does not bring it back, and a claim after the end is not a handoff.
 
 ## What a handoff is
 
@@ -75,13 +75,19 @@ Revoking a connector and the vault page are not in the console yet, so the panel
 
 `static/office.js` polls `GET /office/live?since=g<seq>.a<seq>&desk=<key>` every 500 milliseconds. The answer is JSON with the server-rendered regions and the handoffs after `since`. The script replaces only the regions that changed and keeps focus by element id. The page polls because nothing on main sends `NOTIFY` for events, and this entry adds no migration.
 
-Ordering across the two chains in one request is by `at`, then chain, then `seq`. Two events on different chains in the same second may apply in either order. Only the handoff list's order and the "since" time can show it.
+The office is the same however the two chains' events interleave, in one request or across polls:
+
+- `replay()` folds each chain in `seq` order and skips what the cursor has passed, so reading an event again changes nothing.
+- Runs are counted as starts and finishes apart, and a release is kept even when it is read before its hold.
+- Where the state keeps the latest of something, such as a task's lifecycle, its claimant, its latest event or a venture's latest cycle, it compares positions: the event's second, then the general chain before the accounting chain, then `seq`. A task's claims are kept in that order too, and its handoffs are derived from them.
+
+Within one chain, position is commit order. The schema records no order between the two chains within one second, so if one task's events land on both chains in the same second, the office takes the accounting event as the later one. One case still depends on arrival: an event that names a task, arrives in a later poll than the task's terminal event, and comes before it by position. A live page ignores it, which matches commit order, while the replay after a console restart counts it.
 
 ## Run and test
 
 | Command | Does |
 |---|---|
-| `pnpm --filter @theoffice/console test` | runs `office.unit.test.ts`: the handoffs in order, a handoff animates only when its event exists, the map and the table show the same tasks, each avatar state, entity scoping, the allow-list and escaping, and the desk panel |
+| `pnpm --filter @theoffice/console test` | runs `office.unit.test.ts`: the handoffs in order, a handoff animates only when its event exists, the map and the table show the same tasks, each avatar state, the same office for every interleaving of the two chains, an event read again, an ended task staying ended, entity scoping, the allow-list and escaping, and the desk panel |
 | `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | runs `office.db.test.ts`: the same Result on Postgres through `append_event`, the live endpoint, the console role, entity scoping, the allow-list with a real owner stop, and a stop holding desks |
 | `DATABASE_URL=... node packages/console/office/live.ts [folder]` | the Live item. Playwright replays events while Chromium shows the office at 1280 and 390 pixels wide, writes screenshots and `walkthrough.log`, walks every desk and row by keyboard, and checks the baton and the reduced-motion announcement |
 | `DATABASE_URL=... node packages/console/office/perf.ts [events]` | the Perf item. It commits `task.created` at 10 a second and measures each event's lag from commit to its row in Chromium. It fails if any lag reaches 2 seconds |

@@ -124,83 +124,122 @@ export function parseEvent(r: EventRow, entity: LegalEntityId): OfficeEvent | nu
 export type TaskFacts = { owner: RoleId; type: string; deadline: Instant; parent: TaskId | null };
 export type Facts = { tasks: ReadonlyMap<TaskId, TaskFacts>; roles: ReadonlyMap<RoleId, string>; businesses: ReadonlyMap<BusinessId, string> };
 
+// Where an event sits in the office's order: its second, then the general chain before the accounting chain, then its
+// seq. Within one chain that is commit order. The two chains record no order between them within one second, so the
+// office breaks that tie the same way every time. Whatever the state keeps as "the latest" compares positions, never
+// arrival, so the office does not depend on how the two chains' events interleave in a batch or across polls.
+type Pos = string;
+type Dated<T> = { pos: Pos; at: Instant; value: T };
+const posOf = (e: Envelope): Pos => `${e.at} ${e.chain === "general" ? 0 : 1} ${String(e.seq).padStart(15, "0")}`;
+const dated = <T>(e: Envelope, value: T): Dated<T> => ({ pos: posOf(e), at: e.at, value });
+const later = <T>(a: Dated<T> | null | undefined, b: Dated<T>): Dated<T> => (a && a.pos > b.pos ? a : b);
+
 type Lifecycle = "open" | "claimed" | "waiting";
 type Request = { kind: string; approvers: string[]; outcome: string | null };
+type Claim = Dated<RoleId> & { event: EventId; chain: Chain; seq: number };
 type Tracked = {
 	id: TaskId;
 	business: BusinessId | null;
-	lifecycle: Lifecycle;
+	// Null until a lifecycle event: only then does the task show.
+	lifecycle: Dated<Lifecycle> | null;
+	// The position of the task's terminal event. Nothing after it counts.
+	end: Pos | null;
 	creator: RoleId | null;
-	claimant: RoleId | null;
-	runs: number;
-	since: Instant;
-	last: { type: OfficeType; from: RoleId | null };
+	// Every claim, by position. Consecutive claims by different roles are handoffs.
+	claims: Claim[];
+	// Runs started and finished, counted apart so that a finish read before its start leaves none in flight.
+	runs: { started: number; finished: number };
+	last: Dated<{ type: OfficeType; event: EventId }>;
 	requests: Map<ActionRequestId, Request>;
 };
-export type Handoff = { event: EventId; chain: Chain; seq: number; at: Instant; task: TaskId; business: BusinessId | null; from: RoleId; to: RoleId };
-export type State = { cursor: Cursor; tasks: Map<TaskId, Tracked>; ended: Set<TaskId>; holds: Map<HoldId, Reach>; missed: Set<BusinessId>; handoffs: Handoff[] };
+export type Handoff = { event: EventId; chain: Chain; seq: number; at: Instant; pos: Pos; task: TaskId; business: BusinessId | null; from: RoleId; to: RoleId };
+export type State = {
+	cursor: Cursor;
+	tasks: Map<TaskId, Tracked>;
+	ended: Set<TaskId>;
+	// The holds in force, and every hold released, so that a release read before its hold still ends it.
+	holds: Map<HoldId, Reach>;
+	released: Set<HoldId>;
+	// Each venture's latest cycle event: true when it was cycle.missed.
+	missed: Map<BusinessId, Dated<boolean>>;
+	handoffs: Map<EventId, Handoff>;
+};
 
 // How many past handoffs the office keeps for its list.
 export const HANDOFFS_KEPT = 50;
 const LIFECYCLE: Partial<Record<OfficeType, Lifecycle>> = { "task.created": "open", "task.claimed": "claimed", "task.waiting": "waiting" };
 const TERMINAL = new Set<OfficeType>(["task.done", "task.failed", "task.cancelled"]);
 
-export const initial = (): State => ({ cursor: { accounting: 0, general: 0 }, tasks: new Map(), ended: new Set(), holds: new Map(), missed: new Set(), handoffs: [] });
+export const initial = (): State => ({ cursor: { accounting: 0, general: 0 }, tasks: new Map(), ended: new Set(), holds: new Map(), released: new Set(), missed: new Map(), handoffs: new Map() });
 
-// Folds one event into the state. A task appears with its first task.* event and leaves with its terminal one. A
-// handoff is a task.claimed by a role other than the task's previous claimant: the only event on main that records
-// the same task passing from one role to another.
-export function apply(s: State, e: OfficeEvent): void {
-	s.cursor[e.chain] = Math.max(s.cursor[e.chain], e.seq);
+// A task's handoffs follow from its claims before its end, so a claim or an end that arrives late re-derives them.
+function rederive(s: State, t: Tracked): void {
+	for (const h of s.handoffs.values()) if (h.task === t.id) s.handoffs.delete(h.event);
+	const claims = t.claims.filter((c) => !t.end || c.pos < t.end);
+	for (const [i, c] of claims.entries()) {
+		const prev = claims[i - 1];
+		if (prev && prev.value !== c.value) s.handoffs.set(c.event, { event: c.event, chain: c.chain, seq: c.seq, at: c.at, pos: c.pos, task: t.id, business: t.business, from: prev.value, to: c.value });
+	}
+	while (s.handoffs.size > HANDOFFS_KEPT) {
+		const oldest = [...s.handoffs.values()].reduce((a, b) => (a.pos < b.pos ? a : b));
+		s.handoffs.delete(oldest.event);
+	}
+}
+
+// Folds one event into the state. A task shows from its first lifecycle event until its terminal one. A handoff is a
+// task.claimed by a role other than the task's previous claimant: the only event on main that records the same task
+// passing from one role to another.
+function apply(s: State, e: OfficeEvent): void {
+	// Each chain is folded in seq order, so an event at or before the cursor is folded already.
+	if (e.seq <= s.cursor[e.chain]) return;
+	s.cursor[e.chain] = e.seq;
 	switch (e.type) {
 		case "owner.stop":
 		case "hold.placed":
-			s.holds.set(e.hold, e.reach);
+			if (!s.released.has(e.hold)) s.holds.set(e.hold, e.reach);
 			return;
 		case "owner.resume":
 		case "hold.released":
+			s.released.add(e.hold);
 			s.holds.delete(e.hold);
 			return;
 		case "cycle.missed":
-			if (e.business) s.missed.add(e.business);
-			return;
 		case "cycle.started":
 		case "cycle.completed":
-			if (e.business) s.missed.delete(e.business);
+			if (e.business) s.missed.set(e.business, later(s.missed.get(e.business), dated(e, e.type === "cycle.missed")));
 			return;
 	}
 	if (!e.task || s.ended.has(e.task)) return;
-	if (TERMINAL.has(e.type)) {
-		s.tasks.delete(e.task);
-		s.ended.add(e.task);
-		return;
-	}
 	let t = s.tasks.get(e.task);
-	const lifecycle = LIFECYCLE[e.type];
 	if (!t) {
-		if (!lifecycle) return;
-		t = { id: e.task, business: e.business, lifecycle, creator: null, claimant: null, runs: 0, since: e.at, last: { type: e.type, from: null }, requests: new Map() };
+		t = { id: e.task, business: e.business, lifecycle: null, end: null, creator: null, claims: [], runs: { started: 0, finished: 0 }, last: dated(e, { type: e.type, event: e.id }), requests: new Map() };
 		s.tasks.set(e.task, t);
 	}
-	let from: RoleId | null = null;
+	t.last = later(t.last, dated(e, { type: e.type, event: e.id }));
+	const lifecycle = LIFECYCLE[e.type];
+	if (lifecycle) t.lifecycle = later(t.lifecycle, dated(e, lifecycle));
+	if (TERMINAL.has(e.type)) {
+		const end = posOf(e);
+		if (!t.end || end < t.end) t.end = end;
+		rederive(s, t);
+	}
 	switch (e.type) {
 		case "task.created":
 			t.creator = e.role;
 			break;
 		case "task.claimed":
-			if (t.claimant && e.role && e.role !== t.claimant) {
-				from = t.claimant;
-				s.handoffs.push({ event: e.id, chain: e.chain, seq: e.seq, at: e.at, task: t.id, business: t.business, from, to: e.role });
-				if (s.handoffs.length > HANDOFFS_KEPT) s.handoffs.shift();
-			}
-			t.claimant = e.role ?? t.claimant;
+			if (!e.role) break;
+			t.claims.push({ ...dated(e, e.role), event: e.id, chain: e.chain, seq: e.seq });
+			t.claims.sort((a, b) => (a.pos < b.pos ? -1 : 1));
+			rederive(s, t);
 			break;
 		case "agent_run.started":
-			t.runs++;
+			t.runs.started++;
 			break;
 		case "agent_run.finished":
-			t.runs = Math.max(0, t.runs - 1);
+			t.runs.finished++;
 			break;
+		// A request's events all name it, so they share its chain and arrive in order.
 		case "action.requested":
 			t.requests.set(e.request, { kind: e.kind, approvers: [], outcome: null });
 			break;
@@ -215,13 +254,17 @@ export function apply(s: State, e: OfficeEvent): void {
 			break;
 		}
 	}
-	if (lifecycle) t.lifecycle = lifecycle;
-	t.since = e.at;
-	t.last = { type: e.type, from };
 }
 
+// Folds a batch: each chain in seq order, so reading an event again changes nothing. A task that ended in the batch
+// is then dropped, and a later event that names it is ignored.
 export function replay(events: Iterable<OfficeEvent>, s: State = initial()): State {
-	for (const e of events) apply(s, e);
+	for (const e of [...events].sort((a, b) => (a.chain < b.chain ? -1 : a.chain > b.chain ? 1 : a.seq - b.seq))) apply(s, e);
+	for (const t of s.tasks.values())
+		if (t.end) {
+			s.tasks.delete(t.id);
+			s.ended.add(t.id);
+		}
 	return s;
 }
 
@@ -274,21 +317,25 @@ export type Office = { rooms: Room[]; tasks: TaskView[]; handoffs: HandoffView[]
 const roomOf = (business: BusinessId | null, roleName: string): RoomKey => business ?? SHARED_ROLE[roleName.toLowerCase().replaceAll("_", "-")] ?? "executive";
 export const deskKey = (room: RoomKey, role: RoleId | null) => `${room}/${role ?? "unassigned"}`;
 
-function stateOf(t: Tracked, s: State): AvatarState {
+function stateOf(t: Tracked & { lifecycle: Dated<Lifecycle> }, s: State): AvatarState {
 	for (const r of s.holds.values()) if (r.scope === "portfolio" || r.scope === "entity" || (r.scope === "business" && r.business === t.business)) return "held";
-	if (t.lifecycle === "claimed" && t.runs > 0) return "working";
-	if (t.lifecycle === "waiting") return "waiting";
-	if (t.business && s.missed.has(t.business)) return "offline";
+	if (t.lifecycle.value === "claimed" && t.runs.started > t.runs.finished) return "working";
+	if (t.lifecycle.value === "waiting") return "waiting";
+	if (t.business && s.missed.get(t.business)?.value) return "offline";
 	return "idle";
 }
 
 export function view(s: State, f: Facts): Office {
 	const name = (r: RoleId | null) => (r ? (f.roles.get(r) ?? "unknown role") : "unassigned");
 	// A task of a business this entity does not own has no room here, so it is on neither the map nor the table.
-	const tasks: TaskView[] = [...s.tasks.values()].filter((t) => !t.business || f.businesses.has(t.business)).map((t) => {
+	const shown = [...s.tasks.values()].filter((t): t is Tracked & { lifecycle: Dated<Lifecycle> } => !!t.lifecycle && (!t.business || f.businesses.has(t.business)));
+	const tasks: TaskView[] = shown.map((t) => {
 		const facts = f.tasks.get(t.id);
-		const role = t.claimant ?? facts?.owner ?? t.creator;
+		const role = t.claims.at(-1)?.value ?? facts?.owner ?? t.creator;
 		const room = roomOf(t.business, name(role));
+		// When the task's latest event is a claim that was a handoff, the role it came from.
+		const i = t.claims.findIndex((c) => c.event === t.last.value.event);
+		const [prev, cur] = [t.claims[i - 1], t.claims[i]];
 		return {
 			id: t.id,
 			type: facts?.type ?? "unregistered task",
@@ -296,8 +343,8 @@ export function view(s: State, f: Facts): Office {
 			desk: deskKey(room, role),
 			role,
 			state: stateOf(t, s),
-			since: t.since,
-			last: { type: t.last.type, from: t.last.from && name(t.last.from) },
+			since: t.last.at,
+			last: { type: t.last.value.type, from: prev && cur && prev.value !== cur.value ? name(prev.value) : null },
 			deadline: facts?.deadline ?? null,
 			parent: facts?.parent ?? null,
 			requests: [...t.requests].map(([id, q]) => ({ id, ...q })),
@@ -318,7 +365,8 @@ export function view(s: State, f: Facts): Office {
 	const rooms = [...ventures.map(([b, n]) => room(b, n, false)), ...SHARED_ROOMS.map((r) => room(r, SHARED_NAMES[r], true))];
 
 	const roomName = (k: RoomKey) => rooms.find((r) => r.key === k)?.name ?? "";
-	const handoffs = s.handoffs
+	const handoffs = [...s.handoffs.values()]
+		.sort((a, b) => (a.pos < b.pos ? -1 : 1))
 		.filter((h) => !h.business || f.businesses.has(h.business))
 		.map((h) => {
 			const to = roomOf(h.business, name(h.to));

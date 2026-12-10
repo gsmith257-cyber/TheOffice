@@ -18,7 +18,7 @@ const AT = Date.parse("2026-12-10T09:00:00Z");
 const NOW = "2026-12-10T10:00:00.000Z" as Instant;
 
 let seq = 0;
-type Opt = { task?: TaskId; role?: RoleId | null; business?: BusinessId | null; entity?: LegalEntityId; payload?: Record<string, unknown>; chain?: string };
+type Opt = { task?: TaskId; role?: RoleId | null; business?: BusinessId | null; entity?: LegalEntityId; payload?: Record<string, unknown>; chain?: string; at?: number };
 const ev = (type: string, o: Opt = {}): EventRow => {
 	seq++;
 	return {
@@ -26,7 +26,7 @@ const ev = (type: string, o: Opt = {}): EventRow => {
 		chain: o.chain ?? "general",
 		seq,
 		type,
-		at: new Date(AT + seq * 1000),
+		at: new Date(o.at ?? AT + seq * 1000),
 		entity: o.entity ?? E,
 		business: o.business === undefined ? B1 : o.business,
 		actor: o.role ? `${o.role}@office_control` : "office_control",
@@ -173,6 +173,103 @@ test("Each avatar state comes from its event and looks different", () => {
 	assert.match(html, /class="desk s-held"/);
 });
 
+// Each chain commits in seq order, but the two chains record no order between them within one second. Every
+// interleaving of two chains' events that keeps each chain's own order.
+const merges = (a: EventRow[], b: EventRow[]): EventRow[][] =>
+	!a.length || !b.length ? [[...a, ...b]] : [...merges(a.slice(1), b).map((m) => [a[0] as EventRow, ...m]), ...merges(a, b.slice(1)).map((m) => [b[0] as EventRow, ...m])];
+const interleavings = (rows: EventRow[]) => merges(rows.filter((r) => r.chain === "general"), rows.filter((r) => r.chain === "accounting"));
+// The office after the events arrive one poll at a time, in the given order.
+const polled = (rows: EventRow[]) => {
+	const s = initial();
+	for (const r of rows) replay(parse([r]), s);
+	return view(s, facts);
+};
+
+test("A run that starts on one chain and finishes on the other in the same second leaves its task idle", () => {
+	// office v1's probe: the run's start names a money-rail request, so it is on the accounting chain, and its finish
+	// is on the general chain in the same second.
+	seq = 500;
+	const t = newId("task") as TaskId;
+	const second = AT + 600_000;
+	const rows = [
+		ev("task.created", { task: t, role: role.gm, at: second - 2000 }),
+		ev("task.claimed", { task: t, role: role.gm, at: second - 1000 }),
+		ev("agent_run.started", { task: t, role: role.gm, chain: "accounting", at: second }),
+		ev("agent_run.finished", { task: t, role: role.gm, at: second }),
+	];
+	for (const order of interleavings(rows)) {
+		const types = order.map((r) => r.type).join(", ");
+		assert.equal(view(replay(parse(order)), facts).tasks[0]?.state, "idle", `one batch: ${types}`);
+		assert.equal(polled(order).tasks[0]?.state, "idle", `one poll each: ${types}`);
+	}
+});
+
+test("The office is the same however the two chains interleave", () => {
+	seq = 600;
+	const S = AT + 7_200_000;
+	const t = { run: newId("task") as TaskId, wait: newId("task") as TaskId, pass: newId("task") as TaskId, gone: newId("task") as TaskId };
+	const hold = newId("hold");
+	const rows = [
+		ev("task.created", { task: t.run, role: role.gm, business: B2, at: S - 3000 }),
+		ev("task.created", { task: t.wait, role: role.worker, at: S - 3000 }),
+		ev("task.created", { task: t.pass, role: role.gm, at: S - 3000 }),
+		ev("task.created", { task: t.gone, role: role.gm, at: S - 3000 }),
+		ev("task.claimed", { task: t.run, role: role.gm, business: B2, at: S - 2000 }),
+		ev("task.claimed", { task: t.pass, role: role.gm, at: S - 2000 }),
+		ev("task.claimed", { task: t.gone, role: role.gm, at: S - 2000 }),
+		ev("cycle.missed", { business: B2, at: S - 1000 }),
+		ev("task.claimed", { task: t.wait, role: role.worker, at: S }),
+		ev("agent_run.finished", { task: t.run, role: role.gm, business: B2, at: S }),
+		ev("hold.released", { business: null, payload: { hold }, at: S }),
+		ev("task.claimed", { task: t.gone, role: role.worker, at: S + 1000 }),
+		ev("hold.placed", { business: null, chain: "accounting", payload: { hold, scope: { scope: "entity", entity: E } }, at: S - 1000 }),
+		ev("task.done", { task: t.gone, role: role.gm, chain: "accounting", at: S - 1000 }),
+		ev("agent_run.started", { task: t.run, role: role.gm, business: B2, chain: "accounting", at: S }),
+		ev("task.waiting", { task: t.wait, role: role.worker, chain: "accounting", at: S }),
+		ev("task.claimed", { task: t.pass, role: role.worker, chain: "accounting", at: S }),
+		ev("cycle.started", { business: B2, chain: "accounting", at: S }),
+	];
+	const all = interleavings(rows);
+	assert.equal(all.length, 18_564);
+	const first = view(replay(parse(rows)), facts);
+	const by = (o: ReturnType<typeof view>) => Object.fromEntries(o.tasks.map((x) => [x.id, x.state]));
+	// The run finished, the hold was released, the venture's next cycle started, and the wait came after the claim:
+	// within one second the office takes the general chain first.
+	assert.deepEqual(by(first), { [t.run]: "idle", [t.wait]: "waiting", [t.pass]: "idle" });
+	assert.deepEqual(
+		first.handoffs.map((h) => [h.task, h.fromName, h.toName]),
+		[[t.pass, "gm", "worker"]],
+		"a claim after the task ended is not a handoff",
+	);
+	for (const order of all) {
+		const types = order.map((r) => `${r.chain[0]}${r.seq}`).join(" ");
+		assert.deepEqual(view(replay(parse(order)), facts), first, `one batch: ${types}`);
+		assert.deepEqual(polled(order), first, `one poll each: ${types}`);
+	}
+});
+
+test("Reading an event again changes nothing", () => {
+	const once = replay(parse(STREAM));
+	const twice = replay(parse(STREAM), replay(parse(STREAM)));
+	assert.deepEqual(view(twice, facts), view(once, facts));
+	// The last event of each chain read again, as a cursor that re-reads its own position would.
+	const again = replay(parse([STREAM[2] as EventRow, STREAM.at(-1) as EventRow]), replay(parse(STREAM)));
+	assert.deepEqual(view(again, facts), view(once, facts));
+});
+
+test("A task that ended stays ended", () => {
+	seq = 700;
+	const t = newId("task") as TaskId;
+	const rows = [ev("task.created", { task: t, role: role.gm }), ev("task.claimed", { task: t, role: role.gm }), ev("task.done", { task: t, role: role.gm })];
+	const late = [ev("task.claimed", { task: t, role: role.worker }), ev("task.waiting", { task: t, role: role.worker }), ev("agent_run.started", { task: t, role: role.worker })];
+	const s = replay(parse(rows));
+	replay(parse(late), s);
+	const o = view(s, facts);
+	assert.ok(!o.tasks.some((x) => x.id === t), "an event after the task's end does not bring it back");
+	assert.ok(!o.handoffs.some((h) => h.task === t), "nor makes a handoff");
+	assert.deepEqual(view(replay(parse([...rows, ...late])), facts).tasks.map((x) => x.id).includes(t), false);
+});
+
 test("Another entity's events never appear", () => {
 	const { o, html } = render(STREAM);
 	assert.equal(parseEvent(STREAM[10] as EventRow, E), null);
@@ -209,5 +306,5 @@ test("The desk panel shows what 12 lists, and says what no event carries", () =>
 	for (const dt of ["Current spend", "Remaining authority", "Last heartbeat"]) assert.match(p, new RegExp(`<dt>${dt}</dt><dd><span class="na">Not available</span>`));
 	assert.match(p, /<dt>Next deadline<\/dt><dd>2026-12-11 09:00 UTC, in 23 h<\/dd>/);
 	assert.match(p, /href="\/batch"/);
-	assert.equal(initial().handoffs.length, 0);
+	assert.equal(initial().handoffs.size, 0);
 });
