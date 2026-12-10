@@ -174,15 +174,16 @@ export async function reopenCase(c: Db, ctx: Ctx, id: string, reason: string, at
 	if (k.facts.affected && (await activeHolds(c, id)).length === 0) await hold(c, ctx, id, k.business, k.facts.affected, at);
 }
 
-// The daily and weekly jobs: reopen every decided case of the entity whose review date has come by `at`, or that cites
-// a source in `changed`, each in its own transaction. A second run reopens nothing.
-export async function reopenDue(pool: pg.Pool, ctx: Ctx, at: Instant, changed: readonly string[]): Promise<string[]> {
+// The daily and weekly jobs: reopen every decided case of the entity whose review date is `day` or earlier, or that
+// cites a source in `changed`, each in its own transaction. `day` (YYYY-MM-DD) is the local day of `at` in the loop's
+// time zone, which the caller knows and this module does not. A second run reopens nothing.
+export async function reopenDue(pool: pg.Pool, ctx: Ctx, at: Instant, day: string, changed: readonly string[]): Promise<string[]> {
 	const due = await pool.query<{ id: string; dated: boolean }>(
-		`select c.id, c.review_on <= ($2::timestamptz at time zone 'UTC')::date as dated from compliance_case c
+		`select c.id, c.review_on <= $2::date as dated from compliance_case c
 		join event e on e.type = 'case.opened' and e.payload ->> 'case' = c.id
-		where e.entity = $1 and c.state = 'decided' and (c.review_on <= ($2::timestamptz at time zone 'UTC')::date or coalesce(e.payload -> 'authorities', '[]') ?| $3::text[])
+		where e.entity = $1 and c.state = 'decided' and (c.review_on <= $2::date or coalesce(e.payload -> 'authorities', '[]') ?| $3::text[])
 		order by c.id collate "C"`,
-		[ctx.entity, at, changed],
+		[ctx.entity, day, changed],
 	);
 	const out: string[] = [];
 	for (const r of due.rows)

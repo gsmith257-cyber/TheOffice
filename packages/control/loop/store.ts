@@ -156,10 +156,10 @@ export function loop(cfg: LoopConfig) {
 	}
 
 	// Other modules' daily jobs, each run as its cycle: PR-14's case review, whose reopen is compliance's reopenDue under
-	// the compliance role (G-48), and PR-09b's plan expiry, infra's expire(). A job that throws or is refused records
-	// nothing, so the watchdog records the run missed at its deadline.
-	const reviewCases = (planned: Instant, at: Instant, reopen: (at: Instant) => Promise<readonly string[]>) =>
-		run("compliance.case_review", null, planned, async () => ({ reopened: await reopen(at) }), () => at);
+	// the compliance role (G-48) on the run's local day, and PR-09b's plan expiry, infra's expire(). A job that throws or
+	// is refused records nothing, so the watchdog records the run missed at its deadline.
+	const reviewCases = (planned: Instant, at: Instant, reopen: (at: Instant, day: string) => Promise<readonly string[]>) =>
+		run("compliance.case_review", null, planned, async () => ({ reopened: await reopen(at, dayOf(Date.parse(at), cfg.tz)) }), () => at);
 	const expirePlans = (planned: Instant, at: Instant, expire: (r: { at: Instant }) => Promise<{ ok: true; value: readonly string[] } | { ok: false; reason: string }>) =>
 		run(
 			"infra.plan_expiry",

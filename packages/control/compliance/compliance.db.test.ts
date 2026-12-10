@@ -163,7 +163,7 @@ test("G-49: a pass stands for the playbook versions it ran under, and until the 
 	const newer = { ...PLAYBOOKS, launch: PLAYBOOKS.launch.map((p) => (p.check === "refund_policy" ? { ...p, version: p.version + 1 } : p)) };
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development", newer), ["no_pass:refund_policy"], "a newer playbook version has no pass yet");
 
-	assert.deepEqual(await reopenDue(s.control, w.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, []), [run.case]);
+	assert.deepEqual(await reopenDue(s.control, w.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, daysAfterT1(30), []), [run.case]);
 	const due = PLAYBOOKS.launch.filter((p) => !["automatic_renewal", "shipping", "product_safety", "sales_tax", "service_terms"].includes(p.check)).map((p) => `no_pass:${p.check}`);
 	assert.deepEqual((await launchBlockers(s.control, once.offer, "development")).sort(), due.sort(), "a reopened launch case is no pass");
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_1"))).ok, false);
@@ -314,7 +314,7 @@ test("Lifecycle: no caller decides, refers or reopens a case of another entity, 
 	await tx(s.control, (c) => decideCase(c, a.ox, held.case, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, T1));
 	await assert.rejects(tx(s.control, (c) => reopenCase(c, b.cx, held.case, "source_changed", T1)), refusedFor("unknown_case"));
 	assert.deepEqual(await activeHolds(held.case), [], "B's refused reopen held nothing again");
-	assert.deepEqual(await reopenDue(s.control, b.cx, "2027-01-07T00:00:00.000Z" as Instant, []), [], "B's daily job reopens none of A's cases");
+	assert.deepEqual(await reopenDue(s.control, b.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", []), [], "B's daily job reopens none of A's cases");
 });
 
 test("Lifecycle: no entity opens a case on another entity's business or runs the launch gate for its offer, so it can neither pass nor lock out that offer", async () => {
@@ -339,7 +339,7 @@ test("Lifecycle: no entity opens a case on another entity's business or runs the
 		await assert.rejects(runLaunchGate(s.control, b.cx, b.receiver, v, "rehearsal_b2", T1), refusedFor("unknown_case"));
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), []);
 	// And while A's case stands open after its review date, B's run cannot decide it.
-	assert.deepEqual(await reopenDue(s.control, a.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, []), [run.case]);
+	assert.deepEqual(await reopenDue(s.control, a.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, daysAfterT1(30), []), [run.case]);
 	await assert.rejects(runLaunchGate(s.control, b.cx, b.receiver, once, "rehearsal_b3", T1), refusedFor("unknown_case"));
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), due);
 	assert.equal((await runLaunchGate(s.control, a.cx, a.receiver, once, "rehearsal_a2", T1)).case, run.case, "A's own run works again");
@@ -369,7 +369,7 @@ test("G-49: only a gate run decides a launch case, so neither a record made by h
 	assert.deepEqual(await openCheckout(s.control, w.receiver, failing.offer, order("ord_1")), { ok: false, reason: "launch_gate", blockers: noPass });
 
 	// (b) The passing offer's case reopens at its review date, and its earlier record decides it with no new gate run.
-	assert.deepEqual(await reopenDue(s.control, w.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, []), [passing.case]);
+	assert.deepEqual(await reopenDue(s.control, w.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, daysAfterT1(30), []), [passing.case]);
 	await assert.rejects(decide(w.cx, passing.case, { playbooks: due.map(ref), launch: passed.launch }), refusedFor("launch_case"));
 	assert.deepEqual(await openCheckout(s.control, w.receiver, once.offer, order("ord_2")), { ok: false, reason: "launch_gate", blockers: noPass });
 
@@ -547,12 +547,12 @@ test("G-48: a decided case reopens at its review date and when a source it cites
 	await decideByCounsel(w, dated.case, "allow", [], "2027-01-07");
 	const citing = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "email_footer", activity: "campaign", authorities: ["cfr-16-316.5"], affected: null, review_on: "2027-06-01" }, T1));
 	await decideByCounsel(w, citing.case, "allow", [], "2027-06-01");
-	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-06T23:59:59.000Z" as Instant, []), []);
-	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, []), [dated.case]);
+	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-06T23:59:59.000Z" as Instant, "2027-01-06", []), []);
+	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", []), [dated.case]);
 	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
 	assert.deepEqual((await activeHolds(dated.case)).map((h) => h.kind), ["mail.send"], "the reopened case holds its action again");
-	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, ["cfr-16-316.2p"]), [], "a source it does not cite");
-	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, ["cfr-16-316.5"]), [citing.case]);
+	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", ["cfr-16-316.2p"]), [], "a source it does not cite");
+	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", ["cfr-16-316.5"]), [citing.case]);
 	assert.deepEqual((await events(w, "case.reopened", citing.case)).map((e) => e.reason), ["source_changed"]);
 });
 
@@ -563,7 +563,7 @@ test("G-48: the loop's daily compliance.case_review cycle runs reopenDue and rec
 	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
 	// Planned the day before the review date and run on it: the job reads the time it runs, not the planned time.
 	const day = "2027-01-06T23:00:00.000Z" as Instant;
-	const reopen = (at: Instant) => reopenDue(s.control, w.cx, at, []);
+	const reopen = (at: Instant, day: string) => reopenDue(s.control, w.cx, at, day, []);
 	const r = await l.reviewCases(day, "2027-01-07T00:05:00.000Z" as Instant, reopen);
 	assert.equal(r.ok && r.state, "completed");
 	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
@@ -573,6 +573,31 @@ test("G-48: the loop's daily compliance.case_review cycle runs reopenDue and rec
 	assert.deepEqual(await l.reviewCases(day, "2027-01-07T00:06:00.000Z" as Instant, reopen), { ok: false, reason: "already_recorded" });
 	assert.equal((await runs()).length, 1);
 });
+
+// The case review runs at 00:00 in the loop's time zone and is due by 08:00 there, so its day is the loop's local day.
+// In Tokyo that whole window is the day before in UTC. At 07:59 in Los Angeles it is already the next day in Tokyo, so
+// no one fixed zone passes every row. Each row runs 6 January's review, then 7 January's, at the same local time.
+for (const [tz, hm, sixth, seventh] of [
+	["Asia/Tokyo", "00:05", ["2027-01-05T15:00:00.000Z", "2027-01-05T15:05:00.000Z"], ["2027-01-06T15:00:00.000Z", "2027-01-06T15:05:00.000Z"]],
+	["Asia/Tokyo", "07:59", ["2027-01-05T15:00:00.000Z", "2027-01-05T22:59:00.000Z"], ["2027-01-06T15:00:00.000Z", "2027-01-06T22:59:00.000Z"]],
+	["America/New_York", "00:05", ["2027-01-06T05:00:00.000Z", "2027-01-06T05:05:00.000Z"], ["2027-01-07T05:00:00.000Z", "2027-01-07T05:05:00.000Z"]],
+	["America/Los_Angeles", "07:59", ["2027-01-06T08:00:00.000Z", "2027-01-06T15:59:00.000Z"], ["2027-01-07T08:00:00.000Z", "2027-01-07T15:59:00.000Z"]],
+] as const)
+	test(`G-48: the case review at ${hm} in ${tz} reopens a case on its review date there, not the day before`, async () => {
+		const w = await world();
+		const dated = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "terms_change", activity: "campaign", authorities: [], affected: "mail.send" as const, review_on: "2027-01-07" }, T1));
+		await decideByCounsel(w, dated.case, "allow", [], "2027-01-07");
+		const l = loop({ pool: s.control, entity: w.entity, tz, live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
+		const reopen = (at: Instant, day: string) => reopenDue(s.control, w.cx, at, day, []);
+		const before = await l.reviewCases(sixth[0] as Instant, sixth[1] as Instant, reopen);
+		assert.equal(before.ok && before.state, "completed");
+		assert.equal(await caseState(s.control, w.entity, dated.case), "decided", `at ${hm} on 6 January in ${tz}`);
+		const on = await l.reviewCases(seventh[0] as Instant, seventh[1] as Instant, reopen);
+		assert.equal(on.ok && on.state, "completed");
+		assert.equal(await caseState(s.control, w.entity, dated.case), "open", `at ${hm} on 7 January in ${tz}`);
+		const runs = (await s.admin.query("select output from cycle_run where entity = $1 and loop = 'compliance.case_review' order by planned_at", [w.entity])).rows;
+		assert.deepEqual(runs.map((r) => r.output), [{ reopened: [] }, { reopened: [dated.case] }]);
+	});
 
 // The sale PR-10's processor posting opens a G-51 case for, and that case.
 const caSale = async (w: W) => {
