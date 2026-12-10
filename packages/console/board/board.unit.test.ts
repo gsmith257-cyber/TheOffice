@@ -2,6 +2,7 @@
 // keys move within a column and to the nearest ticket of the next column that has any, Home and End jump to a
 // column's ends, and other keys are left to the browser.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { board } from "../static/board.js";
 
@@ -54,4 +55,13 @@ test("Board: the arrow keys, Home and End move one tab stop through the ticket c
 	handlers.focusin!({ key: "", target: cols[3]![2]!, preventDefault() {} });
 	assert.deepEqual(cols.flat().filter((c) => c.tabIndex === 0).map((c) => c.name), ["d3"]);
 	delete (globalThis as { document?: unknown }).document;
+});
+
+// The console's stylesheet sets no text under 12px: its root is 15px, so no font size is under 0.8rem.
+test("Board: no text in the console's stylesheet is set under 12px", () => {
+	const css = readFileSync(new URL("../static/console.css", import.meta.url), "utf8");
+	const root = Number(/html \{[^}]*font-size: (\d+)px/.exec(css)?.[1]);
+	assert.equal(root, 15);
+	const small = [...css.matchAll(/([^{}]+)\{[^}]*font-size: ([\d.]+)rem/g)].filter((m) => Number(m[2]) * root < 12).map((m) => m[1]!.trim());
+	assert.deepEqual(small, []);
 });

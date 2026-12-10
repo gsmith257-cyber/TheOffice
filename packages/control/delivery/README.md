@@ -14,7 +14,7 @@
 
 ## Decisions where the spec is silent
 
-- The metric registry is PR-15b's. Until it lands, `registerMetric` fills the `metric` table by name and `recordReading` appends `metric_reading` rows. PR-15b replaces both with its data dictionary and sources.
+- The metric registry is PR-15b's. Until it lands, `registerMetric` fills the `metric` table by name and `recordReading` appends `metric_reading` rows. A reading's business is one of its entity's, which a foreign key on `business (id, entity)` holds for every writer. PR-15b replaces both with its data dictionary and sources.
 - The verdict reads each key result's latest reading at or before its own deadline. A reading older than `accountability.kr_data_max_age_days` decides nothing (`no_data`).
 - A ticket's owner is the venture's GM until triage. Due times count from filing, and from reopening for a reopened ticket.
 - `fixers` holds every role that ever held the ticket's claim, whichever update set it. A reopened ticket keeps them.
@@ -35,3 +35,4 @@
 |---|---|
 | `pnpm --filter @theoffice/control-delivery test` | `tsc` |
 | `DATABASE_URL=... pnpm --filter @theoffice/control-delivery test:db` | `delivery.db.test.ts`: G-53's key-result rules, an objective nobody marks achieved by hand, SOD-11, G-54's verification and lifecycle, and the S1's P0 task and checkout hold, each through control and directly against the database |
+| `DATABASE_URL=... node packages/control/delivery/mutations.ts` | breaks one PR-12d rule at a time in a temporary copy of the repository, in core, the migration, control, the board and its stylesheet, and fails unless the core, delivery or board tests catch each break. `--check` only checks that each target text appears once |

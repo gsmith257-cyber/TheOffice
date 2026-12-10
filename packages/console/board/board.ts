@@ -9,7 +9,8 @@ import { type Html, h, role } from "../page.ts";
 export type KeyResultView = { metric: string; baseline: number; target: number; deadline: string; value: number | null; asOf: string | null; progress: number; pace: number; atRisk: boolean };
 export type ObjectiveView = { id: string; level: string; statement: string; state: string; deadline: string; krs: KeyResultView[] };
 export type TicketCard = { id: string; summary: string | null; kind: string; severity: Severity; state: TicketState; owner: string; filedAt: string; dueAt: string | null; p0: boolean; holdsCheckout: boolean };
-export type TaskRow = { id: string; type: string; state: string; holder: string; deadline: string; p0: boolean };
+// A task is held by the role whose run is open on it, and by its owner while no run is.
+export type TaskRow = { id: string; type: string; state: string; holder: string; run: string | null; deadline: string; p0: boolean };
 export type HoldRow = { id: string; kind: string; since: string };
 export type Board = { id: string; name: string; stage: string; at: string; checkoutHeld: boolean; objectives: ObjectiveView[]; tickets: TicketCard[]; done: { closed: number; duplicate: number; wont_fix: number }; tasks: TaskRow[]; holds: HoldRow[] };
 export type VentureRow = { id: string; name: string; stage: string; objectives: Record<string, number>; atRisk: number; s1: number; s2: number; checkoutHeld: boolean };
@@ -79,8 +80,10 @@ export async function boardOf(pool: pg.Pool, entity: string, business: string, a
 		),
 		pool.query("select state, count(*)::int as n from ticket where business = $1 and state in ('closed', 'duplicate', 'wont_fix') and changed_at > $2::timestamptz - interval '7 days' group by state", [business, at]),
 		pool.query(
-			`select k.id, tt.name as type, k.state, r.name as holder, k.deadline, exists (select from ticket x where x.p0_task = k.id) as p0
+			`select k.id, tt.name as type, k.state, coalesce(rr.name, r.name) as holder, a.id as run, k.deadline, exists (select from ticket x where x.p0_task = k.id) as p0
 			from task k join task_type tt on tt.id = k.task_type join role r on r.id = k.owner_role
+			left join lateral (select id, role from agent_run where task = k.id and finished_at is null order by started_at desc, id desc limit 1) a on true
+			left join role rr on rr.id = a.role
 			where k.business = $1 and k.state in ${LIVE} order by p0 desc, k.deadline, k.id`,
 			[business],
 		),
@@ -91,7 +94,7 @@ export async function boardOf(pool: pg.Pool, entity: string, business: string, a
 		id: b.id, name: b.name, stage: b.state, at, checkoutHeld: b.held, objectives: objs,
 		tickets: tickets.rows.map((t) => ({ id: t.id, summary: t.summary, kind: t.kind, severity: t.severity, state: t.state, owner: t.owner, filedAt: iso(t.filed_at), dueAt: t.due_at ? iso(t.due_at) : null, p0: t.p0 === true, holdsCheckout: holdsCheckout(t) })),
 		done: { closed: count.closed ?? 0, duplicate: count.duplicate ?? 0, wont_fix: count.wont_fix ?? 0 },
-		tasks: tasks.rows.map((k) => ({ id: k.id, type: k.type, state: k.state, holder: k.holder, deadline: iso(k.deadline), p0: k.p0 })),
+		tasks: tasks.rows.map((k) => ({ id: k.id, type: k.type, state: k.state, holder: k.holder, run: k.run, deadline: iso(k.deadline), p0: k.p0 })),
 		holds: holds.rows.map((x) => ({ id: x.id, kind: x.kind, since: iso(x.placed_at) })),
 	};
 }
@@ -164,7 +167,7 @@ ${b.checkoutHeld ? h`<p class="banner stop" role="status">Checkout is held. An S
 ${b.tickets.length ? (view === "table" ? ticketTable(b) : ticketBoard(b)) : h`<p class="empty">No open tickets.</p>`}
 <p class="sub">In the last 7 days: ${b.done.closed} closed, ${b.done.duplicate} duplicates, ${b.done.wont_fix} not fixed.</p></section>
 <section class="panel" aria-labelledby="tasks"><h2 id="tasks">Tasks in flight <span class="sub">${b.tasks.length}${p0 ? `, ${p0} P0` : ""}</span></h2>${b.tasks.length
-	? h`<div class="table-wrap"><table class="inflight"><thead><tr><th scope="col">Task</th><th scope="col">Type</th><th scope="col">Held by</th><th scope="col">State</th><th scope="col">Due</th></tr></thead><tbody>${b.tasks.map((t) => h`<tr><th scope="row"><span class="id">${t.id}</span>${t.p0 ? h` <span class="pill stop">P0</span>` : ""}</th><td>${t.type}</td><td><span class="label">held by </span>${role(t.holder)}</td><td>${t.state}</td><td>${due({ dueAt: t.deadline }, b.at)}</td></tr>`)}</tbody></table></div>`
+	? h`<div class="table-wrap"><table class="inflight"><thead><tr><th scope="col">Task</th><th scope="col">Type</th><th scope="col">Held by</th><th scope="col">State</th><th scope="col">Due</th></tr></thead><tbody>${b.tasks.map((t) => h`<tr><th scope="row"><span class="id">${t.id}</span>${t.p0 ? h` <span class="pill stop">P0</span>` : ""}</th><td>${t.type}</td><td><span class="label">held by </span>${role(t.holder)}${t.run ? h` <span class="id">${t.run}</span>` : ""}</td><td>${t.state}</td><td>${due({ dueAt: t.deadline }, b.at)}</td></tr>`)}</tbody></table></div>`
 	: h`<p class="empty">No tasks in flight.</p>`}</section>
 <section class="panel" aria-labelledby="holds"><h2 id="holds">Open holds</h2>${b.holds.length || b.checkoutHeld
 	? h`<ul class="holds-list">${b.checkoutHeld ? h`<li><strong>Checkout</strong> <span class="sub">held by an open S1 ticket until its fix ships</span></li>` : ""}${b.holds.map((x) => h`<li><strong>${x.kind}</strong> <span class="sub">since ${date(x.since)}</span> <span class="id">${x.id}</span></li>`)}</ul>`

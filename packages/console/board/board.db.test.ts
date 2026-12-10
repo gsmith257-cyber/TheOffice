@@ -105,3 +105,22 @@ test("Board: the ticket columns are one tab stop with a key guide, and the table
 	assert.equal(ids(board).length, 6);
 	assert.match(table, /<th scope="row"><span class="summary">Receipt email shows the wrong plan<\/span> <span class="id">tkt_\w+<\/span><\/th><td><span class="pill sev-s2"[^>]*>S2<\/span><\/td><td>In progress<\/td>/);
 });
+
+// Changes the seeded venture, so it runs last.
+test("Board: only the venture's own holds, a P0 mark only while its task is in flight, and each task held by its claimant", async () => {
+	const [mine, theirs] = [newId("hold"), newId("hold")];
+	await w.s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'business', $2, 'compliance', 'fixture'), ($3, 'business', $4, 'compliance', 'fixture')", [mine, f.biz, theirs, f.other]);
+	// A claimed task is held by the role whose run is open on it, and the run is named.
+	const run = newId("agent_run");
+	await w.s.admin.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [run, w.task, w.role.gm, w.entity]);
+	await w.s.admin.query("update task set state = 'claimed' where id = $1", [w.task]);
+	await w.s.admin.query("update task set state = 'cancelled' where id = $1", [f.tickets.s1.p0_task]);
+	const html = (await c.get(`/ventures/${f.biz}`)).html;
+	assert.match(html, new RegExp(`<span class="id">${mine}</span>`));
+	assert.doesNotMatch(html, new RegExp(theirs));
+	assert.doesNotMatch(columns(html).new!, /pill stop">P0/);
+	const tasks = html.split('id="tasks"')[1]!.split("</section>")[0]!;
+	assert.match(tasks, /Tasks in flight <span class="sub">1<\/span>/);
+	assert.match(tasks, new RegExp(`${w.task}</span></th><td>[^<]+</td><td><span class="label">held by </span>GM <span class="id">${run}</span></td><td>claimed</td>`));
+	assert.doesNotMatch((await c.get(`/ventures/${f.biz}?view=table`)).html, /pill stop">P0/);
+});

@@ -68,6 +68,24 @@ const venture = (x: Record<string, unknown> = {}) => ({
 // A checkout call's record, as the executor commits it before the call leaves (G-70).
 const checkout = (business: string, connector: string, operation = "checkout") =>
 	sql(executor, "select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2), $4)", [newId("event"), w.entity, business, { connector, operation, request_sha256: "0".repeat(64) }]);
+// The same record written back by a restore under the write freeze, in a transaction rolled back afterwards.
+async function restored(business: string, connector: string): Promise<string> {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("update write_freeze set frozen = true");
+		await c.query(
+			"insert into event (id, chain, seq, type, at, entity, business, actor, policy_version, payload, prev_hash, hash) values ($1, 'general', 1000000, 'provider.called', now(), $2, $3, 'office_executor', (select id from policy_version where entity = $2), $4, repeat('0', 64), repeat('f', 64))",
+			[newId("event"), w.entity, business, { connector, operation: "checkout", request_sha256: "0".repeat(64) }],
+		);
+		return "ok";
+	} catch (e) {
+		return (e as { code: string }).code;
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+}
 
 test("G-53: a key result without a registered metric, a numeric target or a deadline is refused", async () => {
 	assert.equal(reason(await d.propose(venture({ key_results: [kr({ metric: "vibes" })] }))), "unregistered_metric");
@@ -110,6 +128,8 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 45, as_of: "2026-01-20T00:00:00.000Z" }));
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
 	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 30, as_of: "2026-01-31T00:00:00.000Z" }));
+	// A reading's business belongs to its entity, by direct SQL too (v1's probe F).
+	assert.equal(await sql(s.control, "insert into metric_reading (metric, entity, business, value, as_of) values ('paying_customers', $1, $2, 1, now())", [w.other, w.a]), "23503");
 	// The metric misses the target, so neither control's role nor anyone else's update makes it achieved.
 	assert.equal(await sql(s.control, "update objective set state = 'achieved', decided_at = now() where id = $1", [o.objective]), "23514");
 	assert.equal(await sql(s.control, "update objective set state = 'dropped', decided_at = now() where id = $1", [o.objective]), "23514");
@@ -122,14 +142,31 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	// deadline moves either, and a draft cannot be created achieved.
 	const b = ok(await d.propose(venture({ by: w.gmB, business: w.b })));
 	ok(await d.approve({ entity: w.entity, objective: b.objective, by: w.ceo, at: "2026-01-02T00:00:00.000Z" }));
+	// Key results are set while the objective is a draft: an active one takes no more, by direct SQL either.
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), b.objective]), "23514");
 	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "paying_customers", value: 41, as_of: "2026-01-30T00:00:00.000Z" }));
 	assert.equal(await sql(s.control, "update objective set state = 'missed', decided_at = now() where id = $1", [b.objective]), "23514");
 	assert.deepEqual(ok(await d.decide({ entity: w.entity, objective: b.objective, at: "2026-02-01T00:00:00.000Z" })), { ok: true, state: "achieved" });
+	// A falling target is met at or below it: refunds from 300 bps to 100 are achieved at 90.
+	const fall = ok(await d.propose(venture({ by: w.gmB, business: w.b, statement: "Cut refunds to 1%", key_results: [kr({ metric: "refund_rate_bps", baseline: 300, target: 100 })] })));
+	ok(await d.approve({ entity: w.entity, objective: fall.objective, by: w.ceo, at: "2026-01-02T00:00:00.000Z" }));
+	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "refund_rate_bps", value: 90, as_of: "2026-01-30T00:00:00.000Z" }));
+	assert.deepEqual(ok(await d.decide({ entity: w.entity, objective: fall.objective, at: "2026-02-01T00:00:00.000Z" })), { ok: true, state: "achieved" });
+	// Its reading already meets the target, so only the deadline refuses a decision, through control and in the database.
 	const future = ok(await d.propose(venture({ deadline: "2099-01-01T00:00:00.000Z", key_results: [kr({ deadline: "2099-01-01T00:00:00.000Z" })] })));
 	ok(await d.approve({ entity: w.entity, objective: future.objective, by: w.director, at: "2026-01-02T00:00:00.000Z" }));
-	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 99, as_of: "2026-01-30T00:00:00.000Z" }));
+	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 99, as_of: "2026-02-15T00:00:00.000Z" }));
+	assert.equal((await s.admin.query("select objective_verdict($1) as v", [future.objective])).rows[0].v, "achieved");
+	assert.equal(reason(await d.decide({ entity: w.entity, objective: future.objective, at: "2026-02-16T00:00:00.000Z" })), "before_deadline");
 	assert.equal(await sql(s.control, "update objective set state = 'achieved', decided_at = now() where id = $1", [future.objective]), "23514");
 	assert.equal(await sql(s.control, "insert into objective (id, entity, business, level, statement, owner_role, deadline, state, approved_by, started_at, decided_at) values ($1, $2, $3, 'venture', 'x', $4, '2026-02-01Z', 'achieved', $5, now(), now())", [newId("objective"), w.entity, w.a, w.gm, w.director]), "23514");
+	// An objective is approved with one to three key results, by direct SQL too.
+	const bare = newId("objective");
+	assert.equal(await sql(s.control, "insert into objective (id, entity, business, level, statement, owner_role, deadline) values ($1, $2, $3, 'venture', 'x', $4, '2026-03-01Z')", [bare, w.entity, w.a, w.gm]), "ok");
+	const activate = () => sql(s.control, "update objective set state = 'active', approved_by = $2, started_at = now() where id = $1", [bare, w.director]);
+	assert.equal(await activate(), "23514");
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'paying_customers', 12, 40, '2026-03-01Z')", [newId("key_result"), bare]), "ok");
+	assert.equal(await activate(), "ok");
 	assert.equal(reason(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "", at: "2026-01-03T00:00:00.000Z" })), "no_reason");
 	ok(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "The venture moved to a subscription model", at: "2026-01-03T00:00:00.000Z" }));
 	assert.equal(await sql(s.control, "update objective set approved_by = null where id = $1", [b.objective]), "23514");
@@ -199,6 +236,10 @@ test("G-54: a ticket closes only when the check that found it passes on the rele
 	assert.equal((await s.admin.query("select due_at from ticket where id = $1", [other.ticket])).rows[0].due_at, null);
 	const filed = (await s.admin.query("select payload ->> 'due_at' as due from event where type = 'ticket.transitioned' and payload ->> 'ticket' = $1 and payload ->> 'from' = 'none'", [t])).rows[0].due;
 	assert.deepEqual([filed, ((await s.admin.query("select due_at from ticket where id = $1", [t])).rows[0].due_at as Date).toISOString()], ["2026-12-09T10:00:00.000Z", "2026-12-09T12:00:00.000Z"]);
+	// Triage a day after filing still counts the due time from filing.
+	const late = ok(await d.file({ entity: w.entity, business: w.a, by: w.qa, kind: "bug", severity: "S3", breaks: [], summary: "Invoice PDF is blank", source: "release_check", found_by: "release check: invoices", evidence: { x: 1 }, key_result: null, at: "2026-12-07T10:00:00.000Z" }));
+	ok(await d.triage({ entity: w.entity, ticket: late.ticket, by: w.qa, severity: "S2", breaks: [], owner: w.dev, at: "2026-12-08T09:00:00.000Z" }));
+	assert.equal(((await s.admin.query("select due_at from ticket where id = $1", [late.ticket])).rows[0].due_at as Date).toISOString(), "2026-12-09T10:00:00.000Z");
 });
 
 test("G-54: by direct SQL, each move changes only its own columns, an owner is a role of the ticket's venture, and an S1 is filed with its P0 task", async () => {
@@ -224,6 +265,7 @@ test("G-54: by direct SQL, each move changes only its own columns, an owner is a
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.ceo]), "23514");
 	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, breaks, summary) values ($1, $2, $3, 'S1', '{checkout}', 'x')", [newId("ticket"), w.b, w.gmB]), "23514");
 	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, summary) values ($1, $2, $3, 'S3', 'x')", [newId("ticket"), w.b, w.gm]), "23514");
+	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, summary, state, due_at) values ($1, $2, $3, 'S3', 'x', 'triaged', now())", [newId("ticket"), w.b, w.gmB]), "23514");
 	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, summary) values ($1, $2, $3, 'S3', 'x')", [newId("ticket"), w.b, w.gmB]), "ok");
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.dev]), "ok");
 });
@@ -250,6 +292,8 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	assert.equal(await checkout(w.a, w.con, "Checkout"), "23514");
 	assert.equal(await checkout(w.a, w.con, "retrieve_session"), "ok");
 	assert.equal(await checkout(w.b, w.conB), "ok");
+	// A restore under the write freeze replays history, so the hold lets the checkout record it brings back through.
+	assert.equal(await restored(w.a, w.con), "ok");
 	ok(await d.triage({ entity: w.entity, ticket: t.ticket, by: w.qa, severity: "S1", breaks: ["checkout"], owner: w.dev, at }));
 	assert.equal((await s.admin.query("select p0_task from ticket where id = $1", [t.ticket])).rows[0].p0_task, t.p0_task);
 	// Triage hands the P0 task to the ticket's new owner.
@@ -272,5 +316,9 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	await s.admin.query("insert into ticket (id, business, owner_role, severity, breaks) values ($1, $2, $3, 'S1', '{security}')", [bare, w.b, w.gmB]);
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now() where id = $1", [bare]), "23514");
 	assert.equal(await d.checkoutHeld(w.b), false);
+	// An S1 that breaks customer data holds checkout too.
+	ok(await d.file({ entity: w.entity, business: w.b, by: null, kind: "bug", severity: "S1", breaks: ["customer_data"], summary: "Order export shows other customers' emails", source: "synthetic_check", found_by: "synthetic check: export", evidence: { leak: true }, key_result: null, at }));
+	assert.equal(await d.checkoutHeld(w.b), true);
+	assert.equal(await checkout(w.b, w.conB), "23514");
 	assert.equal(reason(await d.file({ entity: w.entity, business: w.a, by: w.qa, kind: "bug", severity: "S1", breaks: [], summary: "x", source: "release_check", found_by: "x", evidence: { x: 1 }, key_result: null, at })), "bad_breaks");
 });

@@ -14,10 +14,13 @@ create table metric (
 );
 
 -- A metric's value for one scope as of a time. Nobody updates a reading: a correction is a later row for the same time.
+-- A venture's reading names the venture's own entity.
+alter table business add constraint business_id_entity unique (id, entity);
 create table metric_reading (
 	metric text not null references metric,
 	entity text not null references entity,
 	business text references business,
+	foreign key (business, entity) references business (id, entity),
 	value bigint not null,
 	as_of timestamptz not null,
 	recorded_at timestamptz not null default now()

@@ -88,7 +88,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 button.link { background: none; border: 0; padding: 0; font-weight: 500; text-decoration: underline; text-underline-offset: 0.18em; }
 form.inline { display: inline; }
 
-.pill { display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 0.05rem 0.5rem; border-radius: 99px; background: oklch(92.5% 0.012 165); color: var(--ink-2); }
+.pill { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 0.05rem 0.5rem; border-radius: 99px; background: oklch(92.5% 0.012 165); color: var(--ink-2); }
 .pill.stop { background: var(--stop-tint); color: var(--stop); }
 .pill.ok { background: var(--ok-tint); color: oklch(38% 0.09 155); }
 .pill.warn { background: oklch(95% 0.04 80); color: oklch(42% 0.1 65); }
