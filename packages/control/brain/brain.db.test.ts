@@ -192,12 +192,14 @@ test("Unit: business B's GM cannot retrieve business A's claims, even with an ex
 	assert.deepEqual(own.hits.map((h) => h.path), [`${A}/vendors/lisbon-warehouse.md`]);
 });
 
-test("Unit: a hit from a scope the caller may not read is dropped, even when the worker returns one", async () => {
+test("Unit: a hit from a scope the caller did not ask for is dropped, even when the worker returns one and the caller may read it", async () => {
 	const { b } = await setup((w) => ({ ...w, search: (q) => w.search({ ...q, scopes: [A, B] }) }));
 	const text = "The Lisbon warehouse ships wholesale candles on Thursdays only.";
 	await publish(b, role.gmA, role.directorA, draft(`${A}/vendors/lisbon-warehouse.md`, A, "Lisbon warehouse shipping day", text));
 	const found = value(await b.search({ role: role.gmB, scopes: [B], query: text, limit: 10, mode: "historical", at: T0 }));
 	assert.deepEqual(found.hits, []);
+	const ceo = value(await b.search({ role: role.ceo, scopes: [B], query: text, limit: 10, mode: "historical", at: T0 }));
+	assert.deepEqual(ceo.hits, [], "the CEO reads A, but asked for B only");
 });
 
 test("Unit: a hit whose passage is not in the claim control reads again is dropped, and a repeated hit comes back once", async () => {
