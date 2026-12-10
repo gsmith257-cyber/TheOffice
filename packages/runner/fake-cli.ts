@@ -3,7 +3,7 @@
 // servers it was given, a session file on disk unless --no-session-persistence or --ephemeral, subagent text only with
 // --forward-subagent-text, a plugin from --plugin-dir, and the managed hooks in a managed-settings.json next to this
 // file, run as the hooks reference says (code.claude.com/docs/en/hooks.md, read 7 December 2026). The prompt carries the
-// steps to act out after a `FAKE:` marker, as JSON. FAKE_IGNORE_TOOLS=1 makes it load the default built-in tools
+// steps to act out after a `FAKE:` marker, as JSON on the rest of that line. FAKE_IGNORE_TOOLS=1 makes it load the default built-in tools
 // whatever --tools says, as a CLI that ignored the flag would.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,7 +31,7 @@ const val = (f: string) => (argv.indexOf(f) >= 0 ? argv[argv.indexOf(f) + 1]! : 
 const prompt = codex ? argv[argv.length - 1]! : val("-p")!;
 const steps: Step[] = (() => {
 	const at = prompt.indexOf("FAKE:");
-	return at < 0 ? [] : JSON.parse(prompt.slice(at + 5));
+	return at < 0 ? [] : JSON.parse(prompt.slice(at + 5).split("\n", 1)[0]!);
 })();
 const stream: string[] = [];
 const emit = (e: unknown) => {
@@ -104,6 +104,8 @@ if (!codex && prompt.startsWith("/")) {
 }
 
 let failed = false;
+// The bytes of each tool result, for FAKE_USAGE_MODEL below.
+const results: number[] = [];
 let n = 0;
 for (const s of steps) {
 	const id = `toolu_${++n}`;
@@ -111,6 +113,7 @@ for (const s of steps) {
 		const name = codex ? s.tool : `mcp__office__${s.tool}`;
 		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input: s.input }] } });
 		const r = await office.ask("tools/call", { name: s.tool, arguments: s.input });
+		results.push(Buffer.byteLength(JSON.stringify(r.result ?? r.error), "utf8"));
 		emit({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: id, content: r.result ?? r.error, is_error: !!r.error || (r.result as { isError?: boolean })?.isError === true }] } });
 	} else if ("builtin" in s) {
 		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name: s.builtin, input: s.input }] } });
@@ -138,7 +141,17 @@ for (const s of steps) {
 }
 office.close();
 if (codex) emit(failed ? { type: "turn.failed", error: { message: "failed" } } : { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } });
-else emit({ type: "result", subtype: failed ? "error_during_execution" : "success", is_error: failed, num_turns: steps.length, usage: { input_tokens: 10, output_tokens: 5 } });
+else emit({ type: "result", subtype: failed ? "error_during_execution" : "success", is_error: failed, num_turns: steps.length, usage: process.env.FAKE_USAGE_MODEL ? modelled() : { input_tokens: 10, output_tokens: 5 } });
+
+// FAKE_USAGE_MODEL=1 reports the usage model of build plan PR-12b's Perf item: each turn sends the whole context again,
+// the prompt and every tool result so far, at one token per three UTF-8 bytes, and writes 200 tokens. A session with
+// n tool calls has n + 1 turns.
+function modelled() {
+	const tok = (bytes: number) => Math.ceil(bytes / 3);
+	let input = 0;
+	for (let k = 0; k <= results.length; k++) input += tok(Buffer.byteLength(prompt, "utf8")) + results.slice(0, k).reduce((n, b) => n + tok(b), 0);
+	return { input_tokens: input, output_tokens: 200 * (results.length + 1) };
+}
 
 // The session file the real tools keep unless told not to.
 const home = codex ? process.env.CODEX_HOME : process.env.CLAUDE_CONFIG_DIR;

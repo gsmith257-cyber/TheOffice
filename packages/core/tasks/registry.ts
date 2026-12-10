@@ -14,6 +14,10 @@ export const REUSABLE_KINDS = ["legal", "brand", "design", "code", "infra", "ven
 // The command a development session opens with (G-80).
 export const POTETO_MODE = "/pstack:poteto-mode";
 
+// The scheduler's priority classes, most urgent first (docs/spec/14-operating-loop.md#scheduling-and-usage).
+export const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
 export type Budget = { calls: number; tokens: number; usage_bps: number };
 // How a result is accepted: a named deterministic check in accept.ts, a reviewer model of a tier, or a person.
 export type Acceptance = { kind: "check"; check: string } | { kind: "reviewer"; tier: Tier } | { kind: "person"; role: string };
@@ -30,6 +34,8 @@ export type TaskType = {
 	sandbox: boolean;
 	reusable_kind: (typeof REUSABLE_KINDS)[number] | null;
 	tier: Tier;
+	// The most urgent class its tasks open in: the file's `priority`, else P2. adhoc's is P2.
+	priority: Priority;
 	budget: Budget;
 	// The agent tools its runs are granted.
 	tools: readonly string[];
@@ -66,7 +72,7 @@ export type Context = {
 	read(path: string): string | null;
 };
 
-const FIELDS = ["name", "role", "skill", "opens_with", "sandbox", "reusable_kind", "tier", "budget", "tools", "input", "output", "acceptance", "eval_set", "playbook"];
+const FIELDS = ["name", "role", "skill", "opens_with", "sandbox", "reusable_kind", "tier", "priority", "budget", "tools", "input", "output", "acceptance", "eval_set", "playbook"];
 const ADHOC_FIELDS = ["name", "usual_budget", "tools", "acceptance", "output", "playbook"];
 const CUSTOMER = new Set<DataClass>(["customer_personal", "payment_reference"]);
 // The agent tools that never move money. Every other tool can, so a task type granted one touches money whatever its
@@ -188,6 +194,7 @@ function taskType(path: string, text: string, raw: unknown, ctx: Context, checks
 		sandbox: f.sandbox as boolean,
 		reusable_kind: f.reusable_kind === null ? null : oneOf(f.reusable_kind, REUSABLE_KINDS, "reusable_kind"),
 		tier: oneOf(f.tier, TIERS, "tier"),
+		priority: "priority" in f ? oneOf(f.priority, PRIORITIES, "priority") : "P2",
 		budget: budget(f.budget, "budget"),
 		tools: granted,
 		input,
@@ -219,7 +226,7 @@ function adhocRules(text: string, raw: unknown, ctx: Context): Omit<Adhoc, "type
 	const b = { calls: half(usual.calls), tokens: half(usual.tokens), usage_bps: half(usual.usage_bps) };
 	const book = playbook(f.playbook, ctx);
 	const sha256 = contentHash([["adhoc.json", text], [book.file, book.text]]);
-	return { budget: b, base: { reusable_kind: null, budget: b, tools: granted, input, output: out, acceptance: accept, playbook: book, touches: touches(input, out.schema, granted), adhoc: true, sha256 } };
+	return { budget: b, base: { reusable_kind: null, priority: "P2", budget: b, tools: granted, input, output: out, acceptance: accept, playbook: book, touches: touches(input, out.schema, granted), adhoc: true, sha256 } };
 }
 
 export function loadRegistry(files: readonly TaskTypeFile[], ctx: Context, checks: readonly string[] = Object.keys(CHECKS)): { ok: true; registry: Registry } | { ok: false; errors: string[] } {
@@ -265,6 +272,15 @@ export function loadRegistry(files: readonly TaskTypeFile[], ctx: Context, check
 		return { ...rules.base, name: "adhoc", role, skill: name, opens_with: opens, sandbox: opens !== null, tier: oneOf(skill.tier, TIERS, `${name}'s tier`), eval_set: { file: "", pass_bps: 10_000, cases: [] } };
 	};
 	return { ok: true, registry: { types, adhoc: { budget: rules.budget, type } } };
+}
+
+// A task's priority class (docs/spec/14-operating-loop.md#scheduling-and-usage): its task type's, or a lower one the
+// caller asks for, never a higher one. So only a P0 task type opens P0 work, which no per-role cap refuses.
+export function taskClass(t: Pick<TaskType, "name" | "priority">, asked: unknown): { ok: true; priority: Priority } | { ok: false; reason: "bad_priority" | "priority_above_type"; message: string } {
+	if (asked === undefined) return { ok: true, priority: t.priority };
+	if (!PRIORITIES.includes(asked as Priority)) return { ok: false, reason: "bad_priority", message: `${String(asked)} is not a priority class` };
+	const p = asked as Priority;
+	return PRIORITIES.indexOf(p) < PRIORITIES.indexOf(t.priority) ? { ok: false, reason: "priority_above_type", message: `${t.name} opens at ${t.priority} or lower, not ${p}` } : { ok: true, priority: p };
 }
 
 // A hire names one skill, and every task type in it must name that skill (docs/spec/06-agents-and-models.md#hiring-workers).

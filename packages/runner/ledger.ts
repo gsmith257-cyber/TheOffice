@@ -60,16 +60,21 @@ function accountOf(r: Record<string, unknown>): Account {
 
 // Each account with what the ledger holds for agent runs in its week, and for the runs the tool's last report may not
 // cover: those still running when it came, or started since. The week runs to week_resets_at as the tool last reported
-// it; with no report, the last seven days.
+// it; with no report, or a reset more than seven days ahead, which names no week (usage.ts weekStart), the last seven
+// days.
 const ACCOUNTS = `select a.*, coalesce(u.agent_bps, 0) as agent_bps, coalesce(u.since_report_bps, 0) as since_report_bps
 	from plan_account a left join lateral (
 		select sum(coalesce(p.used_bps, p.estimate_bps)) as agent_bps,
 			sum(coalesce(p.used_bps, p.estimate_bps)) filter (where a.reported_at is null or r.finished_at is null or r.finished_at > a.reported_at) as since_report_bps
 		from plan_usage p join agent_run r on r.id = p.run where p.account = a.id and p.reserved_at >
-			case when a.week_resets_at is null then $2::timestamptz - interval '7 days'
+			case when a.week_resets_at is null or a.week_resets_at > $2::timestamptz + interval '7 days' then $2::timestamptz - interval '7 days'
 			when a.week_resets_at > $2 then a.week_resets_at - interval '7 days' else a.week_resets_at end
 	) u on true
-	where a.id = any($1) order by a.route_order`;
+	where $1::text[] is null or a.id = any($1) order by a.route_order`;
+
+// The accounts named, or every plan account with null, as usage.ts counts them. The loop's watchdog reads them all, as
+// office_control, so its routes check counts each account as the runner places on it.
+export const readAccounts = async (db: pg.Pool | pg.ClientBase, now: number, ids: readonly string[] | null = null): Promise<Account[]> => (await db.query(ACCOUNTS, [ids, new Date(now)])).rows.map(accountOf);
 
 const event = (c: pg.ClientBase, type: string, x: { entity: string; business: string | null; task: string; role: string }, payload: Record<string, unknown>) =>
 	c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, x.entity, x.business, payload, x.role, x.task]);
@@ -94,13 +99,13 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 	const ids = configured.map((a) => a.id);
 	return {
 		async accounts(now) {
-			return (await pool.query(ACCOUNTS, [ids, new Date(now)])).rows.map(accountOf);
+			return readAccounts(pool, now, ids);
 		},
 		async start(s, now, holds) {
 			return tx(pool, async (c) => {
 				// Starts take every account in one order, so each sees the reservations of the ones before it.
 				await c.query("select from plan_account where id = any($1) order by id for update", [ids]);
-				if (!holds((await c.query(ACCOUNTS, [ids, new Date(now)])).rows.map(accountOf))) return false;
+				if (!holds(await readAccounts(c, now, ids))) return false;
 				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, $6, $7)", [s.run, s.task, s.role, s.entity, s.keySha256, s.sandbox, s.tools]);
 				await c.query("insert into plan_usage (run, account, priority, estimate_bps) values ($1, $2, $3, $4)", [s.run, s.account, s.priority, s.estimate_bps]);
 				await event(c, "agent_run.started", s, s.payload);

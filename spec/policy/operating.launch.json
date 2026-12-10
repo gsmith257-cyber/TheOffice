@@ -12,7 +12,8 @@
 	"plan_usage": {
 		"switch_at_bps": 8000,
 		"p0_p1_only_at_bps": 9500,
-		"builder_reserve_bps": 3000
+		"builder_reserve_bps": 3000,
+		"p3_after_week_bps": 7000
 	},
 	"staffing": {
 		"max_active_workers_per_venture": 5,

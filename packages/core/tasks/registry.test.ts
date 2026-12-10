@@ -1,7 +1,7 @@
 // Build plan PR-12a Unit items on registry load and hires, and G-35's and G-67's load-time rules.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkHire, loadRegistry, type Registry } from "./registry.ts";
+import { checkHire, loadRegistry, type Registry, taskClass } from "./registry.ts";
 import { ADHOC, context, evalSet, fileOf, files, object, taskType, text } from "./fixture.ts";
 
 const load = (...raws: Record<string, unknown>[]) => loadRegistry(files(...raws), context(files(...raws)));
@@ -194,4 +194,16 @@ test("G-36: adhoc's content hash covers adhoc.json and adhoc.md, and is the same
 	assert.equal(a.type({ role: "worker", skill: "support" }).sha256, was);
 	assert.notEqual(of({ ...ADHOC, usual_budget: { calls: 22, tokens: 60000, usage_bps: 20 } }).type({ role: "gm", skill: "gm" }).sha256, was, "adhoc.json");
 	assert.notEqual(of(ADHOC, { "adhoc.md": "# Ad hoc work, edited\n" }).type({ role: "gm", skill: "gm" }).sha256, was, "adhoc.md");
+});
+
+test("SF1: a task type's priority class is the one its file declares, else P2, and adhoc's is P2; a task may take a lower class, never a higher one", () => {
+	const r = registry(taskType("gm.daily_review", { priority: "P1" }), taskType("gm.weekly"));
+	const daily = r.types.get("gm.daily_review")!;
+	assert.deepEqual([daily.priority, r.types.get("gm.weekly")!.priority, r.adhoc.type({ role: "gm", skill: "gm" }).priority], ["P1", "P2", "P2"]);
+	assert.match(errors(taskType("gm.daily_review", { priority: "P5" })), /gm\.daily_review: priority must be one of P0, P1, P2, P3/);
+	assert.match(errors(taskType("gm.daily_review", { priority: null })), /gm\.daily_review: priority must be one of P0, P1, P2, P3/);
+	assert.deepEqual(taskClass(daily, undefined), { ok: true, priority: "P1" });
+	assert.deepEqual(taskClass(daily, "P1"), { ok: true, priority: "P1" });
+	assert.deepEqual(taskClass(daily, "P3"), { ok: true, priority: "P3" });
+	for (const [asked, reason] of [["P0", "priority_above_type"], ["P9", "bad_priority"], [null, "bad_priority"]] as const) assert.equal((taskClass(daily, asked) as { reason?: string }).reason, reason, String(asked));
 });

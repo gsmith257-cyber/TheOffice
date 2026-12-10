@@ -25,6 +25,7 @@ bps("p0_reserved_bps", p.p0_reserved_bps);
 bps("plan_usage.switch_at_bps", p.plan_usage?.switch_at_bps);
 bps("plan_usage.p0_p1_only_at_bps", p.plan_usage?.p0_p1_only_at_bps);
 bps("plan_usage.builder_reserve_bps", p.plan_usage?.builder_reserve_bps);
+bps("plan_usage.p3_after_week_bps", p.plan_usage?.p3_after_week_bps);
 if (!(p.plan_usage?.switch_at_bps < p.plan_usage?.p0_p1_only_at_bps)) errors.push("plan_usage must switch accounts before it limits work to P0 and P1");
 for (const k of ["s1_due_hours", "s2_due_days", "s3_due_days"]) positive(`tickets.${k}`, p.tickets?.[k]);
 const board = p.review_board ?? {};

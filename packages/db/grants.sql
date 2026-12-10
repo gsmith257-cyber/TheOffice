@@ -141,6 +141,8 @@ grant select on table external_transaction to office_audit;
 grant select on table external_transaction to office_console;
 grant select on table external_transaction to office_control;
 grant select, insert on table external_transaction to office_executor;
+grant select on table fan_out_limit to office_console;
+grant select on table fan_out_limit to office_control;
 grant select on table followup to office_console;
 grant select, insert on table followup to office_control;
 grant select on table followup to office_runner;
@@ -199,6 +201,7 @@ grant select on table payment_details to office_audit;
 grant select on table payment_details to office_console;
 grant select, insert on table payment_details to office_control;
 grant select on table plan_account to office_console;
+grant select on table plan_account to office_control;
 grant select, insert, update (used_bps, week_resets_at, paused_until, removed, reported_at) on table plan_account to office_runner;
 grant select on table plan_usage to office_console;
 grant select on table plan_usage to office_control;
@@ -373,6 +376,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('suspense.cleared', 'office_control', true, false),
 	('suspense.opened', 'office_control', true, false),
 	('task.cancelled', 'office_control', false, false),
+	('task.capped', 'office_control', false, false),
 	('task.claimed', 'office_control', false, false),
 	('task.created', 'office_control', false, false),
 	('task.done', 'office_control', false, false),
@@ -396,3 +400,5 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('worker.resized', 'office_control', false, false),
 	('worker.retired', 'office_control', false, false)
 on conflict (type) do update set inserter = excluded.inserter, accounting = excluded.accounting, needs_action_request = excluded.needs_action_request;
+insert into fan_out_limit (id, children_per_task, tree_depth) values (true, 5, 3)
+on conflict (id) do update set children_per_task = excluded.children_per_task, tree_depth = excluded.tree_depth;

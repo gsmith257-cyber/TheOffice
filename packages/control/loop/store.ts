@@ -10,6 +10,8 @@ import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
+import { readAccounts } from "../../runner/ledger.ts";
+import { usedBps, weekStart } from "../../runner/usage.ts";
 import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
@@ -53,6 +55,16 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 	} finally {
 		c.release();
 	}
+}
+
+// G-33: whether the daily review of a business is recorded missed on the control plane's day of `at`.
+export async function reviewMissed(db: pg.Pool | pg.ClientBase, x: { entity: string; business: string; tz: string; at: number }): Promise<boolean> {
+	const day = dayOf(x.at, x.tz);
+	const r = await db.query(
+		"select from cycle_run where entity = $1 and loop = 'venture.daily_review' and business = $2 and state = 'missed' and planned_at >= $3 and planned_at < $4",
+		[x.entity, x.business, iso(zoned(day, "00:00", x.tz)), iso(zoned(addDays(day, 1), "00:00", x.tz))],
+	);
+	return (r.rowCount ?? 0) > 0;
 }
 
 export function loop(cfg: LoopConfig) {
@@ -177,15 +189,9 @@ export function loop(cfg: LoopConfig) {
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
 
 	// G-33: a GM whose daily review of a business missed today dispatches no new P1 to P3 task for it that day.
-	// Customer obligations, P0, still run. PR-12a's task creation asks this before it creates a task.
+	// Customer obligations, P0, still run. control's open() asks reviewMissed before a GM creates a task.
 	async function mayCreateTask(business: string, priority: Priority, at: Instant): Promise<boolean> {
-		if (priority === "P0") return true;
-		const day = dayOf(Date.parse(at), cfg.tz);
-		const r = await pool.query(
-			"select from cycle_run where entity = $1 and loop = 'venture.daily_review' and business = $2 and state = 'missed' and planned_at >= $3 and planned_at < $4",
-			[entity, business, iso(zoned(day, "00:00", cfg.tz)), iso(zoned(addDays(day, 1), "00:00", cfg.tz))],
-		);
-		return r.rowCount === 0;
+		return priority === "P0" || !(await reviewMissed(pool, { entity, business, tz: cfg.tz, at: Date.parse(at) }));
 	}
 
 	async function snapshot(at: Instant, db: pg.Pool | pg.ClientBase = pool): Promise<Snapshot> {
@@ -202,17 +208,17 @@ export function loop(cfg: LoopConfig) {
 				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
 		});
 		const directors = new Set((await db.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
-		// Tasks carry no priority class until PR-12a's task system, so the P0 check reads none yet. A task was created when
-		// its task.created event was written.
+		// A task's priority class is the one it opened with (PR-12b); a task opened before it has none. A task was created when
+		// its task.created event was written, and a task outside any business is the entity's whose event opened it.
 		const tasks = (
 			await db.query(
-				`select t.id, tt.name as type, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
+				`select t.id, tt.name as type, t.priority, t.business, r.name as owner, t.owner_role as role, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
 				join role r on r.id = t.owner_role left join business b on b.id = t.business
 				left join (select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1) c on c.task = t.id
-				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or t.business is null)`,
+				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or (t.business is null and c.task is not null))`,
 				[entity],
 			)
-		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
+		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, role: String(t.role), priority: (t.priority as Priority | null) ?? null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
 		const feed = (await db.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
 		const exceptions = (
 			await db.query(
@@ -234,16 +240,28 @@ export function loop(cfg: LoopConfig) {
 				[entity],
 			)
 		).rows[0];
+		// Every plan account, counted as the runner counts it (PR-12b). The accounts serve every entity.
+		const accounts = (await readAccounts(db, now)).map((a) => ({
+			id: a.id,
+			used_bps: usedBps(a, now),
+			week_start: weekStart(a, now),
+			warning: a.state.kind === "removed" && a.state.reason === "warned",
+			suspended: a.state.kind === "removed" && a.state.reason === "suspended",
+		}));
+		// Cap hits in the lookback, each by the role at its cap and the control plane's day: one alert per role, cap and day
+		// until it leaves the window.
+		const caps = (await db.query("select payload, at from event where entity = $1 and type = 'task.capped' and at >= $2 order by seq", [entity, iso(now - LOOKBACK_MS)])).rows.map((r) => ({ cap: String(r.payload.cap), role: String(r.payload.role), day: dayOf(ms(r.at), cfg.tz) }));
 		return {
 			now,
+			day: dayOf(now, cfg.tz),
 			runs,
 			directors,
 			tasks,
-			// Plan accounts, cap hits, staffing requests and workers come with the runner (PR-12) and the task system (PR-12a).
-			accounts: [],
+			// Staffing requests and workers come with staffing (PR-12c).
+			accounts,
 			feed: { as_of: feed ? ms(feed) : null },
 			exceptions,
-			caps: [],
+			caps,
 			requests: [],
 			workers: [],
 			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
