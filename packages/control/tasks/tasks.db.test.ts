@@ -841,3 +841,34 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 	if (zone) assert.ok((await note(w2, gm, "P2", caps({ tz: zone.tz, now: () => zone.now }))).ok, `a new day in ${zone.tz}`);
 	assert.ok((await note(w2, gm, "P2", caps({ now: () => Date.now() + 86_400_000 }))).ok, "the next day");
 });
+
+// PR-12b fix round 1: adhoc's evaluation path, option B (G-36).
+test("an adhoc run borrows the passing evaluation of a registered task type of its skill, at half budget, and a reviewer judges its result", async () => {
+	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.gm, identity: "gm", skill: "gm", description: "Summarize the week's refund requests", deadline: deadline(), priority: "P2" });
+	assert.ok(a.ok, JSON.stringify(a));
+	const script = [{ tool: "report", input: { kind: "adhoc.result", body: { summary: "Three refunds, all under the limit" } } }];
+	const req = await tc.request(a.task, { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify(script)}` }] });
+	assert.ok(!("ok" in req), JSON.stringify(req));
+	const daily = registry.types.get("gm.daily_review")!;
+	assert.deepEqual(req.borrowed, [{ task_type: "gm.daily_review", task_type_sha256: daily.sha256, tools: daily.tools }]);
+	assert.deepEqual([req.maxTurns, req.estimate_bps], [registry.adhoc.budget.calls, registry.adhoc.budget.usage_bps]);
+	const evaluated = await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) });
+	// No record for the borrowed key yet: refused, as before.
+	assert.deepEqual(((await runAgent(req, evaluated)) as { reason?: string }).reason, "no_evaluation");
+	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
+	const key = evaluationKey(join(REPO, "roles"), { ...req, ...req.borrowed![0]! }, strong);
+	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), key, stage]);
+	const o = await runAgent(req, evaluated);
+	assert.equal(o.kind, "finished", JSON.stringify(o));
+	const started = (await events("agent_run.started")).at(-1);
+	assert.deepEqual([started.task_type, started.evaluation_key], ["adhoc", key]);
+	const asked = reviews.length;
+	assert.equal((await judged((o as { run: string }).run)).verdict.via, "reviewer");
+	assert.equal(reviews.length - asked, 1);
+	// A support adhoc has no registered support type that grants every adhoc tool, so it borrows nothing.
+	const b = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check the borrowed evaluation path", deadline: deadline(), priority: "P2" });
+	assert.ok(b.ok, JSON.stringify(b));
+	const sreq = await tc.request(b.task, { entity: w.entity, policy: "", sections: [] });
+	assert.ok(!("ok" in sreq), JSON.stringify(sreq));
+	assert.deepEqual(sreq.borrowed, []);
+});

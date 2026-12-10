@@ -40,6 +40,10 @@ export type RunRequest = {
 	// before it.
 	prompt: string;
 	maxTurns: number;
+	// An adhoc run's only evaluation path (G-36): the registered task types of its skill whose evaluation it may borrow
+	// (packages/core/tasks/adhoc.ts borrowable). The run starts when the key of one of them, recomputed with that type's
+	// name, content hash and tools, has passing records. Absent for a registered task type, whose own key counts.
+	borrowed?: readonly { task_type: string; task_type_sha256: string; tools: readonly string[] }[];
 };
 
 export type Deps = {
@@ -130,8 +134,10 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	const binding = bindingFor(d.registry, req.tier, placed.tool)!;
 	const beyond = req.data_classes.filter((c) => !binding.data_classes.includes(c));
 	if (beyond.length) return { kind: "refused", reason: "data_terms", message: `the ${req.tier} binding's data terms do not allow ${beyond.join(", ")}` };
-	const key = evaluationKey(d.rolesDir, req, binding);
-	if (!(await d.passedEvaluation(key))) return { kind: "refused", reason: "no_evaluation", message: `no passing replay, shadow and canary records for evaluation key ${key}` };
+	const keys = (req.borrowed ?? [req]).filter((b) => !noTaskTypeHash(b)).map((b) => evaluationKey(d.rolesDir, { ...req, ...b }, binding));
+	let key: string | null = null;
+	for (const k of keys) if (!key && (await d.passedEvaluation(k))) key = k;
+	if (!key) return { kind: "refused", reason: "no_evaluation", message: `no passing replay, shadow and canary records for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
 
 	const run = newId("agent_run");
 	const runKey = randomBytes(32).toString("hex");

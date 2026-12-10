@@ -6,7 +6,7 @@ import { randomInt } from "node:crypto";
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import { judge, type Reviewer, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
-import { adhocKey, filesImprovement } from "../../core/tasks/adhoc.ts";
+import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
 import type { Registry, TaskType } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
@@ -279,6 +279,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			data_classes: t.touches.data_classes,
 			prompt: b.briefing.text,
 			maxTurns: t.budget.calls,
+			...(t.adhoc ? { borrowed: borrowable(t, registry.types.values()).map((x) => ({ task_type: x.name, task_type_sha256: x.sha256, tools: x.tools })) } : {}),
 		};
 	}
 

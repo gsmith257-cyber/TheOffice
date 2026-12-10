@@ -3,6 +3,7 @@
 // description once case, punctuation, and every word that holds a digit (ids, amounts, dates) are set aside. A hyphen
 // joins the word it is in, so "e-mail" is "email"; other punctuation separates words.
 import { createHash } from "node:crypto";
+import type { TaskType } from "./registry.ts";
 
 export const ADHOC_REPEATS = 3;
 
@@ -23,3 +24,19 @@ export function adhocKey(role: string, skill: string, description: string): stri
 
 // Whether the nth time this work happened files the improvement item. Only the third does, so a fourth adds none.
 export const filesImprovement = (nth: number) => nth === ADHOC_REPEATS;
+
+// adhoc has no evaluation set of its own (G-36). An adhoc run borrows the passing evaluation of a registered task type
+// of the same skill that loads what the adhoc run loads: the same tier, so the same binding and its data terms, the same
+// sandbox and opening command, every tool adhoc grants, and every data class adhoc's schemas declare. The runner
+// recomputes each one's evaluation key with that type's name, content hash and tools (packages/runner/run.ts).
+export const borrowable = (adhoc: TaskType, types: Iterable<TaskType>): TaskType[] =>
+	[...types].filter(
+		(t) =>
+			!t.adhoc &&
+			t.skill === adhoc.skill &&
+			t.tier === adhoc.tier &&
+			t.sandbox === adhoc.sandbox &&
+			t.opens_with === adhoc.opens_with &&
+			adhoc.tools.every((x) => t.tools.includes(x)) &&
+			adhoc.touches.data_classes.every((c) => t.touches.data_classes.includes(c)),
+	);
