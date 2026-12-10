@@ -1,8 +1,9 @@
 // One agent run, start to finish (build plan PR-12, docs/spec/06-agents-and-models.md#runtime-contract). Every refusal
 // happens before the session starts and before any row is written: a skill the role may not run (G-67), a tier with no
-// binding or input beyond its data terms (G-37), a key with no passing evaluation (G-36), a command line that breaks the
-// start check (launch.ts), or no account with room (usage.ts, G-56). A started run always finishes: its transcript
-// streams through the redactor into the transcript store, and a run whose transcript did not store fails (G-72).
+// binding or input beyond its data terms (G-37), a task type with no content hash or a key with no passing evaluation
+// (G-36), a command line that breaks the start check (launch.ts), or no account with room (usage.ts, G-56). A started
+// run always finishes: its transcript streams through the redactor into the transcript store, and a run whose
+// transcript did not store fails (G-72).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -81,8 +82,12 @@ export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "t
 
 // A placement can lose a race to another run's start, which then places the run again (ledger.ts).
 const PLACEMENTS = 3;
+// A task type's content hash as the registry computes it. Any other value, missing or empty included, would key every
+// version of the task type alike, so the runner and the evaluation runner refuse it before they write anything.
+export const TASK_TYPE_HASH = /^[0-9a-f]{64}$/;
 
 export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
+	if (!TASK_TYPE_HASH.test(req.task_type_sha256)) return { kind: "refused", reason: "no_task_type_hash", message: `task_type_sha256 ${JSON.stringify(req.task_type_sha256)} is not the content hash of ${req.task_type}'s files` };
 	for (let i = 0; i < PLACEMENTS; i++) {
 		const o = await attempt(req, d);
 		if (o) return o;

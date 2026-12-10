@@ -30,6 +30,7 @@ function next(r: TaskTypeRow, p: LadderPolicy | null): string {
 	if (r.held) return "Held after an incident until that incident's review decides";
 	if (r.level === "L3") return "Agents handle only the exceptions code raises";
 	if (r.level === "L2") return p ? `L3 once code passes the evaluation set and replays the last ${p.l3_replay_runs} runs` : "L3 once code passes the evaluation set and the replay";
+	if (!r.levelRuns) return p ? `No runs at L1 yet. L2 needs ${p.l2_min_runs} runs with at least ${p.l2_min_accepted_bps / 100}% accepted` : "No runs at L1 yet";
 	return p ? `${r.levelRuns} of ${p.l2_min_runs} runs, ${rate(r.levelAccepted, r.levelRuns)} accepted of the ${p.l2_min_accepted_bps / 100}% needed for L2` : `${r.levelRuns} runs at L1, ${rate(r.levelAccepted, r.levelRuns)} accepted`;
 }
 

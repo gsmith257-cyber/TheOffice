@@ -50,6 +50,7 @@ const mutations: Mutation[] = [
 	["Should-fix 3: submit is a tool that never moves money", "registry.ts", '["query", "report", "consult", "propose_claim", "propose_improvement"]', '["query", "report", "submit", "consult", "propose_claim", "propose_improvement"]'],
 	["Should-fix 5: money in a list's items is not seen", "schema.ts", ": [s.items]) {", ": []) {"],
 	["Nit N1: a person acceptance may name an agent identity", "registry.ts", "need(!ctx.agents.includes(a.role as string),", "need(true,"],
+	["rv2 nit 1: a person acceptance may name a role no person holds", "registry.ts", "need(PERSON_ROLES.includes(a.role as string),", "need(true,"],
 	["Nit N3: a pattern that is not a regular expression throws past load", "schema.ts", "} catch {\n\t\tthrow new BadSchema(`${at}.pattern", "} catch (e) {\n\t\tthrow e;\n\t\tthrow new BadSchema(`${at}.pattern"],
 ];
 

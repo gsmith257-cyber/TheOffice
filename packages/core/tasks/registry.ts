@@ -73,6 +73,9 @@ const CUSTOMER = new Set<DataClass>(["customer_personal", "payment_reference"]);
 // schemas say: request_action and decide reach authority, and submit will create ledger corrections and change plans
 // (docs/spec/06-agents-and-models.md#runtime-contract).
 const NO_MONEY_TOOLS: readonly string[] = ["query", "report", "consult", "propose_claim", "propose_improvement"];
+// The people who accept a task type's results: the owner (docs/spec/04-authority.md#roles-at-launch) and counsel
+// (docs/spec/11-legal-compliance.md). Any other name, a misspelling included, would leave its tasks never done.
+const PERSON_ROLES: readonly string[] = ["owner", "counsel"];
 const NAME = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
 
 class Bad extends Error {}
@@ -102,6 +105,7 @@ function acceptance(v: unknown, checks: readonly string[], ctx: Context): Accept
 	if (a.kind === "person") {
 		need(typeof a.role === "string" && a.role, "acceptance.role names the person's role");
 		need(!ctx.agents.includes(a.role as string), `acceptance.role ${String(a.role)} is an agent identity: a person accepts, such as the owner`);
+		need(PERSON_ROLES.includes(a.role as string), `acceptance.role ${JSON.stringify(a.role)} is not a person role: ${PERSON_ROLES.join(" or ")}`);
 		return { kind: "person", role: a.role as string };
 	}
 	throw new Bad("acceptance.kind must be check, reviewer or person");

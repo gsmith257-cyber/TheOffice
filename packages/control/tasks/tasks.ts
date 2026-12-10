@@ -39,12 +39,16 @@ const STATE = "task_type = (select id from task_type where name = $1) and entity
 // entity whose task.created event opened it.
 const ENTITY = "coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1))";
 
-// A caller's scope: a business belongs to the entity named with it, or the call is refused before it writes anything.
-async function scoped(q: pg.Pool, entity: string, business: string | null): Promise<Refusal | null> {
-	if (business === null) return null;
-	const b = (await q.query("select entity from business where id = $1", [business])).rows[0];
-	if (!b) return refuse("unknown_business", `no business ${business}`);
-	return b.entity === entity ? null : refuse("entity_mismatch", `business ${business} belongs to ${b.entity}, not ${entity}`);
+// A caller's scope: the entity it names exists, and owns the business or the task the call acts on, or the call is
+// refused before it writes anything. A task's entity is ENTITY's.
+async function scoped(q: pg.Pool, entity: string, on: { business: string | null } | { task: string }): Promise<Refusal | null> {
+	const [what, id, owner] =
+		"task" in on ? [`task ${on.task}`, on.task, `select ${ENTITY} from task t left join business b on b.id = t.business where t.id = $2`] : [`business ${on.business}`, on.business, "select entity from business where id = $2"];
+	const r = (await q.query(`select exists (select from entity where id = $1) as known, (${owner}) as owner`, [entity, id])).rows[0];
+	if (!r.known) return refuse("unknown_entity", `no entity ${entity}`);
+	if (id === null) return null;
+	if (!r.owner) return "task" in on ? refuse("no_entity", `${what} has no business and no task.created event`) : refuse("unknown_business", `no ${what}`);
+	return r.owner === entity ? null : refuse("entity_mismatch", `${what} belongs to ${r.owner}, not ${entity}`);
 }
 
 const event = (c: pg.ClientBase, type: string, w: Who, payload: Record<string, unknown>) =>
@@ -113,7 +117,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (!t) return refuse("unknown_task_type", `${x.type} is not a registered task type`);
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
-		const wrong = await scoped(pool, x.entity, x.business);
+		const wrong = await scoped(pool, x.entity, { business: x.business });
 		if (wrong) return wrong;
 		const task = newId("task");
 		await tx(pool, async (c) => {
@@ -133,7 +137,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		}
 		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
 		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");
-		const wrong = await scoped(pool, x.entity, x.business);
+		const wrong = await scoped(pool, x.entity, { business: x.business });
 		if (wrong) return wrong;
 		const task = newId("task");
 		return tx(pool, async (c) => {
@@ -161,12 +165,15 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	}
 
 	// The runner's request for a task, built from its registered type: skill, role, tier, tools, budget, sandbox and the
-	// data classes its schemas declare, with the playbook and the task's input ahead of the briefing.
+	// data classes its schemas declare, with the playbook and the task's input ahead of the briefing. The run is the
+	// task's entity's: a caller of another entity is refused.
 	async function request(task: string, x: { entity: string; priority: Priority; briefing: string }): Promise<RunRequest | Refusal> {
 		const r = (await pool.query("select t.id, t.business, t.owner_role, t.input, tt.name, a.role, a.skill from task t join task_type tt on tt.id = t.task_type left join adhoc_work a on a.task = t.id where t.id = $1", [task])).rows[0];
 		if (!r) return refuse("unknown_task", `no task ${task}`);
 		const t = typeOf(r.name, r.role ? { role: r.role, skill: r.skill } : null);
 		if (!t) return refuse("unknown_task_type", `${r.name} is not a registered task type`);
+		const wrong = await scoped(pool, x.entity, { task });
+		if (wrong) return wrong;
 		return {
 			task,
 			task_type: t.name,
@@ -282,7 +289,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const t = registry.types.get(s.task_type);
 		if (!t) return refuse("unknown_task_type", `${s.task_type} is not a registered task type`);
 		if (e.kind === "incident_reviewed" && !by) return refuse("no_reviewer", "an incident review names its reviewer");
-		const wrong = await scoped(pool, s.entity, s.business);
+		const wrong = await scoped(pool, s.entity, { business: s.business });
 		if (wrong) return wrong;
 		return tx(pool, async (c) => {
 			const before = await rung(c, s, t);
