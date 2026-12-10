@@ -85,7 +85,7 @@ See [the refund window decision](../decisions/refund-window.md).
 ## Writing
 
 - Only `control`'s brain publisher writes the brain. Agents call `propose_claim`, and reviewers verify through `control`. The author can never be the verifier.
-- Each write is one git commit. Its message names the event id and the actor, so the git history is the brain's audit trail. `control` appends the event after the commit lands. A commit whose event is missing, because `control` stopped between the two, is found by the replay, which appends that event with the id the message names. The replay runs when `control` opens the brain.
+- Each write is one git commit. Its message names the event id and the actor, so the git history is the brain's audit trail. `control` appends the event after the commit lands. A commit whose event is missing, because `control` stopped between the two, is found by the replay, which appends that event with the id the message names. A commit whose message does not parse into one write is skipped with one `brain.commit_malformed` event, and the replay goes on. Only the first commit, which lays out the folders, carries no write. The replay runs when `control` opens the brain.
 - Before each commit, a deterministic scan refuses a file, a file name or a commit message that holds an email address, a phone number, a card-like number or a key-like string. Customer personal data and secrets never enter the brain.
 - Inbound documents and mail enter as untrusted evidence. Only the publishing workflow turns evidence into a verified claim.
 

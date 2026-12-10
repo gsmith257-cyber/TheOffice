@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { messageOf, writeOf } from "./brain.ts";
+import { messageOf, type Write, writeOf } from "./brain.ts";
 import { ACTS, type ClaimFile, isCurrent, mayAuthor, mayRead, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, scan, serialize } from "./claim.ts";
 
 const bizA = newId("business") as BusinessId;
@@ -123,10 +123,23 @@ test("a README lists the directory's current claims and its subdirectories, and 
 	assert.match(text, /^- \[offer\/\]\(offer\/README\.md\)$/m);
 });
 
-test("a commit message's trailers carry the write, so the replay can rebuild its event", () => {
-	const w = { event: newId("event"), type: "claim.transitioned" as const, actor: null, claim: newId("memory_claim"), path: `${A}/offer/x.md`, scope: A, business: bizA, act: "expire" as const, from: "verified" as const, to: "expired" as const };
-	assert.deepEqual(writeOf(messageOf(w)), w);
-	assert.equal(writeOf("brain: layout\n"), null);
+test("a commit message's trailers carry the write, so the replay can rebuild its event, and a damaged one is refused", () => {
+	const w: Write = { event: newId("event"), type: "claim.transitioned", actor: null, claim: newId("memory_claim"), path: `${A}/offer/x.md`, scope: A, business: bizA, act: "expire", from: "verified", to: "expired" };
+	assert.deepEqual(writeOf(messageOf(w)), { ok: true, value: w });
+	const errors = (m: string) => {
+		const r = writeOf(m);
+		return r.ok ? [] : r.errors;
+	};
+	assert.ok(errors("brain: layout\n").includes("Event is missing"), "a commit with no trailers records no write");
+	assert.deepEqual(errors(messageOf(w).replace(/^Type: .*\n/m, "")), ["Type is missing"]);
+	assert.deepEqual(errors(`${messageOf(w)}Act: expire\n`), ["Act repeats"]);
+	assert.deepEqual(errors(messageOf({ ...w, event: "evt_1" })), ["Event is malformed"]);
+	assert.deepEqual(errors(messageOf({ ...w, scope: `ventures/${bizB}` })), ["Scope is malformed"], "the scope is the path's");
+	assert.deepEqual(errors(messageOf({ ...w, business: bizB })), ["Business is malformed"], "the business is the path's");
+	const notARow = ["Type, Act, From, To and Actor are not one row of the lifecycle"];
+	assert.deepEqual(errors(messageOf({ ...w, actor: newId("role") })), notARow, "expire is control's act, with no actor");
+	assert.deepEqual(errors(messageOf({ ...w, from: "proposed" })), notARow);
+	assert.deepEqual(errors(messageOf({ ...w, type: "claim.proposed" })), notARow);
 });
 
 // G-26 for the brain share: across every template in infra/, only control mounts brain-rw and only brain mounts

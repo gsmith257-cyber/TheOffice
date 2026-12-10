@@ -6,8 +6,8 @@
 // Reads check the caller's scopes here: a search passes the worker only the scopes the caller may read, and every
 // result's file is read again at the head and checked again, with core's isCurrentClaim for current retrieval.
 import type pg from "pg";
-import type { Claim, ClaimStatus } from "../../core/authority/citation.ts";
-import { type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type RoleId } from "../../core/ids.ts";
+import { CLAIM_STATUSES, type Claim, type ClaimStatus } from "../../core/authority/citation.ts";
+import { type BusinessId, type LegalEntityId, type MemoryClaimId, newId, parseId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import {
 	ACTS,
@@ -17,6 +17,7 @@ import {
 	type ClaimKind,
 	DEPARTMENTS,
 	dayOf,
+	isAct,
 	isCurrent,
 	isTitle,
 	mayAuthor,
@@ -100,17 +101,53 @@ export type Write = {
 };
 const TRAILERS = { Event: "event", Type: "type", Actor: "actor", Claim: "claim", Path: "path", Scope: "scope", Business: "business", Act: "act", From: "from", To: "to" } as const;
 
+const businessOf = (s: Scope) => (s.kind === "venture" ? s.business : null);
+// The root commit writes the layout and is the only commit with no trailers.
+const LAYOUT_MESSAGE = "brain: layout\n";
+
 export function messageOf(w: Write): string {
 	const lines = Object.entries(TRAILERS).map(([k, f]) => `${k}: ${w[f] ?? "none"}`);
 	return `${w.type} ${w.claim} ${w.act}\n\n${lines.join("\n")}\n`;
 }
 
-// The write a commit message records, or null for a commit that records none, such as the layout commit.
-export function writeOf(message: string): Write | null {
-	const got = new Map(message.split("\n").flatMap((l) => (/^[A-Z][a-z]+: /.test(l) ? [[l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)] as const] : [])));
-	if (!got.has("Event")) return null;
-	const w = Object.fromEntries(Object.entries(TRAILERS).map(([k, f]) => [f, got.get(k) === "none" ? null : (got.get(k) ?? null)]));
-	return w as Write;
+// The write a commit message records, parsed: each trailer once and in its form, the scope and business those of the
+// path, and the event type, act and states one row of the lifecycle. The errors name trailers, never their values.
+export function writeOf(message: string): { ok: true; value: Write } | { ok: false; errors: string[] } {
+	const errors: string[] = [];
+	const got = new Map<string, string | null>();
+	for (const line of message.split("\n")) {
+		const i = line.indexOf(": ");
+		const key = line.slice(0, i);
+		if (i < 0 || !Object.hasOwn(TRAILERS, key)) continue;
+		if (got.has(key)) errors.push(`${key} repeats`);
+		const v = line.slice(i + 2);
+		got.set(key, v === "none" ? null : v);
+	}
+	const field = (k: keyof typeof TRAILERS, ok: (v: string | null) => boolean) => {
+		const v = got.get(k);
+		if (v === undefined) errors.push(`${k} is missing`);
+		else if (!ok(v)) errors.push(`${k} is malformed`);
+		return v ?? null;
+	};
+	const isId = (kind: "event" | "role" | "memory_claim") => (v: string | null) => parseId(kind, v).ok;
+	const isStatus = (v: string | null) => CLAIM_STATUSES.includes(v as ClaimStatus);
+	const where = parseClaimPath(got.get("Path") ?? "");
+	const w = {
+		event: field("Event", isId("event")),
+		type: field("Type", (v) => v === "claim.proposed" || v === "claim.transitioned"),
+		actor: field("Actor", (v) => v === null || isId("role")(v)),
+		claim: field("Claim", isId("memory_claim")),
+		path: field("Path", () => where !== null),
+		scope: field("Scope", (v) => where !== null && v === scopeName(where.scope)),
+		business: field("Business", (v) => where !== null && v === businessOf(where.scope)),
+		act: field("Act", (v) => v === "propose" || isAct(v)),
+		from: field("From", (v) => v === null || isStatus(v)),
+		to: field("To", isStatus),
+	} as Write;
+	if (errors.length) return { ok: false, errors };
+	const row = w.act === "propose" ? { type: "claim.proposed", from: [null], to: "proposed", actor: true } : { type: "claim.transitioned", from: ACTS[w.act].from, to: ACTS[w.act].to, actor: ACTS[w.act].by === "verifier" };
+	const fits = w.type === row.type && (row.from as readonly (ClaimStatus | null)[]).includes(w.from) && w.to === row.to && (w.actor !== null) === row.actor;
+	return fits ? { ok: true, value: w } : { ok: false, errors: ["Type, Act, From, To and Actor are not one row of the lifecycle"] };
 }
 
 export const payloadOf = (w: Write, commit: string) => ({ claim: w.claim, path: w.path, scope: w.scope, act: w.act, from: w.from, to: w.to, commit });
@@ -213,16 +250,10 @@ export function brain(cfg: Config) {
 		return out;
 	}
 
-	async function append(w: Write, commit: string): Promise<void> {
-		await pool.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [
-			w.event,
-			w.type,
-			entity,
-			w.business,
-			payloadOf(w, commit),
-			w.actor,
-		]);
+	async function appendEvent(id: string, type: string, business: BusinessId | null, payload: object, actor: RoleId | null): Promise<void> {
+		await pool.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [id, type, entity, business, payload, actor]);
 	}
+	const append = (w: Write, commit: string) => appendEvent(w.event, w.type, w.business, payloadOf(w, commit), w.actor);
 
 	// Scan the file name, the commit message and every file written, commit, then the event. Nothing is written when the
 	// scan refuses.
@@ -241,8 +272,6 @@ export function brain(cfg: Config) {
 		await cfg.worker.sync(id).catch(() => undefined);
 		return { claim: claim.id, path: w.path, status: claim.status, commit: id, event: write.event };
 	}
-
-	const businessOf = (s: Scope) => (s.kind === "venture" ? s.business : null);
 
 	async function proposeIn(role: RoleId, d: Draft, at: Instant) {
 		const reader = await readerOf(role);
@@ -305,16 +334,24 @@ export function brain(cfg: Config) {
 		return commit(s, { type: "claim.transitioned", actor: m.role, claim: claim.id, path, scope: claim.scope, business: businessOf(scope), act: m.act, from: claim.status, to: rule.to }, next, m.at);
 	}
 
-	async function replayIn(): Promise<string[]> {
-		const writes = (await git.log()).flatMap((c) => {
-			const w = writeOf(c.message);
-			return w ? [{ w, commit: c.id }] : [];
-		});
-		if (!writes.length) return [];
+	// Appends the event of each write commit that lacks one, in commit order. A commit that is neither the layout nor a
+	// well-formed write is skipped, and its first replay appends one brain.commit_malformed alert naming it.
+	async function replayIn(): Promise<{ events: string[]; malformed: string[] }> {
+		const writes: { w: Write; commit: string }[] = [];
+		const bad: { commit: string; errors: string[] }[] = [];
+		for (const [i, c] of (await git.log()).entries()) {
+			if (i === 0 && c.message === LAYOUT_MESSAGE) continue;
+			const r = writeOf(c.message);
+			if (r.ok) writes.push({ w: r.value, commit: c.id });
+			else bad.push({ commit: c.id, errors: r.errors });
+		}
 		const have = new Set((await pool.query("select id from event where id = any($1)", [writes.map((x) => x.w.event)])).rows.map((r) => r.id));
 		const missing = writes.filter((x) => !have.has(x.w.event));
 		for (const x of missing) await append(x.w, x.commit);
-		return missing.map((x) => x.w.event);
+		const flagged = new Set((await pool.query("select payload ->> 'commit' as commit from event where entity = $1 and type = 'brain.commit_malformed'", [entity])).rows.map((r) => r.commit));
+		const fresh = bad.filter((x) => !flagged.has(x.commit));
+		for (const x of fresh) await appendEvent(newId("event"), "brain.commit_malformed", null, x, null);
+		return { events: missing.map((x) => x.w.event), malformed: fresh.map((x) => x.commit) };
 	}
 
 	return {
@@ -322,7 +359,7 @@ export function brain(cfg: Config) {
 		open: (at: Instant) =>
 			serial(async () => {
 				if (!(await git.exists())) await git.init();
-				if (!(await git.head())) await git.write(null, Object.fromEntries(LAYOUT.map((d) => [readmePath(d), readme(d, [], LAYOUT.filter((x) => x && parentOf(x) === d).map((x) => under(d, x)), at)])), "brain: layout\n", at);
+				if (!(await git.head())) await git.write(null, Object.fromEntries(LAYOUT.map((d) => [readmePath(d), readme(d, [], LAYOUT.filter((x) => x && parentOf(x) === d).map((x) => under(d, x)), at)])), LAYOUT_MESSAGE, at);
 				return replayIn();
 			}),
 		propose: (c: { role: RoleId; draft: Draft; at: Instant }) => serial(() => run(() => proposeIn(c.role, c.draft, c.at))),
@@ -337,7 +374,7 @@ export function brain(cfg: Config) {
 				for (const x of due) out.push(await transitionIn({ role: null, claim: x.claim.id, act: "expire", at }));
 				return out;
 			}),
-		// Appends the event of every commit that lacks one, in commit order. Returns the event ids it appended.
+		// Returns the event ids it appended and the malformed commits it raised an alert for.
 		replay: () => serial(replayIn),
 
 		// A directory's README.md, for a caller who may read its scope.

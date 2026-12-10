@@ -1,6 +1,6 @@
 // The brain's claim files and their rules (docs/spec/09-memory.md, gates G-45 and G-46). Pure: the publisher in
 // brain.ts reads the repository, runs these, and commits what they return.
-import { type Claim, type ClaimStatus, isCurrentClaim } from "../../core/authority/citation.ts";
+import { CLAIM_STATUSES, type Claim, type ClaimStatus, isCurrentClaim } from "../../core/authority/citation.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, type MemoryClaimId, parseId, type RoleId } from "../../core/ids.ts";
 import { redact, RULES } from "../../core/redact/redact.ts";
@@ -120,7 +120,6 @@ export const asClaim = (c: ClaimFile): Claim => ({ id: c.id, status: c.status, r
 export const isCurrent = (c: ClaimFile, at: Instant) => isCurrentClaim(asClaim(c), at);
 
 const LINE = /^[^\s\n](?:[^\n]{0,198}[^\s\n])?$/;
-const STATUSES: readonly ClaimStatus[] = ["proposed", "verified", "contested", "expired", "rejected", "superseded", "withdrawn"];
 const oneOf = <T extends string>(xs: readonly T[], v: string | null): v is T => v !== null && xs.includes(v as T);
 
 // The file's text, keys in a fixed order. parseClaim(serialize(c)) returns c.
@@ -168,7 +167,7 @@ export function parseClaim(text: string): Parsed {
 		description: text1("description"),
 		kind: pick("kind", Object.keys(KIND_WINDOW_DAYS) as ClaimKind[]),
 		scope: parseScope(f("scope") ?? "") ? (f("scope") as string) : (errors.push("scope names a brain scope"), ""),
-		status: pick("status", STATUSES),
+		status: pick("status", CLAIM_STATUSES),
 		data_class: pick("data_class", DATA_CLASSES),
 		owner: id("role", "owner"),
 		author: id("role", "author"),
