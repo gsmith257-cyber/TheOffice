@@ -64,6 +64,7 @@ after(async () => {
 const count = async (sql: string, args: unknown[] = []) => Number((await s.admin.query(`select count(*) as n from ${sql}`, args)).rows[0].n);
 const events = (type: string) => count("event where entity = $1 and type = $2", [w.entity, type]);
 const researchBusinesses = async () => (await s.admin.query("select id, name, state from business where entity = $1 and research", [w.entity])).rows;
+const stageOf = async (idea: IdeaId) => (await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage;
 let n = 0;
 // Import a memo under a new path and move it to Model.
 async function modeled(markdown = DIGEST, by = lead): Promise<IdeaId> {
@@ -142,7 +143,7 @@ test("Result: the research lead registers the example experiment, and the CEO re
 	const reg = ok(await registerExperiment(s.control, lead, operating, r, T1));
 	// The $280 test of six sales, $30 against $90: 9.7% and 9.6% in the research spec's table.
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [969, 956]);
-	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "test");
+	assert.equal(await stageOf(idea), "test");
 	// The idea has no business yet, so control opened the entity's research business for the experiment.
 	assert.deepEqual(await researchBusinesses(), [{ id: reg.business, name: "Research", state: "incubating" }]);
 	assert.equal(await events("research.business_opened"), 1);
@@ -365,7 +366,7 @@ test("Unit: an experiment with a false-pass or false-fail rate above 20% is refu
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 5 }), T1), { ok: false, reason: "false_pass_above_limit", field: "2038" });
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 9, spend_ceiling_cents: 34_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "2038" });
 	assert.deepEqual([await count("experiment"), await count("forecast"), await count("ceiling")], before);
-	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "model");
+	assert.equal(await stageOf(idea), "model");
 	// The limits are the policy's: under 25% each, the same test registers.
 	const looser = limits(2_500, 2_500);
 	assert.equal((await registerExperiment(s.control, lead, looser, registration(idea, { pass_at_least: 5 }), T1)).ok, true);
@@ -416,7 +417,7 @@ test("the Test limit counts experiments, not ideas, on every registration", asyn
 	for (let i = 0; i < operating.loop.wip.test; i++) ok(await registerExperiment(s.control, l, operating, registration(a), T1));
 	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(a), T1), { ok: false, reason: "stage_full", field: "test" });
 	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(b), T1), { ok: false, reason: "stage_full", field: "test" });
-	assert.equal((await s.admin.query("select stage from idea where id = $1", [b])).rows[0].stage, "model");
+	assert.equal(await stageOf(b), "model");
 	// No result is recorded yet, so an experiment counts until its idea leaves Test.
 	ok(await moveIdea(s.control, l, operating, { idea: a, to: "archived", reason: "the digest is retested as another idea" }));
 	ok(await registerExperiment(s.control, l, operating, registration(b), T1));
@@ -510,7 +511,7 @@ test("an idea belongs to its entity: another entity's Research lead can neither 
 	const [a, b] = [await company(), await company()];
 	const { idea } = ok(await importMemo(s.control, a.lead, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }));
 	for (const to of ["model", "archived"] as const) assert.deepEqual(await moveIdea(s.control, b.lead, operating, { idea, to, reason: "not this entity's idea" }), { ok: false, reason: "unknown_idea", field: idea });
-	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "screen");
+	assert.equal(await stageOf(idea), "screen");
 });
 
 test("only the Research lead or the owner imports a memo", async () => {
@@ -533,7 +534,7 @@ test("an archive needs a reason, and a blank or non-text reason is refused as in
 	const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }));
 	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived" }), { ok: false, reason: "reason_required", field: "reason" });
 	for (const reason of [" \t ", 5, {}]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason } as never), { ok: false, reason: "invalid_field", field: "reason" }, JSON.stringify(reason));
-	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "screen");
+	assert.equal(await stageOf(idea), "screen");
 	ok(await moveIdea(s.control, l, operating, { idea, to: "archived", reason: "  a buyer survey found no demand  " }));
 	assert.equal((await s.admin.query("select archived_reason from idea where id = $1", [idea])).rows[0].archived_reason, "a buyer survey found no demand");
 });
@@ -542,7 +543,7 @@ test("Test is entered only by registering an experiment: a move names Model or a
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);
 	for (const to of ["test", "pitch", "constructor"]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to } as never), { ok: false, reason: "invalid_field", field: "to" });
-	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "model");
+	assert.equal(await stageOf(idea), "model");
 });
 
 test("the capital memo is filed only by the CEO, in the computed order, with holding cash and the latest treasury review", async () => {

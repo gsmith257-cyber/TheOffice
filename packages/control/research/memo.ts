@@ -83,17 +83,13 @@ function memoBlock(markdown: string): { json: string } | { reason: "no_memo_bloc
 	let open: { fence: string; lines: string[] | null } | null = null;
 	let comment = false;
 	for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
-		if (comment) {
+		// A top-level HTML comment does not render, so a block inside it is not the memo. It runs from a line that opens
+		// with <!-- to the first line that holds -->, as CommonMark's HTML block of type 2.
+		if (comment || (!open && /^ {0,3}<!--/.test(line))) {
 			comment = !line.includes("-->");
 			continue;
 		}
 		if (!open) {
-			// A top-level HTML comment does not render, so a block inside it is not the memo. It runs from a line that
-			// opens with <!-- to the first line that holds -->, as CommonMark's HTML block of type 2.
-			if (/^ {0,3}<!--/.test(line)) {
-				comment = !line.includes("-->");
-				continue;
-			}
 			const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
 			if (fence && !(fence[1]!.startsWith("`") && fence[2]!.includes("`"))) open = { fence: fence[1]!, lines: line === "```research-memo" ? [] : null };
 			continue;

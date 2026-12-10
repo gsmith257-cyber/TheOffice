@@ -19,6 +19,8 @@ const C = "control/research/capital.ts";
 const M = "control/research/memo.ts";
 const SQL = "db/migrations/0026_research.sql";
 const P = "control/research/power.ts";
+// The memo file's size check, which plants remove or move after the scan.
+const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
 // The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
 // log-space function stays below it under another name.
 const FROM_EXP = "function poissonBelow(k: number, mean: number): number {\n\tlet t = Math.exp(-mean);\n\tlet s = 0;\n\tfor (let i = 0; i < k; i++) {\n\t\ts += t;\n\t\tt *= mean / (i + 1);\n\t}\n\treturn s;\n}\nfunction logSpace(k: number, mean: number): number {\n";
@@ -110,25 +112,19 @@ const all: Mutation[] = [
 	{ name: "V13 Model's limit is not checked", file: R, from: 'model: { from: ["screen"], wip: "model", guard: screened },', to: 'model: { from: ["screen"], wip: null, guard: screened },' },
 	{ name: "V14 the research lead may file the capital memo", file: C, from: 'await actingAs(c, ctx, ["ceo"]);', to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);' },
 	// The fixes after the re-verification, one plant per rule.
-	{ name: "a memo file over 256 kB is scanned", file: M, from: '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n', to: "" },
+	{ name: "a memo file over 256 kB is scanned", file: M, from: FILE_CAP, to: "" },
 	{ name: "the memo file limit counts characters, not bytes", file: M, from: "markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES", to: "markdown.length > MAX_FILE_BYTES" },
-	{
-		name: "the memo file limit is checked after the scan",
-		file: M,
-		from: '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n',
-		to: "",
-		also: { from: "\tconst [json, second] = blocks;\n", to: '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n\tconst [json, second] = blocks;\n' },
-	},
+	{ name: "the memo file limit is checked after the scan", file: M, from: FILE_CAP, to: "", also: { from: "\tconst [json, second] = blocks;\n", to: `${FILE_CAP}\tconst [json, second] = blocks;\n` } },
 	{ name: "a capital memo takes more than 100 options", file: C, from: "!Array.isArray(raw) || raw.length > MAX_OPTIONS", to: "!Array.isArray(raw)" },
 	{ name: "capital options that are not an array throw", file: C, from: "!Array.isArray(raw) || raw.length > MAX_OPTIONS", to: "raw.length > MAX_OPTIONS" },
 	{ name: "a ranking that is not an array of strings throws", file: C, from: '\tif (!Array.isArray(m.ranking) || !m.ranking.every((s) => typeof s === "string")) return { ok: false, reason: "invalid_option", field: "ranking" };\n', to: "" },
 	{ name: "a capital option may be a venture that is not current", file: C, from: '\t\tif (k.state !== null && !CURRENT.includes(k.state)) throw new Refusal<CapitalReason>("not_current", o.subject);\n', to: "" },
 	{ name: "a winding-down venture counts as current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch", "turnaround", "winding_down"];' },
 	{ name: "a turnaround venture is not current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch"];' },
-	{ name: "a memo block inside an HTML comment is read", file: M, from: '\t\t\tif (/^ {0,3}<!--/.test(line)) {\n\t\t\t\tcomment = !line.includes("-->");\n\t\t\t\tcontinue;\n\t\t\t}\n', to: "" },
-	{ name: "an HTML comment's first line never closes it", file: M, from: '\t\t\t\tcomment = !line.includes("-->");', to: "\t\t\t\tcomment = true;" },
-	{ name: "an HTML comment never closes", file: M, from: 'if (comment) {\n\t\t\tcomment = !line.includes("-->");', to: "if (comment) {\n\t\t\tcomment = true;" },
-	{ name: "an HTML comment opens inside a fence", file: M, from: "\t\tconst close = /^", to: '\t\tif (/^ {0,3}<!--/.test(line)) {\n\t\t\tcomment = !line.includes("-->");\n\t\t\tcontinue;\n\t\t}\n\t\tconst close = /^' },
+	{ name: "a memo block inside an HTML comment is read", file: M, from: "if (comment || (!open && /^ {0,3}<!--/.test(line))) {", to: "if (comment) {" },
+	{ name: "an HTML comment's first line never closes it", file: M, from: 'comment = !line.includes("-->");', to: 'comment = comment ? !line.includes("-->") : true;' },
+	{ name: "an HTML comment never closes", file: M, from: 'comment = !line.includes("-->");', to: "comment = true;" },
+	{ name: "an HTML comment opens inside a fence", file: M, from: "comment || (!open && /^ {0,3}<!--/.test(line))", to: "comment || /^ {0,3}<!--/.test(line)" },
 	// The re-verification's plants, R1 to R14.
 	{ name: "R1 a fence closes on the other fence character", file: M, from: "close[0] === open.fence[0] && close.length", to: "close.length" },
 	{ name: "R2 a fence closes on a shorter fence", file: M, from: "&& close.length >= open.fence.length) {", to: "&& close.length >= 3) {" },
