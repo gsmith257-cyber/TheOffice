@@ -65,6 +65,7 @@ const draft = (path: string, scope: string, title: string, body: string, over: P
 });
 const value = <T>(r: { ok: true; value: T } | { ok: false; reason: string; errors?: string[] }): T => (r.ok ? r.value : assert.fail(`${r.reason} ${r.errors?.join("; ") ?? ""}`));
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+const claimEvents = async () => Number((await s.admin.query("select count(*) from event where type like 'claim.%'")).rows[0].count);
 
 // The real worker when BRAIN_PYTHON names a Python with the worker's requirements, else the fake.
 async function workerFor(dir: string): Promise<Worker> {
@@ -186,8 +187,7 @@ test("Unit: the publisher refuses a file that holds an email address or a key-li
 	const { b, dir } = await setup();
 	const git = repo(dir);
 	const head = await git.head();
-	const events = async () => Number((await s.admin.query("select count(*) from event where type like 'claim.%'")).rows[0].count);
-	const before = await events();
+	const before = await claimEvents();
 	const mail = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/contact.md`, A, "Wholesale contact", `Write to ${j("buyer", "@", "example", ".com")} for wholesale orders.`), at: T0 });
 	assert.deepEqual([reason(mail), mail.ok ? [] : mail.errors], ["scan", [`${A}/offer/contact.md: email`]]);
 	const key = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/processor.md`, A, "Processor setup", `The processor key is ${j("sk", "_live_", "51Hq8Lm2Np".repeat(3))} for now.`), at: T0 });
@@ -195,8 +195,22 @@ test("Unit: the publisher refuses a file that holds an email address or a key-li
 	const inTitle = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/phone.md`, A, "Call 415 555 0134 for orders", "Orders by phone."), at: T0 });
 	assert.equal(reason(inTitle), "scan");
 	assert.equal(await git.head(), head, "no commit");
-	assert.equal(await events(), before, "no event");
+	assert.equal(await claimEvents(), before, "no event");
 	value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/clean.md`, A, "Wholesale orders", "Wholesale orders go through the order form."), at: T0 }));
+});
+
+test("Unit: the publisher scans the file name and the commit message, and refuses a phone number or a key-like string in them", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const head = await git.head();
+	const before = await claimEvents();
+	const phone = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/call-415-555-0134.md`, A, "Phone orders", "Orders by phone."), at: T0 });
+	assert.deepEqual([reason(phone), phone.ok ? [] : phone.errors], ["scan", ["path: phone", "commit message: phone"]]);
+	const slug = j("sk", "-proj-", "abcdefghij0123456789klmnop");
+	const key = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/${slug}.md`, A, "Processor note", "The processor is set up."), at: T0 });
+	assert.deepEqual([reason(key), key.ok ? [] : key.errors], ["scan", ["path: api-key", "commit message: api-key"]]);
+	assert.equal(await git.head(), head, "no commit");
+	assert.equal(await claimEvents(), before, "no event");
 });
 
 test("Unit: killing control between a commit and its event is found and finished by the replay", async () => {

@@ -224,14 +224,17 @@ export function brain(cfg: Config) {
 		]);
 	}
 
-	// Scan, commit, then the event. Nothing is written when the scan refuses.
+	// Scan the file name, the commit message and every file written, commit, then the event. Nothing is written when the
+	// scan refuses.
 	async function commit(s: Snapshot, w: Omit<Write, "event">, claim: ClaimFile, at: Instant) {
 		const text = serialize(claim);
 		const files = { [w.path]: text, ...(await readmes(s, { [w.path]: text }, at)) };
-		const found = Object.entries(files).flatMap(([p, t]) => scan(t).map((rule) => `${p}: ${rule}`));
-		if (found.length) refuse("scan", found);
 		const write: Write = { ...w, event: newId("event") };
-		const id = await git.write(s.head, files, messageOf(write), at);
+		const message = messageOf(write);
+		const scanned: [string, string][] = [["path", w.path], ["commit message", message], ...Object.entries(files)];
+		const found = scanned.flatMap(([p, t]) => scan(t).map((rule) => `${p}: ${rule}`));
+		if (found.length) refuse("scan", found);
+		const id = await git.write(s.head, files, message, at);
 		await cfg.afterCommit?.(id);
 		await append(write, id);
 		// The index is derived: a worker that misses this sync catches up at its next sync or its nightly rebuild.
