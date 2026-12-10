@@ -13,6 +13,7 @@ import { virtualClock } from "../../executor/fake.ts";
 import { test } from "../../db/db-test.ts";
 import { type OfferOf, postProcessorEvents } from "../ledger/processor.ts";
 import { refundLeft } from "../authority/authority.ts";
+import { loop } from "../loop/store.ts";
 import { close, hoursAfter, type Scratch, scratch } from "../treasury/fixture.ts";
 import { append, CaseRefused, caseState, decideCase, openCase, referCase, reopenCase, reopenDue, tx } from "./cases.ts";
 import { CHECKS } from "./checks.ts";
@@ -553,6 +554,23 @@ test("G-48: a decided case reopens at its review date and when a source it cites
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, ["cfr-16-316.2p"]), [], "a source it does not cite");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, ["cfr-16-316.5"]), [citing.case]);
 	assert.deepEqual((await events(w, "case.reopened", citing.case)).map((e) => e.reason), ["source_changed"]);
+});
+
+test("G-48: the loop's daily compliance.case_review cycle runs reopenDue and records the cases it reopened, once", async () => {
+	const w = await world();
+	const dated = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "terms_change", activity: "campaign", authorities: [], affected: "mail.send" as const, review_on: "2027-01-07" }, T1));
+	await decideByCounsel(w, dated.case, "allow", [], "2027-01-07");
+	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
+	const day = "2027-01-07T00:00:00.000Z" as Instant;
+	const reopen = (at: Instant) => reopenDue(s.control, w.cx, at, []);
+	const r = await l.reviewCases(day, "2027-01-07T00:05:00.000Z" as Instant, reopen);
+	assert.equal(r.ok && r.state, "completed");
+	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
+	assert.deepEqual((await activeHolds(dated.case)).map((h) => h.kind), ["mail.send"]);
+	const runs = async () => (await s.admin.query("select state, output from cycle_run where entity = $1 and loop = 'compliance.case_review'", [w.entity])).rows;
+	assert.deepEqual(await runs(), [{ state: "completed", output: { reopened: [dated.case] } }]);
+	assert.deepEqual(await l.reviewCases(day, "2027-01-07T00:06:00.000Z" as Instant, reopen), { ok: false, reason: "already_recorded" });
+	assert.equal((await runs()).length, 1);
 });
 
 // The sale PR-10's processor posting opens a G-51 case for, and that case.

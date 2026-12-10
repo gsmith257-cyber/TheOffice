@@ -155,6 +155,11 @@ export function loop(cfg: LoopConfig) {
 		return { outcome, card, recorded };
 	}
 
+	// Other modules' daily jobs, each run as its cycle: PR-14's case review, whose reopen is compliance's reopenDue under
+	// the compliance role (G-48). A job that throws records nothing, so the watchdog records the run missed at its deadline.
+	const reviewCases = (planned: Instant, at: Instant, reopen: (at: Instant) => Promise<readonly string[]>) =>
+		run("compliance.case_review", null, planned, async () => ({ reopened: await reopen(at) }), () => at);
+
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
 
@@ -291,7 +296,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, cardLimit, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;
