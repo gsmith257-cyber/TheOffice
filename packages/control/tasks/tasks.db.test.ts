@@ -850,6 +850,78 @@ test("N4: a task moved under another parent keeps its subtree within the tree's 
 	}
 });
 
+// PR-12b fix round 3 (nit N-a, rv1 probes RV1-b and RV1-c): moves take turns on one lock, and a move takes the children
+// lock of every task it moves, so two moves, or a move and a child insert, cannot close a loop or pass the depth limit
+// that neither sees alone. A loop already in the rows is refused, never walked forever.
+test("N-a: two moves at once never close a loop, a move and a child insert at once never pass the depth limit, and a loop in the rows is refused", async () => {
+	const x = await publishedEntity();
+	const open = async (parent?: string) => {
+		const t = await childOf(x, parent);
+		assert.ok(t.ok, JSON.stringify(t));
+		return t.task;
+	};
+	const begin = async (pool: pg.Pool) => {
+		const c = await pool.connect();
+		await c.query("begin");
+		await c.query("set local lock_timeout = '10s'");
+		return c;
+	};
+	const end = async (...cs: pg.PoolClient[]) => {
+		for (const c of cs) {
+			await c.query("rollback").catch(() => {});
+			c.release();
+		}
+	};
+	const waits = (p: Promise<unknown>) => Promise.race([p.then(() => "settled", () => "settled"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
+	const move = (c: pg.ClientBase, task: string, parent: string) => c.query("update task set parent = $1 where id = $2", [parent, task]);
+	const insert = (c: pg.ClientBase, parent: string) => c.query("insert into task (id, business, task_type, owner_role, deadline, priority, parent) select $1, business, task_type, owner_role, deadline, 'P2', $2 from task where id = $2", [newId("task"), parent]);
+	// RV1-b: A under B and B under A at once. The second move waits for the first, then finds the loop.
+	const [a, b] = [await open(), await open()];
+	let [t1, t2] = [await begin(s.admin), await begin(s.admin)];
+	try {
+		await move(t1, a, b);
+		const second = move(t2, b, a);
+		assert.equal(await waits(second), "waiting");
+		await t1.query("commit");
+		await assert.rejects(second, /fan_out_cap cycle/);
+	} finally {
+		await end(t1, t2);
+	}
+	// RV1-c: a child under Y while Y's root moves under P, in either order: the second waits for the first, then is
+	// refused, since the child would be at level 4.
+	for (const first of ["insert", "move"] as const) {
+		const [p, root] = [await open(), await open()];
+		const y = await open(root);
+		[t1, t2] = [await begin(s.admin), await begin(s.control)];
+		try {
+			const run = (op: "insert" | "move") => (op === "insert" ? insert(t2, y) : move(t1, root, p));
+			await run(first);
+			const second = run(first === "insert" ? "move" : "insert");
+			assert.equal(await waits(second), "waiting", first);
+			await (first === "insert" ? t2 : t1).query("commit");
+			await assert.rejects(second, /fan_out_cap tree_depth/, first);
+		} finally {
+			await end(t1, t2);
+		}
+	}
+	// A loop written while the trigger was off: an insert under it is refused, not walked until a timeout.
+	const [d, e] = [await open(), await open()];
+	const c = await s.admin.connect();
+	try {
+		await c.query("set session_replication_role = replica");
+		await move(c, d, e);
+		await move(c, e, d);
+		await c.query("set session_replication_role = default");
+		await c.query("set statement_timeout = '3s'");
+		await assert.rejects(insert(c, d), /fan_out_cap cycle/);
+		await assert.rejects(move(c, d, a), /fan_out_cap cycle/);
+		await c.query("update task set parent = null where id = any($1)", [[d, e]]);
+	} finally {
+		await c.query("reset session_replication_role; reset statement_timeout").catch(() => {});
+		c.release();
+	}
+});
+
 // PR-12b fix round 1: the per-role caps of 14 (a role creates at most loop.fan_out.tasks_per_role_per_day tasks a day,
 // and holds at most loop.wip.open_tasks_per_role open tasks), at 3 and 2 so the test stays short.
 test("per-role caps: a role's task past its daily or open-task cap is refused and goes to its supervisor; P0 and work no role creates open past them and still tell it", async () => {
