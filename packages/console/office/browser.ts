@@ -15,6 +15,7 @@ export type Page = {
 	waitForTimeout(ms: number): Promise<void>;
 	keyboard: { press(key: string): Promise<void> };
 	on(event: "pageerror", f: (e: Error) => void): void;
+	on(event: "request", f: (r: { url(): string }) => void): void;
 };
 export type Browser = { newContext(o: object): Promise<{ newPage(): Promise<Page> }>; close(): Promise<void> };
 

@@ -1,7 +1,8 @@
 // Build plan PR-16, Live: Playwright drives the office in Chromium while a fixture event stream replays through
 // append_event(). It takes screenshots of the map and the table at 1280 and 390 pixels wide, walks every desk and
 // timeline row by keyboard alone, and checks that a baton travels only for a handoff event, and not at all under
-// reduced motion, and saves the rendered page for the design detector. It runs on a throwaway database with the fake
+// reduced motion, and saves the rendered page for the design detector. Last, it expires the owner's session with the
+// harness clock and checks that the page says so and stops polling. It runs on a throwaway database with the fake
 // Entra tenant, so no tenant or credential is involved.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/office/live.ts [screenshot folder]
 import assert from "node:assert/strict";
@@ -128,6 +129,20 @@ try {
 	assert.match(await phone.evaluate<string>(`document.getElementById("office-announce").textContent`), /finance\.monthly_close handed from Controller to CEO/);
 	step("390, reduced motion: the handoff is announced and the CEO's desk marked, with no baton");
 	await phone.locator("#office-timeline").screenshot({ path: join(shots, "07-table-390.png") });
+
+	// The owner's session ends while the page is open: the page stops asking for updates and says so.
+	let polls = 0;
+	wide.on("request", (q) => {
+		if (q.url().includes("/office/live")) polls++;
+	});
+	w.skew(8 * 3_600_000 + 1000);
+	await until(wide, `document.getElementById("office-status").textContent === "Signed out. Reload to sign in."`, 5000);
+	const asked = polls;
+	await wide.waitForTimeout(1500);
+	assert.equal(polls, asked, "no poll after the page says it is signed out");
+	await wide.screenshot({ path: join(shots, "08-signed-out-1280.png"), fullPage: false });
+	w.skew(0);
+	step("session expired: the page says it is signed out and stops polling");
 	assert.deepEqual(pageErrors, []);
 	writeFileSync(join(shots, "walkthrough.log"), `${log.join("\n")}\n`);
 	console.log(`screenshots and walkthrough.log in ${shots}`);

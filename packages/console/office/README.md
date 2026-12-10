@@ -75,6 +75,8 @@ Revoking a connector and the vault page are not in the console yet, so the panel
 
 `static/office.js` polls `GET /office/live?since=g<seq>.a<seq>&desk=<key>` every 500 milliseconds. The answer is JSON with the server-rendered regions and the handoffs after `since`. The script replaces only the regions that changed and keeps focus by element id. The page polls because nothing on main sends `NOTIFY` for events, and this entry adds no migration.
 
+When the owner's session ends, `/office/live` answers like any console page without a session: a redirect to sign in. The script does not follow redirects. On a redirect, a 401 or an answer that is not JSON, it stops polling for good and says "Signed out. Reload to sign in." in the status line and the live region. A desk link then loads its page, which leads to sign-in.
+
 The office is the same however the two chains' events interleave, in one request or across polls:
 
 - `replay()` folds each chain in `seq` order and skips what the cursor has passed, so reading an event again changes nothing.
@@ -89,7 +91,7 @@ Within one chain, position is commit order. The schema records no order between 
 |---|---|
 | `pnpm --filter @theoffice/console test` | runs `office.unit.test.ts`: the handoffs in order, a handoff animates only when its event exists, the map and the table show the same tasks, each avatar state, the same office for every interleaving of the two chains, an event read again, an ended task staying ended, entity scoping, the allow-list and escaping, and the desk panel |
 | `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | runs `office.db.test.ts`: the same Result on Postgres through `append_event`, the live endpoint, the console role, entity scoping, the allow-list with a real owner stop, and a stop holding desks |
-| `DATABASE_URL=... node packages/console/office/live.ts [folder]` | the Live item. Playwright replays events while Chromium shows the office at 1280 and 390 pixels wide, writes screenshots and `walkthrough.log`, walks every desk and row by keyboard, and checks the baton and the reduced-motion announcement |
+| `DATABASE_URL=... node packages/console/office/live.ts [folder]` | the Live item. Playwright replays events while Chromium shows the office at 1280 and 390 pixels wide, writes screenshots and `walkthrough.log`, walks every desk and row by keyboard, checks the baton and the reduced-motion announcement, and expires the session with the harness clock to check that the page says it is signed out and stops polling |
 | `DATABASE_URL=... node packages/console/office/perf.ts [events]` | the Perf item. It commits `task.created` at 10 a second and measures each event's lag from commit to its row in Chromium. It fails if any lag reaches 2 seconds |
 
 `live.ts` and `perf.ts` need Playwright and Chromium on the machine (`npm install -g playwright`, then `npx playwright install chromium`). Both use the console's harness, with a throwaway database and the fake Entra tenant.

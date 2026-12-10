@@ -13,6 +13,15 @@ export function office() {
 	const shown = new Map();
 	const still = matchMedia("(prefers-reduced-motion: reduce)");
 	let busy = false;
+	let stopped = false;
+
+	// The session ended: the console sends a redirect to sign in, a 401, or a page that is not JSON. Polling stops for
+	// good, and the page says so instead of showing an old office as current.
+	function signedOut() {
+		stopped = true;
+		clearInterval(timer);
+		for (const id of ["office-status", "office-announce"]) document.getElementById(id).textContent = "Signed out. Reload to sign in.";
+	}
 
 	function travel(from, to, text) {
 		const baton = document.createElement("span");
@@ -25,10 +34,11 @@ export function office() {
 	}
 
 	async function poll(focusPanel = false) {
-		if (busy || document.visibilityState === "hidden") return;
+		if (stopped || busy || document.visibilityState === "hidden") return;
 		busy = true;
 		try {
-			const r = await fetch(`/office/live?${new URLSearchParams({ since: cursor, desk })}`, { headers: { accept: "application/json" } });
+			const r = await fetch(`/office/live?${new URLSearchParams({ since: cursor, desk })}`, { headers: { accept: "application/json" }, redirect: "manual" });
+			if (r.type === "opaqueredirect" || r.status === 401 || (r.ok && !r.headers.get("content-type")?.startsWith("application/json"))) return signedOut();
 			if (!r.ok) return;
 			const live = await r.json();
 			const before = new Map(live.handoffs.map((x) => [x.event, document.getElementById(x.from)?.getBoundingClientRect() ?? null]));
@@ -63,7 +73,7 @@ export function office() {
 	// A desk on the map or a row in the timeline opens that desk's panel without leaving the page.
 	document.addEventListener("click", (e) => {
 		const a = e.target.closest?.("a[data-desk]");
-		if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
+		if (!a || stopped || e.metaKey || e.ctrlKey || e.shiftKey) return;
 		e.preventDefault();
 		desk = a.dataset.desk;
 		root.dataset.desk = desk;
@@ -84,5 +94,5 @@ export function office() {
 		links[Math.max(0, Math.min(links.length - 1, next))].focus();
 	});
 
-	setInterval(poll, POLL_MS);
+	const timer = setInterval(poll, POLL_MS);
 }
