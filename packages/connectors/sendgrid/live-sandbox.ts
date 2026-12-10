@@ -25,7 +25,7 @@ export type Report = { sent: Sent[]; error: string | null; code: 0 | 1 };
 
 export async function liveSandbox(transport: Transport, o: { from: string; to: string; credential: string; now: number }): Promise<Report> {
 	const message = `TheOffice sandbox check\n\nA sandbox-mode test of ${new Date(o.now).toISOString()}. SendGrid delivers nothing.`;
-	const confirmation = confirmationBody(`new-${o.to}`);
+	const confirmation = confirmationBody(`new-${o.to}`, randomBytes(16).toString("base64url"));
 	const adapter = sendgrid({
 		body: (h) => [message, confirmation].find((b) => sha256(b) === h) ?? null,
 		footer: () => ({ disclosure: "This is a test message of an AI agent's mail connector.", postal_address: "Test only, no postal address" }),

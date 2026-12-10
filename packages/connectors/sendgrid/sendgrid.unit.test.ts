@@ -21,10 +21,11 @@ const SENDER = { email: "hello@shop.example.com", name: "Fixture Shop" };
 const BODY = "Your order shipped\n\nIt arrives on Friday.";
 const TO = "pat@customer.example.net";
 const CREDENTIAL = "fixture-sendgrid-key";
+const REF = "fixture-reference";
 const business = newId("business") as BusinessId;
 const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 
-const adapter = (over: Partial<Config> = {}) => sendgrid({ body: (h) => [BODY, confirmationBody("new@customer.example.net")].find((b) => sha256(b) === h) ?? null, footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, ...over });
+const adapter = (over: Partial<Config> = {}) => sendgrid({ body: (h) => [BODY, confirmationBody("new@customer.example.net", REF)].find((b) => sha256(b) === h) ?? null, footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, ...over });
 const action = (over: Record<string, unknown> = {}): Action =>
 	({ kind: "mail.send", entity: newId("legal_entity") as LegalEntityId, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: "2026-12-31T00:00:00.000Z", recipients: [TO], in_pattern: true, thread: null, ...over }) as unknown as Action;
 // The request the executor builds for a send, then the adapter's check of it, as the executor runs it.
@@ -129,7 +130,7 @@ test("only a new message to a customer, with a subject line, goes through this c
 });
 
 test("a confirmation body's marker becomes the link signed for its business, customer and body", async () => {
-	const body = confirmationBody("new@customer.example.net");
+	const body = confirmationBody("new@customer.example.net", REF);
 	const r = await built(action({ body_sha256: sha256(body) }));
 	const value = (r.body as Record<string, any>).content[0].value as string;
 	assert.ok(!value.includes(CONFIRM_MARKER));

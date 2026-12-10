@@ -3,9 +3,9 @@ set role office_owner;
 -- SendGrid, the sender of new messages (docs/spec/08-connectors.md#microsoft-365-mail, build plan PR-11a).
 
 -- G-23: the SHA-256 of a pending contact's confirmation body, which control stores in mail_body when it records the
--- contact. A mail.send to the customer with that body goes to the old address, and the link in it confirms this contact
--- alone. Null for a contact recorded confirmed.
-alter table customer_contact add column confirmation_sha256 text check (confirmation_sha256 ~ '^[0-9a-f]{64}$');
+-- contact. The body carries a random reference, and no two contacts share a hash, so the link in a mail.send of that
+-- body, which goes to the old address, confirms this contact alone. Null for a contact recorded confirmed.
+alter table customer_contact add column confirmation_sha256 text unique check (confirmation_sha256 ~ '^[0-9a-f]{64}$');
 
 -- A customer's contacts are a history. A return to an address already on file is a contact change like any other, so
 -- one address can have several rows. The latest contact has the latest recorded_at, then the highest seq, which orders

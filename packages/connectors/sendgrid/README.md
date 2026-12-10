@@ -6,7 +6,7 @@ Build plan [PR-11a](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-mess
 |---|---|
 | `manifest.json` | two operations: `mail.send` (POST `/v3/mail/send`) and `messages.lookup` (GET `/v3/messages`, the Email Activity API), which finds a send by its key. The executor's `guard` refuses every other route. |
 | `sendgrid.ts` | the adapter for a `mail.send` to a customer, and its `check`, which the executor runs on every request it builds, before `provider.called` |
-| `contact.ts` | `recordContact`, as `office_control`: a customer's first address is confirmed, and a later one is `pending` with its confirmation body stored in `mail_body` (G-23). The signed confirmation link, and its endpoint: a GET shows a form, and only a POST confirms. |
+| `contact.ts` | `recordContact`, as `office_control`: a customer's first address is confirmed, and a later one is `pending` with its own confirmation body stored in `mail_body` (G-23). The signed confirmation link, and its endpoint: a GET shows a form, and only a POST confirms. |
 | `transport.ts` | the HTTPS transport, whose sandbox switch comes from the executor's environment |
 | `live-sandbox.ts` | the operator's sandbox check, step 5 below |
 | `fake.ts` | a fake SendGrid account that answers as the documents below say |
@@ -28,7 +28,7 @@ The executor checks `mail_suppression` when it claims the capability, as it does
 
 ## A new contact
 
-A customer's first address is the contact on file. Any other address, one on file before included, is a contact change: it is recorded `pending`, with `confirmation_sha256`, the hash of its confirmation body (migration 0028). The latest contact given again changes nothing. A customer's contacts are a history, and the latest is the one with the latest `recorded_at`, then the one recorded last (`seq`). While the latest contact is pending, control lets only that body through, and sends it to the latest confirmed address. The adapter replaces the body's `{{confirm}}` marker with a link signed for the business, the customer and the body's hash. The link is signed with its own key, derived from the unsubscribe key with HKDF-SHA256 under the label `theoffice G-23 confirmation link`, so neither kind of link passes for the other. Only a POST to the link confirms the contact. The mail host serves it at the `confirm` path beside the unsubscribe route.
+A customer's first address is the contact on file. Any other address, one on file before included, is a contact change: it is recorded `pending`, with `confirmation_sha256`, the hash of its confirmation body (migration 0028). The body carries a random reference, so each change has its own body, hash and link, and the database refuses a second contact with a hash already on file. The latest contact given again changes nothing. A customer's contacts are a history, and the latest is the one with the latest `recorded_at`, then the one recorded last (`seq`). While the latest contact is pending, control lets only that body through, and sends it to the latest confirmed address. The adapter replaces the body's `{{confirm}}` marker with a link signed for the business, the customer and the body's hash. The link is signed with its own key, derived from the unsubscribe key with HKDF-SHA256 under the label `theoffice G-23 confirmation link`, so neither kind of link passes for the other. Only a POST to the link confirms the contact. The mail host serves it at the `confirm` path beside the unsubscribe route.
 
 ## Sandbox mode
 

@@ -1,11 +1,12 @@
 // G-23's confirmation link (docs/spec/04-authority.md#data-flow-table). A customer's first contact is the contact on
-// file. Any other address stays pending until the customer confirms it through the old address: control stores a fixed
-// confirmation body for it in mail_body, and the body's SHA-256 on the contact. A mail.send to the customer with that
-// body is the one message a pending contact allows, and control sends it to the latest confirmed contact. The SendGrid
-// adapter puts the link in, signed for the business, the customer and the body's hash, which names the contact it
-// confirms, with a key derived from the unsubscribe key. Opening the link shows a form and writes nothing, since mail
+// file. Any other address stays pending until the customer confirms it through the old address: control stores a
+// confirmation body for it in mail_body, with a random reference that makes the body that contact's own, and the body's
+// SHA-256 on the contact, which no other contact shares (migration 0028). A mail.send to the customer with that body is
+// the one message a pending contact allows, and control sends it to the latest confirmed contact. The SendGrid adapter
+// puts the link in, signed for the business, the customer and the body's hash, which names the one contact it confirms,
+// with a key derived from the unsubscribe key. Opening the link shows a form and writes nothing, since mail
 // gateways fetch links; posting the form confirms that contact, as office_control.
-import { hkdfSync, timingSafeEqual } from "node:crypto";
+import { hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -16,8 +17,9 @@ import { mac } from "../m365-mail/unsubscribe.ts";
 // Where the adapter puts the signed link in a confirmation body.
 export const CONFIRM_MARKER = "{{confirm}}";
 
-export const confirmationBody = (address: string): string =>
-	`Confirm your new email address\n\nWe were asked to send your mail to ${address} from now on. If you asked for this, confirm it here:\n${CONFIRM_MARKER}\nIf you did not, ignore this message, and your mail keeps coming to this address.`;
+// A pending contact's confirmation body. Its reference is random, so no two contacts share a body, a hash or a link.
+export const confirmationBody = (address: string, reference: string): string =>
+	`Confirm your new email address\n\nWe were asked to send your mail to ${address} from now on. If you asked for this, confirm it here:\n${CONFIRM_MARKER}\nIf you did not, ignore this message, and your mail keeps coming to this address.\n\nReference: ${reference}`;
 
 export type Confirm = { business: BusinessId; customer: string; sha256: string };
 
@@ -62,9 +64,9 @@ export async function recordContact(pool: pg.Pool, c: { business: BusinessId; cu
 			await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, 'confirmed', $4, $4)", [c.business, c.customer, address, c.at]);
 			return { state: "confirmed", confirmation_sha256: null };
 		}
-		const body = confirmationBody(address);
+		const body = confirmationBody(address, randomBytes(16).toString("base64url"));
 		const hash = sha256(body);
-		await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict (sha256) do nothing", [hash, body, c.at]);
+		await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3)", [hash, body, c.at]);
 		await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmation_sha256) values ($1, $2, $3, 'pending', $4, $5)", [c.business, c.customer, address, c.at, hash]);
 		return { state: "pending", confirmation_sha256: hash };
 	});
