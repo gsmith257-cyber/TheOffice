@@ -86,8 +86,10 @@ test("Unit: a cycle past its deadline records cycle.missed and alerts the cycle 
 	assert.deepEqual(await events(w.entity, "watchdog.alert").then((e) => e.map((p) => [p.check, p.state])), [["cycles", "open"]]);
 	const again = await w.l.watch(at(NOW + 60_000));
 	assert.deepEqual([again.raised, again.cleared], [[], []], "a later pass raises nothing new");
-	// The run's late output is refused: it stays missed.
-	assert.deepEqual(await w.l.complete("reconcile.daily", null, at(zoned("2026-12-09", "00:00", TZ)), { matched: 1, suspense: [] }, at(NOW + 2 * 60_000)), { ok: false, reason: "already_recorded" });
+	// The run's late output is refused as its output: the run stays missed, and a second cycle.missed keeps the output.
+	assert.deepEqual(await w.l.complete("reconcile.daily", null, at(zoned("2026-12-09", "00:00", TZ)), { matched: 1, suspense: [] }, at(NOW + 2 * 60_000)).then((r) => r.ok && r.state), "missed");
+	assert.deepEqual((await s.admin.query("select state, reason from cycle_run where entity = $1", [w.entity])).rows, [{ state: "missed", reason: "deadline passed" }]);
+	assert.deepEqual((await events(w.entity, "cycle.missed")).map((p) => [p.reason, p.output]), [["deadline_passed", undefined], ["output_late", { matched: 1, suspense: [] }]]);
 	// The next day's run completes on time, and the alert clears.
 	const next = at(zoned("2026-12-10", "00:00", TZ));
 	assert.deepEqual((await w.l.complete("reconcile.daily", null, next, { matched: 3, suspense: [] }, at(zoned("2026-12-10", "06:00", TZ)))).ok, true);

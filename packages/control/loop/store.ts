@@ -87,14 +87,15 @@ export function loop(cfg: LoopConfig) {
 
 	// A run's output: cycle.completed when it parses (G-33) and arrives by the deadline, else cycle.missed with the
 	// reason. Output after the deadline is refused as the run's output, whether or not the watchdog has recorded the run
-	// missed yet; its cycle.missed event keeps it, so a late money check's problems still reach the watchdog.
+	// missed yet; a cycle.missed event keeps it, so a late money check's problems still reach the watchdog.
 	async function complete(name: string, business: string | null, planned: Instant, output: unknown, at: Instant, started: Instant | null = null): Promise<Recorded> {
 		const c0 = cycleNamed(name, registry);
 		if (!c0) return { ok: false, reason: "unknown_cycle" };
 		const p = Date.parse(planned);
 		const deadline = deadlineOf(c0, p, cfg.tz);
+		const late = { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late", output } };
 		let missed: { reason: string; event: object } | null = null;
-		if (Date.parse(at) > deadline) missed = { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late", output } };
+		if (Date.parse(at) > deadline) missed = late;
 		else {
 			const problems = outputProblems(c0, output);
 			if (problems.length) missed = { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } };
@@ -102,10 +103,21 @@ export function loop(cfg: LoopConfig) {
 		const state = missed ? "missed" : "completed";
 		const id = newId("cycle_run") as CycleRunId;
 		const r = await locked(async (c): Promise<Recorded> => {
-			if (!(await insertRun(c, { id, cycle: name, business, planned: p, deadline, started: started === null ? null : Date.parse(started), state, output: missed ? null : output, reason: missed?.reason ?? null, at })))
-				return { ok: false, reason: "already_recorded" };
-			await append(c, missed ? "cycle.missed" : "cycle.completed", business, { cycle: name, cycle_run: id, planned_at: planned, ...missed?.event });
-			return { ok: true, run: id, state };
+			if (await insertRun(c, { id, cycle: name, business, planned: p, deadline, started: started === null ? null : Date.parse(started), state, output: missed ? null : output, reason: missed?.reason ?? null, at })) {
+				await append(c, missed ? "cycle.missed" : "cycle.completed", business, { cycle: name, cycle_run: id, planned_at: planned, ...missed?.event });
+				return { ok: true, run: id, state };
+			}
+			// A pass recorded the run missed before its output came, so the output is late. It counts all the same, once:
+			// the run keeps the pass's record, and a second cycle.missed keeps the output.
+			const passed = await c.query(
+				`select r.id from cycle_run r where r.entity = $1 and r.loop = $2 and r.business is not distinct from $3::text and r.planned_at = $4 and r.state = 'missed'
+				and not exists (select from event e where e.entity = $1 and e.type = 'cycle.missed' and e.payload ->> 'cycle_run' = r.id and e.payload ->> 'reason' <> 'deadline_passed')`,
+				[entity, name, business, planned],
+			);
+			const run = passed.rows[0]?.id as CycleRunId | undefined;
+			if (!run) return { ok: false, reason: "already_recorded" };
+			await append(c, "cycle.missed", business, { cycle: name, cycle_run: run, planned_at: planned, ...late.event });
+			return { ok: true, run, state: "missed" };
 		});
 		if (r.ok && r.state === "completed" && c0.beat) await cfg.beat(c0.beat, at);
 		return r;
