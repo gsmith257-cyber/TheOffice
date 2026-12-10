@@ -91,6 +91,9 @@ test("the scope table: a venture's roles and the CEO read it, another business's
 	const finance = parseScope("departments/finance");
 	assert.ok(finance);
 	assert.deepEqual([mayRead(reader("controller"), finance), mayRead(reader("gm", bizA), finance)], [true, false]);
+	// At launch a role has no department, so every department's staff and the CEO read each department (09).
+	assert.deepEqual([mayRead(reader("worker"), finance), mayRead(reader("ceo"), finance)], [true, true], "staff and the CEO");
+	assert.deepEqual([mayRead(reader("worker", bizA), finance), mayRead(reader("research_lead"), finance)], [false, false], "a venture's worker and another department's lead");
 	const research = parseScope("departments/research");
 	assert.ok(research);
 	assert.deepEqual([mayAuthor(reader("worker"), research), mayAuthor(reader("worker", bizA), research)], [true, false], "department staff hold no business");

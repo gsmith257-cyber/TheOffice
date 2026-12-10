@@ -51,5 +51,5 @@ BRAIN_PYTHON=.venv/bin/python DATABASE_URL=... pnpm --filter @theoffice/control-
 - authority's `start.ts` still passes an empty claim source. It takes `claims` from here once control opens the brain at start.
 - The nightly rebuild call and G-47's stats: `worker.rebuild()` returns each scope's chunk count and build time; recording them and the watchdog's IVF check are PR-15a's.
 - The weekly re-verification sample, the monthly contradiction sweep, and task scratch with its 7-day deletion.
-- Department members other than the lead, and `roles/research/` workers: the role table holds a title and a business, not a department.
+- Department members other than the lead, and `roles/research/` workers: the role table holds a title and a business, not a department, so every worker with no business reads and proposes in every department, as 09 says for launch. Adding a department to roles is a domain-model change that no build plan entry makes yet, an owner question beside a role's entity.
 - The nightly git bundle to `infra/brain`'s `bundles` container.
