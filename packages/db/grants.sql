@@ -47,11 +47,13 @@ grant select on table action_request to office_runner;
 grant select on table agent_run to office_audit;
 grant select on table agent_run to office_console;
 grant select on table agent_run to office_control;
-grant select, insert (id, task, role), update (finished_at, transcript_sha256) on table agent_run to office_runner;
+grant select, insert (id, task, role, entity, tool_key_sha256, sandbox, tools), update (finished_at, transcript_sha256) on table agent_run to office_runner;
 grant select on table approval_hop to office_audit;
 grant select on table approval_hop to office_console;
 grant select, insert on table approval_hop to office_control;
 grant select on table approval_hop to office_runner;
+grant select on table backfill_run to office_console;
+grant select, insert on table backfill_run to office_executor;
 grant select on table business to office_audit;
 grant select on table business to office_console;
 grant select, insert, update (state) on table business to office_control;
@@ -111,6 +113,7 @@ grant select on table environment to office_executor;
 grant select on table environment to office_runner;
 grant select on table evaluation to office_console;
 grant select, insert on table evaluation to office_control;
+grant select on table evaluation to office_runner;
 grant select on table event to office_audit;
 grant select on table event to office_console;
 grant select on table event to office_control;
@@ -182,6 +185,10 @@ grant select, insert (entity, credential_id, act, document) on table owner_passk
 grant select on table payment_details to office_audit;
 grant select on table payment_details to office_console;
 grant select, insert on table payment_details to office_control;
+grant select on table plan_account to office_console;
+grant select, insert, update (used_bps, week_resets_at, paused_until, removed, reported_at) on table plan_account to office_runner;
+grant select on table plan_usage to office_console;
+grant select, insert, update (used_bps) on table plan_usage to office_runner;
 grant select on table policy_version to office_audit;
 grant select on table policy_version to office_console;
 grant select, insert on table policy_version to office_control;
@@ -223,6 +230,8 @@ grant select, insert, update (renews_on) on table subscription to office_control
 grant select on table task to office_console;
 grant select, insert, update (state) on table task to office_control;
 grant select on table task to office_runner;
+grant select on table task_report to office_console;
+grant select, insert on table task_report to office_control;
 grant select on table task_type to office_console;
 grant select, insert, update (automation_level) on table task_type to office_control;
 grant select on table task_type to office_runner;
@@ -254,6 +263,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.requested', 'office_control', false, true),
 	('action.settled', 'office_control', true, false),
 	('action.transitioned', 'office_control', false, true),
+	('agent.tool_answered', 'office_control', false, false),
 	('agent.tool_called', 'office_control', false, false),
 	('agent_run.finished', 'office_runner', false, false),
 	('agent_run.started', 'office_runner', false, false),

@@ -46,6 +46,6 @@ A stop blocks the payout item reads, so the receiver refuses a payout webhook, a
 
 ## Not yet
 
-- Nothing schedules `backfill` until build plan [PR-12](../../../docs/spec/13-build-plan.md#pr-12-runner-and-model-gateway) runs it in the feed cycle. An event older than 30 days is no longer in Stripe's events list, so a stop longer than that still leaves its payouts to suspense for the Controller.
+- Build plan [PR-12](../../../docs/spec/13-build-plan.md#pr-12-runner-and-model-gateway)'s `feedCycle` ([`packages/runner/feed.ts`](../../runner/feed.ts)) exists to run it in the feed cycle. Nothing calls `feedCycle` yet: PR-09a's loop calls it once that loop runs the feed cycle. An event older than 30 days is no longer in Stripe's events list, so a stop longer than that still leaves its payouts to suspense for the Controller.
 - The offer registry (G-49, PR-14) supplies each sale's refund window and delivery date. Until then `postProcessorEvents` takes them from its caller.
 - The compliance case for a sale outside the checkout countries opens on its own. Its refund is an ordinary refund request, which the case files itself from build plan PR-14 on (G-51); until then compliance submits it.
