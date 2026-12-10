@@ -178,7 +178,27 @@ try {
 	await until(wide, `!!document.querySelector('#office-handoffs [data-task="${long}"]')`, 5000);
 	const sideways = `document.documentElement.scrollWidth - document.documentElement.clientWidth`;
 	assert.equal(await wide.evaluate<number>(sideways), 0, "a long task type does not widen the page at 1280");
-	step(`a ${LONG.length}-character task type with no break: no sideways scroll at 1280`);
+	// Only the Task cell gives way. No other cell splits a word across two lines, and every State pill is one line tall.
+	const split = `(() => {
+		const lines = (r) => r.getClientRects().length;
+		const words = [];
+		for (const td of document.querySelectorAll('#office-timeline td:not([data-label="Task"])')) {
+			const walk = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+			for (let n = walk.nextNode(); n; n = walk.nextNode())
+				for (const m of n.data.matchAll(/\\S+/g)) {
+					const r = document.createRange();
+					r.setStart(n, m.index);
+					r.setEnd(n, m.index + m[0].length);
+					if (lines(r) > 1) words.push(m[0]);
+				}
+		}
+		const pills = [...document.querySelectorAll("#office-timeline .pill")].filter((x) => { const r = document.createRange(); r.selectNodeContents(x); return lines(r) !== 1; }).map((x) => x.textContent);
+		return { words, pills };
+	})()`;
+	await until(wide, `!document.querySelector(".baton")`, 5000);
+	await wide.locator("#office-timeline").screenshot({ path: join(shots, "05-table-1280-long-type.png") });
+	assert.deepEqual(await wide.evaluate(split), { words: [], pills: [] }, "at 1280 only the Task cell splits a word, and every State pill is one line tall");
+	step(`a ${LONG.length}-character task type with no break: no sideways scroll at 1280, no word split outside the Task cell, every State pill on one line`);
 
 	// Polls fail while five tasks pass from the GM to the worker. When a poll gets through, the page moves the batons of
 	// the last three and announces all five.
