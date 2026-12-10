@@ -47,7 +47,7 @@ export async function staffingFixture(w: Harness) {
 	for (const r of [w.role.ceo, w.role.gm, gm2, w.role.controller, director]) ok(await w.a.delegate(signDocument({ role: r, kind: "staff", scope: { entity: w.entity }, limits: {}, version: 1, revoked: false }, w.owner.privateKey)));
 
 	const x = staffing({ pool: w.s.control, entity: w.entity, authority: w.a, registry: registry.registry, policy: policy.value });
-	const venture = (business: string, pool?: RoleId | null) => ({ kind: "venture" as const, business, ...(pool === undefined ? {} : { pool }) });
+	const venture = (business: string) => ({ kind: "venture" as const, business });
 	ok(await x.assign({ by: w.role.ceo, target: venture(ledgerline), route: "claude-a", amount_bps: 400, at: at(72) }));
 	ok(await x.assign({ by: w.role.ceo, target: { kind: "department", department: "finance" }, route: "claude-a", amount_bps: 600, at: at(72) }));
 	ok(await x.assign({ by: w.role.ceo, target: venture(quiet), route: "codex-a", amount_bps: 300, at: at(72) }));
@@ -59,7 +59,7 @@ export async function staffingFixture(w: Harness) {
 	const quietSupport = ok(await x.hire({ by: gm2, holder: venture(quiet), skill: "support", task_types: ["support.reply"], route: "codex-a", allowance_bps: 100, at: at(45) }));
 	ok(await x.retire({ by: gm2, worker: quietSupport.worker, at: at(20) }));
 	// The CEO moves Quiet into the director's pool, naming codex-a: the move carries its claude-a allowance too.
-	ok(await x.assign({ by: w.role.ceo, target: venture(quiet, director), route: "codex-a", amount_bps: 300, at: at(10) }));
+	ok(await x.assign({ by: w.role.ceo, target: { kind: "venture", business: quiet, pool: director }, route: "codex-a", amount_bps: 300, at: at(10) }));
 	// Ledgerline's allowance is spent, so a frontier escalation worker goes to the CEO, and 1,500 bps more goes past
 	// the route's Workers share to the owner, with the Controller's input.
 	const why = { accepted_per_month: 40, queued_tasks: 12 };
