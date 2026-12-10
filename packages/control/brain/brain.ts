@@ -216,6 +216,10 @@ export function brain(cfg: Config) {
 	const readerOf = async (role: RoleId): Promise<Reader> => (await roleOf(role)) ?? refuse("unknown_role");
 	// The business of a claim's author, for the grants that hold per claim (claim.ts). An unknown author has none.
 	const authorOf = async (c: ClaimFile) => ({ business: (await roleOf(c.author))?.business ?? null });
+	// Whether a reader sees a claim: it may read the claim's scope, or this claim by its author, and a proposed claim
+	// shows only to its author and the scope's verifiers. A search passes no author: it reads whole scopes.
+	const shows = (r: Reader, scope: Scope, c: ClaimFile, author?: { business: BusinessId | null }) =>
+		mayRead(r, scope, author) && (c.status !== "proposed" || c.author === r.role || mayVerify(r, scope, author));
 
 	type Snapshot = { head: string | null; files: Map<string, string> };
 	const snapshot = async (): Promise<Snapshot> => {
@@ -326,19 +330,19 @@ export function brain(cfg: Config) {
 
 	type Move = { role: RoleId | null; claim: MemoryClaimId; act: Act; at: Instant; review_by?: string; by?: MemoryClaimId };
 	async function transitionIn(m: Move) {
+		const reader = m.role === null ? null : await readerOf(m.role);
 		const s = await snapshot();
-		const found = (await claimIndex(s)).get(m.claim) ?? refuse("unknown_claim");
+		const found = (await claimIndex(s)).get(m.claim);
+		const scope = found && parseClaimPath(found.path)?.scope;
+		const author = found && (await authorOf(found.claim));
+		// A role learns nothing of a claim it does not see, not even that it exists: a missing claim and a hidden one are
+		// refused alike, before any check that tells the claim's state.
+		if (!found || !scope || !author || (reader && !shows(reader, scope, found.claim, author))) return refuse("unknown_claim");
 		const { path, claim } = found;
-		const scope = (parseClaimPath(path) ?? refuse("invalid_claim")).scope;
 		const rule = ACTS[m.act];
-		if (!(rule.from as readonly ClaimStatus[]).includes(claim.status)) refuse("wrong_state");
-		if (rule.by === "control") {
-			if (m.role !== null || isCurrent(claim, m.at)) refuse("wrong_state");
-		} else {
-			const reader = m.role ? await readerOf(m.role) : refuse("not_verifier");
-			if (!mayVerify(reader, scope, await authorOf(claim))) refuse("not_verifier");
-			if (reader.role === claim.author) refuse("author_verifies");
-		}
+		if (rule.by === "verifier" && !(reader && mayVerify(reader, scope, author))) refuse("not_verifier");
+		if (!(rule.from as readonly ClaimStatus[]).includes(claim.status) || (rule.by === "control" && (reader !== null || isCurrent(claim, m.at)))) refuse("wrong_state");
+		if (reader?.role === claim.author) refuse("author_verifies");
 		const next: ClaimFile = { ...claim, status: rule.to };
 		if (m.act === "verify" || m.act === "revalidate") {
 			Object.assign(next, { verifier: m.role, verified_at: dayOf(m.at), review_by: m.review_by ?? claim.review_by });
@@ -422,9 +426,7 @@ export function brain(cfg: Config) {
 				const s = await snapshot();
 				if (!s.files.has(c.path)) refuse(perClaim ? "forbidden_scope" : "unknown_claim");
 				const claim = (await parsed(s, [c.path])).get(c.path) as ClaimFile;
-				const author = await authorOf(claim);
-				if (perClaim && !mayRead(reader, where.scope, author)) refuse("forbidden_scope");
-				if (claim.status === "proposed" && claim.author !== reader.role && !mayVerify(reader, where.scope, author)) refuse("unknown_claim");
+				if (!shows(reader, where.scope, claim, await authorOf(claim))) refuse(perClaim ? "forbidden_scope" : "unknown_claim");
 				if (c.mode !== "historical" && !isCurrent(claim, c.at)) refuse("not_current");
 				const cited = (await pool.query("select decision from decision_citation where claim = $1 order by decision", [claim.id])).rows.map((r) => r.decision as string);
 				return { path: c.path, claim, cited_by: cited };
@@ -455,7 +457,7 @@ export function brain(cfg: Config) {
 					const scope = claim && parseScope(claim.scope);
 					if (!claim || !scope || seen.has(h.path) || typeof h.passage !== "string" || !claim.body.includes(h.passage) || !Number.isFinite(h.score)) return [];
 					if (current && !isCurrent(claim, c.at)) return [];
-					if (claim.status === "proposed" && claim.author !== reader.role && !mayVerify(reader, scope)) return [];
+					if (!shows(reader, scope, claim)) return [];
 					seen.add(h.path);
 					return [{ claim: claim.id, path: h.path, title: claim.title, description: claim.description, status: claim.status, passage: h.passage, score: h.score }];
 				});

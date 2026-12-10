@@ -185,6 +185,8 @@ test("Unit: business B's GM cannot retrieve business A's claims, even with an ex
 	assert.deepEqual(asked, [[B]], "the worker was asked for B's scope only, and never for A's");
 	assert.equal(reason(await b.read({ role: role.gmB, path: `${A}/vendors/lisbon-warehouse.md`, mode: "historical", at: T0 })), "forbidden_scope");
 	assert.equal(reason(await b.browse({ role: role.gmB, dir: `${A}/vendors`, at: T0 })), "forbidden_scope");
+	assert.equal(reason(await b.browse({ role: role.gmB, dir: `${A}/experiments`, at: T0 })), "forbidden_scope", "a directory with no claims yet is refused alike");
+	assert.equal(reason(await b.browse({ role: role.gmA, dir: `${A}/experiments`, at: T0 })), "unknown_dir", "a reader of A learns it is empty");
 	// The same exact text, searched by A's GM in A's scope, is found: the refusal is the scope, not the text.
 	const own = value(await b.search({ role: role.gmA, scopes: [A], query: text, limit: 1, mode: "current", at: T0 }));
 	assert.deepEqual(own.hits.map((h) => h.path), [`${A}/vendors/lisbon-warehouse.md`]);
@@ -401,7 +403,7 @@ test("Unit: verify and revalidate check review_by against the window from that d
 	assert.equal(reason(await b.transition({ role: role.directorA, claim: late, act: "verify", at: dayAfter(T0, 21) })), "review_by_window", "review_by is already past on the verification day");
 	const far = value(await b.propose({ role: role.gmA, draft: priced("far"), at: T0 })).claim as MemoryClaimId;
 	assert.equal(reason(await b.transition({ role: role.directorA, claim: far, act: "verify", at: T0, review_by: "2027-01-10" })), "review_by_window", "31 days for a price");
-	assert.equal(reason(await b.transition({ role: role.directorB, claim: far, act: "verify", at: T0 })), "not_verifier", "another venture's director");
+	assert.equal(reason(await b.transition({ role: role.directorB, claim: far, act: "verify", at: T0 })), "unknown_claim", "another venture's director");
 	assert.equal(reason(await b.transition({ role: role.directorA, claim: far, act: "verify", at: T0, review_by: "2027-01-09" })), "ok", "30 days fits");
 	value(await b.transition({ role: role.directorA, claim: far, act: "contest", at: T0 }));
 	assert.equal(reason(await b.transition({ role: role.directorA, claim: far, act: "revalidate", at: T0, review_by: "2027-01-10" })), "review_by_window");
@@ -445,12 +447,30 @@ test("Unit: a GM reads and verifies only roles/worker claims that a worker of it
 	const claim = value(await b.propose({ role: role.workerA, draft: draft(path, "roles/worker", "Label batches before packing", "Label each candle batch before packing it."), at: T0 })).claim as MemoryClaimId;
 	assert.equal(reason(await b.read({ role: role.gmB, path, mode: "historical", at: T0 })), "forbidden_scope", "another business's GM");
 	assert.equal(reason(await b.read({ role: role.gmB, path: "roles/worker/nothing-here.md", mode: "historical", at: T0 })), "forbidden_scope", "and it cannot tell a missing file from a refused one");
-	assert.equal(reason(await b.transition({ role: role.gmB, claim, act: "verify", at: T0 })), "not_verifier");
+	assert.equal(reason(await b.transition({ role: role.gmB, claim, act: "verify", at: T0 })), "unknown_claim");
 	assert.deepEqual(value(await b.search({ role: role.gmB, scopes: ["roles/worker"], query: "label candle batch", limit: 5, mode: "historical", at: T0 })).refused, ["roles/worker"]);
 	assert.equal(reason(await b.browse({ role: role.gmB, dir: "roles/worker", at: T0 })), "forbidden_scope");
 	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "historical", at: T0 })), "ok", "its own business's GM");
 	assert.equal(reason(await b.transition({ role: role.gmA, claim, act: "verify", at: T0 })), "ok");
 	assert.equal(reason(await b.read({ role: role.workerA, path, mode: "current", at: T0 })), "ok", "a member of the role");
+});
+
+test("Unit: transition tells a role nothing of a claim it may not read: a missing id and a hidden claim are refused alike", async () => {
+	const { b } = await setup();
+	const proposed = value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/hidden-proposed.md`, A, "Hidden proposed", "Candle note one."), at: T0 })).claim as MemoryClaimId;
+	const verified = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/hidden-verified.md`, A, "Hidden verified", "Candle note two."));
+	const worker = value(await b.propose({ role: role.workerA, draft: draft("roles/worker/hidden-worker.md", "roles/worker", "Hidden worker", "Worker note."), at: T0 })).claim as MemoryClaimId;
+	const verify = async (who: RoleId, claim: MemoryClaimId) => reason(await b.transition({ role: who, claim, act: "verify", at: T0 }));
+	assert.deepEqual(
+		[await verify(role.gmB, newId("memory_claim") as MemoryClaimId), await verify(role.gmB, proposed), await verify(role.gmB, verified), await verify(role.gmB, worker)],
+		["unknown_claim", "unknown_claim", "unknown_claim", "unknown_claim"],
+		"B's GM: an unknown id, A's proposed and verified claims, and a claim by A's worker",
+	);
+	// A reader of the scope who may not verify it sees a verified claim, and still not another role's proposed one.
+	assert.equal(reason(await b.transition({ role: role.workerA, claim: verified, act: "contest", at: T0 })), "not_verifier");
+	assert.equal(await verify(role.workerA, proposed), "unknown_claim");
+	// A verifier learns the state.
+	assert.equal(await verify(role.directorA, verified), "wrong_state");
 });
 
 test("G-45: a claim one day past review_by is absent from search, its README and a current-mode read", async () => {
@@ -478,7 +498,7 @@ test("G-46: an author never verifies, only a designated verifier does, and a cla
 	assert.equal(reason(await b.transition({ role: role.ceo, claim: lesson.claim as MemoryClaimId, act: "verify", at: T0 })), "not_verifier", "a portfolio claim the CEO wrote and verified is refused");
 	const own = value(await b.propose({ role: role.directorA, draft: draft(`${A}/decisions/price-floor.md`, A, "Price floor", "The floor is twelve dollars."), at: T0 }));
 	assert.equal(reason(await b.transition({ role: role.directorA, claim: own.claim as MemoryClaimId, act: "verify", at: T0 })), "author_verifies");
-	assert.equal(reason(await b.transition({ role: role.gmB, claim: own.claim as MemoryClaimId, act: "verify", at: T0 })), "not_verifier");
+	assert.equal(reason(await b.transition({ role: role.gmB, claim: own.claim as MemoryClaimId, act: "verify", at: T0 })), "unknown_claim", "another business's GM cannot read it");
 	value(await b.transition({ role: role.reviewer, claim: lesson.claim as MemoryClaimId, act: "verify", at: T0 }));
 	assert.equal(reason(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/x.md`, B, "Mismatch", "Wrong folder."), at: T0 })), "scope_mismatch");
 	assert.equal(reason(await b.propose({ role: role.gmB, draft: draft(`${A}/offer/y.md`, A, "Not mine", "Another venture."), at: T0 })), "not_author");
