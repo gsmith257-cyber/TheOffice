@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type Account, type AccountId, applySignal, place, type PlanUsagePolicy, type Priority, usedBps } from "./usage.ts";
+import { type Account, type AccountId, applySignal, offPeakFrom, place, type PlanUsagePolicy, type Priority, usedBps, weekStart } from "./usage.ts";
 
 const policy: PlanUsagePolicy = (() => {
 	const p = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -92,6 +92,25 @@ test("a warned or suspended account leaves routing for good, and a usage report 
 	assert.equal(usedBps(reported, WEEK), 0);
 	// The ledger's own count wins when the tool reports less than the runs it has recorded.
 	assert.equal(usedBps({ ...reported, agent_bps: 9000 }, NOW), 9000);
+});
+
+// PR-12b fix round 2, nit N3: no provider week is longer than seven days, so a report whose reset is further ahead
+// names no week the scheduler knows. P3 work waits on the account as on one with no report; its usage still counts.
+test("a report whose reset is more than seven days ahead gives the account no week, so P3 work waits on it", () => {
+	const DAY = 86_400_000;
+	const at = (resets: number) => account("claude-1", 1, 1000, { reported: { used_bps: 1000, week_resets_at: resets } });
+	// A reset a whole week ahead is a week that starts now; P3 work waits for its late part, as on any account.
+	assert.equal(weekStart(at(NOW + 7 * DAY), NOW), NOW);
+	assert.equal(policy.p3_after_week_bps, 7000);
+	assert.equal(offPeakFrom(at(NOW + 7 * DAY), policy, NOW), NOW + (7 * 7 * DAY) / 10);
+	// One millisecond further, the account has no week. P3 work waits on it, as it would on the week that reset implies,
+	// which starts after now; what the week rule changes is the watchdog's early check (control/loop).
+	const far = at(NOW + 7 * DAY + 1);
+	assert.equal(weekStart(far, NOW), null);
+	assert.equal(offPeakFrom(far, policy, NOW), null);
+	assert.deepEqual(place([far], work("P3"), policy, NOW), { kind: "queue", reason: "off_peak" });
+	assert.equal(usedBps(far, NOW), 1000);
+	assert.deepEqual(place([far], work("P2"), policy, NOW), { kind: "run", account: "claude-1" });
 });
 
 test("work for one tool never lands on an account of the other", () => {

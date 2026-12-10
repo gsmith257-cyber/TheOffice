@@ -14,8 +14,8 @@
 //
 // P3 work runs late in each account's week, as docs/spec/14-operating-loop.md#scheduling-and-usage says: only once
 // plan_usage.p3_after_week_bps of the week has passed. The week is the provider's: it ends at the week_resets_at the
-// tool last reported, an instant, and starts seven days before. An account with no current report has no known week,
-// so P3 work waits on it.
+// tool last reported, an instant, and starts seven days before. An account with no current report, or whose report
+// names a reset more than seven days ahead, has no known week, so P3 work waits on it.
 
 export type Tool = "claude-code" | "codex";
 export type Priority = "P0" | "P1" | "P2" | "P3";
@@ -56,11 +56,18 @@ export type Signal =
 const LIMIT = 10_000;
 const WEEK_MS = 7 * 86_400_000;
 
-// When P3 work may start on the account: the late part of its current week, or never while no report says when that
-// week ends.
+// When the account's current week began: seven days before the reset its last report names, or null while no report
+// says when that week ends. A reset more than seven days ahead names no week a provider has, so it is no week either;
+// its usage still counts (usedBps), which only holds work back.
+export function weekStart(a: Account, now: number): number | null {
+	const resets = a.reported?.week_resets_at;
+	return resets !== undefined && resets > now && resets <= now + WEEK_MS ? resets - WEEK_MS : null;
+}
+
+// When P3 work may start on the account: the late part of its current week, or never while it has no known week.
 export function offPeakFrom(a: Account, p: Pick<PlanUsagePolicy, "p3_after_week_bps">, now: number): number | null {
-	if (!a.reported || a.reported.week_resets_at <= now) return null;
-	return a.reported.week_resets_at - WEEK_MS + Math.ceil((p.p3_after_week_bps * WEEK_MS) / LIMIT);
+	const start = weekStart(a, now);
+	return start === null ? null : start + Math.ceil((p.p3_after_week_bps * WEEK_MS) / LIMIT);
 }
 
 export function usedBps(a: Account, now: number): number {

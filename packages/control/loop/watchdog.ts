@@ -21,7 +21,7 @@ export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null
 // role: that role's id. created: when its task.created event was written; null for a task with none.
 export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; role: string; priority: Priority | null; state: string; created: number | null; deadline: number };
 // A plan account as the runner counts it (packages/runner/usage.ts usedBps). week_start: when its week began, by the
-// reset its tool last reported; null with no current report. warning, suspended: the runner took it out of routing.
+// reset its tool last reported; null with no known week (usage.ts weekStart). warning, suspended: the runner took it out of routing.
 export type Account = { id: string; used_bps: number; week_start: number | null; warning: boolean; suspended: boolean };
 
 export type Snapshot = {

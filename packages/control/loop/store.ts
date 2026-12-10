@@ -11,7 +11,7 @@ import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf,
 import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
 import { readAccounts } from "../../runner/ledger.ts";
-import { usedBps } from "../../runner/usage.ts";
+import { usedBps, weekStart } from "../../runner/usage.ts";
 import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
@@ -240,7 +240,7 @@ export function loop(cfg: LoopConfig) {
 		const accounts = (await readAccounts(db, now)).map((a) => ({
 			id: a.id,
 			used_bps: usedBps(a, now),
-			week_start: a.reported && a.reported.week_resets_at > now ? a.reported.week_resets_at - 7 * 86_400_000 : null,
+			week_start: weekStart(a, now),
 			warning: a.state.kind === "removed" && a.state.reason === "warned",
 			suspended: a.state.kind === "removed" && a.state.reason === "suspended",
 		}));

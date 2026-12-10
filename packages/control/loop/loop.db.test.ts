@@ -614,6 +614,24 @@ test("Unit: a report from a week that has ended gives the account no week, and o
 	}
 });
 
+// PR-12b fix round 2, nit N3: a reset more than seven days ahead names no week, so the account has none and leaves the
+// early check, whose week would otherwise start in the future; what it reported still counts.
+test("Unit: a report whose reset is more than seven days ahead gives the account no week, and its usage still counts (PR-12b)", async () => {
+	const w = await world();
+	try {
+		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, removed, reported_at) values ('wd-far', 'claude-code', 905, 9900, $1, null, $2)", [at(NOW + 8 * 24 * H), at(NOW - H)]);
+		const snap = await w.l.snapshot(at(NOW), s.control);
+		assert.deepEqual(
+			snap.accounts.filter((a) => a.id === "wd-far"),
+			[{ id: "wd-far", used_bps: 9900, week_start: null, warning: false, suspended: false }],
+		);
+		const r = await w.l.watch(at(NOW));
+		assert.deepEqual(r.raised.filter((x) => x.key.startsWith("routes/early/wd-far/")), []);
+	} finally {
+		await s.admin.query("delete from plan_account where id = 'wd-far'");
+	}
+});
+
 // PR-12b fix round 1 (S4): the mail connector opens its tasks with no class, as packages/connectors/m365-mail/store.ts
 // does. Customer mail is a customer obligation, so the database classes mail.inbound P0, and the P0 check sees it; a
 // left draft is the mailbox's daily upkeep, P1.
