@@ -96,7 +96,7 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 
 	// Why a send's body may not leave, or null. It judges the request as built, whatever built it: only the keys this
 	// connector sends, each with no key of its own beyond the adapter's, no suppression bypass, the action's one
-	// recipient, exactly the business's sender, a string subject, one text/plain part, and the footer with the
+	// recipient, exactly the business's sender, a one-line subject, one text/plain part, and the footer with the
 	// unsubscribe link in the text and in both one-click headers (RFC 8058).
 	function problem(body: Readonly<Record<string, unknown>> | null, key: string | null, a: NewMessage): string | null {
 		const b = (body ?? {}) as Record<string, any>;
@@ -110,7 +110,8 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (!same(b.personalizations, [{ to: [{ email: a.recipients[0] }], custom_args: { [KEY_ARG]: key } }]))
 			return `the send goes to ${JSON.stringify(b.personalizations)}, not only ${JSON.stringify(a.recipients)}`;
 		if (!same(b.from, cfg.sender(a.business))) return "the send is not from the business's sender";
-		if (typeof b.subject !== "string") return "the subject is not a string";
+		// The one line parts() takes: a CR or LF in it would start another header.
+		if (typeof b.subject !== "string" || !/^[^\r\n]{1,200}$/.test(b.subject)) return "the subject is not one line of 1 to 200 characters";
 		const f = footerOf(a);
 		if (!f) return "the business has no footer on file";
 		if (!same(b.headers, { "List-Unsubscribe": `<${f.unsubscribe_url}>`, "List-Unsubscribe-Post": ONE_CLICK })) return "the send lacks the one-click unsubscribe headers";

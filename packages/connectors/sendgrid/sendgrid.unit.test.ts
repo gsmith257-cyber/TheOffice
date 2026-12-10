@@ -125,6 +125,10 @@ test("the check refuses each top-level key the adapter does not set, on a messag
 		["a key in from", (b) => (b.from.reply_to = "x@elsewhere.example.net"), /not from the business's sender/],
 		["a key in the content part", (b) => (b.content[0].disposition = "inline"), /one text\/plain part/],
 		["a subject that is no string", (b) => (b.subject = { x: 1 }), /subject/],
+		["an empty subject", (b) => (b.subject = ""), /subject/],
+		["a subject over 200 characters", (b) => (b.subject = "x".repeat(201)), /subject/],
+		["a subject with a CR", (b) => (b.subject = "Hi\rBcc: x@elsewhere.example.net"), /subject/],
+		["a subject with an LF", (b) => (b.subject = "Hi\nBcc: x@elsewhere.example.net"), /subject/],
 		["a bcc in mail_settings", (b) => (b.mail_settings.bcc = { enable: true, email: "x@elsewhere.example.net" }), /mail settings/],
 		["a key in tracking_settings", (b) => (b.tracking_settings.extra = { enable: true }), /tracking on/],
 		["a custom arg beyond the key", (b) => (b.personalizations[0].custom_args.other = "v"), /goes to/],
@@ -135,6 +139,7 @@ test("the check refuses each top-level key the adapter does not set, on a messag
 		assert.equal(checked(r, a), undefined);
 		for (const [k, v] of smuggled) refusedFor(withBody(r, (b) => (b[k] = v)), new RegExp(`sets ${k}$`), a);
 		for (const [why, edit, reason] of nested) assert.throws(() => checked(withBody(r, edit), a), (e: unknown) => e instanceof Disallowed && reason.test(e.message), why);
+		assert.equal(checked(withBody(r, (b) => (b.subject = "x".repeat(200))), a), undefined, "a 200-character subject is one parts() allows");
 	}
 });
 
