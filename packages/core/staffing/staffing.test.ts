@@ -14,7 +14,7 @@ const R: Holder = { kind: "department", department: "research" };
 
 // One route: the launch share, a 400 bps venture allowance with 300 assigned to two workers.
 const layers = (over: Partial<Layers> = {}): Layers => ({
-	route: "claude-1",
+	route: "claude-a",
 	share_bps: workers_share_bps,
 	directors: [],
 	ventures: [{ business: "biz_A", pool: null, amount_bps: 400 }],
@@ -129,7 +129,7 @@ test("allocations: the CEO sets pools and allowances inside its unassigned pool,
 	assert.equal(join("ceo", "biz_A", "role_E", pools(399)), "over_pool");
 	// A venture has one supervisor, so a move is one act over every route it holds: its 300 on a second route must fit
 	// role_E's pool there too, and a director moves it on none.
-	const second = (e: number, pool: string | null = "role_D", share_bps = workers_share_bps) => layers({ route: "claude-2", share_bps, directors: [{ director: "role_D", amount_bps: 300 }, { director: "role_E", amount_bps: e }], ventures: [{ business: "biz_A", pool, amount_bps: 300 }], departments: [], workers: [] });
+	const second = (e: number, pool: string | null = "role_D", share_bps = workers_share_bps) => layers({ route: "claude-b", share_bps, directors: [{ director: "role_D", amount_bps: 300 }, { director: "role_E", amount_bps: e }], ventures: [{ business: "biz_A", pool, amount_bps: 300 }], departments: [], workers: [] });
 	assert.equal(join("ceo", "biz_A", "role_E", pools(400), [second(300)]), null);
 	assert.equal(join("ceo", "biz_A", "role_E", pools(400), [second(299)]), "over_pool");
 	// Back to the CEO pool, which the second route's 300 has to fit too: a CEO pool of 300 there is all its directors'.
