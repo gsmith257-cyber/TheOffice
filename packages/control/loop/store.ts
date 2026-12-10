@@ -10,7 +10,7 @@ import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
-import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot } from "./watchdog.ts";
+import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
 	pool: pg.Pool;
@@ -96,7 +96,7 @@ export function loop(cfg: LoopConfig) {
 		const deadline = deadlineOf(c0, p, cfg.tz);
 		const problems = outputProblems(c0, output);
 		const invalid = problems.length ? { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } } : null;
-		const late = { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late", output } };
+		const late = { reason: `output after its deadline ${when(deadline)}`, event: { reason: "output_late", output } };
 		const missed = invalid ?? (Date.parse(at) > deadline ? late : null);
 		const state = missed ? "missed" : "completed";
 		const id = newId("cycle_run") as CycleRunId;

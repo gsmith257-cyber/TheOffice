@@ -63,8 +63,9 @@ const DAY = 24 * H;
 const OPEN = new Set(["open", "claimed", "waiting"]);
 const at = (r: RoleTitle | "owner_batch", business: string | null = null): Recipient => ({ title: r, business });
 const iso = (t: number) => new Date(t).toISOString();
-// A time as a subject shows it, to the minute in UTC. Keys keep iso(), so a subject's wording never changes a key.
-const when = (t: number) => `${iso(t).slice(0, 16).replace("T", " ")} UTC`;
+// A time as a subject or a run's reason shows it, to the minute in UTC. Keys keep iso(), so a subject's wording
+// never changes a key.
+export const when = (t: number) => `${iso(t).slice(0, 16).replace("T", " ")} UTC`;
 
 // Missed cycles. Every run past its deadline with nothing recorded is recorded missed. While a cycle's latest due run
 // is missed, its owner's supervisor has an alert, and the owner too when the cycle missed another run in the week before.
