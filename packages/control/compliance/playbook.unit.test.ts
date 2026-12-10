@@ -85,6 +85,7 @@ test("A decision names reviewed playbooks at their versions in force, with the o
 	const billing = { reason: "billing_country_outside_checkout_countries" };
 	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: ["case.billing_country@1"] }), true);
 	assert.equal(decides(pbs, billing, { outcome: "allow", playbooks: ["case.billing_country@1"] }), false, "its playbook states block");
+	assert.equal(decides(pbs, billing, { outcome: "allow_with_conditions", playbooks: ["case.billing_country@1"] }), false, "nor allow with conditions");
 	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: ["case.billing_country@2"] }), false, "a version not in force");
 	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: [] }), false, "no playbook named");
 	assert.equal(decides(pbs, { reason: "refund_policy_question" }, { outcome: "block", playbooks: ["case.billing_country@1"] }), false, "another trigger");
