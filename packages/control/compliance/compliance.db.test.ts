@@ -256,6 +256,12 @@ test("Lifecycle: a human decision's day falls between the referral's day in UTC-
 	await refer(earlier, "counsel", "2026-12-10T11:59:59.999Z");
 	await decide(earlier, { ...counsel, decided_on: "2026-12-09" }, "2026-12-10T12:00:00.000Z");
 
+	// A day that does not exist is refused inside the bounds too: these run from 2026-11-30 to 2026-12-01.
+	const unreal = await open();
+	await refer(unreal, "counsel", "2026-11-30T12:00:00.000Z");
+	await assert.rejects(decide(unreal, { ...counsel, decided_on: "2026-11-31" }, "2026-11-30T12:00:00.000Z"), refusedFor("no_human_decision"));
+	await decide(unreal, { ...counsel, decided_on: "2026-12-01" }, "2026-11-30T12:00:00.000Z");
+
 	// Referred twice: only the person of the latest referral decides it.
 	const twice = await open();
 	await refer(twice, "counsel", T1);
