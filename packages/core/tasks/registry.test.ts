@@ -147,6 +147,14 @@ test("a person acceptance names a person's role, never an identity an agent runs
 	for (const role of ["owner", "counsel"]) assert.deepEqual(registry(taskType("gm.daily_review", { acceptance: { kind: "person", role } })).types.get("gm.daily_review")!.acceptance, { kind: "person", role });
 });
 
+test("a person acceptance names a person role exactly: owner or counsel (rv2 nit 1)", () => {
+	// A misspelled role, or an agent role whose skill runs under another identity, would leave its tasks never done.
+	for (const role of ["ownr", "Owner", " owner", "owner ", "qa", "review-board", "builders"]) {
+		const e = errors(taskType("gm.daily_review", { acceptance: { kind: "person", role } }));
+		assert.ok(e.includes(`gm.daily_review: acceptance.role ${JSON.stringify(role)} is not a person role: owner or counsel`), e);
+	}
+});
+
 // G-36: the evaluation key covers a task type's content, not only its name.
 const hashOf = (raw: Record<string, unknown>, extra: Record<string, string> = {}) => {
 	const r = loadRegistry(files(raw), context(files(raw), extra));

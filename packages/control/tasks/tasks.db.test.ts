@@ -17,6 +17,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { reads } from "../../console/read.ts";
 import { ladderOf, taskTypesPage } from "../../console/tasktypes.ts";
 import { test } from "../../db/db-test.ts";
+import { evaluate } from "../../runner/eval.ts";
 import { dbLedger, passedEvaluation } from "../../runner/ledger.ts";
 import { parseRegistry } from "../../runner/registry.ts";
 import { type Deps, evaluationKey, runAgent } from "../../runner/run.ts";
@@ -499,12 +500,17 @@ test("a person accepts a task of a type whose file names that person, and no one
 	assert.equal(refusal(await tc.acceptByPerson({ task: a.task, by: w.owner, accepted: true, reason: null })), "not_person_accepted");
 });
 
-test("a role with any run of the task type, judged or not, may not review its incident (probe Q7)", async () => {
+test("a role with any run of the task type, judged or not, finished or not, may not review its incident (probe Q7)", async () => {
 	const scope = { task_type: "support.note", entity: w.entity, business: w.b };
 	const lurker = await role(w.b, "worker");
 	await ran(await noteTask(w.b), lurker, "note.result", { summary: "never judged" });
 	await tc.ladder(scope, { kind: "incident", class: "data", ref: "inc-q7" }, null);
 	assert.equal(refusal(await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-q7" }, lurker)), "self_review");
+	// A run still going counts too (plant S1a).
+	const [running, open] = [await role(w.b, "worker"), newId("agent_run")];
+	await s.admin.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [open, await noteTask(w.b), running, w.entity]);
+	assert.equal(refusal(await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-q7" }, running)), "self_review");
+	await s.admin.query("update agent_run set finished_at = now() where id = $1", [open]);
 	assert.equal((await state("support.note", w.b)).held, true);
 	assert.equal(refusal(await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-q7" }, w.reviewer)), "ok");
 });
@@ -568,4 +574,72 @@ test("G-36: an edited schema, playbook or evaluation set changes the evaluation 
 	const evals = join(dir, "gm", "daily_review.eval.json");
 	writeFileSync(evals, JSON.stringify({ ...JSON.parse(readFileSync(evals, "utf8")), pass_bps: 9000 }));
 	assert.notEqual(await keyOf(), playbook, "the key stays the same when the evaluation set changes");
+});
+
+// Fix round 3: the second re-verifier's findings, as tests.
+const counts = async () => (await s.admin.query("select (select count(*) from task) as tasks, (select count(*) from event) as events, (select count(*) from adhoc_work) as adhoc, (select count(*) from task_type_state) as states, (select count(*) from agent_run) as runs, (select count(*) from evaluation) as evaluations")).rows[0];
+
+test("request() builds a run under its task's own entity, and refuses a caller of another entity (probes R1 and R1b)", async () => {
+	const [e3, x3] = [newId("legal_entity"), newId("business")];
+	await s.admin.query("insert into entity values ($1, 'Third LLC')", [e3]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), e3, operating]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Third Entity Shop', 'operating')", [x3, e3]);
+	const asked = async (task: string, entity: string) => {
+		const r = await tc.request(task, { entity, priority: "P2", briefing: "b" });
+		return "ok" in r ? r.reason : `entity ${r.entity}`;
+	};
+	// A task of another entity's business.
+	const theirs = await tc.open({ type: "support.note", entity: e3, business: x3, owner: await role(x3, "worker"), input: { business: x3 }, deadline: deadline() });
+	assert.ok(theirs.ok, JSON.stringify(theirs));
+	assert.equal(await asked(theirs.task, w.entity), "entity_mismatch");
+	assert.equal(await asked(theirs.task, e3), `entity ${e3}`);
+	// An entity-wide task, whose entity is the one that opened it.
+	const wide = await tc.open({ type: "support.note", entity: w.entity, business: null, owner: w.worker, input: { business: "none" }, deadline: deadline() });
+	assert.ok(wide.ok, JSON.stringify(wide));
+	assert.equal(await asked(wide.task, e3), "entity_mismatch");
+	assert.equal(await asked(wide.task, w.entity), `entity ${w.entity}`);
+	// A task with neither a business nor a task.created event belongs to no entity.
+	const orphan = newId("task");
+	await s.admin.query("insert into task (id, task_type, owner_role, deadline) select $1, id, $2, now() + interval '1 day' from task_type where name = 'support.note'", [orphan, w.worker]);
+	assert.equal(await asked(orphan, w.entity), "no_entity");
+});
+
+test("runAgent and evaluate() refuse a task-type hash that is missing or not 64 hex digits, before any row is written (probes K1 to K3)", async () => {
+	const req = await tc.request(await gmTask(w.a, "operating"), { entity: w.entity, priority: "P1", briefing: `FAKE:${JSON.stringify([{ print: "x" }])}` });
+	assert.ok(!("ok" in req), JSON.stringify(req));
+	const deps = await runnerDeps();
+	let recorded = 0;
+	const evaluation = (requests: (typeof req)[]) => evaluate({ stage: "replay", tool: "claude-code", cases: requests.map((request, i) => ({ name: `case ${i}`, request })), pass_bps: 10_000, deps, accept: async () => true, record: async () => void recorded++ });
+	const before = await counts();
+	for (const bad of [undefined, "", "not-a-hash", "A".repeat(64), "0".repeat(63)]) {
+		const r = { ...req, task_type_sha256: bad as unknown as string };
+		const o = await runAgent(r, deps);
+		assert.deepEqual([o.kind, (o as { reason?: string }).reason], ["refused", "no_task_type_hash"], `runAgent with ${JSON.stringify(bad)}`);
+		await assert.rejects(evaluation([r]), /no_task_type_hash/, `evaluate with ${JSON.stringify(bad)}`);
+	}
+	assert.equal(recorded, 0);
+	assert.deepEqual(await counts(), before);
+	// The cases of one evaluation set share one version of the task type's files, and the refusal says so.
+	await assert.rejects(evaluation([req, { ...req, task_type_sha256: "1".repeat(64) }]), /task-type content hash/);
+});
+
+test("adhoc has no evaluation set, so the runner refuses every adhoc run with no_evaluation (G-36, SF3)", async () => {
+	const a = await tc.openAdhoc({ entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check the adhoc evaluation path", deadline: deadline() });
+	assert.ok(a.ok, JSON.stringify(a));
+	const req = await tc.request(a.task, { entity: w.entity, priority: "P2", briefing: `FAKE:${JSON.stringify([{ print: "x" }])}` });
+	assert.ok(!("ok" in req), JSON.stringify(req));
+	assert.deepEqual(registry.adhoc.type({ role: "worker", skill: "support" }).eval_set.cases, []);
+	const before = await counts();
+	const r = await runAgent(req, await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) }));
+	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "no_evaluation"]);
+	assert.deepEqual(await counts(), before);
+});
+
+test("open, openAdhoc and ladder refuse an entity that does not exist, and write nothing (probes O1 and L1)", async () => {
+	const ghost = newId("legal_entity");
+	const before = await counts();
+	assert.equal(refusal(await tc.open({ type: "support.note", entity: ghost, business: null, owner: w.worker, input: { business: "none" }, deadline: deadline() })), "unknown_entity");
+	assert.equal(refusal(await tc.openAdhoc({ entity: ghost, business: null, owner: w.worker, identity: "worker", skill: "support", description: "Sort a missing entity's inbox", deadline: deadline() })), "unknown_entity");
+	assert.equal(refusal(await tc.ladder({ task_type: "support.note", entity: ghost, business: null }, { kind: "incident", class: "money", ref: "inc-ghost" }, null)), "unknown_entity");
+	assert.deepEqual(await counts(), before);
 });
