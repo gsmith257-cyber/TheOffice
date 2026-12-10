@@ -23,7 +23,7 @@ control's side of [the brain](../../../docs/spec/09-memory.md), build plan [PR-1
 | `replay()` | Appends the event of every commit that lacks one, in commit order, with the id its message names. Returns the ids. |
 | `browse({ role, dir })` | A scope directory's or a venture subdirectory's `README.md`, for a reader of the scope (`forbidden_scope`). |
 | `read({ role, path, mode, at })` | One claim. `current` refuses a claim that is not current (`not_current`); `historical` reads every state. A proposed claim shows only to its author and the scope's verifiers. `cited_by` comes from `decision_citation`. |
-| `search({ role, scopes, query, limit, mode, at })` | Only the named scopes the caller may read reach the worker; the others come back in `refused`. Each hit's file is read again at the head and checked again: its scope, and in `current` mode core's `isCurrentClaim`. |
+| `search({ role, scopes, query, limit, mode, at })` | Only the named scopes the caller may read reach the worker; the others come back in `refused`. Each hit's file is read again at the head and checked again: its scope, and in `current` mode core's `isCurrentClaim`. A hit whose passage is not text of that claim's body, or whose score is not a number, is dropped, and each claim comes back once. |
 | `claims(ids)` | authority's `ClaimSource` (G-29): the claims with those ids at the head, with `review_by` as the instant it passes. |
 
 ## The rules, and where each is enforced

@@ -15,7 +15,7 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
 
 - Each scope (`portfolio`, `ventures/biz_<id>`, `departments/<department>`, `roles/<role>`) gets its own directory under the index root, holding `vectors.faiss`, a flat inner-product index over normalized vectors, and `index.sqlite`, with the FTS5 table, the chunks and each claim's status and review deadline. Task scratch and library items are not indexed.
 - A claim's body is split at its headings into chunks of at most 300 words, about 400 tokens. Each chunk's indexed text carries the claim's title and description.
-- A search takes the scopes control passed, and reaches each index only through `Store.get(scope)`. It ranks chunks in both indexes, merges them by reciprocal rank fusion (k = 60), and returns claims, each with its best passage. With `current_at` set, both indexes score only chunks of claims that are verified and in date.
+- A search takes the scopes control passed, and reaches each index only through `Store.get(scope)`. It ranks chunks in both indexes, merges them by reciprocal rank fusion (k = 60), and returns claims, each with its best passage. A passage is a slice of the claim's body, never rewritten, because control drops one that is not. With `current_at` set, both indexes score only chunks of claims that are verified and in date.
 - On start the worker deletes its index root and builds every scope at the head. `sync(commit)` rebuilds each scope with a file changed since the last indexed commit. A scope whose files fail to load is deleted and rebuilt, never repaired.
 
 ## The embedding port

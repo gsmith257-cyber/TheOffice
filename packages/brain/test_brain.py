@@ -96,6 +96,14 @@ class Pure(unittest.TestCase):
         self.assertEqual(parts[0], "# One\n\nalpha beta")
         self.assertEqual([len(p.split()) for p in parts[1:]], [300, 300, 52])
 
+    def test_every_chunk_is_text_of_the_body(self) -> None:
+        # control drops a passage that is not text of the claim's body, so a long section's parts keep their spacing.
+        body = "# One\n\nalpha  beta\n\n# Two\n\n" + "\n".join(" ".join(["w"] * 10) for _ in range(65))
+        parts = chunks(body)
+        self.assertEqual([len(p.split()) for p in parts], [4, 300, 300, 52])
+        for part in parts:
+            self.assertIn(part, body)
+
     def test_rrf_ranks_an_item_in_both_lists_first(self) -> None:
         scores = fuse([["a", "b", "c"], ["c", "d"]])
         self.assertEqual(max(scores, key=scores.get), "c")

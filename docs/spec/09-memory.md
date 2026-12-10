@@ -110,7 +110,7 @@ The `brain` worker is a Python process that builds and searches the indexes. It 
 
 - A search names the scopes it wants. `control` checks that the caller may read each one, and passes only those scope directories to the worker.
 - The worker searches only the indexes of those scopes, so a vector from another scope is never scored. A vector match grants no access.
-- Reading a file checks its path against the caller's scopes again.
+- Reading a file checks its path against the caller's scopes again. `control` reads each search result's file again at the head and drops a result whose passage is not text of that claim.
 - Current retrieval returns only claims whose `status` is `verified` and whose `review_by` date has not passed: a claim is current through its `review_by` day, in UTC. Historical review can read every state.
 - Library items under `library/` and `ventures/biz_<id>/library/` are not claims. The publisher parses them as items, and an item is current when it is `approved`. A search for adapting also returns `deprecated` items. See the [company library](19-company-library.md#reuse-before-you-create).
 

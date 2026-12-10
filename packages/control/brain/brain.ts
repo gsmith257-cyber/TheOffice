@@ -381,11 +381,16 @@ export function brain(cfg: Config) {
 					return w !== null && readable.includes(scopeName(w.scope)) && s.files.has(p);
 				});
 				const files = await parsed(s, paths);
+				// The worker's answer is checked here: a hit's passage must be text of the claim read at the head, its score a
+				// number, and each claim comes back once.
+				const seen = new Set<string>();
 				const hits = answer.hits.flatMap((h) => {
 					const claim = files.get(h.path);
 					const scope = claim && parseScope(claim.scope);
-					if (!claim || !scope || (c.mode === "current" && !isCurrent(claim, c.at))) return [];
+					if (!claim || !scope || seen.has(h.path) || typeof h.passage !== "string" || !claim.body.includes(h.passage) || !Number.isFinite(h.score)) return [];
+					if (c.mode === "current" && !isCurrent(claim, c.at)) return [];
 					if (claim.status === "proposed" && claim.author !== reader.role && !mayVerify(reader, scope)) return [];
+					seen.add(h.path);
 					return [{ claim: claim.id, path: h.path, title: claim.title, description: claim.description, status: claim.status, passage: h.passage, score: h.score }];
 				});
 				return { hits: hits.slice(0, c.limit), refused };

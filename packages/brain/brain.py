@@ -81,7 +81,8 @@ def parse_claim(path: str, text: str) -> ClaimText | None:
 
 
 def chunks(body: str) -> list[str]:
-    """The body split at its headings, each part cut to at most MAX_WORDS words."""
+    """The body split at its headings, each part cut to at most MAX_WORDS words. Each chunk is a slice of the body, so
+    control can check that a passage is text of the claim."""
     sections, current = [], []
     for line in body.split("\n"):
         if line.startswith("#") and current:
@@ -90,11 +91,12 @@ def chunks(body: str) -> list[str]:
         current.append(line)
     sections.append("\n".join(current))
     out = []
-    for s in (s.strip() for s in sections):
-        words = s.split()
+    for s in sections:
+        words = list(re.finditer(r"\S+", s))
         for i in range(0, len(words), MAX_WORDS):
-            out.append(" ".join(words[i : i + MAX_WORDS]) if len(words) > MAX_WORDS else s)
-    return [c for c in out if c]
+            part = words[i : i + MAX_WORDS]
+            out.append(s[part[0].start() : part[-1].end()])
+    return out
 
 
 class Embedder(Protocol):

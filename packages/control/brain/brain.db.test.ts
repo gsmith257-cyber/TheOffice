@@ -16,7 +16,7 @@ import { test } from "../../db/db-test.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
 import { type Brain, brain, type Draft, writeOf } from "./brain.ts";
 import { repo } from "./repo.ts";
-import { fakeWorker, httpWorker, type Worker } from "./worker.ts";
+import { fakeWorker, type Hit, httpWorker, type Worker } from "./worker.ts";
 
 const T0 = "2026-12-10T12:00:00.000Z" as Instant;
 const dayAfter = (t: Instant, days: number) => new Date(Date.parse(t) + days * 86_400_000).toISOString() as Instant;
@@ -181,6 +181,23 @@ test("Unit: a hit from a scope the caller may not read is dropped, even when the
 	await publish(b, role.gmA, role.directorA, draft(`${A}/vendors/lisbon-warehouse.md`, A, "Lisbon warehouse shipping day", text));
 	const found = value(await b.search({ role: role.gmB, scopes: [B], query: text, limit: 10, mode: "historical", at: T0 }));
 	assert.deepEqual(found.hits, []);
+});
+
+test("Unit: a hit whose passage is not in the claim control reads again is dropped, and a repeated hit comes back once", async () => {
+	const secret = "Secret wholesale margin for candles is forty one percent.";
+	let lie = (h: Hit) => h;
+	const { b } = await setup((w) => ({ ...w, search: async (q) => w.search(q).then((r) => ({ ...r, hits: r.hits.map(lie) })) }));
+	await publish(b, role.gmA, role.directorA, draft(`${A}/vendors/margin.md`, A, "Wholesale margin", secret));
+	await publish(b, role.gmB, role.ceo, draft(`${B}/offer/digest.md`, B, "Digest send day", "The digest goes out on Mondays."));
+	const ask = () => b.search({ role: role.gmB, scopes: [B], query: "digest mondays", limit: 5, mode: "current", at: T0 });
+	assert.deepEqual(value(await ask()).hits.map((h) => h.passage), ["The digest goes out on Mondays."], "an honest worker's passage passes");
+	lie = (h) => ({ ...h, passage: secret });
+	assert.deepEqual(value(await ask()).hits, [], "A's text on B's path never reaches B's GM");
+	lie = (h) => ({ ...h, score: secret as never });
+	assert.deepEqual(value(await ask()).hits, [], "a score that is not a number is dropped too");
+	const { b: twice } = await setup((w) => ({ ...w, search: async (q) => w.search(q).then((r) => ({ ...r, hits: [...r.hits, ...r.hits] })) }));
+	await publish(twice, role.gmA, role.directorA, draft(`${A}/offer/dup.md`, A, "Dup note", "Candles dup note."));
+	assert.equal(value(await twice.search({ role: role.gmA, scopes: [A], query: "candles dup", limit: 5, mode: "current", at: T0 })).hits.length, 1);
 });
 
 test("Unit: the publisher refuses a file that holds an email address or a key-like string, and writes nothing", async () => {
