@@ -131,6 +131,25 @@ test("the memo is the one top-level research-memo block, of at most 64 kB, in a 
 	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
 });
 
+test("a memo file over 256 kB is refused before it is scanned, and the limit counts bytes", () => {
+	const md = fixture("data-digest.md");
+	// 50 MB of alternating fences took 3.4 s to scan, and 50 MB inside one open fence 1.7 s.
+	for (const [name, huge] of [["alternating fences", "```\n".repeat(13 * 2 ** 20)], ["one open fence", `~~~\n${"a\n".repeat(25 * 2 ** 20)}`]] as const) {
+		const start = performance.now();
+		assert.deepEqual(parseMemo(huge), { ok: false, reason: "memo_too_large", field: null }, name);
+		assert.ok(performance.now() - start < 100, `${name}: ${performance.now() - start} ms`);
+	}
+	const limit = 256 * 1024;
+	const padded = (bytes: number, char: string) => `${md}\n${char.repeat(Math.ceil((bytes - Buffer.byteLength(md) - 1) / Buffer.byteLength(char)))}`;
+	assert.equal(Buffer.byteLength(padded(limit, "x")), limit);
+	assert.equal(parseMemo(padded(limit, "x")).ok, true);
+	assert.deepEqual(parseMemo(padded(limit + 1, "x")), { ok: false, reason: "memo_too_large", field: null });
+	// Three bytes a character: past the limit in bytes, though far under it in characters.
+	const euros = padded(limit + 1, "€");
+	assert.ok(Buffer.byteLength(euros) > limit && euros.length < limit / 2);
+	assert.deepEqual(parseMemo(euros), { ok: false, reason: "memo_too_large", field: null });
+});
+
 // The memo with its test changed, and its typed rates as the port computes them.
 function retested(md: string, test: Record<string, number>, model: Record<string, number> = {}): string {
 	const m = memoOf(md);

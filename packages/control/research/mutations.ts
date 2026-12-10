@@ -108,6 +108,16 @@ const all: Mutation[] = [
 	{ name: "V12 rates round down", file: P, from: "Math.ceil(x * 10_000 - 1e-9)", to: "Math.floor(x * 10_000)" },
 	{ name: "V13 Model's limit is not checked", file: R, from: 'model: { from: ["screen"], wip: "model", guard: screened },', to: 'model: { from: ["screen"], wip: null, guard: screened },' },
 	{ name: "V14 the research lead may file the capital memo", file: C, from: 'await actingAs(c, ctx, ["ceo"]);', to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);' },
+	// The fixes after the re-verification, one plant per rule.
+	{ name: "a memo file over 256 kB is scanned", file: M, from: '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n', to: "" },
+	{ name: "the memo file limit counts characters, not bytes", file: M, from: "markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES", to: "markdown.length > MAX_FILE_BYTES" },
+	{
+		name: "the memo file limit is checked after the scan",
+		file: M,
+		from: '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n',
+		to: "",
+		also: { from: "\tconst [json, second] = blocks;\n", to: '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n\tconst [json, second] = blocks;\n' },
+	},
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

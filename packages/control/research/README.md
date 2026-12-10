@@ -27,7 +27,8 @@ refused with the field's path.
 
 - **One block.** A file with two such blocks is refused (`two_memo_blocks`). A block inside another fence, such as
   an example inside ` ~~~ ` or a longer backtick fence, is not read. Fences follow CommonMark.
-- **At most 64 kB.** A longer block is refused before it is parsed (`memo_too_large`).
+- **At most 256 kB, and a block of at most 64 kB.** A file over 256 kB is refused before it is read, so no memo holds
+  control's event loop, and a longer block before it is parsed. Both are `memo_too_large`, and both count bytes.
 - **LF or CRLF.** CRLF line ends are read as LF. The memo's digest is of the file as given.
 
 | Field | Holds |

@@ -73,8 +73,12 @@ const at = (o: unknown, path: string): unknown => path.split(".").reduce<unknown
 // The memo block: the one block that opens with a line of exactly ```research-memo outside any other fence, with CRLF
 // read as LF. Fences follow CommonMark: three or more backticks or tildes, indented at most three spaces, closed by a
 // line of the same character at least as long with nothing after it. A block inside another fence is an example.
+// A file over 256 kB is refused before the scan, so no memo holds the event loop: UTF-8 takes at least a byte for each
+// UTF-16 unit, so a longer string is refused without being read.
+const MAX_FILE_BYTES = 256 * 1024;
 const MAX_BLOCK_BYTES = 64 * 1024;
 function memoBlock(markdown: string): { json: string } | { reason: "no_memo_block" | "two_memo_blocks" | "memo_too_large" } {
+	if (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };
 	const blocks: string[] = [];
 	let open: { fence: string; lines: string[] | null } | null = null;
 	for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
