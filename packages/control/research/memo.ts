@@ -55,7 +55,13 @@ export const isObject = (v: unknown): v is Record<string, unknown> => typeof v =
 // The first n code points of s. A cut by UTF-16 unit can split a surrogate pair, and jsonb refuses the half. The first
 // n code points lie within the first 2n units.
 export const cut = (s: string, n: number) => Array.from(s.slice(0, 2 * n)).slice(0, n).join("");
-export const text = (v: unknown) => typeof v === "string" && v.trim() !== "" && v.length <= 2000;
+// A string Postgres stores as given: jsonb refuses a lone surrogate and a NUL.
+export const clean = (s: string) => !/\0|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+export const text = (v: unknown) => typeof v === "string" && v.trim() !== "" && v.length <= 2000 && clean(v);
+// A memo block jsonb stores as parsed: nested at most 32 levels, the memo itself being the first, with every string and
+// key clean. The walk stops at the limit, so a deep block cannot overflow the stack.
+const storable = (v: unknown, depth = 1): boolean =>
+	typeof v === "string" ? clean(v) : typeof v !== "object" || v === null || (depth <= 32 && Object.entries(v).every(([k, x]) => clean(k) && storable(x, depth + 1)));
 const VALID: Record<Kind, (v: unknown) => boolean> = {
 	version: (v) => v === 1,
 	text,
@@ -137,6 +143,7 @@ export function parseMemo(markdown: string): MemoParsed {
 		if (v === undefined || v === null) return { ok: false, reason: "missing_field", field: path };
 		if (!VALID[kind](v)) return { ok: false, reason: kind === "metric" ? "no_power_function" : "invalid_field", field: path };
 	}
+	if (!storable(raw)) return { ok: false, reason: "not_json", field: null };
 	const m = raw as Memo;
 	const design = designOf(m);
 	if (design.pass_at_least > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "test.pass_at_least" };

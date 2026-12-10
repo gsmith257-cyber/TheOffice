@@ -43,6 +43,9 @@ refused with the field's path.
 - **At most 256 kB, and a block of at most 64 kB.** A file over 256 kB is refused before it is read, so no memo holds
   control's event loop, and a longer block before it is parsed. Both are `memo_too_large`, and both count bytes.
 - **LF, CRLF or CR.** Each ends a line, as in CommonMark. The memo's digest is of the file as given.
+- **Stored as given.** Postgres's jsonb refuses a NUL and a lone surrogate, so a text field below is at most 2,000
+  characters with neither (`invalid_field`). The block nests at most 32 levels, the memo object being the first, and
+  any other string or key in it with either is refused too (`not_json`).
 
 | Field | Holds |
 |---|---|
@@ -60,7 +63,9 @@ refused with the field's path.
 The importer refuses a test past the largest design, more than 10,000 sales needed or expected
 (`design_out_of_range`). It computes both rates again and refuses a memo whose typed rates differ (`rate_mismatch`).
 A memo with a "no" on any operability line, or a failed launch-constraint check, is filed archived with that reason.
-Any other memo files an idea in Screen, within Screen's work-in-progress limit. A memo is keyed by its path: importing the same file
+Any other memo files an idea in Screen, within Screen's work-in-progress limit. `importMemo` takes the file's path and
+its text. A path that is not text, longer than 200 characters, or not one file directly in `research/` is refused
+before it is matched (`invalid_field`, on `source`), and text that is not a string is refused (`markdown`). A memo is keyed by its path: importing the same file
 again changes nothing and returns the same records, and a changed file at an imported path is refused
 (`memo_changed`), since its forecast is archived.
 
@@ -75,9 +80,9 @@ again changes nothing and returns the same records, and a changed file at an imp
 | The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
 | An idea's experiment runs under its entity's one research business | `registerExperiment` finds or opens it, and the database allows one per entity and keeps its state at `incubating`. See [the research business](#the-research-business). |
 | Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), an id the treasury already holds for an experiment with no registration is refused (`experiment_id_taken`), and so is a changed memo. |
-| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment: `moveIdea` refuses a move to anything but Model or archived (`invalid_field`). An archive needs a reason (`reason_required`), and a reason that is blank or not text is refused (`invalid_field`). A reason, and the import's archive reason, is kept to its first 500 characters, counted by code point so that a cut never splits a surrogate pair. Screen and Model hold at most their `loop.wip` limit of ideas. Test holds at most `loop.wip.test` experiments registered for ideas in Test, checked on every registration. Nothing records a result yet, so an experiment counts until its idea leaves Test. |
+| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment: `moveIdea` refuses a move to anything but Model or archived (`invalid_field`). An archive needs a reason (`reason_required`), and a null reason is none. A reason that is blank, not text, or holds a NUL or a lone surrogate is refused (`invalid_field`). A reason, and the import's archive reason, is kept to its first 500 characters, counted by code point so that a cut never splits a surrogate pair. Screen and Model hold at most their `loop.wip` limit of ideas. Test holds at most `loop.wip.test` experiments registered for ideas in Test, checked on every registration. Nothing records a result yet, so an experiment counts until its idea leaves Test. |
 | The forecast archive is the Controller's | control archives each forecast on the Controller's behalf in the transaction that files it: a memo's at import, an experiment's at registration, each option's when the CEO files the capital memo. Each row names the role that made it. Grading uses a subject's earliest forecast. |
-| The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again inside its own transaction, after it takes the chain heads, and refuses a ranking without holding cash, one out of the computed order, and one that cites any treasury review but the latest |
+| The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again inside its own transaction, after it takes the chain heads, and refuses a ranking without holding cash, one out of the computed order, compared subject by subject and in length, and one that cites any treasury review but the latest |
 
 ## The research business
 
@@ -101,8 +106,8 @@ snapshot (cleared cash, the reserve, committed cash, free cash, the limit basis 
 contribution to date from the ledger's postings to accounts 4000 to 5400, and the incubating ventures. It reads
 all of them in one read-only `repeatable read` transaction, so they agree with each other, and writes nothing.
 
-The options are an array of at most 100, and the CEO's ranking an array of subjects: anything else is refused
-(`invalid_option`). Each option names its subject once, and a second option for the same subject is refused
+The options are an array of at most 100, and the CEO's ranking an array of at most one subject more than the options:
+anything else is refused (`invalid_option`) before the filing takes the chain heads. Each option names its subject once, and a second option for the same subject is refused
 (`invalid_option`). An option holds only its fields: an unknown key at any level is refused (`invalid_option`, naming
 its path), and control rebuilds each option from the fields it checked, so the memo holds nothing else. A subject is
 an idea in Pitch or an `operating` venture, since expansion is a tranche release on an `operating` venture
@@ -111,7 +116,8 @@ an idea in Pitch or an `operating` venture, since expansion is a tranche release
 the draft and again in the filing.
 It ranks the options by expected incremental cash per dollar committed: the probability-weighted low, base and high
 cases over the commitment, compared as exact integers. Holding cash commits nothing and expects nothing, so an option
-ranks above it only when it expects to add cash, and a tie goes to holding cash. Then, keeping the order, it marks an
+ranks above it only when it expects to add cash, and a tie goes to holding cash. Options that tie with each other rank
+by subject. Then, keeping the order, it marks an
 option whose commitment, added to the unmarked options above it, exceeds free cash (`exceeds_free_cash`), and a new
 venture past `loop.wip.live_pilots` (`live_pilot_limit`). `fileCapitalMemo` appends the computed memo as `capital.memo`
 and archives each option's cases as a forecast.

@@ -179,12 +179,13 @@ export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, pol
 export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, m: { options: readonly unknown[]; ranking: readonly string[]; review: string | null }, at: Instant): Promise<Result<{ event: string; memo: CapitalMemo }, CapitalReason>> {
 	const options = parseOptions(m.options);
 	if (!options.ok) return options;
-	if (!Array.isArray(m.ranking) || !m.ranking.every((s) => typeof s === "string")) return { ok: false, reason: "invalid_option", field: "ranking" };
+	// The computed ranking holds each option and holding cash, so a longer one is refused before the transaction.
+	if (!Array.isArray(m.ranking) || m.ranking.length > options.value.length + 1 || !m.ranking.every((s) => typeof s === "string")) return { ok: false, reason: "invalid_option", field: "ranking" };
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["ceo"]);
 		const memo = await draftOn(c, ctx.entity, policy, options.value, at);
 		if (!m.ranking.includes(HOLD)) throw new Refusal<CapitalReason>("hold_cash_missing", "ranking");
-		if (m.ranking.join() !== memo.ranking.map((r) => r.subject).join()) throw new Refusal<CapitalReason>("out_of_order", "ranking");
+		if (m.ranking.length !== memo.ranking.length || memo.ranking.some((r, i) => r.subject !== m.ranking[i])) throw new Refusal<CapitalReason>("out_of_order", "ranking");
 		if (m.review !== (memo.review?.event ?? null)) throw new Refusal<CapitalReason>("stale_review", "review");
 		for (const o of memo.options) await archive(c, ctx, o.subject, "capital", { ...o, expected_cents: cents(expected(o)) }, at);
 		return { event: await append(c, ctx, "capital.memo", null, memo), memo };

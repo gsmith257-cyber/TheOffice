@@ -316,6 +316,13 @@ test("V4: a venture's contribution is its revenue less refunds and direct costs,
 	assert.deepEqual(memo.ventures, [{ business: biz, state: "incubating", contribution_cents: 3_800 }]);
 });
 
+test("the memo gives the treasury review's age in whole hours, rounded down", async () => {
+	const { w: c } = await company();
+	await fund(c, 30_000, T0);
+	const at = new Date(Date.parse(T1) + 40 * 60_000).toISOString() as Instant;
+	assert.equal(ok(await draftCapitalMemo(s.control, c.entity, operating, [], at)).review!.age_hours, 30);
+});
+
 test("the draft reads in one snapshot, so a posting committed while it reads is not in it", async () => {
 	const { w: c } = await company();
 	await fund(c, 30_000, T0);
@@ -543,14 +550,39 @@ test("a memo's source is one file directly in research/, refused as invalid_fiel
 	const { lead: l } = await company();
 	for (const source of ["research/../escape.md", "research/sub/idea.md", "research/.hidden.md", "research/an idea.md", "notes/idea.md", "research/idea.txt"])
 		assert.deepEqual(await importMemo(s.control, l, operating, { source, markdown: DIGEST, at: T0 }), { ok: false, reason: "invalid_field", field: "source" }, source);
+	// A source is text of at most 200 characters, checked before the pattern, so 50 MB costs nothing.
+	ok(await importMemo(s.control, l, operating, { source: `research/${"a".repeat(188)}.md`, markdown: DIGEST, at: T0 }));
+	for (const source of [`research/${"a".repeat(189)}.md`, ["research/arr.md"], 5, null]) assert.deepEqual(await importMemo(s.control, l, operating, { source, markdown: DIGEST, at: T0 } as never), { ok: false, reason: "invalid_field", field: "source" }, JSON.stringify(source));
+	const huge = `research/${"a".repeat(50 * 2 ** 20)}.md`;
+	const start = performance.now();
+	assert.deepEqual(await importMemo(s.control, l, operating, { source: huge, markdown: DIGEST, at: T0 }), { ok: false, reason: "invalid_field", field: "source" });
+	assert.ok(performance.now() - start < 100, `${performance.now() - start} ms`);
+	// So is the Markdown.
+	for (const markdown of [5, ["```research-memo"], null]) assert.deepEqual(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 } as never), { ok: false, reason: "invalid_field", field: "markdown" }, JSON.stringify(markdown));
+});
+
+test("memo text jsonb would refuse is refused by the importer, not thrown by Postgres", async () => {
+	const { lead: l } = await company();
+	const json = (markdown: string) => importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 });
+	assert.deepEqual(await json(variant((m) => (m.buyer = "\ud83d a buyer"))), { ok: false, reason: "invalid_field", field: "buyer" });
+	assert.deepEqual(await json(variant((m) => (m.buyer = "a \u0000 buyer"))), { ok: false, reason: "invalid_field", field: "buyer" });
+	// Nested 30,000 deep as the file holds it: JSON.stringify overflows the stack on it.
+	assert.deepEqual(await json(variant((m) => (m.model.pad = "PAD")).replace('"PAD"', `${"[".repeat(30_000)}${"]".repeat(30_000)}`)), { ok: false, reason: "not_json", field: null });
+	assert.deepEqual(await json(variant((m) => (m.model.notes = "\ud83d"))), { ok: false, reason: "not_json", field: null });
+	assert.equal(await count("idea where entity = $1", [l.entity]), 0);
 });
 
 test("an archive needs a reason, and a blank or non-text reason is refused as invalid_field, not thrown", async () => {
 	const { lead: l } = await company();
 	const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }));
 	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived" }), { ok: false, reason: "reason_required", field: "reason" });
-	for (const reason of [" \t ", 5, {}]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason } as never), { ok: false, reason: "invalid_field", field: "reason" }, JSON.stringify(reason));
+	// A null reason, as JSON gives for one left out, is no reason.
+	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason: null } as never), { ok: false, reason: "reason_required", field: "reason" });
+	// A reason is stored as given, so a lone surrogate or a NUL is refused with the blank and non-text ones.
+	for (const reason of [" \t ", 5, {}, "a \ud83d reason", "a \u0000 reason"]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason } as never), { ok: false, reason: "invalid_field", field: "reason" }, JSON.stringify(reason));
 	assert.equal(await stageOf(idea), "screen");
+	// A move that needs no reason takes a null one.
+	ok(await moveIdea(s.control, l, operating, { idea, to: "model", reason: null } as never));
 	ok(await moveIdea(s.control, l, operating, { idea, to: "archived", reason: "  a buyer survey found no demand  " }));
 	assert.equal((await s.admin.query("select archived_reason from idea where id = $1", [idea])).rows[0].archived_reason, "a buyer survey found no demand");
 });
@@ -590,6 +622,16 @@ test("the capital memo is filed only by the CEO, in the computed order, with hol
 	const was = await memos();
 	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: [order[1]!, order[0]!, order[2]!], review }, T1), { ok: false, reason: "out_of_order", field: "ranking" });
 	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: order.filter((o) => o !== HOLD), review }, T1), { ok: false, reason: "hold_cash_missing", field: "ranking" });
+	// The ranking is compared subject by subject: two subjects in one string are not the order, though joined they read
+	// the same. A third option ranks above holding cash, so two adjacent subjects can be merged and holding cash kept.
+	const three = [...options, pitch(await venture(w.entity), 1_000, 0, 2_000, 4_000)];
+	const order3 = ok(await draftCapitalMemo(s.control, w.entity, operating, three, T1)).ranking.map((o) => o.subject);
+	const i = order3.findIndex((o, j) => o !== HOLD && order3[j + 1] !== undefined && order3[j + 1] !== HOLD);
+	const merged = [...order3.slice(0, i), `${order3[i]},${order3[i + 1]}`, ...order3.slice(i + 2)];
+	assert.equal(merged.join(), order3.join());
+	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options: three, ranking: merged, review }, T1), { ok: false, reason: "out_of_order", field: "ranking" });
+	// A ranking longer than the options and holding cash is refused before the filing takes the chain heads.
+	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: [...order, HOLD], review }, T1), { ok: false, reason: "invalid_option", field: "ranking" });
 	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: order, review: null }, T1), { ok: false, reason: "stale_review", field: "review" });
 	assert.deepEqual(await fileCapitalMemo(s.control, lead, operating, { options, ranking: order, review }, T1), { ok: false, reason: "not_permitted", field: lead.role });
 	assert.deepEqual(await draftCapitalMemo(s.control, w.entity, operating, [pitch("idea_01JF0000000000000000000000", 1_000, 0, 0, 0)], T1), { ok: false, reason: "unknown_subject", field: "idea_01JF0000000000000000000000" });

@@ -164,6 +164,37 @@ test("a backtick fence's info string holds no backtick, as in CommonMark, and a 
 	// A tilde fence may carry a backtick in its info string, so the block inside it is an example.
 	const example = md.match(BLOCK)![0];
 	assert.deepEqual(parseMemo(`~~~ an \`example\`\n${example}\n~~~\n`), { ok: false, reason: "no_memo_block", field: null });
+	// A fence line indented four spaces is code and opens no fence, and a longer closing line closes a fence.
+	assert.equal(buyer(parseMemo(`    ~~~\n\n${md}`)), memoOf(md).buyer);
+	assert.equal(buyer(parseMemo(`\`\`\`\`\nan example\n\`\`\`\`\`\n\n${md}`)), memoOf(md).buyer);
+});
+
+test("memo text is at most 2,000 characters that Postgres stores as given: well-formed UTF-16 with no NUL", () => {
+	const md = fixture("data-digest.md");
+	const withBuyer = (buyer: string) => {
+		const m = memoOf(md);
+		m.buyer = buyer;
+		return parseMemo(withMemo(md, m));
+	};
+	assert.equal(buyer(withBuyer("x".repeat(2_000))), "x".repeat(2_000));
+	assert.equal(buyer(withBuyer("a buyer 😀")), "a buyer 😀");
+	// JSON.stringify writes a lone surrogate and NUL as \u escapes, as a memo file would hold them.
+	for (const bad of ["x".repeat(2_001), "\ud83d a buyer", "a buyer \ude00", "a \u0000 buyer"]) assert.deepEqual(withBuyer(bad), { ok: false, reason: "invalid_field", field: "buyer" }, JSON.stringify(bad));
+});
+
+test("a memo block nested deeper than 32 levels, or holding any string jsonb refuses, is not_json", () => {
+	const md = fixture("data-digest.md");
+	// The memo is level 1, model level 2, and pad level 3: n arrays reach level n + 2.
+	const padded = (pad: unknown, key = "pad") => {
+		const m = memoOf(md);
+		m.model[key] = pad;
+		return parseMemo(withMemo(md, m));
+	};
+	// n nested arrays as the file holds them: JSON.stringify overflows the stack on the deepest.
+	const nested = (n: number) => parseMemo(withMemo(md, { ...memoOf(md), model: { ...memoOf(md).model, pad: "PAD" } }).replace('"PAD"', `${"[".repeat(n)}${"]".repeat(n)}`));
+	assert.equal(nested(30).ok, true);
+	for (const n of [31, 30_000]) assert.deepEqual(nested(n), { ok: false, reason: "not_json", field: null }, String(n));
+	for (const [pad, key] of [["\ud83d", "pad"], [["a", "\u0000"], "pad"], [1, "\u0000"]] as const) assert.deepEqual(padded(pad, key), { ok: false, reason: "not_json", field: null }, JSON.stringify([pad, key]));
 });
 
 test("a memo file over 256 kB is refused before it is scanned, and the limit counts bytes", () => {
@@ -183,6 +214,16 @@ test("a memo file over 256 kB is refused before it is scanned, and the limit cou
 	const euros = padded(limit + 1, "€");
 	assert.ok(Buffer.byteLength(euros) > limit && euros.length < limit / 2);
 	assert.deepEqual(parseMemo(euros), { ok: false, reason: "memo_too_large", field: null });
+	// A string longer than the limit in UTF-16 units is longer in bytes, so it is refused without counting them.
+	const byteLength = Buffer.byteLength;
+	let counted = 0;
+	Buffer.byteLength = ((...a: Parameters<typeof byteLength>) => (counted++, byteLength(...a))) as typeof byteLength;
+	try {
+		assert.deepEqual(parseMemo("x".repeat(limit + 1)), { ok: false, reason: "memo_too_large", field: null });
+	} finally {
+		Buffer.byteLength = byteLength;
+	}
+	assert.equal(counted, 0);
 });
 
 // The memo with its test changed, and its typed rates as the port computes them.
@@ -232,6 +273,8 @@ test("a registration that types a rate or names a business is refused, and so is
 	const { hypothesis: _, ...missing } = registration;
 	assert.deepEqual(parseRegistration(missing), { ok: false, reason: "missing_field", field: "hypothesis" });
 	assert.deepEqual(parseRegistration({ ...registration, metric: "conversion_rate" }), { ok: false, reason: "no_power_function", field: "metric" });
+	// Its text is stored as given, so a lone surrogate or a NUL is refused.
+	for (const bad of ["\ud83d", "\u0000"]) assert.deepEqual(parseRegistration({ ...registration, hypothesis: `h ${bad}` }), { ok: false, reason: "invalid_field", field: "hypothesis" });
 });
 
 test("a registration whose pass rule needs more than 10,000 sales is refused before control reads the idea", () => {
@@ -279,6 +322,9 @@ test("the ranking orders options by expected cash per dollar committed, with hol
 	assert.deepEqual(rank([], { free_cash_cents: 0, live_pilots: 0 }).map((r) => r.subject), [HOLD]);
 	// An option that expects nothing ties with holding cash and ranks below it.
 	assert.deepEqual(rank([option("biz_01JF0000000000000000000000Z", 1_000, 0, 0, 0)], { free_cash_cents: 10_000, live_pilots: 1 }).map((r) => r.subject), [HOLD, "biz_01JF0000000000000000000000Z"]);
+	// Options of equal ratio rank by subject.
+	const [y, x] = [option("biz_01JF0000000000000000000000Y", 1_000, 0, 2_000, 0), option("biz_01JF0000000000000000000000X", 2_000, 0, 4_000, 0)];
+	assert.deepEqual(rank([y, x], { free_cash_cents: 10_000, live_pilots: 1 }).map((r) => r.subject), [x.subject, y.subject, HOLD]);
 });
 
 test("the ranking marks the options past free cash and past the live-pilot limit, and keeps the order", () => {

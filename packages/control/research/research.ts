@@ -8,7 +8,7 @@ import type pg from "pg";
 import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
-import { archiveReason, cut, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
+import { archiveReason, clean, cut, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
 import { expectedSales, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
 export type Db = pg.PoolClient;
@@ -142,7 +142,9 @@ export type Imported = { idea: IdeaId; forecast: ForecastId; stage: Stage; creat
 // Import one memo. A memo is keyed by its path: importing the same file again changes nothing and returns the same
 // records, and a changed file at an imported path is refused, since its forecast is archived.
 export async function importMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, m: { source: string; markdown: string; at: Instant }): Promise<Result<Imported>> {
-	if (!SOURCE.test(m.source)) return { ok: false, reason: "invalid_field", field: "source" };
+	// The type is not enough for a caller that parses JSON, and the length cap comes before the pattern.
+	if (typeof m.source !== "string" || m.source.length > 200 || !SOURCE.test(m.source)) return { ok: false, reason: "invalid_field", field: "source" };
+	if (typeof m.markdown !== "string") return { ok: false, reason: "invalid_field", field: "markdown" };
 	const parsed = parseMemo(m.markdown);
 	if (!parsed.ok) return parsed;
 	const memo = parsed.value;
@@ -172,7 +174,8 @@ export async function importMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy
 export async function moveIdea(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, r: { idea: IdeaId; to: "model" | "archived"; reason?: string }): Promise<Result<Stage>> {
 	// The type is not enough for a caller that parses JSON: Test is entered only by a registration.
 	if (r.to !== "model" && r.to !== "archived") return { ok: false, reason: "invalid_field", field: "to" };
-	if (r.reason != null && (typeof r.reason !== "string" || !r.reason.trim())) return { ok: false, reason: "invalid_field", field: "reason" };
+	// A null reason is absent. A given one is text Postgres stores as given.
+	if (r.reason != null && (typeof r.reason !== "string" || !r.reason.trim() || !clean(r.reason))) return { ok: false, reason: "invalid_field", field: "reason" };
 	const reason = r.reason == null ? null : cut(r.reason.trim(), 500);
 	if (r.to === "archived" && !reason) return { ok: false, reason: "reason_required", field: "reason" };
 	return tx(pool, async (c) => {
