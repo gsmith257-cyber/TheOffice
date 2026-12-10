@@ -3,6 +3,9 @@
 // names a handoff only when its event committed after this page's cursor, so nothing moves without an event. Reduced
 // motion keeps the outline and the announcement and drops the travel.
 export const POLL_MS = 500;
+// A page that comes back after being hidden gets every handoff it missed: it moves at most this many batons and
+// announces how many there were.
+const BATONS = 3;
 
 export function office() {
 	const root = document.querySelector("#office");
@@ -51,10 +54,13 @@ export function office() {
 			}
 			document.getElementById("office-updated").textContent = `Updated ${new Date().toISOString().slice(11, 19)} UTC.`;
 			if (focused && document.activeElement?.id !== focused) document.getElementById(focused)?.focus({ preventScroll: true });
-			for (const x of live.handoffs) {
+			const last = live.handoffs.at(-1);
+			if (last) document.getElementById("office-announce").textContent = live.handoffs.length > 1 ? `${live.handoffs.length} handoffs. The latest: ${last.text}` : last.text;
+			const moved = live.handoffs.slice(-BATONS);
+			// The handoffs this page marked, the latest 20, for the live script.
+			root.dataset.animated = [...(root.dataset.animated ?? "").split(" ").filter(Boolean), ...moved.map((x) => x.event)].slice(-20).join(" ");
+			for (const x of moved) {
 				const to = document.getElementById(x.to);
-				root.dataset.animated = `${root.dataset.animated ?? ""} ${x.event}`.trim();
-				document.getElementById("office-announce").textContent = x.text;
 				if (!to) continue;
 				to.dataset.handoff = x.event;
 				to.classList.add("received");

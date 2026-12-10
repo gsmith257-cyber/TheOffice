@@ -19,15 +19,17 @@ const LAST: Partial<Record<OfficeType, string>> = {
 };
 const title = (name: string) => (["gm", "ceo"].includes(name) ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1).replaceAll("-", " ").replaceAll("_", " "));
 const lastText = (t: TaskView) => (t.last.from ? `Handed over by ${title(t.last.from)}` : (LAST[t.last.type] ?? t.last.type));
-const time = (iso: Instant) => h`<time datetime="${iso}">${iso.slice(11, 19)}</time>`;
+// A time of day, with its date when it is not today.
+const time = (iso: Instant, now: Instant) => h`<time datetime="${iso}">${iso.slice(0, 10) === now.slice(0, 10) ? iso.slice(11, 19) : `${iso.slice(0, 10)} ${iso.slice(11, 16)}`}</time>`;
 const day = (iso: Instant) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 export const deskId = (key: string) => `desk-${key.replace(/[^A-Za-z0-9_-]/g, "-")}`;
 const deskHref = (key: string) => `/office?desk=${encodeURIComponent(key)}`;
 const notAvailable = (why: string) => h`<span class="na">Not available</span> <span class="sub">${why}</span>`;
 
 function deskTile(d: Desk, selected: string | null): Html {
-	const others = d.tasks.length > 1 ? `, ${d.tasks.length} tasks` : "";
-	return h`<li class="desk s-${d.state}" id="${deskId(d.key)}" data-desk-box="${d.key}"><a href="${deskHref(d.key)}" data-desk="${d.key}" id="${deskId(d.key)}-link"${selected === d.key ? h` aria-current="true"` : ""} aria-label="${`${title(d.roleName)}: ${STATE[d.state]}${others}`}">
+	const n = d.tasks.length;
+	const tasks = `${n === 1 ? "Task" : `${n} tasks`}: ${d.tasks.slice(0, 5).map((t) => t.type).join(", ")}${n > 5 ? `, and ${n - 5} more` : ""}`;
+	return h`<li class="desk s-${d.state}" id="${deskId(d.key)}" data-desk-box="${d.key}"><a href="${deskHref(d.key)}" data-desk="${d.key}" id="${deskId(d.key)}-link"${selected === d.key ? h` aria-current="true"` : ""} aria-label="${`${title(d.roleName)}: ${STATE[d.state]}. ${tasks}.`}">
 <span class="avatar" aria-hidden="true"></span><span class="ident"><span class="role">${title(d.roleName)}</span><span class="state">${STATE[d.state]}</span></span></a>
 <ul class="chips">${d.tasks.map((t) => h`<li class="chip s-${t.state}" data-task="${t.id}"><span class="dot" aria-hidden="true"></span>${t.type}</li>`)}</ul></li>`;
 }
@@ -69,21 +71,21 @@ ${d.tasks.map((t) => h`<section class="task" data-task="${t.id}"><h3>${t.type} <
 <p class="sub">Revoking a connector and the vault page are not in the console yet.</p>`;
 }
 
-export function timeline(o: Office, selected: string | null): Html {
+export function timeline(o: Office, selected: string | null, now: Instant): Html {
 	const name = (t: TaskView) => title(o.rooms.flatMap((r) => r.desks).find((d) => d.key === t.desk)?.roleName ?? "");
 	const room = (t: TaskView) => o.rooms.find((r) => r.key === t.room)?.name ?? "";
 	if (!o.tasks.length) return h`<p class="empty">No open tasks. A task appears here with its first event.</p>`;
 	return h`<table class="timeline"><thead><tr><th scope="col">Since</th><th scope="col">Room</th><th scope="col">Desk</th><th scope="col">Task</th><th scope="col">State</th><th scope="col">Last event</th></tr></thead><tbody>
-${o.tasks.map((t) => h`<tr data-task="${t.id}" class="s-${t.state}${selected === t.desk ? " selected" : ""}"><td>${time(t.since)}</td><td>${room(t)}</td><td>${name(t)}</td><td><a href="${deskHref(t.desk)}" data-desk="${t.desk}" id="${`row-${t.id}`}">${t.type}</a></td><td><span class="pill s-${t.state}">${STATE[t.state]}</span></td><td>${lastText(t)}</td></tr>`)}</tbody></table>`;
+${o.tasks.map((t) => h`<tr data-task="${t.id}" class="s-${t.state}${selected === t.desk ? " selected" : ""}"><td data-label="Since">${time(t.since, now)}</td><td data-label="Room">${room(t)}</td><td data-label="Desk">${name(t)}</td><td data-label="Task"><a href="${deskHref(t.desk)}" data-desk="${t.desk}" id="${`row-${t.id}`}">${t.type}</a></td><td data-label="State"><span class="pill s-${t.state}">${STATE[t.state]}</span></td><td data-label="Last event">${lastText(t)}</td></tr>`)}</tbody></table>`;
 }
 
 // A handoff as the live endpoint sends it: the desks the baton travels between, the task type it carries, and the words
 // the page announces. The page sets each as text.
 export const liveHandoff = (x: HandoffView) => ({ event: x.event, from: deskId(x.fromDesk), to: deskId(x.toDesk), type: x.taskType, text: `${x.taskType} handed from ${title(x.fromName)} to ${title(x.toName)}` });
 
-export function handoffList(hs: readonly HandoffView[]): Html {
+export function handoffList(hs: readonly HandoffView[], now: Instant): Html {
 	if (!hs.length) return h`<p class="empty">No handoffs yet. One appears when a task is claimed by a role other than its last claimant.</p>`;
-	return h`<ol class="handoffs">${hs.map((x) => h`<li data-handoff="${x.event}" data-task="${x.task}">${time(x.at)} <strong>${x.taskType}</strong> from ${title(x.fromName)} to ${title(x.toName)}${x.room ? `, ${x.room}` : ""}</li>`)}</ol>`;
+	return h`<ol class="handoffs">${hs.map((x) => h`<li data-handoff="${x.event}" data-task="${x.task}">${time(x.at, now)} <strong>${x.taskType}</strong> from ${title(x.fromName)} to ${title(x.toName)}${x.room ? `, ${x.room}` : ""}</li>`)}</ol>`;
 }
 
 function counts(o: Office): Html {
@@ -97,14 +99,14 @@ export const REGIONS = ["counts", "building", "panel", "timeline", "handoffs"] a
 export type Region = (typeof REGIONS)[number];
 export type Rendered = Record<Region, { html: string; hash: string }>;
 export function regions(o: Office, selected: string | null, now: Instant): Rendered {
-	const html: Record<Region, string> = { counts: counts(o).html, building: building(o, selected).html, panel: panel(o, selected, now).html, timeline: timeline(o, selected).html, handoffs: handoffList(o.handoffs).html };
+	const html: Record<Region, string> = { counts: counts(o).html, building: building(o, selected).html, panel: panel(o, selected, now).html, timeline: timeline(o, selected, now).html, handoffs: handoffList(o.handoffs, now).html };
 	const hashed = (k: Region) => ({ html: html[k], hash: createHash("sha256").update(html[k]).digest("base64url").slice(0, 16) });
-	return { counts: hashed("counts"), building: hashed("building"), panel: hashed("panel"), timeline: hashed("timeline"), handoffs: hashed("handoffs") };
+	return Object.fromEntries(REGIONS.map((k) => [k, hashed(k)])) as Rendered;
 }
 
 export function officePage(o: Office, r: Rendered, selected: string | null, now: Instant): Html {
 	const region = (k: Region) => h`data-region="${k}" data-hash="${r[k].hash}">${{ html: r[k].html }}`;
-	return h`<p class="meta" id="office-status"><span id="office-counts" ${region("counts")}</span> <span id="office-updated">Updated ${time(now)} UTC.</span></p>
+	return h`<p class="meta" id="office-status"><span id="office-counts" ${region("counts")}</span> <span id="office-updated">Updated ${time(now, now)} UTC.</span></p>
 <div class="office" id="office" data-cursor="${formatCursor(o.cursor)}" data-desk="${selected ?? ""}">
 <section class="building" aria-labelledby="map-title"><h2 id="map-title" class="sr">Room map</h2><div id="office-building" ${region("building")}</div></section>
 <aside class="desk-panel" id="desk-panel" aria-labelledby="desk-title" ${region("panel")}</aside></div>

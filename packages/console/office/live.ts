@@ -131,6 +131,8 @@ try {
 	})()`);
 	const hostile = await task(HOSTILE, r.gm, ledger);
 	await append("task.claimed", hostile, r.gm, ledger);
+	// A baton travels from a desk the page shows, so the GM's desk shows the task before the worker claims it.
+	await until(wide, `!!document.querySelector('#office-building [data-task="${hostile}"]')`, 5000);
 	await append("task.claimed", hostile, r.worker, ledger);
 	const hostileHandoff = (await w.s.admin.query("select id from event where type = 'task.claimed' and correlation = $1 order by seq desc limit 1", [hostile])).rows[0].id;
 	await until(wide, animatedHas(hostileHandoff), 5000);

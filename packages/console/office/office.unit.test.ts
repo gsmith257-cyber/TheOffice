@@ -174,6 +174,14 @@ test("Each avatar state comes from its event and looks different", () => {
 	assert.match(html, /class="desk s-held"/);
 });
 
+test("A time from another day shows its date, each timeline cell names its column, and a desk names its tasks", () => {
+	const o = view(replay(parse(STREAM)), facts);
+	assert.match(region(pageOf(o), "office-timeline", "</table>"), /<td data-label="Since"><time datetime="2026-12-10T09:00:\d\d\.000Z">09:00:\d\d<\/time><\/td><td data-label="Room">/);
+	const tomorrow = "2026-12-11T10:00:00.000Z" as Instant;
+	assert.match(region(officePage(o, regions(o, null, tomorrow), null, tomorrow).html, "office-timeline", "</table>"), /<time datetime="2026-12-10T09:00:\d\d\.000Z">2026-12-10 09:00<\/time>/);
+	assert.match(pageOf(o), /aria-label="Worker: Offline\. Task: quiet\.audit\."/);
+});
+
 test("A portfolio stop, its resume and a venture's next cycle each show on the desks", () => {
 	seq = 800;
 	const t = { w: newId("task") as TaskId, off: newId("task") as TaskId };

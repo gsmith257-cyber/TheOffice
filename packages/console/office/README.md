@@ -49,10 +49,12 @@ The page animates a handoff only when the live endpoint returns it, and it retur
 
 - The building: a floor per venture, sorted by name, over a ground floor of the shared rooms. Each desk shows its avatar, role, state and tasks. The avatar's shape differs by state as well as its colour.
 - The desk panel, for the desk in `?desk=`: each task's state and last change, the requested decision, the evidence, the current spend, the remaining authority, the dependency, the next deadline and the last heartbeat. The owner controls are links to the console pages that hold them: Approvals, the stops on Cash, the weekly batch and Policy.
-- The timeline: one row per open task, the same tasks as the map, latest change first.
+- The timeline: one row per open task, the same tasks as the map, latest change first. A time from another day shows its date. Below 760 pixels wide the header row is hidden, and each cell names its column.
 - The handoffs, oldest first.
 
-Arrow keys, Home and End move between desks. Tab reaches every desk and every row. Enter on either opens the panel and moves focus to its heading.
+Arrow keys, Home and End move between desks. Tab reaches every desk and every row. Enter on either opens the panel and moves focus to its heading. A desk's accessible name gives its role, its state and its first five task types.
+
+A page that was hidden comes back to every handoff it missed. It moves the batons of the last three, and the live region says how many there were and names the latest.
 
 ### Not available
 
@@ -86,6 +88,14 @@ The office is the same however the two chains' events interleave, in one request
 - Where the state keeps the latest of something, such as a task's lifecycle, its claimant, its latest event or a venture's latest cycle, it compares positions: the event's second, then the general chain before the accounting chain, then `seq`. A task's claims are kept in that order too, and its handoffs are derived from them.
 
 Within one chain, position is commit order. The schema records no order between the two chains within one second, so if one task's events land on both chains in the same second, the office takes the accounting event as the later one. One case still depends on arrival: an event that names a task, arrives in a later poll than the task's terminal event, and comes before it by position. A live page ignores it, which matches commit order, while the replay after a console restart counts it.
+
+## Open items
+
+- A portfolio stop shows only in the office of the entity that placed it, because the office reads one entity's events. There is one entity at launch.
+- The first `/office` after a console starts replays the entity's whole history with a sequential scan of `event`: 16 ms at 100,000 rows in office v1's probe. No index on `(entity, type)` exists, and `packages/db` is not this entry's.
+- The set of ended task ids grows for the life of the console process.
+- The console has no skip link, so the first desk is ten Tabs from the top of the page. That is the console's whole layout, not the office's.
+- Revoking a connector and the vault page are not in the office. Spec 12 says they join when the console has them, and no build-plan entry yet builds either.
 
 ## Run and test
 

@@ -232,5 +232,7 @@ table.timeline td:first-child { white-space: nowrap; color: var(--ink-2); }
 	table.timeline thead { display: none; }
 	table.timeline tr { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0 0.6rem; border-bottom: 1px solid var(--line); padding: 0.45rem 0; }
 	table.timeline td { border: 0; padding: 0.1rem 0.3rem; }
+	/* The header row is hidden here, so each cell names its column. */
+	table.timeline td { overflow-wrap: anywhere; } table.timeline td::before { content: attr(data-label); display: block; font-size: 0.72rem; font-weight: 600; color: var(--ink-2); }
 	dl.facts div { grid-template-columns: 1fr; gap: 0; }
 }

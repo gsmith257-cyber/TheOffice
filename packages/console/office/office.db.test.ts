@@ -109,7 +109,7 @@ test("An idle poll sends the cursor alone, and a change sends only the regions i
 	await append("task.waiting", t, w.role.gm);
 	const moved = await poll(idle.cursor, hashes);
 	assert.deepEqual(Object.keys(moved.regions).sort(), ["building", "timeline"], "a wait changes the desk and the row, not the counts, the panel or the handoffs");
-	assert.match(moved.regions.timeline?.html ?? "", /venture\.idle_check<\/a><\/td><td><span class="pill s-waiting">/);
+	assert.match(moved.regions.timeline?.html ?? "", /venture\.idle_check<\/a><\/td><td data-label="State"><span class="pill s-waiting">/);
 	const after = await poll(moved.cursor, { ...hashes, building: moved.regions.building?.hash ?? "", timeline: moved.regions.timeline?.hash ?? "" });
 	assert.deepEqual(after.regions, {});
 	// Without hashes, as after a desk changes, every region is sent.
