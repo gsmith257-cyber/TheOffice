@@ -168,11 +168,11 @@ export function loop(cfg: LoopConfig) {
 		return r.rowCount === 0;
 	}
 
-	async function snapshot(at: Instant): Promise<Snapshot> {
+	async function snapshot(at: Instant, db: pg.Pool | pg.ClientBase = pool): Promise<Snapshot> {
 		const now = Date.parse(at);
-		const businesses = (await pool.query("select id from business where entity = $1 and state <> all($2) order by id", [entity, CLOSED])).rows.map((r) => String(r.id));
+		const businesses = (await db.query("select id from business where entity = $1 and state <> all($2) order by id", [entity, CLOSED])).rows.map((r) => String(r.id));
 		const recorded = new Map<string, "completed" | "missed">();
-		for (const r of (await pool.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2", [entity, iso(now - LOOKBACK_MS)])).rows)
+		for (const r of (await db.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2", [entity, iso(now - LOOKBACK_MS)])).rows)
 			recorded.set(`${r.loop}/${r.business ?? "-"}/${ms(r.planned_at)}`, r.state);
 		const runs: Run[] = registry.flatMap((c) => {
 			const since = cfg.live[c.name];
@@ -181,11 +181,11 @@ export function loop(cfg: LoopConfig) {
 				.filter((p) => p.deadline <= now)
 				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
 		});
-		const directors = new Set((await pool.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
+		const directors = new Set((await db.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
 		// Tasks carry no priority class until PR-12a's task system, so the P0 check reads none yet. A task was created when
 		// its task.created event was written.
 		const tasks = (
-			await pool.query(
+			await db.query(
 				`select t.id, tt.name as type, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
 				join role r on r.id = t.owner_role left join business b on b.id = t.business
 				left join (select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1) c on c.task = t.id
@@ -193,9 +193,9 @@ export function loop(cfg: LoopConfig) {
 				[entity],
 			)
 		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
-		const feed = (await pool.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
+		const feed = (await db.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
 		const exceptions = (
-			await pool.query(
+			await db.query(
 				`select x.id, min(e.at) as opened from owner_exception x join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id
 				where x.cleared_at is null and e.entity = $1 group by x.id`,
 				[entity],
@@ -204,7 +204,7 @@ export function loop(cfg: LoopConfig) {
 		// The latest money check that reported: one on time, or one late whose output parsed, which its cycle.missed event
 		// keeps. Output that did not parse is no report.
 		const m = (
-			await pool.query(
+			await db.query(
 				`select planned_at, problems from (
 					select planned_at, output -> 'problems' as problems from cycle_run where entity = $1 and loop = 'money.invariants' and state = 'completed'
 					union all
@@ -243,16 +243,20 @@ export function loop(cfg: LoopConfig) {
 	}
 
 	// One watchdog pass: every run past its deadline with nothing recorded is recorded missed, each new alert is raised
-	// once, and an alert whose condition is gone is cleared. A treasury hold is placed before its alert is recorded, so
-	// a crash between them places the hold again rather than never.
+	// once, and an alert whose condition is gone is cleared. Passes of one entity take turns: a pass holds the entity's
+	// watchdog lock from before it reads until it commits, so a pass that overlaps another reads that one's alerts and
+	// raises none of them again. A treasury hold is placed, in its own transaction, before its alert is recorded, so a
+	// crash between them places the hold again rather than never.
 	async function watch(at: Instant): Promise<{ raised: Alert[]; cleared: string[] }> {
-		const alerts = pass(await snapshot(at), cfg.limits);
-		const before = await openAlerts(pool);
-		const raised = alerts.filter((a) => !before.has(a.key));
-		if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at);
-		const now = new Set(alerts.map((a) => a.key));
-		const cleared = [...before].filter((k) => !now.has(k));
-		await locked(async (c) => {
+		const r = await tx(pool, async (c) => {
+			await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
+			const alerts = pass(await snapshot(at, c), cfg.limits);
+			const before = await openAlerts(c);
+			const raised = alerts.filter((a) => !before.has(a.key));
+			if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at);
+			const now = new Set(alerts.map((a) => a.key));
+			const cleared = [...before].filter((k) => !now.has(k));
+			await c.query("select lock_chain_heads()");
 			const events: Pending[] = [];
 			for (const a of alerts)
 				for (const x of a.acts) {
@@ -265,9 +269,10 @@ export function loop(cfg: LoopConfig) {
 				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
 			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
 			await appendAll(c, events);
+			return { raised, cleared };
 		});
 		await cfg.beat("watchdog", at);
-		return { raised, cleared };
+		return r;
 	}
 
 	// A pass's events in one append_events() call, chained in the given order: it takes the chain heads and writes
