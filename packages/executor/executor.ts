@@ -382,27 +382,61 @@ export function executor(cfg: Config) {
 	// with no action request, commits first, and in that transaction blockedBy() refuses it under every hold and stop
 	// that covers it, as it does a capability (G-20), so no such call leaves after the stop
 	// (docs/spec/07-security.md#the-owner-stop).
+	async function recordCall(id: ConnectorId, c: Call): Promise<Request> {
+		const conn = live.get(id);
+		if (!conn) return refuse("no_connector");
+		const effect = conn.manifest.operations[c.operation]?.effect ?? "write";
+		if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
+		const req = request(conn, c);
+		await tx(async (db) => {
+			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) };
+			await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]);
+			const subject: Subject = { entity, business: conn.business, kind: effect, connector: conn.id, expires_at: null, approvals: [] };
+			const blockers = blockedBy(subject, guardsOf(await holds(db), new Set()), iso(clock.now()));
+			if (blockers.length) refuse("blocked", blockers);
+		});
+		return req;
+	}
+
+	const answerOf = (e: unknown): Answer => {
+		if (e instanceof Refused) return e.result;
+		if (e instanceof Disallowed) return { ok: false, reason: "disallowed" };
+		throw e;
+	};
+
 	async function call(id: ConnectorId, c: Call): Promise<Answer> {
 		try {
-			const conn = live.get(id);
-			if (!conn) return refuse("no_connector");
-			const effect = conn.manifest.operations[c.operation]?.effect ?? "write";
-			if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
-			const req = request(conn, c);
-			await tx(async (db) => {
-				const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) };
-				await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]);
-				const subject: Subject = { entity, business: conn.business, kind: effect, connector: conn.id, expires_at: null, approvals: [] };
-				const blockers = blockedBy(subject, guardsOf(await holds(db), new Set()), iso(clock.now()));
-				if (blockers.length) refuse("blocked", blockers);
-			});
-			const got = await send(req);
+			const got = await send(await recordCall(id, c));
 			return got ? { ok: true, answer: got.answer } : { ok: false, reason: "no_response" };
 		} catch (e) {
-			if (e instanceof Refused) return e.result;
-			if (e instanceof Disallowed) return { ok: false, reason: "disallowed" };
-			throw e;
+			return answerOf(e);
 		}
+	}
+
+	// The same call in the two steps a connector's inbound code takes, such as the mail connector's delta rounds and
+	// subscription writes (G-70): `record` commits the call's provider.called row and checks the holds and stops, and
+	// `send` sends only a call whose record committed, once. A refused record throws Unsent with the reason, so nothing
+	// is sent; a provider's error answer throws as the transport threw it, and a lost answer throws NoResponse.
+	function graph(id: ConnectorId): { record: (c: Call) => Promise<void>; send: (c: Call) => Promise<unknown> } {
+		const recorded = new WeakMap<Call, Request>();
+		return {
+			async record(c) {
+				try {
+					recorded.set(c, await recordCall(id, c));
+				} catch (e) {
+					const a = answerOf(e);
+					throw new Unsent(a.ok ? "no_response" : a.reason, a.ok ? undefined : a.blockers);
+				}
+			},
+			async send(c) {
+				const req = recorded.get(c);
+				if (!req) throw new Unsent("not_recorded");
+				recorded.delete(c);
+				const got = await send(req);
+				if (!got) throw new NoResponse();
+				return got.answer;
+			},
+		};
 	}
 
 	async function execute(signed: SignedCapability): Promise<Result> {
@@ -713,14 +747,34 @@ export function executor(cfg: Config) {
 				threw.push(new Error(`${p.capability}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }));
 			}
 		}
-		if (threw.length) throw new AggregateError(threw, `recover: ${threw.map((e) => e.message).join("; ")}`);
+		if (threw.length) throw new Unrecovered(threw, out);
 		return out;
 	}
 
-	return { load, execute, recover, call };
+	return { load, execute, recover, call, graph };
 }
 
 export type Executor = ReturnType<typeof executor>;
+
+// recover() when some capabilities threw: each error, and the outcomes of the capabilities that did recover.
+export class Unrecovered extends AggregateError {
+	readonly recovered: { capability: CapabilityId; outcome: Outcome }[];
+	constructor(errors: Error[], recovered: { capability: CapabilityId; outcome: Outcome }[]) {
+		super(errors, `recover: ${errors.map((e) => e.message).join("; ")}`);
+		this.recovered = recovered;
+	}
+}
+
+// An inbound call the executor did not send: `reason` says why, with the holds and stops that blocked it.
+export class Unsent extends Error {
+	readonly reason: Refusal | "no_response" | "not_recorded";
+	readonly blockers: Blocker[] | undefined;
+	constructor(reason: Refusal | "no_response" | "not_recorded", blockers?: Blocker[]) {
+		super(reason);
+		this.reason = reason;
+		this.blockers = blockers;
+	}
+}
 
 // The answer to a call no capability covers, or why it was not sent. `no_response`: it was sent and its answer lost.
 export type Answer = { ok: true; answer: unknown } | { ok: false; reason: Refusal | "no_response"; blockers?: Blocker[] };

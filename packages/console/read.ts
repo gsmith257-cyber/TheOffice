@@ -6,6 +6,8 @@ import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequest
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
+import type { Owner } from "../control/loop/cycles.ts";
+import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
@@ -30,6 +32,12 @@ export type DecisionsRow = { version: number; decisions: Record<string, { answer
 export type StopRow = { hold: HoldId; scope: string; ref: string | null; label: string; placedAt: Instant };
 export type StandingRow = { id: StandingAuthorizationId; kind: string; businessName: string; counterparty: string; caps: { per_action_cents: number; period_cents: number; period_days: number }; signedAt: Instant; expiresAt: Instant; live: boolean };
 export type PolicyRow = { id: string; version: number; document: unknown };
+// A cycle's last recorded run (docs/spec/14-operating-loop.md#cycles). The owner is the registry's; `reason` is set
+// only on a missed run. A cycle the registry no longer lists has no owner.
+export type CycleRow = { cycle: string; business: string | null; businessName: string | null; owner: Owner | null; plannedAt: Instant; state: "completed" | "missed"; reason: string | null };
+// An open watchdog alert and the roles it went to, each with its business's name when it names one.
+export type AlertRow = { key: string; check: string; subject: string; to: { title: string; businessName: string | null }[]; raisedAt: Instant };
+export type LoopView = { runs: CycleRow[]; alerts: AlertRow[] };
 
 const at = (d: Date | string) => new Date(d).toISOString() as Instant;
 
@@ -174,7 +182,31 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses };
+	// Each cycle's last run and the open alerts, as control's loopStatus reads them (build plan PR-09a, Result).
+	async function loop(): Promise<LoopView> {
+		const [st, names] = await Promise.all([loopStatus(pool, entity), businesses()]);
+		const name = (id: unknown) => (typeof id === "string" ? (names.find((b) => b.id === id)?.name ?? id) : null);
+		return {
+			runs: st.runs.map((r) => ({
+				cycle: r.cycle,
+				business: r.business,
+				businessName: name(r.business),
+				owner: r.owner,
+				plannedAt: r.planned_at,
+				state: r.state as CycleRow["state"],
+				reason: r.reason,
+			})),
+			alerts: st.alerts.map((a) => ({
+				key: a.key,
+				check: a.check,
+				subject: a.subject,
+				to: (Array.isArray(a.to) ? a.to : []).map((r: { title?: unknown; business?: unknown }) => ({ title: String(r?.title), businessName: name(r?.business) })),
+				raisedAt: a.raised_at,
+			})),
+		};
+	}
+
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses, loop };
 }
 
 export type Reads = ReturnType<typeof reads>;

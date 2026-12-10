@@ -5,7 +5,8 @@ import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
-import type { BatchItem, BusinessRow, Cash, DecisionsRow, InboxRow, KeptOpen, StandingRow, StopRow } from "./read.ts";
+import type { CheckName } from "../control/loop/watchdog.ts";
+import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
 const raw = (html: string): Html => ({ html });
@@ -22,7 +23,21 @@ export function h(strings: TemplateStringsArray, ...values: unknown[]): Html {
 
 export const money = (cents: number) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const when = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T", " ") + " UTC";
-export const TITLE: Record<string, string> = { gm: "GM", director: "Director", ceo: "CEO", owner: "Owner", tools: "Tools", research: "Research", pilot: "Pilot", unallocated: "Unallocated" };
+export const TITLE: Record<string, string> = {
+	gm: "GM",
+	director: "Director",
+	ceo: "CEO",
+	owner: "Owner",
+	tools: "Tools",
+	research: "Research",
+	pilot: "Pilot",
+	unallocated: "Unallocated",
+	control: "Control process",
+	audit: "Audit job",
+	owner_batch: "Owner's weekly batch",
+};
+// A role title, a cycle owner or an alert's recipient as the owner reads it: research_lead is "Research lead".
+const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
 const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
 export type Notice = { kind: "done" | "refused"; text: string };
@@ -33,6 +48,7 @@ const NAV = [
 	["/", "Cash"],
 	["/approvals", "Approvals"],
 	["/batch", "Weekly batch"],
+	["/loop", "Operating loop"],
 	["/standing", "Standing authorizations"],
 	["/policy", "Policy"],
 	["/decisions", "Owner decisions"],
@@ -110,6 +126,36 @@ export function batchPage(items: BatchItem[], csrf: string): Html {
 ${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
 <dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div><div><dt>Where</dt><dd>${x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
 <form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
+}
+
+// The watchdog's checks (docs/spec/14-operating-loop.md#watchdog), named as the owner reads them.
+const CHECK: Record<CheckName, string> = {
+	cycles: "Missed cycle",
+	p0: "P0 queue",
+	tasks: "Overdue task",
+	routes: "Plan routes",
+	feed: "Bank feed",
+	owner_queue: "Owner queue",
+	caps: "Caps",
+	staffing: "Staffing",
+	money: "Money invariants",
+};
+
+// The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,
+// oldest first. The console only shows them; control records runs and the watchdog raises and clears alerts.
+export function loopPage(v: LoopView): Html {
+	const runs = [...v.runs].sort((a, b) => Number(b.state === "missed") - Number(a.state === "missed"));
+	const missed = runs.filter((r) => r.state === "missed").length;
+	const run = (r: CycleRow) =>
+		h`<tr data-run="${`${r.cycle}/${r.business ?? ""}`}"><td class="wide"><span class="kind">${r.cycle}</span></td><td>${r.businessName ?? "Entity"}</td><td>${r.owner ? role(r.owner) : "Not in the registry"}</td><td class="when">${when(r.plannedAt)}</td>
+<td>${r.state === "missed" ? h`<span class="pill warn">Missed</span>` : h`<span class="pill ok">Completed</span>`}</td><td class="wide">${r.reason ?? ""}</td></tr>`;
+	const alert = (a: AlertRow) =>
+		h`<tr data-alert="${a.key}"><td class="wide">${a.subject}</td><td>${CHECK[a.check as CheckName] ?? a.check}</td><td>${a.to.map((t) => `${role(t.title)}${t.businessName ? ` of ${t.businessName}` : ""}`).join(", ")}</td><td class="when">${when(a.raisedAt)}</td></tr>`;
+	return h`<section class="panel" aria-labelledby="runs"><h2 id="runs">Cycles ${missed ? h`<span class="pill warn">${missed} missed</span>` : ""}</h2>
+<p class="meta">Each cycle's last recorded run, missed runs first. Control records a run once: completed when its output parses by its deadline, missed when the deadline passes without it, when its output arrives after the deadline, or when it does not parse.</p>
+${runs.length ? h`<table class="loop"><thead><tr><th scope="col">Cycle</th><th scope="col">For</th><th scope="col">Owner</th><th scope="col">Planned</th><th scope="col">Last run</th><th scope="col">Why missed</th></tr></thead><tbody>${runs.map(run)}</tbody></table>` : h`<p class="empty">No cycle has recorded a run yet. Each cycle's last run lands here once control records it.</p>`}</section>
+<section class="panel" aria-labelledby="alerts"><h2 id="alerts">Open alerts ${v.alerts.length ? h`<span class="pill">${v.alerts.length}</span>` : ""}</h2>
+${v.alerts.length ? h`<p class="meta">Oldest first. An alert stays open until a later watchdog pass no longer finds its condition.</p><table class="loop"><thead><tr><th scope="col">Alert</th><th scope="col">Check</th><th scope="col">Goes to</th><th scope="col">Open since</th></tr></thead><tbody>${v.alerts.map(alert)}</tbody></table>` : h`<p class="empty">No open alerts. When a watchdog check trips, its alert lands here and stays until the condition clears.</p>`}</section>`;
 }
 
 export function standingPage(rows: StandingRow[], businesses: { id: string; name: string }[], kinds: readonly string[], csrf: string): Html {

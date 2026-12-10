@@ -107,7 +107,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", async (
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `account=16,action_kind=15,capability_operation=9,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
+	assert.equal(r.stdout.trim(), `account=16,action_kind=15,capability_operation=7,chain_head=2,event_type=${inserterOf.size},schema_migration=${migrations},write_freeze=1`);
 	assert.deepEqual(await migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -712,6 +712,45 @@ test("append_event picks the chain as chainFor does for every event type, and as
 	assert.ok(rows.some((e) => e.actor === `${REQUESTER}@office_control`));
 });
 
+test("append_events appends many events as append_event does each, after and before append_event in one transaction, and refuses what append_event refuses", () => {
+	seed();
+	const control = [...inserterOf].filter(([t, role]) => role === "office_control" && !matrix.action_request_types.includes(t)).map(([t]) => t);
+	const money = control.find((t) => accountingTypes.includes(t));
+	assert.ok(money);
+	const types = ["task.created", money, "watchdog.alert", money, "task.done"];
+	const batch = (ts: readonly string[], ids = ts.map(evt)) =>
+		`select count(*) from append_events('${E}', '${P}', array[${ids.map((x) => `'${x}'`).join(", ")}]::text[], array[${ts.map((t) => `'${t}'`).join(", ")}]::text[], array[${ts.map((_, i) => (i % 2 ? "null" : `'${B}'`)).join(", ")}]::text[], array[${ts.map((_, i) => `'{"n": ${i}}'`).join(", ")}]::jsonb[]);`;
+	const before = json<number>(sql("select count(*) from event;"));
+	const ids = types.map(evt);
+	const r = sql(`begin; ${appendSql("task.created")} ${batch(types, ids)} ${appendSql(money)} ${batch([])} commit;`, as("office_control"));
+	ok(r);
+	assert.deepEqual(r.stdout.trim().split("\n").slice(1, 2), [String(types.length)]);
+	const rows = json<Event[]>(sql(`select json_agg(event_json(e) order by chain, seq) from event e;`));
+	assert.equal(rows.length, before + types.length + 2);
+	for (const chain of ["accounting", "general"]) {
+		const log = rows.filter((e) => e.chain === chain);
+		log.forEach((e, i) => {
+			const { hash, ...unsigned } = e;
+			assert.equal(e.seq, i + 1, `${chain} seq is gapless`);
+			assert.equal(e.prev_hash, i ? log[i - 1]?.hash : GENESIS, `${chain} ${e.seq} links to the event before`);
+			assert.equal(hash, hashOf(unsigned), `${chain} ${e.seq} hash matches spec/audit/chain.ts`);
+		});
+		assert.deepEqual(json(sql(`select json_build_object('seq', seq, 'hash', hash) from chain_head where chain = '${chain}';`)), { seq: log.at(-1)?.seq, hash: log.at(-1)?.hash }, `the ${chain} head is its last event`);
+	}
+	// In the order given, each on the chain append_event picks for it, with the actor and business it was given.
+	const mine = ids.map((x) => rows.find((e) => e.id === x));
+	assert.deepEqual(mine.map((e) => [e?.type, e?.chain, e?.actor, e?.business]), types.map((t, i) => [t, chainFor(t, false, accountingTypes), "office_control", i % 2 ? null : B]));
+	for (const chain of ["accounting", "general"]) {
+		const seqs = mine.filter((e) => e?.chain === chain).map((e) => e?.seq ?? 0);
+		assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), `${chain} keeps the given order`);
+	}
+	refused(sql(batch(["task.created", "provider.called"]), as("office_control")), "42501", /office_control may not insert provider\.called/);
+	refused(sql(batch(["task.unknown"]), as("office_control")), "22023", /unknown event type task\.unknown/);
+	refused(sql(`select append_events('${E}', '${P}', array['${evt()}'], array['task.created', 'task.done'], array[null, null]::text[], array['{}', '{}']::jsonb[]);`, as("office_control")), "22023", /the arrays differ in length/);
+	for (const role of matrix.roles.filter((x) => x !== "office_control")) refused(sql(batch(["task.created"]), as(role)), "42501", /permission denied for function append_events/);
+	assert.equal(json<number>(sql("select count(*) from event;")), rows.length, "a refused call appends nothing");
+});
+
 test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business, as does a provider.called that uses a capability", () => {
 	seed();
 	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
@@ -850,6 +889,7 @@ test("restore_events refuses every caller but office_audit, and refuses while wr
 		for (const role of matrix.roles.filter((r) => r !== "office_audit")) refused(sql(restore, as(role)), "42501", /permission denied for function restore_events/);
 		for (const prefix of [OWNER, ""]) refused(sql(restore, prefix), "42501", /postgres may not restore events/);
 		refused(sql(appendSql("task.created"), as("office_control")), "55000", /writes are frozen/);
+		refused(sql(`select append_events('${E}', '${P}', array['${evt()}'], array['task.created'], array[null]::text[], array['{}']::jsonb[]);`, as("office_control")), "55000", /writes are frozen/);
 		const bad: [Partial<Event>, RegExp][] = [
 			[{ hash: "f".repeat(64) }, /the hash of evt_\w+ is not the hash of its fields/],
 			[{ seq: restored.seq + 1 }, /has seq \d+, and the general chain is at seq \d+/],

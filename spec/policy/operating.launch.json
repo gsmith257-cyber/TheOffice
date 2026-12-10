@@ -44,7 +44,17 @@
 		},
 		"owner_minutes_per_idea_per_month": 60,
 		"watchdog_interval_minutes": 15,
-		"deadman_heartbeat_hours": 2
+		"deadman_heartbeat_hours": 2,
+		"deadman_daily_report_hours": 26,
+		"watchdog": {
+			"p0_ceo_hours": 2,
+			"p0_owner_hours": 8,
+			"owner_queue_days": 7,
+			"staffing_wait_business_days": 1,
+			"route_early_bps": 8000,
+			"route_early_days": 4,
+			"second_miss_days": 7
+		}
 	},
 	"challenge": {
 		"funding_share_of_limit_basis_bps": 2500,

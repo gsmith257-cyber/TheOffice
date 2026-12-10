@@ -36,7 +36,9 @@ for (const k of ["max_active_workers_per_venture", "max_active_workers_per_depar
 	positive(`staffing.${k}`, p.staffing?.[k]);
 for (const [k, v] of Object.entries(p.loop?.wip ?? {})) positive(`loop.wip.${k}`, v);
 for (const [k, v] of Object.entries(p.loop?.fan_out ?? {})) positive(`loop.fan_out.${k}`, v);
-for (const k of ["briefing_max_tokens", "owner_minutes_per_idea_per_month", "watchdog_interval_minutes", "deadman_heartbeat_hours"]) positive(`loop.${k}`, p.loop?.[k]);
+for (const k of ["briefing_max_tokens", "owner_minutes_per_idea_per_month", "watchdog_interval_minutes", "deadman_heartbeat_hours", "deadman_daily_report_hours"]) positive(`loop.${k}`, p.loop?.[k]);
+for (const k of ["p0_ceo_hours", "p0_owner_hours", "owner_queue_days", "staffing_wait_business_days", "route_early_days", "second_miss_days"]) positive(`loop.watchdog.${k}`, p.loop?.watchdog?.[k]);
+bps("loop.watchdog.route_early_bps", p.loop?.watchdog?.route_early_bps);
 positive("loop.ladder.l2_min_runs", p.loop?.ladder?.l2_min_runs);
 positive("loop.ladder.l3_replay_runs", p.loop?.ladder?.l3_replay_runs);
 bps("loop.ladder.l2_min_accepted_bps", p.loop?.ladder?.l2_min_accepted_bps);
