@@ -95,7 +95,8 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	};
 
 	// Why a send's body may not leave, or null. It judges the request as built, whatever built it: only the keys this
-	// connector sends, no suppression bypass, the action's one recipient, the business's sender, and the footer with the
+	// connector sends, each with no key of its own beyond the adapter's, no suppression bypass, the action's one
+	// recipient, exactly the business's sender, a string subject, one text/plain part, and the footer with the
 	// unsubscribe link in the text and in both one-click headers (RFC 8058).
 	function problem(body: Readonly<Record<string, unknown>> | null, key: string | null, a: NewMessage): string | null {
 		const b = (body ?? {}) as Record<string, any>;
@@ -108,12 +109,14 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (!same(b.tracking_settings, TRACKING_OFF)) return "the send turns tracking on";
 		if (!same(b.personalizations, [{ to: [{ email: a.recipients[0] }], custom_args: { [KEY_ARG]: key } }]))
 			return `the send goes to ${JSON.stringify(b.personalizations)}, not only ${JSON.stringify(a.recipients)}`;
-		if (b.from?.email !== cfg.sender(a.business)?.email) return "the send is not from the business's sender";
+		if (!same(b.from, cfg.sender(a.business))) return "the send is not from the business's sender";
+		if (typeof b.subject !== "string") return "the subject is not a string";
 		const f = footerOf(a);
 		if (!f) return "the business has no footer on file";
 		if (!same(b.headers, { "List-Unsubscribe": `<${f.unsubscribe_url}>`, "List-Unsubscribe-Post": ONE_CLICK })) return "the send lacks the one-click unsubscribe headers";
-		const content = Array.isArray(b.content) && b.content.length === 1 && b.content[0]?.type === "text/plain" ? String(b.content[0].value) : "";
-		const missing = missingParts(content, f);
+		const value = b.content?.[0]?.value;
+		if (typeof value !== "string" || !same(b.content, [{ type: "text/plain", value }])) return "the content is not one text/plain part";
+		const missing = missingParts(value, f);
 		return missing.length ? `the body lacks ${missing.join(", ")}` : null;
 	}
 

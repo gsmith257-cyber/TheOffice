@@ -20,9 +20,11 @@ SendGrid's [Mail Send reference](https://www.twilio.com/docs/sendgrid/api-refere
 - any top-level key but `personalizations`, `from`, `subject`, `content`, `headers`, `mail_settings` and `tracking_settings`. So `asm`, `send_at`, `batch_id`, `template_id` and the rest never go.
 - `mail_settings` other than sandbox mode as the adapter set it and SendGrid's own footer off.
 - tracking turned on. Click tracking would rewrite the unsubscribe and confirmation links, and subscription tracking adds a link that skips the business's own list.
-- recipients other than the action's one, a key other than the send's own, or a sender other than the business's.
+- recipients other than the action's one, a key other than the send's own, a `from` other than exactly the business's sender, or a `subject` that is not a string.
 - headers other than `List-Unsubscribe` and `List-Unsubscribe-Post` with the footer's link (RFC 8058). An `X-SMTPAPI` header cannot carry a bypass filter.
-- content other than one `text/plain` part that carries PR-11's disclosure, postal address and unsubscribe link.
+- content other than exactly one `text/plain` part, with no key but `type` and `value`, that carries PR-11's disclosure, postal address and unsubscribe link.
+
+So every key the check lets through, at any depth, is one the adapter sets. The check does not compare the text with the approved body: it runs synchronously, and the body store is read asynchronously. The approval's digest names the body, and `write` renders it.
 
 The executor checks `mail_suppression` when it claims the capability, as it does for a reply.
 

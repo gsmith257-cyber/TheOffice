@@ -82,7 +82,7 @@ test("Unit: a body without the footer or the unsubscribe link is refused", async
 	refusedFor(withBody(r, (b) => (b.content[0].value = b.content[0].value.replace(FOOTER.disclosure, ""))), /lacks disclosure/);
 	refusedFor(withBody(r, (b) => (b.content[0].value = b.content[0].value.replace(FOOTER.postal_address, ""))), /lacks postal_address/);
 	refusedFor(withBody(r, (b) => delete b.headers["List-Unsubscribe-Post"]), /one-click unsubscribe headers/);
-	refusedFor(withBody(r, (b) => b.content.push({ type: "text/html", value: "<p>hi</p>" })), /lacks disclosure/);
+	refusedFor(withBody(r, (b) => b.content.push({ type: "text/html", value: "<p>hi</p>" })), /one text\/plain part/);
 	assert.throws(() => checked(r, action(), { footer: () => null }), /no footer on file/);
 });
 
@@ -120,10 +120,17 @@ test("the check refuses each top-level key the adapter does not set, on a messag
 		["custom_args", { a: "b" }],
 		["attachments", [{ content: "eA==", filename: "x" }]],
 	];
+	// rv1's three that passed below the top level.
+	const nested: [string, (b: Record<string, any>) => void, RegExp][] = [
+		["a key in from", (b) => (b.from.reply_to = "x@elsewhere.example.net"), /not from the business's sender/],
+		["a key in the content part", (b) => (b.content[0].disposition = "inline"), /one text\/plain part/],
+		["a subject that is no string", (b) => (b.subject = { x: 1 }), /subject/],
+	];
 	for (const a of [action(), action({ body_sha256: sha256(confirmationBody("new@customer.example.net", REF)) })]) {
 		const r = await built(a);
 		assert.equal(checked(r, a), undefined);
 		for (const [k, v] of smuggled) refusedFor(withBody(r, (b) => (b[k] = v)), new RegExp(`sets ${k}$`), a);
+		for (const [why, edit, reason] of nested) assert.throws(() => checked(withBody(r, edit), a), (e: unknown) => e instanceof Disallowed && reason.test(e.message), why);
 	}
 });
 
