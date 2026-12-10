@@ -104,6 +104,10 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	ok(await d.approve({ entity: w.entity, objective: o.objective, by: w.director, at: "2026-01-02T00:00:00.000Z" }));
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-01-20T00:00:00.000Z" })), "before_deadline");
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
+	// A reading older than accountability.kr_data_max_age_days before the deadline decides nothing, even one that meets
+	// the target. Only control checks the age: the database checks the verdict, not the data's age (16).
+	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 45, as_of: "2026-01-20T00:00:00.000Z" }));
+	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
 	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 30, as_of: "2026-01-31T00:00:00.000Z" }));
 	// The metric misses the target, so neither control's role nor anyone else's update makes it achieved.
 	assert.equal(await sql(s.control, "update objective set state = 'achieved', decided_at = now() where id = $1", [o.objective]), "23514");
