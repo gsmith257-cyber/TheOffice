@@ -304,28 +304,25 @@ test("G-23: only the latest contact's link confirms; an earlier change's link an
 	const B = "b@customer.example.net";
 	const C = "c@customer.example.net";
 	const T2 = hoursAfter(T1, 1);
-	const post = async (business: BusinessId, recorded: { confirmation_sha256: string | null }) =>
-		await confirmEndpoint(s.control, LINK_KEY, { method: "POST", url: new URL(confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_1", sha256: recorded.confirmation_sha256 ?? "" })).pathname }, hoursAfter(T1, 5));
+	const T5 = hoursAfter(T1, 4);
 	// H2: B, then C, both pending. B's link is posted.
 	const h2 = await world();
 	const b = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: B, at: T1 });
 	const c = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: C, at: T2 });
-	const replaced = await post(h2.business, b);
-	assert.equal(replaced.status, 409);
-	assert.match(replaced.body, /newer change/);
+	assert.equal(await confirmByPost(h2.business, "cus_1", b, T5), 409, "a newer change replaced B's");
 	assert.deepEqual(await contacts(h2.business), [[OLD, "confirmed"], [B, "pending"], [C, "pending"]]);
 	assert.equal(await h2.submit(), "contact_pending");
 	assert.deepEqual((await actionOf((await h2.approved({ body_sha256: c.confirmation_sha256 })).request)).recipients, [OLD]);
-	assert.equal((await post(h2.business, c)).status, 200);
+	assert.equal(await confirmByPost(h2.business, "cus_1", c, T5), 200);
 	assert.deepEqual((await actionOf((await h2.approved()).request)).recipients, [C]);
 	// H3: B pending, then a return to OLD at the same instant, which is the latest. B's link is posted.
 	const h3 = await world();
 	const b3 = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: B, at: T1 });
 	const back = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: OLD, at: T1 });
-	assert.equal((await post(h3.business, b3)).status, 409);
+	assert.equal(await confirmByPost(h3.business, "cus_1", b3, T5), 409);
 	assert.deepEqual(await contacts(h3.business), [[OLD, "confirmed"], [B, "pending"], [OLD, "pending"]]);
 	assert.deepEqual((await actionOf((await h3.approved({ body_sha256: back.confirmation_sha256 })).request)).recipients, [OLD]);
-	assert.equal((await post(h3.business, back)).status, 200);
+	assert.equal(await confirmByPost(h3.business, "cus_1", back, T5), 200);
 	assert.deepEqual((await actionOf((await h3.approved()).request)).recipients, [OLD]);
 });
 
