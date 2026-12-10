@@ -212,13 +212,14 @@ export function brain(cfg: Config) {
 		return !r.ok && r.reason === "conflict" ? run(f) : r;
 	}
 
-	async function roleOf(role: RoleId): Promise<Reader | null> {
-		const r = (await pool.query("select name, business from role where id = $1", [role])).rows[0];
-		return r && isTitle(r.name) ? { role, title: r.name, business: r.business } : null;
+	async function roleOf(role: RoleId | undefined): Promise<Reader | null> {
+		const r = (await pool.query("select name, business from role where id = $1", [role ?? null])).rows[0];
+		return role && r && isTitle(r.name) ? { role, title: r.name, business: r.business } : null;
 	}
 	const readerOf = async (role: RoleId): Promise<Reader> => (await roleOf(role)) ?? refuse("unknown_role");
-	// The business of a claim's author, for the grants that hold per claim (claim.ts). An unknown author has none.
-	const authorOf = async (c: ClaimFile): Promise<Author> => ({ business: (await roleOf(c.author))?.business ?? null });
+	// The business of a claim's author, for the grants that hold per claim (claim.ts). An unknown author has none. The
+	// query runs for a missing claim too, so refusing a missing claim takes the steps refusing a hidden one does.
+	const authorOf = async (c: ClaimFile | undefined): Promise<Author> => ({ business: (await roleOf(c?.author))?.business ?? null });
 	// Whether a reader sees a claim: it may read the claim's scope, or this claim by its author, and a proposed claim
 	// shows only to its author and the scope's verifiers. A search passes no author: it reads whole scopes.
 	const shows = (r: Reader, scope: Scope, c: ClaimFile, author?: Author) =>
@@ -239,13 +240,15 @@ export function brain(cfg: Config) {
 		}
 		return out;
 	}
-	let index: { head: string | null; byId: Map<MemoryClaimId, { path: string; claim: ClaimFile }> } | null = null;
+	type Found = { path: string; claim: ClaimFile };
+	let index: { head: string | null; byId: Map<MemoryClaimId, Found>; byPath: Map<string, Found> } | null = null;
+	// Every claim at the head, parsed once per head.
 	async function claimIndex(s: Snapshot) {
 		if (index?.head !== s.head) {
-			const all = await parsed(s, [...s.files.keys()].filter(isClaimFile));
-			index = { head: s.head, byId: new Map([...all].map(([path, claim]) => [claim.id, { path, claim }])) };
+			const all = [...(await parsed(s, [...s.files.keys()].filter(isClaimFile)))].map(([path, claim]) => ({ path, claim }));
+			index = { head: s.head, byId: new Map(all.map((x) => [x.claim.id, x])), byPath: new Map(all.map((x) => [x.path, x])) };
 		}
-		return index.byId;
+		return index;
 	}
 
 	// Directory `d`'s README.md, from the tree with `changed` written, listing the claims current at `at`.
@@ -351,12 +354,12 @@ export function brain(cfg: Config) {
 	async function transitionIn(m: Move) {
 		const reader = m.role === null ? null : await readerOf(m.role);
 		const s = await snapshot();
-		const found = (await claimIndex(s)).get(m.claim);
+		const found = (await claimIndex(s)).byId.get(m.claim);
 		const scope = found && parseClaimPath(found.path)?.scope;
-		const author = found && (await authorOf(found.claim));
+		const author = await authorOf(found?.claim);
 		// A role learns nothing of a claim it does not see, not even that it exists: a missing claim and a hidden one are
 		// refused alike, before any check that tells the claim's state.
-		if (!found || !scope || !author || (reader && !shows(reader, scope, found.claim, author))) return refuse("unknown_claim");
+		if (!found || !scope || (reader && !shows(reader, scope, found.claim, author))) return refuse("unknown_claim");
 		const { path, claim } = found;
 		const rule = ACTS[m.act];
 		if (rule.by === "verifier" && !(reader && mayVerify(reader, scope, author))) refuse("not_verifier");
@@ -369,7 +372,7 @@ export function brain(cfg: Config) {
 		}
 		if (m.act === "reject") next.verifier = m.role;
 		if (m.act === "supersede") {
-			const newer = m.by ? (await claimIndex(s)).get(m.by) : undefined;
+			const newer = m.by ? (await claimIndex(s)).byId.get(m.by) : undefined;
 			if (!newer || newer.claim.scope !== claim.scope || newer.claim.supersedes !== claim.id || !isCurrent(newer.claim, m.at)) refuse("not_superseded");
 		}
 		return commit(s, { type: "claim.transitioned", actor: m.role, claim: claim.id, path, scope: claim.scope, business: businessOf(scope), act: m.act, from: claim.status, to: rule.to }, next, m.at);
@@ -410,7 +413,7 @@ export function brain(cfg: Config) {
 		// control's daily job (G-45): each verified claim whose review_by has passed moves to expired, one commit each.
 		expire: (at: Instant) =>
 			serial(async () => {
-				const due = [...(await claimIndex(await snapshot())).values()].filter((x) => x.claim.status === "verified" && !isCurrent(x.claim, at));
+				const due = [...(await claimIndex(await snapshot())).byId.values()].filter((x) => x.claim.status === "verified" && !isCurrent(x.claim, at));
 				const out = [];
 				for (const x of due) {
 					// A claim another instance moved first comes back refused, and the next run looks again.
@@ -434,18 +437,19 @@ export function brain(cfg: Config) {
 			}),
 		// One claim by path. Historical mode reads every state; any other mode reads as current and refuses a claim that is
 		// not current. A proposed claim shows only to its author and the scope's verifiers. A reader whose grant holds per
-		// claim (a GM in roles/worker) learns nothing of a claim it may not read, not even that it exists. cited_by comes
-		// from decision_citation.
+		// claim (a GM in roles/worker) learns nothing of a claim it may not read, not even that it exists: a missing claim
+		// and a hidden one take the same steps, the head's cached index and the author lookup, and get the same refusal.
+		// cited_by comes from decision_citation.
 		read: (c: { role: RoleId; path: string; mode: Mode; at: Instant }) =>
 			run(async () => {
 				const where = parseClaimPath(c.path) ?? refuse("invalid_claim");
 				const reader = await readerOf(c.role);
 				const perClaim = !mayRead(reader, where.scope);
 				if (perClaim && !mayReadByAuthor(reader, where.scope)) refuse("forbidden_scope");
-				const s = await snapshot();
-				if (!s.files.has(c.path)) refuse(perClaim ? "forbidden_scope" : "unknown_claim");
-				const claim = (await parsed(s, [c.path])).get(c.path) as ClaimFile;
-				if (!shows(reader, where.scope, claim, await authorOf(claim))) refuse(perClaim ? "forbidden_scope" : "unknown_claim");
+				const found = (await claimIndex(await snapshot())).byPath.get(c.path);
+				const author = await authorOf(found?.claim);
+				if (!found || !shows(reader, where.scope, found.claim, author)) return refuse(perClaim ? "forbidden_scope" : "unknown_claim");
+				const { claim } = found;
 				if (c.mode !== "historical" && !isCurrent(claim, c.at)) refuse("not_current");
 				const cited = (await pool.query("select decision from decision_citation where claim = $1 order by decision", [claim.id])).rows.map((r) => r.decision as string);
 				return { path: c.path, claim, cited_by: cited };
@@ -485,7 +489,7 @@ export function brain(cfg: Config) {
 			}),
 		// authority's ClaimSource (G-29): the claims with these ids, at the head.
 		claims: async (ids: readonly MemoryClaimId[]): Promise<Map<MemoryClaimId, Claim>> => {
-			const byId = await claimIndex(await snapshot());
+			const { byId } = await claimIndex(await snapshot());
 			return new Map(ids.flatMap((id) => {
 				const x = byId.get(id);
 				return x ? [[id, asClaim(x.claim)] as const] : [];
