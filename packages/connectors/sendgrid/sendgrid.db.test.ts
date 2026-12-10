@@ -1,6 +1,6 @@
 // The SendGrid connector end to end against Postgres and a fake SendGrid: control resolves and approves a new message
 // to a customer, and the executor sends it (build plan PR-11a). Gates G-16, G-23 and G-50.
-//   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node --test packages/connectors/sendgrid/sendgrid.db.test.ts
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/sendgrid/sendgrid.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
