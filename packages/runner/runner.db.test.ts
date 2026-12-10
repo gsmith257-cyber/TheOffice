@@ -796,6 +796,13 @@ test("an account's agent usage counts only the runs of its current week (G-56)",
 	// One that ended after the report came may not be in it either.
 	await s.admin.query("update plan_account set reported_at = now() - interval '2 hours' where id = 'week'");
 	assert.equal((await week()).since_report_bps, 300);
+	// A reset more than seven days ahead names no week (rv1 N-b, probe RV1-d): the week is the last seven days, as with no
+	// report, so the ledger still counts the account's own runs.
+	await s.admin.query("update plan_account set week_resets_at = now() + interval '30 days' where id = 'week'");
+	assert.equal((await week()).agent_bps, 1300);
+	// A reset just inside seven days names a week that began a minute ago, which holds none of these runs.
+	await s.admin.query("update plan_account set week_resets_at = now() + interval '7 days' - interval '1 minute' where id = 'week'");
+	assert.equal((await week()).agent_bps, 0);
 });
 
 test("the evaluation key covers everything a run loads: COMMON.md, the skill, the tools, the binding's model, agent model and effort, and the third-party pins (G-36)", async () => {

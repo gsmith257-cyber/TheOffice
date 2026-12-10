@@ -57,8 +57,9 @@ const LIMIT = 10_000;
 const WEEK_MS = 7 * 86_400_000;
 
 // When the account's current week began: seven days before the reset its last report names, or null while no report
-// says when that week ends. A reset more than seven days ahead names no week a provider has, so it is no week either;
-// its usage still counts (usedBps), which only holds work back.
+// says when that week ends. A reset more than seven days ahead names no week a provider has, so it is no week either:
+// the ledger counts the account's runs of the last seven days, as with no report (ledger.ts), and the reported usage
+// still counts (usedBps).
 export function weekStart(a: Account, now: number): number | null {
 	const resets = a.reported?.week_resets_at;
 	return resets !== undefined && resets > now && resets <= now + WEEK_MS ? resets - WEEK_MS : null;
