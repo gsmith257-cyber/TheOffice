@@ -179,6 +179,12 @@ test("A time from another day shows its date, each timeline cell names its colum
 	assert.match(region(pageOf(o), "office-timeline", "</table>"), /<td data-label="Since"><time datetime="2026-12-10T09:00:\d\d\.000Z">09:00:\d\d<\/time><\/td><td data-label="Room">/);
 	const tomorrow = "2026-12-11T10:00:00.000Z" as Instant;
 	assert.match(region(officePage(o, regions(o, null, tomorrow), null, tomorrow).html, "office-timeline", "</table>"), /<time datetime="2026-12-10T09:00:\d\d\.000Z">2026-12-10 09:00<\/time>/);
+	// Every cell of every row names its column, in the header's order.
+	const table = region(pageOf(o), "office-timeline", "</table>");
+	const heads = [...table.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
+	const rows = table.split("<tr data-task=").slice(1);
+	assert.equal(rows.length, o.tasks.length);
+	for (const row of rows) assert.deepEqual([...row.matchAll(/<td(?: data-label="([^"]+)")?>/g)].map((m) => m[1]), heads);
 	assert.match(pageOf(o), /aria-label="Worker: Offline\. Task: quiet\.audit\."/);
 });
 
@@ -311,6 +317,15 @@ test("Reading an event again changes nothing", () => {
 	// The last event of each chain read again, as a cursor that re-reads its own position would.
 	const again = replay(parse([STREAM[2] as EventRow, STREAM.at(-1) as EventRow]), replay(parse(STREAM)));
 	assert.deepEqual(view(again, facts), view(once, facts));
+	// A run's finish read again does not cancel out the next run's start.
+	seq = 950;
+	const t = newId("task") as TaskId;
+	const f: Facts = { ...facts, tasks: new Map([[t, fact(role.worker, "venture.rerun")]]) };
+	const run = [ev("task.created", { task: t, role: role.worker }), ev("task.claimed", { task: t, role: role.worker }), ev("agent_run.started", { task: t, role: role.worker }), ev("agent_run.finished", { task: t, role: role.worker })];
+	const s = replay(parse(run));
+	replay(parse([run[3] as EventRow]), s);
+	replay(parse([ev("agent_run.started", { task: t, role: role.worker })]), s);
+	assert.equal(view(s, f).tasks.find((x) => x.id === t)?.state, "working");
 });
 
 test("A task that ended stays ended", () => {

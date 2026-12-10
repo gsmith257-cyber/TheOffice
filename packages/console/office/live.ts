@@ -178,10 +178,31 @@ try {
 	assert.equal(await wide.evaluate<number>(sideways), 0, "a long task type does not widen the page at 1280");
 	step(`a ${LONG.length}-character task type with no break: no sideways scroll at 1280`);
 
+	// Polls fail while five tasks pass from the GM to the worker. When a poll gets through, the page moves the batons of
+	// the last three and announces all five.
+	const five: TaskId[] = [];
+	for (let i = 0; i < 5; i++) {
+		const t = await task(`venture.batch_${i}`, r.gm, ledger);
+		await append("task.claimed", t, r.gm, ledger);
+		five.push(t);
+	}
+	await until(wide, `${JSON.stringify(five)}.every((t) => document.querySelector('#office-building [data-task="' + t + '"]'))`, 5000);
+	await wide.evaluate("(() => { window.batons = []; return true; })()");
+	await wide.route("**/office/live*", (q) => q.abort("failed"));
+	await wide.waitForTimeout(600);
+	for (const t of five) await append("task.claimed", t, r.worker, ledger);
+	await wide.unroute("**/office/live*");
+	const fifth = (await w.s.admin.query("select id from event where type = 'task.claimed' and correlation = $1 order by seq desc limit 1", [five[4]])).rows[0].id;
+	await until(wide, animatedHas(fifth), 5000);
+	assert.equal(await wide.evaluate<number>("window.batons.length"), 3, "three batons for five handoffs in one answer");
+	assert.equal(await wide.evaluate<string>(`document.getElementById("office-announce").textContent`), "5 handoffs. The latest: venture.batch_4 handed from GM to Worker");
+	step("five handoffs in one answer: three batons, and the live region announces all five");
+
 	// Phone width, and reduced motion: the handoff marks the desk and is announced, and no baton travels.
 	const phone = await officePage(browser, w.base, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, reducedMotion: "reduce", isMobile: true, hasTouch: true });
 	await phone.screenshot({ path: join(shots, "06-map-390.png"), fullPage: true });
 	assert.equal(await phone.evaluate<number>(sideways), 0, "the long task type does not widen the page at 390");
+	assert.equal(await phone.evaluate<number>(`[...document.querySelectorAll("#office-timeline td")].filter((td) => getComputedStyle(td, "::before").content === "none").length`), 0, "at 390 every timeline cell shows its column's name");
 	await phone.evaluate(`new MutationObserver(() => { if (document.querySelector(".baton")) window.batonSeen = true; }).observe(document.body, { childList: true })`);
 	await append("task.claimed", close, r.ceo, null);
 	const second_handoff = (await w.s.admin.query("select id from event where type = 'task.claimed' and correlation = $1 order by seq desc limit 1", [close])).rows[0].id;

@@ -201,3 +201,37 @@ test("A stop holds the desks it covers, and the desk panel links to the console'
 	if (stop.ok) assert.ok((await w.a.releaseHold({ hold: stop.value, by: w.role.owner, at: new Date().toISOString() as Instant })).ok);
 	assert.match((await c.get("/office")).html, /<a href="\/office" aria-current="page">Office<\/a>/);
 });
+
+// A page's poll with the region hashes the page shows, for the desk it shows.
+const pollFrom = (c: Awaited<ReturnType<typeof signedIn>>, page: string, desk = "") => {
+	const hashes = Object.fromEntries([...page.matchAll(/data-region="(\w+)" data-hash="([^"]+)"/g)].map((m) => [m[1], m[2]]));
+	return async () => ((await (await c.raw(`/office/live?${new URLSearchParams({ since: cursorOf(page), desk, ...hashes })}`)).json()) as { regions: Record<string, Sent> }).regions;
+};
+
+test("When the clock moves on with no event, the next poll gets the regions that show the time", async () => {
+	const c = await signedIn();
+	await newTask(w.role.director, "venture.clock_check");
+	const desk = `${w.businesses[0]}/${w.role.director}`;
+	const page = (await c.get(`/office?desk=${encodeURIComponent(desk)}`)).html;
+	assert.match(page, /in 24 h/);
+	const poll = pollFrom(c, page, desk);
+	assert.deepEqual(await poll(), {});
+	try {
+		w.skew(2 * 3_600_000);
+		assert.match(JSON.stringify((await poll()).panel ?? null), /in 22 h/, "two hours later the deadline is 22 hours away");
+	} finally {
+		w.skew(0);
+	}
+});
+
+test("A renamed venture shows on the next poll with no event", async () => {
+	const c = await signedIn();
+	const poll = pollFrom(c, (await c.get("/office")).html);
+	assert.deepEqual(await poll(), {});
+	await w.s.admin.query("update business set name = 'Quiet Hours Radio' where id = $1", [w.businesses[1]]);
+	try {
+		assert.match(JSON.stringify((await poll()).building ?? null), /Quiet Hours Radio/);
+	} finally {
+		await w.s.admin.query("update business set name = 'Quiet Hours Audio' where id = $1", [w.businesses[1]]);
+	}
+});
