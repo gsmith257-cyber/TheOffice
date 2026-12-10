@@ -159,7 +159,14 @@ test("Result: the research lead registers the example experiment, and the CEO re
 	const payload = (await s.admin.query("select type, payload from event where id = $1", [filed.event])).rows[0];
 	assert.equal(payload.type, "capital.memo");
 	assert.deepEqual(payload.payload.ranking.map((o: { subject: string }) => o.subject), [idea, HOLD, biz]);
-	assert.equal(await count("forecast where kind = 'capital' and subject = any($1)", [[idea, biz]]), 2);
+	const archived = await s.admin.query("select subject, prediction ->> 'expected_cents' as e from forecast where kind = 'capital' and subject = any($1)", [[idea, biz]]);
+	assert.deepEqual(Object.fromEntries(archived.rows.map((f) => [f.subject, Number(f.e)])), { [idea]: 12_500, [biz]: -6_200 });
+});
+
+test("a capital memo names each option's subject once", async () => {
+	const biz = await w.business();
+	const options = [pitch(biz, 1_000, 0, 2_000, 0), pitch(biz, 1_000, 0, 4_000, 0)];
+	assert.deepEqual(await draftCapitalMemo(s.control, w.entity, operating, options, T1), { ok: false, reason: "invalid_option", field: "options[1].subject" });
 });
 
 test("Unit: an experiment with a false-pass or false-fail rate above 20% is refused, at the limit the policy sets", async () => {

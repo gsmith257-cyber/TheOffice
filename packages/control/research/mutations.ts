@@ -75,6 +75,7 @@ const all: Mutation[] = [
 	},
 	{ name: "a registration uses the facts it read before the lock without reading them again", file: R, from: 'if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);', to: "" },
 	{ name: "registration ignores the Test limit", file: R, from: 'await room(c, ctx.entity, "test", policy);', to: "" },
+	{ name: "a capital memo may name a subject twice", file: C, from: 'if (options.some((p) => p.subject === o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };', to: "" },
 	{ name: "Test's limit counts ideas, not experiments", file: R, from: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\",", to: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\"," },
 ];
 

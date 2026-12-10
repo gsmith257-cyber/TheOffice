@@ -48,8 +48,21 @@ export function parseOption(raw: unknown, i: number): Result<Option, CapitalReas
 	return { ok: true, value: raw as Option };
 }
 
+// The options in order, one per subject: the ranking and the CEO's filed order name an option by its subject.
+export function parseOptions(raw: readonly unknown[]): Result<Option[], CapitalReason> {
+	const options: Option[] = [];
+	for (const [i, r] of raw.entries()) {
+		const o = parseOption(r, i);
+		if (!o.ok) return o;
+		if (options.some((p) => p.subject === o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };
+		options.push(o.value);
+	}
+	return { ok: true, value: options };
+}
+
 // Expected incremental cash in cents times 10,000, an exact integer.
 const expected = (o: Option) => (["low", "base", "high"] as const).reduce((s, k) => s + BigInt(o.cases[k].cash_cents) * BigInt(o.cases[k].probability_bps), 0n);
+const cents = (e: bigint) => Number(e / 10_000n);
 
 // Rank by expected cash per dollar committed, highest first. Holding cash commits nothing and expects nothing, so its
 // ratio is zero: an option ranks above it only when it expects to add cash. Ties put holding cash first, then subjects
@@ -75,7 +88,7 @@ export function rank(options: readonly Option[], room: { free_cash_cents: number
 				if (r.subject.startsWith("idea_")) pilots--;
 			}
 		}
-		return { subject: r.subject, commitment_cents: r.commitment, expected_cents: Number(r.e / 10_000n), flags };
+		return { subject: r.subject, commitment_cents: r.commitment, expected_cents: cents(r.e), flags };
 	});
 }
 
@@ -95,12 +108,9 @@ export type CapitalMemo = {
 // The memo the CEO receives. Every number is read: the treasury's state through its read-only snapshot, the latest
 // treasury.reviewed event, and the ledger's postings.
 export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, policy: ResearchPolicy, raw: readonly unknown[], at: Instant): Promise<Result<CapitalMemo, CapitalReason>> {
-	const options: Option[] = [];
-	for (const [i, r] of raw.entries()) {
-		const o = parseOption(r, i);
-		if (!o.ok) return o;
-		options.push(o.value);
-	}
+	const parsed = parseOptions(raw);
+	if (!parsed.ok) return parsed;
+	const options = parsed.value;
 	const known = await pool.query(
 		`select id from idea where entity = $1 and stage <> 'archived' and id = any($2::text[])
 		union select id from business where entity = $1 and not research and id = any($2::text[])`,
@@ -146,7 +156,7 @@ export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchP
 		if (!m.ranking.includes(HOLD)) throw new Refusal<CapitalReason>("hold_cash_missing", "ranking");
 		if (m.ranking.join() !== memo.ranking.map((r) => r.subject).join()) throw new Refusal<CapitalReason>("out_of_order", "ranking");
 		if (m.review !== (memo.review?.event ?? null)) throw new Refusal<CapitalReason>("stale_review", "review");
-		for (const o of memo.options) await archive(c, ctx, o.subject, "capital", { ...o, expected_cents: memo.ranking.find((r) => r.subject === o.subject)?.expected_cents }, at);
+		for (const o of memo.options) await archive(c, ctx, o.subject, "capital", { ...o, expected_cents: cents(expected(o)) }, at);
 		return { event: await append(c, ctx, "capital.memo", null, memo), memo };
 	});
 }

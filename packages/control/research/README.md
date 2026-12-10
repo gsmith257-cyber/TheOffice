@@ -81,6 +81,7 @@ snapshot (cleared cash, the reserve, committed cash, free cash, the limit basis 
 contribution to date from the ledger's postings to accounts 4000 to 5400, and the incubating ventures. It writes
 nothing.
 
+Each option names its subject once, and a second option for the same subject is refused (`invalid_option`).
 It ranks the options by expected incremental cash per dollar committed: the probability-weighted low, base and high
 cases over the commitment, compared as exact integers. Holding cash commits nothing and expects nothing, so an option
 ranks above it only when it expects to add cash, and a tie goes to holding cash. Then, keeping the order, it marks an
