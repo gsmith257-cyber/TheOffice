@@ -345,23 +345,32 @@ async function taskRow(business: string, type: string, input: unknown, owner: st
 	return id;
 }
 const ownerOf = async (task: string) => (await s.admin.query("select owner_role from task where id = $1", [task])).rows[0].owner_role as string;
+// The tasks a ticket of venture a must not name as its P0 task, each wrong in one way: another venture's fix for it,
+// another entity's task (`far`), a fix for another ticket, a task of another type for it, and its own fix once ended.
+const wrongFor = async (ticket: string, far: string) => [
+	await taskRow(w.b, P0_TASK_TYPE, { ticket, business: w.b }, w.gmB),
+	far,
+	await taskRow(w.a, P0_TASK_TYPE, { ticket: newId("ticket"), business: w.a }, w.gm),
+	await taskRow(w.a, "gm.daily_review", { ticket, business: w.a }, w.gm),
+	await taskRow(w.a, P0_TASK_TYPE, { ticket, business: w.a }, w.gm, "cancelled"),
+];
 
 test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and only that task follows the owner triage names (rv1's P7 and P7b)", async () => {
 	const at = "2026-12-07T10:00:00.000Z";
 	const t = ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Card is charged twice", source: "synthetic_check", found_by: "synthetic check: charge", evidence: { charges: 2 }, key_result: null, at }));
-	// rv1's P7, by direct SQL as office_control: another venture's task, another entity's, another ticket's fix, a task
-	// of another type and an ended fix. Triage names none of them, and none changes hands.
+	// rv1's P7, by direct SQL as office_control: triage names none of the wrong tasks, and none changes hands.
 	const far = await taskRow(w.far, "gm.daily_review", {}, w.gmFar);
-	const wrong = [
-		await taskRow(w.b, P0_TASK_TYPE, { ticket: t.ticket, business: w.b }, w.gmB),
-		far,
-		await taskRow(w.a, P0_TASK_TYPE, { ticket: newId("ticket"), business: w.a }, w.gm),
-		await taskRow(w.a, "gm.daily_review", { ticket: t.ticket, business: w.a }, w.gm),
-		await taskRow(w.a, P0_TASK_TYPE, { ticket: t.ticket, business: w.a }, w.gm, "cancelled"),
-	];
+	const wrong = await wrongFor(t.ticket, far);
 	const owners = await Promise.all(wrong.map(ownerOf));
 	for (const x of wrong) assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now(), p0_task = $3 where id = $1", [t.ticket, w.dev, x]), "23514", x);
 	assert.deepEqual(await Promise.all(wrong.map(ownerOf)), owners);
+	// rv2's SF-A: nor is an S1 filed by direct SQL naming one, from control or from the superuser. Its own live fix is taken.
+	const fresh = newId("ticket");
+	const filing = (q: pg.Pool, task: string) => sql(q, "insert into ticket (id, business, owner_role, severity, breaks, p0_task) values ($1, $2, $3, 'S1', '{security}', $4)", [fresh, w.a, w.gm, task]);
+	const wrongFresh = await wrongFor(fresh, far);
+	for (const x of wrongFresh) assert.equal(await filing(s.control, x), "23514", x);
+	assert.equal(await filing(s.admin, wrongFresh[0]!), "23514");
+	assert.equal(await filing(s.control, await taskRow(w.a, P0_TASK_TYPE, { ticket: fresh, business: w.a }, w.gm)), "ok");
 	// Its own live P0 task follows the owner triage names. The ticket's event records the hand-off: no task event does.
 	ok(await d.triage({ entity: w.entity, ticket: t.ticket, by: w.qa, severity: "S1", breaks: ["checkout"], owner: w.dev, at }));
 	assert.equal(await ownerOf(t.p0_task!), w.dev);

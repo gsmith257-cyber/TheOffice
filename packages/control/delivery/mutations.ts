@@ -114,6 +114,8 @@ const all: Mutation[] = [
 	m("control cancels the P0 task without its event", DEL, "if (ended.rowCount) await event(c, \"task.cancelled\",", "if (false) await event(c, \"task.cancelled\",", "delivery"),
 	m("the board marks a downgraded ticket P0", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "k.state in ${LIVE} as p0", "board"),
 	m("the board marks a closed or downgraded ticket's task P0", BRD, "x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0", "x.p0_task = k.id) as p0", "board"),
+	// The re-verifier rv2's plants, kept for good.
+	m("rv2 G1 an insert may name any P0 task", MIG, "\tif new.p0_task is distinct from old.p0_task and new.p0_task is not null and not exists (", "\tif tg_op = 'UPDATE' and new.p0_task is distinct from old.p0_task and new.p0_task is not null and not exists (", "delivery"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
