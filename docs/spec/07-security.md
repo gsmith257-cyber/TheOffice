@@ -104,6 +104,9 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `event_type` | the migration runner, from `grants.json` | the migration runner |
 | `action_kind` | the migrations | the migrations |
 | `schema_migration` | the migration runner | nobody |
+| `staffing_allowance` | `control`, when the CEO sets a director pool, a venture's or a department's allowance, a director sets a venture's inside its pool, or an approved staffing request raises one | `control`, only `amount_bps`, `set_by` and `set_at`. A trigger refuses an amount below what the layer under it holds, or past its director's pool. |
+| `worker` | `control`, when a hire is decided | `control`, only `state`, `allowance_bps`, `task_types`, `retired_at` and `retired_reason`, through the worker lifecycle. A trigger keeps `retired` terminal and the workers inside their holder's allowance. |
+| `staffing_input` | `control`, when the Controller answers a staffing consult with the numbers of the request's `StaffingFacts` snapshot, which a trigger compares | nobody |
 
 ## Untrusted input
 

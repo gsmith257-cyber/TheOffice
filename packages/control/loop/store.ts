@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
 import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
@@ -239,13 +240,12 @@ export function loop(cfg: LoopConfig) {
 			runs,
 			directors,
 			tasks,
-			// Plan accounts, cap hits, staffing requests and workers come with the runner (PR-12) and the task system (PR-12a).
+			// Plan accounts and cap hits come with the runner (PR-12) and the task system (PR-12a).
 			accounts: [],
 			feed: { as_of: feed ? ms(feed) : null },
 			exceptions,
 			caps: [],
-			requests: [],
-			workers: [],
+			...(await watchStaffing(db, entity, at)),
 			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
 		};
 	}
@@ -277,6 +277,9 @@ export function loop(cfg: LoopConfig) {
 			const now = new Set(alerts.map((a) => a.key));
 			const cleared = [...before].filter((k) => !now.has(k));
 			await c.query("select lock_chain_heads()");
+			// A raised idle-worker alert retires its worker in this pass, through staffing's own retirement.
+			const retire = raised.flatMap((a) => a.acts.flatMap((x) => (x.act === "retire" ? [x.role] : [])));
+			if (retire.length) await retireIdle(c, entity, at, cfg.limits.idle_worker_days, retire);
 			const events: Pending[] = [];
 			for (const a of alerts)
 				for (const x of a.acts) {

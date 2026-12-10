@@ -1,0 +1,118 @@
+// Plant one staffing defect at a time (build plan PR-12c, gate G-38) in a copy of packages/core, packages/db,
+// packages/control and packages/runner, and check that this package's database tests fail. Each Result and Unit item
+// has at least one plant, in core's rule, in control, or in the migration's constraint that a direct write meets.
+// Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/staffing/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+// The file is a path under packages/. `also` is a second edit in the same file.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
+
+const CORE = "core/staffing/staffing.ts";
+const CONTROL = "control/staffing/staffing.ts";
+const DB = "db/migrations/0024_staffing.sql";
+const all: Mutation[] = [
+	// Result: a GM hires within its allowance; a request beyond it reaches the CEO with the Controller's input.
+	{ name: "the CEO's approval of a hire raises the allowance and hires nobody", file: CONTROL, from: 'if (t.act !== "hire") return { applied: "raised", worker: null };', to: 'return { applied: "raised", worker: null };' },
+	{ name: "the snapshot leaves out the allowances", file: CONTROL, from: "return { request, as_of: at, routes, allowances, workers,", to: "return { request, as_of: at, routes, allowances: [], workers," },
+	{ name: "a GM hires into a department", file: CONTROL, from: 'if (!own) refuse("not_manager");', to: "" },
+	{ name: "a department's manager is the GM", file: CORE, from: '(h.kind === "venture" ? "gm" : LEADS[h.department])', to: '"gm"' },
+	// Unit: a hire past the venture's staffing allowance is refused.
+	{ name: "core lets a hire past the unassigned allowance", file: CORE, from: 'if (x.allowance_bps - (x.replaces_bps ?? 0) > unassigned(x.layers, x.holder)) return "over_allowance";', to: "" },
+	{ name: "the database lets workers sum past their allowance", file: DB, from: "if used + new.allowance_bps > coalesce(cap, 0) then", to: "if false then" },
+	{ name: "the database lowers an allowance below its workers", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'staffing allowance %: below", to: "if false then\n\t\t\traise exception 'staffing allowance %: below" },
+	{ name: "two direct writes for the last of an allowance do not take turns", file: DB, from: "a.department = new.department))\n\t\t\tfor update;", to: "a.department = new.department));" },
+	{ name: "control's staffing transaction skips the chain heads", file: CONTROL, from: '\t\t\tawait c.query(open);\n\t\t\tawait c.query("select lock_chain_heads()");', to: "\t\t\tawait c.query(open);" },
+	// Unit: with no director, a GM's request beyond its allowance routes to the CEO.
+	{ name: "a venture with no director routes to the director", file: CORE, from: "decider: pool !== null && x.need_bps <=", to: "decider: pool === null || x.need_bps <=" },
+	{ name: "authority routes a staffing request to its director even when none is active", file: "core/authority/decision.ts", from: 'titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff]', to: 'titles: [r.staff === "ceo" ? "director" : r.staff]' },
+	{ name: "a draft that names no filed request is accepted", file: "control/authority/authority.ts", from: 'return staffing && staffing.request === d.staffing ? { ...d, terms: staffing } : refuse("not_filed");', to: 'return { ...d, terms: staffing as StaffingTerms };' },
+	// Unit: a CEO staffing decision without the Controller's input is refused.
+	{ name: "authority decides for the CEO without the Controller's input", file: "control/authority/authority.ts", from: '(title === "ceo" || title === "owner") &&', to: "false &&" },
+	{ name: "the database records a CEO staffing decision without the input", file: DB, from: "and not exists (select from staffing_input where staffing_request = stf) then", to: "and false then" },
+	{ name: "control takes the Controller's input with other numbers", file: CONTROL, from: 'if (canonical(p.value.facts) !== canonical(r.facts)) refuse("facts_mismatch");', to: "" },
+	{ name: "the database takes an input with other numbers", file: DB, from: "if filed is null or canonical_json(filed) <> canonical_json(new.facts) then", to: "if filed is null then" },
+	{ name: "anyone answers the Controller's consult", file: CONTROL, from: 'if ((await who(c, x.by)).title !== "controller") refuse("not_controller");', to: "" },
+	// Unit: a sixth worker in one venture is refused, and so is a GM's frontier-tier hire.
+	{ name: "the worker cap lets a sixth in", file: CORE, from: "x.workers + 1 > capOf(x.holder, x.policy)) return \"worker_cap\";", to: 'x.workers > capOf(x.holder, x.policy)) return "worker_cap";' },
+	{ name: "a GM hires at frontier", file: CORE, from: 'if (tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: "" },
+	{ name: "a hire's tier is its lowest task type's", file: CORE, from: "(a === null || tierAbove(t, a) ? t : a)", to: "(a === null || tierAbove(a, t) ? t : a)" },
+	{ name: "a request lifts the worker cap", file: CORE, from: 'if (x.hire && x.workers + 1 > capOf(x.holder, x.policy)) return { ok: false, reason: "worker_cap" };', to: "" },
+	// Unit: a worker with no task for 14 days is retired, and its allowance returns to the venture.
+	{ name: "a worker retires only after more than 14 days", file: CORE, from: "now - w.last_task >= days * DAY_MS", to: "now - w.last_task > days * DAY_MS" },
+	{ name: "a worker with an open task retires", file: CORE, from: "w.open_tasks === 0 && now", to: "now" },
+	{ name: "retirement reads the wall clock, not the pass's time", file: CONTROL, from: "!isIdle(w, Date.parse(at), days)", to: "!isIdle(w, Date.now(), days)" },
+	{ name: "a retired worker keeps its allowance", file: DB, from: "w.state <> 'retired' and w.role <> new.role", to: "w.role <> new.role" },
+	{ name: "a retired worker comes back", file: DB, from: "if old.state = 'retired' then", to: "if false then" },
+	{ name: "the watchdog's retire act retires nobody", file: "control/loop/store.ts", from: "if (retire.length) await retireIdle(c, entity, at, cfg.limits.idle_worker_days, retire);", to: "" },
+	// Unit: a request for more credit than the route holds routes to the owner as a policy change.
+	{ name: "more than the route holds goes to the CEO", file: CORE, from: 'if (amountOf(x.layers, x.holder) + x.need_bps > x.layers.share_bps) return { ok: true, decider: "owner" };', to: "" },
+	{ name: "the owner's approval raises the allowance", file: CORE, from: 'if (x.decider === "owner") return { ok: false, reason: "policy_change" };', to: "" },
+	{ name: "the owner's staffing decision needs no Controller input in control", file: "control/authority/authority.ts", from: '(title === "ceo" || title === "owner") &&', to: 'title === "ceo" &&' },
+];
+
+// The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-staffing-mutant-"));
+	for (const p of ["core", "db", "control", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	for (const p of ["db", "runner", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<string | null> {
+	const cwd = join(dir, "packages/control/staffing");
+	try {
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		const out = String((err as { stdout?: string }).stdout ?? err);
+		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
+		return failed.length ? failed.join("; ") : "the suite failed";
+	}
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	let source = readFileSync(join(repo, "packages", m.file), "utf8");
+	for (const e of m.also ? [m, m.also] : [m]) {
+		const count = source.split(e.from).length - 1;
+		if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+		source = source.replace(e.from, () => e.to);
+	}
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, "packages", m.file), source);
+		const failed = await suite(dir);
+		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+const baseline = copy();
+const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
+const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

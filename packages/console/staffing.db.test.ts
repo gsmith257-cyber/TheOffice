@@ -1,0 +1,90 @@
+// The Staffing page through the console's own route (build plan PR-12c): each route's allowances from the Workers share
+// down, the workers and their state, and the open staffing requests with where each is routed and whether the
+// Controller answered. It shows one entity's staffing only, and escapes every name. Its own database, so the routes
+// and policy version it adds reach no other test.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/staffing.db.test.ts
+import assert from "node:assert/strict";
+import { after, before } from "node:test";
+import { newId } from "../core/ids.ts";
+import { test } from "../db/db-test.ts";
+import { client, type Harness, harness } from "./harness.ts";
+import { staffingFixture } from "./staffing.fixture.ts";
+
+let w: Harness;
+let f: Awaited<ReturnType<typeof staffingFixture>>;
+before(async () => {
+	w = await harness("staffing");
+	f = await staffingFixture(w);
+});
+after(() => w.close());
+
+// The text of each table row, tags dropped, and the one that starts with `first`.
+const rows = (html: string) => html.split("<tr").slice(1).map((x) => (x.slice(x.indexOf(">") + 1).split("</tr>")[0] as string).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+const row = (html: string, first: string) => rows(html).find((r) => r.startsWith(first)) ?? null;
+// The row that names a worker's or a request's id.
+const named = (html: string, id: string) => rows(html).find((r) => r.includes(id)) ?? "";
+const UTC = String.raw`\d{4}-\d\d-\d\d \d\d:\d\d UTC`;
+
+test("the Staffing route shows each route's allowances from the Workers share down, the workers and their state, and the open requests with where each is routed", async () => {
+	const c = client(w.base);
+	assert.equal((await c.signIn()).status, 200);
+	const { status, html } = await c.get("/staffing");
+	assert.equal(status, 200);
+	assert.match(html, /<a href="\/staffing" aria-current="page">Staffing<\/a>/);
+	assert.match(html, /Workers may use 17\.50% of each route\. A GM hires at most 5 workers per venture and a department lead 8, at strong tier or below/);
+	assert.match(html, /A worker with no task for 14 days retires, and its allowance returns\./);
+	// claude-a: the CEO pool is the 1,750 bps share less Ledgerline's 400 (raised by nothing yet) and finance's 600.
+	const [claude, codex] = html.split("<caption>").slice(1) as [string, string];
+	assert.match(claude, /^Route claude-a/);
+	assert.equal(row(claude, "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50% unassigned");
+	assert.equal(row(claude, "Finance department"), "Finance department 6.00% 2.00% to 1 worker 4.00% unassigned");
+	assert.equal(row(claude, "Ledgerline Templates"), "Ledgerline Templates 4.00% 4.00% to 2 workers 0.00% unassigned");
+	assert.match(claude, /<tr class="full"><td class="name">Ledgerline Templates/);
+	// codex-a: the retired worker's 100 bps went back to Quiet Hours Audio.
+	assert.match(codex, /^Route codex-a/);
+	assert.equal(row(codex, "Quiet Hours Audio"), "Quiet Hours Audio 3.00% 0.00% to 0 workers 3.00% unassigned");
+	assert.match(named(html, f.support), new RegExp(`^support worker ${f.support} Ledgerline Templates fast 1\\.50% route claude-a active Hired ${UTC}$`));
+	assert.match(named(html, f.triage), /^support worker \S+ Ledgerline Templates strong 2\.50% route claude-a active/);
+	assert.match(named(html, f.retired), new RegExp(`Quiet Hours Audio fast 1\\.00% route codex-a retired Retired by its manager ${UTC}$`));
+	assert.match(html, /<tr class="retired"><td class="name">/);
+	assert.match(html, /Retired workers stay listed for 30 days\./);
+	assert.match(named(html, f.frontier), new RegExp(`^Hire a support worker at frontier, 2\\.00% Needs 2\\.00% more on route claude-a ${f.frontier} Ledgerline Templates CEO waiting No decision without it ${UTC}$`));
+	assert.match(named(html, f.more), new RegExp(`^Raise the allowance Needs 15\\.00% more on route claude-a ${f.more} Ledgerline Templates Owner as a policy change recommends rejection ${UTC}$`));
+	// Oldest request first.
+	assert.ok(html.indexOf(f.frontier) < html.indexOf(f.more));
+});
+
+test("the Staffing page shows only its own entity's staffing", async () => {
+	const other = newId("legal_entity");
+	const biz = newId("business");
+	const [gm, wk] = [newId("role"), newId("role")];
+	const stf = newId("staffing_request");
+	await w.s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	await w.s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other Venture')", [biz, other]);
+	await w.s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, wk, biz]);
+	await w.s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, 'claude-a', 'venture', $2, 900, $3, now())", [other, biz, gm]);
+	await w.s.admin.query("insert into staffing_request (id, business, requester, entity, act, decider, filed_at) values ($1, $2, $3, $4, 'hire', 'self', now())", [stf, biz, gm, other]);
+	await w.s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'support', '{support.reply}', 'fast', 'claude-a', 900, 'active', $4, $5, now())",
+		[wk, other, biz, gm, stf],
+	);
+	const c = client(w.base);
+	await c.signIn();
+	const { html } = await c.get("/staffing");
+	assert.doesNotMatch(html, /Other Venture|9\.00%/);
+	assert.ok(!html.includes(wk));
+	assert.equal(row(html.split("<caption>")[1] ?? "", "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50% unassigned");
+});
+
+test("a name on the Staffing page is escaped", async () => {
+	await w.s.admin.query("update business set name = $2 where id = $1", [w.businesses[1], `<script>alert("x")</script> & Co`]);
+	try {
+		const c = client(w.base);
+		await c.signIn();
+		const { html } = await c.get("/staffing");
+		assert.ok(!html.includes(`<script>alert`));
+		assert.match(html, /&lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt; &amp; Co/);
+	} finally {
+		await w.s.admin.query("update business set name = $2 where id = $1", [w.businesses[1], w.names[1]]);
+	}
+});

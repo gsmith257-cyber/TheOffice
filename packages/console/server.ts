@@ -18,6 +18,8 @@ import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopP
 import { unapproved } from "../control/treasury/treasury.ts";
 import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
+import { staffingPage } from "./staffing.ts";
+import { parsePolicy } from "../core/staffing/staffing.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -180,6 +182,12 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
+				case "/staffing": {
+					// The staffing rules and Workers share of the operating policy in force, when its document carries them.
+					const [v, p] = await Promise.all([cfg.reads.staffing(at), cfg.reads.policy()]);
+					const op = parsePolicy(p.document);
+					return show("Staffing", staffingPage(v, op.ok ? op.value : null));
+				}
 			}
 			return send(404, "text/plain", "not found");
 		}

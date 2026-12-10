@@ -79,6 +79,9 @@ export const ACTION_KINDS = {
 	// are `infra`, a separate approval control checks before it reserves
 	// (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 	"infra.change": kind({ permission: "spend" }),
+	// PR-12c: a staffing request beyond the hiring manager's own allowance. control files it with its StaffingFacts and
+	// routes it to the director, the CEO, or the owner as a policy change (docs/spec/06-agents-and-models.md#who-decides-a-hire).
+	"staffing.request": kind({ permission: "staff", effect: "internal" }),
 } as const satisfies Record<string, KindRule>;
 
 export type ActionKind = keyof typeof ACTION_KINDS;
