@@ -18,17 +18,19 @@ export const MISSING: Readonly<Record<"metrics" | "claims" | "role" | "route", M
 // How long work capped for a role stays in its briefings: the watchdog's lookback.
 const CAPPED_MS = 8 * 86_400_000;
 const iso = (t: unknown) => new Date(t as string).toISOString();
+// A task's entity, with `t` the task and `b` its business: the business's entity, or for work outside any business the
+// entity whose task.created event opened it. control's task scope uses it too.
+export const TASK_ENTITY = "coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1))";
 
 export async function projections(db: Db, x: { entity: string; task: string; role: string; budget: Projections["budget"]["task"]; now: number }): Promise<Projections> {
 	const role = (await db.query("select name, business from role where id = $1", [x.role])).rows[0];
 	if (!role) throw new Error(`no role ${x.role}`);
-	// The role's tasks in this entity: a task's entity is its business's, or for work outside any business the one whose
-	// task.created event opened it.
+	// The role's tasks in this entity (TASK_ENTITY).
 	const tasks = (
 		await db.query(
 			`select t.id, tt.name as type, t.priority, t.deadline from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business
 			where t.owner_role = $1 and t.id <> $2 and t.state in ('open', 'claimed', 'waiting')
-			and coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1)) = $3
+			and ${TASK_ENTITY} = $3
 			order by t.priority nulls last, t.deadline, t.id collate "C"`,
 			[x.role, x.task, x.entity],
 		)

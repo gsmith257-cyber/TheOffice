@@ -12,7 +12,7 @@ import { type Priority, type Registry, type TaskType, taskClass } from "../../co
 import { validate } from "../../core/tasks/schema.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
-import { projections } from "../briefings/load.ts";
+import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 import { reviewMissed } from "../loop/store.ts";
 
@@ -38,12 +38,9 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 
 // A task type's state row in one business: $1 the task type's name, $2 the entity, $3 the business or null.
 const STATE = "task_type = (select id from task_type where name = $1) and entity = $2 and coalesce(business, '') = coalesce($3, '')";
-// A task's entity, with `t` the task and `b` its business: the business's entity, or for work outside any business the
-// entity whose task.created event opened it.
-const ENTITY = "coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1))";
 
 // A caller's scope: the entity it names exists, and owns the business or the task the call acts on, or the call is
-// refused before it writes anything. A task's entity is ENTITY's.
+// refused before it writes anything. A task's entity is the loader's TASK_ENTITY.
 async function scoped(q: pg.Pool, entity: string, on: { business: string | null } | { task: string }): Promise<Refusal | null> {
 	const [what, id, owner] =
 		"task" in on ? [`task ${on.task}`, on.task, `select ${ENTITY} from task t left join business b on b.id = t.business where t.id = $2`] : [`business ${on.business}`, on.business, "select entity from business where id = $2"];
@@ -197,7 +194,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const t = registry.types.get(o.type);
 		if (!t) return refuse("unknown_task_type", `${o.type} is not a registered task type`);
 		const cls = taskClass(t, o.priority);
-		if (!cls.ok) return refuse(cls.reason, cls.message);
+		if (!cls.ok) return cls;
 		const x = { ...o, priority: cls.priority };
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
@@ -235,7 +232,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			return refuse("bad_adhoc", (e as Error).message);
 		}
 		const cls = taskClass(t, o.priority);
-		if (!cls.ok) return refuse(cls.reason, cls.message);
+		if (!cls.ok) return cls;
 		const x = { ...o, priority: cls.priority };
 		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
 		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");

@@ -348,6 +348,8 @@ async function noteTask(business: string) {
 }
 const noteRun = async (business: string, body: unknown = { summary: "ok" }) => ran(await noteTask(business), w.worker, "note.result", body);
 const refusal = (j: { ok: boolean; reason?: string }) => (j.ok ? "ok" : j.reason);
+// Whether a statement is still waiting, on a lock, after `ms`.
+const waits = (p: Promise<unknown>, ms = 300) => Promise.race([p.then(() => "settled", () => "settled"), new Promise((r) => setTimeout(() => r("waiting"), ms))]);
 // A control pool that runs hooks[n] before its nth explicit connect(): each transaction of judgeRun takes one, so a
 // hook lands between its level read and its write.
 function racing(hooks: Record<number, () => Promise<unknown>>): pg.Pool {
@@ -643,8 +645,11 @@ test("request() refuses a task with no priority class, and open() refuses a pare
 	assert.equal("ok" in r ? r.reason : "built", "no_priority");
 	const e3 = newId("legal_entity");
 	await s.admin.query("insert into entity values ($1, 'Fourth LLC')", [e3]);
-	const child = await tc.open({ creator: null, type: "support.note", entity: e3, business: null, parent: t.task, owner: w.worker, input: { business: "none" }, deadline: deadline(), priority: "P1" });
-	assert.equal(child.ok ? "opened" : child.reason, "entity_mismatch");
+	// The owner is a role over no business, so only the parent's entity refuses it (SF2's role check passes it).
+	const ceo = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'ceo')", [ceo]);
+	const child = await tc.open({ creator: null, type: "support.note", entity: e3, business: null, parent: t.task, owner: ceo, input: { business: "none" }, deadline: deadline(), priority: "P1" });
+	assert.deepEqual(child.ok ? "opened" : [child.reason, child.message], ["entity_mismatch", `task ${t.task} belongs to ${w.entity}, not ${e3}`]);
 });
 
 test("runAgent and evaluate() refuse a task-type hash that is missing or not a string of 64 lower-case hex digits, before any row is written (probes K1 to K3)", async () => {
@@ -872,7 +877,6 @@ test("N-a: two moves at once never close a loop, a move and a child insert at on
 			c.release();
 		}
 	};
-	const waits = (p: Promise<unknown>) => Promise.race([p.then(() => "settled", () => "settled"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
 	const move = (c: pg.ClientBase, task: string, parent: string) => c.query("update task set parent = $1 where id = $2", [parent, task]);
 	const insert = (c: pg.ClientBase, parent: string) => c.query("insert into task (id, business, task_type, owner_role, deadline, priority, parent) select $1, business, task_type, owner_role, deadline, 'P2', $2 from task where id = $2", [newId("task"), parent]);
 	// RV1-b: A under B and B under A at once. The second move waits for the first, then finds the loop.
@@ -1189,7 +1193,7 @@ test("SF4: two opens for one owner one below its open-task cap take turns, so th
 		const first = taskControl({ ...tcConfig(), caps, pool: held }).open(args);
 		await atCommit;
 		const second = taskControl({ ...tcConfig(), caps, pool: waiting }).open(args);
-		const early = await Promise.race([second.then(() => "settled"), new Promise((r) => setTimeout(() => r("waiting"), 500))]);
+		const early = await waits(second, 500);
 		release();
 		assert.deepEqual([early, refusal(await first), refusal(await second)], ["waiting", "ok", "wip_cap"]);
 		assert.equal(Number((await s.admin.query("select count(*) as n from task where owner_role = $1 and state = 'open'", [w1])).rows[0].n), 2);
