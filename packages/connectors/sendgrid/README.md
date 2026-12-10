@@ -7,7 +7,7 @@ Build plan [PR-11a](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-mess
 | `manifest.json` | two operations: `mail.send` (POST `/v3/mail/send`) and `messages.lookup` (GET `/v3/messages`, the Email Activity API), which finds a send by its key. The executor's `guard` refuses every other route. |
 | `sendgrid.ts` | the adapter for a `mail.send` to a customer, and its `check`, which the executor runs on every request it builds, before `provider.called` |
 | `contact.ts` | `recordContact`, as `office_control`: a customer's first address is confirmed, and a later one is `pending` with its confirmation body stored in `mail_body` (G-23). The signed confirmation link, and its endpoint: a GET shows a form, and only a POST confirms. |
-| `transport.ts` | the HTTPS transport, with its sandbox switch |
+| `transport.ts` | the HTTPS transport, whose sandbox switch comes from the executor's environment |
 | `live-sandbox.ts` | the operator's sandbox check, step 5 below |
 | `fake.ts` | a fake SendGrid account that answers as the documents below say |
 | `sendgrid.unit.test.ts`, `live-sandbox.unit.test.ts` | the adapter, the check, the links and the transport, without a database |
@@ -29,6 +29,10 @@ The executor checks `mail_suppression` when it claims the capability, as it does
 ## A new contact
 
 A customer's first address is the contact on file. A later one is recorded `pending`, with `confirmation_sha256`, the hash of its confirmation body (migration 0028). While the latest contact is pending, control lets only that body through, and sends it to the latest confirmed address. The adapter replaces the body's `{{confirm}}` marker with a link signed for the business, the customer and the body's hash. The link uses the unsubscribe key, under its own tag, so neither kind of link passes for the other. Only a POST to the link confirms the contact. The mail host serves it at the `confirm` path beside the unsubscribe route.
+
+## Sandbox mode
+
+A SendGrid key has no test mode of its own, so development's test mode is SendGrid's sandbox mode, which validates a send and delivers nothing. The adapter reads the mode from its manifest's environment, and the transport from the executor's, which the executor's load matches to the manifest's (G-24). A development manifest sends every message in sandbox mode, and a production one never does. Each transport refuses a send in the other mode before it leaves.
 
 ## Idempotency
 

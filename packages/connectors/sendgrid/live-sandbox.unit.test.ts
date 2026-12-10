@@ -13,7 +13,7 @@ const o = { from: "hello@shop.example.com", to: "check@test.example.net", creden
 test("the check sends a new message and a confirmation link in sandbox mode, as the adapter builds them, and passes on two 200s", async () => {
 	const seen: { url: string; init: RequestInit }[] = [];
 	const fetchFn = async (url: string | URL | Request, init?: RequestInit) => (seen.push({ url: String(url), init: init ?? {} }), new Response(null, { status: 200 }));
-	const report = await liveSandbox(sendgridTransport({ sandbox: true, fetchFn }), o);
+	const report = await liveSandbox(sendgridTransport({ environment: "development", fetchFn }), o);
 	assert.deepEqual(report, { sent: [{ operation: "mail.send", status: 200 }, { operation: "mail.send", status: 200 }], error: null, code: 0 });
 	assert.equal(seen.length, 2);
 	for (const { url, init } of seen) {
@@ -34,10 +34,10 @@ test("against the fake, both sends validate and nothing is delivered", async () 
 });
 
 test("the check fails on a refused send, and on a 202 that says SendGrid ignored sandbox mode", async () => {
-	const refused = await liveSandbox(sendgridTransport({ sandbox: true, fetchFn: async () => new Response('{"errors":[{"message":"The from address does not match a verified Sender Identity."}]}', { status: 403 }) }), o);
+	const refused = await liveSandbox(sendgridTransport({ environment: "development", fetchFn: async () => new Response('{"errors":[{"message":"The from address does not match a verified Sender Identity."}]}', { status: 403 }) }), o);
 	assert.deepEqual([refused.code, refused.sent], [1, []]);
 	assert.match(refused.error ?? "", /403/);
-	const delivered = await liveSandbox(sendgridTransport({ sandbox: true, fetchFn: async () => new Response(null, { status: 202 }) }), o);
+	const delivered = await liveSandbox(sendgridTransport({ environment: "development", fetchFn: async () => new Response(null, { status: 202 }) }), o);
 	assert.deepEqual([delivered.code, delivered.sent], [1, [{ operation: "mail.send", status: 202 }]]);
 	assert.match(delivered.error ?? "", /not a sandbox validation/);
 });

@@ -24,7 +24,7 @@ const CREDENTIAL = "fixture-sendgrid-key";
 const business = newId("business") as BusinessId;
 const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 
-const adapter = (over: Partial<Config> = {}) => sendgrid({ body: (h) => [BODY, confirmationBody("new@customer.example.net")].find((b) => sha256(b) === h) ?? null, footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, sandbox: false, manifest: DEV, ...over });
+const adapter = (over: Partial<Config> = {}) => sendgrid({ body: (h) => [BODY, confirmationBody("new@customer.example.net")].find((b) => sha256(b) === h) ?? null, footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, ...over });
 const action = (over: Record<string, unknown> = {}): Action =>
 	({ kind: "mail.send", entity: newId("legal_entity") as LegalEntityId, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: "2026-12-31T00:00:00.000Z", recipients: [TO], in_pattern: true, thread: null, ...over }) as unknown as Action;
 // The request the executor builds for a send, then the adapter's check of it, as the executor runs it.
@@ -152,36 +152,55 @@ test("a confirmation link verifies only as itself, under its own key", () => {
 	assert.equal(verifyConfirm(LINK_KEY, `${payload}.${"A".repeat(43)}`), null);
 });
 
-test("the transport's sandbox switch refuses a send in the other mode before any request leaves", async () => {
+test("sandbox mode follows the environment: a production manifest never sends in it, and a development one always does", async () => {
+	const PROD = { environment: "production" };
+	const sandboxOn = (r: Request) => (r.body as Record<string, any>).mail_settings.sandbox_mode.enable;
+	const prod = await built(action(), { manifest: PROD });
+	const dev = await built(action(), { manifest: DEV });
+	assert.deepEqual([sandboxOn(prod), sandboxOn(dev)], [false, true]);
+	assert.throws(() => checked(withBody(prod, (b) => (b.mail_settings.sandbox_mode.enable = true)), action(), { manifest: PROD }), /mail settings/);
+	assert.throws(() => checked(withBody(dev, (b) => (b.mail_settings.sandbox_mode.enable = false)), action(), { manifest: DEV }), /mail settings/);
+	// A 200 is SendGrid's sandbox validation, the effect, only in development.
+	const call = await adapter({ manifest: PROD }).write(action(), "key_1");
+	assert.equal(adapter({ manifest: PROD }).read(call, { status: 200 }), "unknown");
+	assert.deepEqual(adapter({ manifest: DEV }).read(call, { status: 200 }), { provider_ref: "sendgrid:key_1", amount_cents: 0 });
+	// The transport's switch comes from the executor's environment, which the executor's load matches to the manifest's.
+	// It refuses a send in the other mode before any request leaves.
+	const sent: string[] = [];
+	const fetchFn = async (_url: string | URL | globalThis.Request, init?: RequestInit) => (sent.push(String(init?.body)), new Response(null, { status: 200 }));
+	await assert.rejects(sendgridTransport({ environment: "production", fetchFn }).send(dev), Disallowed);
+	await assert.rejects(sendgridTransport({ environment: "development", fetchFn }).send(prod), Disallowed);
+	assert.equal(sent.length, 0, "nothing left");
+	await sendgridTransport({ environment: "production", fetchFn }).send(prod);
+	await sendgridTransport({ environment: "development", fetchFn }).send(dev);
+	assert.deepEqual(sent.map((b) => JSON.parse(b).mail_settings.sandbox_mode.enable), [false, true]);
+});
+
+test("the transport sends the body as JSON under the key, and reads a 4xx, a 5xx and a lost answer", async () => {
 	const calls: { url: string; init: RequestInit }[] = [];
 	const answer = (status: number, body = "") => async (url: string | URL | globalThis.Request, init?: RequestInit) => {
 		calls.push({ url: String(url), init: init ?? {} });
 		return new Response(body || null, { status });
 	};
 	const live = await built();
-	const sandboxed = await built(action(), { sandbox: true });
-	await assert.rejects(sendgridTransport({ sandbox: true, fetchFn: answer(200) }).send(live), Disallowed);
-	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: answer(202) }).send(sandboxed), Disallowed);
-	assert.equal(calls.length, 0, "nothing left");
-
-	assert.deepEqual(await sendgridTransport({ sandbox: true, fetchFn: answer(200) }).send(sandboxed), { status: 200 });
-	assert.deepEqual(await sendgridTransport({ sandbox: false, fetchFn: answer(202) }).send(live), { status: 202 });
+	const t = (fetchFn: typeof fetch) => sendgridTransport({ environment: "production", fetchFn });
+	assert.deepEqual(await t(answer(202)).send(live), { status: 202 });
 	const [first] = calls;
 	assert.equal(first?.url, "https://api.sendgrid.com/v3/mail/send");
 	assert.deepEqual([first?.init.method, (first?.init.headers as Record<string, string>).authorization], ["POST", `Bearer ${CREDENTIAL}`]);
-	assert.deepEqual(JSON.parse(String(first?.init.body)), sandboxed.body);
+	assert.deepEqual(JSON.parse(String(first?.init.body)), live.body);
 
-	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: answer(400, '{"errors":[{"message":"bad"}]}') }).send(live), (e: unknown) => e instanceof SendGridError && e.status === 400);
-	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: answer(503, "<html>down</html>") }).send(live), (e: unknown) => e instanceof SendGridError && e.status === 503);
-	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: async () => Promise.reject(new TypeError("fetch failed")) }).send(live), NoResponse);
+	await assert.rejects(t(answer(400, '{"errors":[{"message":"bad"}]}')).send(live), (e: unknown) => e instanceof SendGridError && e.status === 400);
+	await assert.rejects(t(answer(503, "<html>down</html>")).send(live), (e: unknown) => e instanceof SendGridError && e.status === 503);
+	await assert.rejects(t(async () => Promise.reject(new TypeError("fetch failed"))).send(live), NoResponse);
 	const s = adapter();
-	await sendgridTransport({ sandbox: false, fetchFn: answer(200, '{"messages":[]}') }).send(requestFor(s.parsed, s.lookup("key_1", action()), CREDENTIAL));
+	await t(answer(200, '{"messages":[]}')).send(requestFor(s.parsed, s.lookup("key_1", action()), CREDENTIAL));
 	assert.equal(calls.at(-1)?.url, "https://api.sendgrid.com/v3/messages?limit=10&query=unique_args%5B'office_key'%5D%3D%22key_1%22");
 });
 
 test("the fake validates a sandbox send with 200 and delivers nothing, and the lookup finds a delivered send by its key", async () => {
 	const fake = new FakeSendGrid(CREDENTIAL);
-	const sandbox = adapter({ sandbox: true });
+	const sandbox = adapter({ manifest: DEV });
 	const sent = await sandbox.write(action(), "key_1");
 	assert.deepEqual(sandbox.read(sent, await fake.send(requestFor(sandbox.parsed, sent, CREDENTIAL))), { provider_ref: "sendgrid:key_1", amount_cents: 0 });
 	assert.deepEqual([fake.delivered.length, fake.validated.length], [0, 1]);

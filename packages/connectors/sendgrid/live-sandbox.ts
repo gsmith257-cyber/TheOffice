@@ -31,7 +31,8 @@ export async function liveSandbox(transport: Transport, o: { from: string; to: s
 		// Throwaway keys, so neither link unsubscribes or confirms anyone.
 		unsubscribe: { base: "https://example.com/unsubscribe", key: randomBytes(32) },
 		confirm: "https://example.com/confirm",
-		sandbox: true,
+		// Development sends only in sandbox mode, as a development executor does.
+		manifest: { environment: "development" },
 	});
 	const sent: Report["sent"] = [];
 	try {
@@ -69,7 +70,7 @@ async function main(): Promise<number> {
 		console.error("usage: SENDGRID_API_KEY=... live-sandbox.ts --from <sender on the authenticated domain> --to <test address>");
 		return 2;
 	}
-	const report = await liveSandbox(sendgridTransport({ sandbox: true }), { from: values.from, to: values.to, credential, now: Date.now() });
+	const report = await liveSandbox(sendgridTransport({ environment: "development" }), { from: values.from, to: values.to, credential, now: Date.now() });
 	console.log(JSON.stringify({ ran_at: new Date().toISOString(), from: values.from, to: values.to, ...report }, null, 2));
 	return report.code;
 }

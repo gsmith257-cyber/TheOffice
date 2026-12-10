@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
+import type { Environment } from "../../core/connector/manifest.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -54,15 +55,16 @@ const CONFIRM = "https://mail.example.com/confirm";
 const LINK_KEY = Buffer.from("fixture link key, never a real one");
 const FOOTER = { disclosure: "This message was written by an AI agent of Fixture Shop.", postal_address: "Fixture Shop, 1 Example Way, Springfield" };
 const SENDER = { email: "hello@shop.example.com", name: "Fixture Shop" };
-const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+const VERIFIED = { account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller", "compliance", "independent_reviewer"];
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
 
 // One entity, a business with the given SendGrid connector state (none when null), a role per title with an
 // owner-signed delegation for each agent approver, and customer cus_1 on file at OLD. The launch gate answers
-// `gate.blockers` for every business it is asked about, and remembers each ask.
-async function world(state: string | null = "live") {
+// `gate.blockers` for every business it is asked about, and remembers each ask. The executor, the manifest and the
+// vault's credential all run in `environment`.
+async function world(state: string | null = "live", environment: Environment = "production") {
 	const entity = newId("legal_entity") as LegalEntityId;
 	const business = newId("business") as BusinessId;
 	const task = newId("task") as TaskId;
@@ -87,7 +89,7 @@ async function world(state: string | null = "live") {
 	await s.control.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict do nothing", [sha256(BODY), BODY, T0]);
 
 	const fake = new FakeSendGrid(CREDENTIAL);
-	const config: Config = { body: approvedBody(execPool), footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, sandbox: false, manifest: DEV };
+	const config: Config = { body: approvedBody(execPool), footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, manifest: { ...VERIFIED, environment } };
 	const adapter = sendgrid(config);
 	const draft = (over: Record<string, unknown> = {}) => ({ kind: "mail.send", entity, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: WEEK, ...over });
 	const submit = async (over: Record<string, unknown> = {}) => reason(await a.submit({ requester: role.worker, task, draft: draft(over), at: T1 }));
@@ -105,10 +107,10 @@ async function world(state: string | null = "live") {
 		const ex = executor({
 			pool: execPool,
 			entity,
-			environment: "development",
+			environment,
 			controlKey: signing.publicKey,
 			adapters: new Map([["sendgrid", over.adapter ?? adapter]]),
-			vault: async (_c, ref) => ({ ref, environment: "development", secret: CREDENTIAL }),
+			vault: async (_c, ref) => ({ ref, environment, secret: CREDENTIAL }),
 			transport,
 			clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
 			lookupEveryMs: 60_000,
@@ -196,6 +198,18 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	const gated = w.gate.asked.length;
 	assert.equal(await w.submit({ body_sha256: pending.confirmation_sha256 }), "ok");
 	assert.equal(w.gate.asked.length, gated + 1, "nor is the old link's body a confirmation any longer: it asks the launch gate");
+});
+
+test("sandbox mode follows the environment: a development executor's send validates and delivers nothing, and a production one's is delivered", async () => {
+	for (const environment of ["development", "production"] as const) {
+		const w = await world("live", environment);
+		const { request, cap } = await w.approved();
+		assert.equal(reason(await (await w.start()).execute(cap)), "ok", environment);
+		const sandbox = environment === "development";
+		const settings = (w.fake.received[0]?.body as Record<string, any> | undefined)?.mail_settings;
+		assert.deepEqual([settings?.sandbox_mode, w.fake.validated.length, w.fake.delivered.length], [{ enable: sandbox }, sandbox ? 1 : 0, sandbox ? 0 : 1], environment);
+		assert.deepEqual(await receipts(request), [["mail.send", "effect", "effect_confirmed"]], environment);
+	}
 });
 
 test("Unit: a message to a pending contact other than its confirmation link is refused", async () => {

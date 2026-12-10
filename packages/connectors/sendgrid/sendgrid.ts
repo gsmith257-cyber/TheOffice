@@ -25,6 +25,7 @@ import { type Adapter, type Call, Disallowed, type Effect, type Request } from "
 import { ADDRESS, dataFlowProblem, type Footer, missingParts, render, sha256 } from "../m365-mail/mail.ts";
 import { unsubscribeLink } from "../m365-mail/unsubscribe.ts";
 import { CONFIRM_MARKER, confirmLink } from "./contact.ts";
+import { sandboxIn } from "./transport.ts";
 
 export const PROVIDER = NEW_MESSAGE_PROVIDER;
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -71,9 +72,8 @@ export type Config = {
 	// The https base of the unsubscribe endpoint and of the confirmation endpoint, and the key both links are signed with.
 	unsubscribe: { base: string; key: Buffer };
 	confirm: string;
-	// SendGrid's sandbox mode: every send validates and delivers nothing. The transport's own switch must agree.
-	sandbox: boolean;
-	// Tests and the development executor override manifest fields such as `environment`.
+	// Tests and the development executor override manifest fields such as `environment`. A development manifest sends
+	// every message in SendGrid's sandbox mode, and a production one never does (transport.ts sandboxIn).
 	manifest?: Record<string, unknown>;
 };
 
@@ -83,6 +83,7 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	const raw = { ...MANIFEST, ...cfg.manifest };
 	const parsed = parseManifest(raw);
 	if (!parsed.ok) throw new Error(`sendgrid manifest: ${parsed.errors.join("; ")}`);
+	const sandbox = sandboxIn(parsed.value.environment);
 
 	function message(a: Action | null): NewMessage {
 		if (a?.kind !== "mail.send" || a.thread || !("customer" in a.to)) throw new Disallowed(`${PROVIDER}: only a new message to a customer, under its capability, goes through this connector`);
@@ -103,7 +104,7 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (bypass) return `the send sets the suppression bypass ${bypass}`;
 		const extra = Object.keys(b).filter((k) => !["personalizations", "from", "subject", "content", "headers", "mail_settings", "tracking_settings"].includes(k));
 		if (extra.length) return `the send sets ${extra.join(", ")}`;
-		if (!same(settings, { sandbox_mode: { enable: cfg.sandbox }, footer: { enable: false } })) return `the mail settings are ${JSON.stringify(settings)}`;
+		if (!same(settings, { sandbox_mode: { enable: sandbox }, footer: { enable: false } })) return `the mail settings are ${JSON.stringify(settings)}`;
 		if (!same(b.tracking_settings, TRACKING_OFF)) return "the send turns tracking on";
 		if (!same(b.personalizations, [{ to: [{ email: a.recipients[0] }], custom_args: { [KEY_ARG]: key } }]))
 			return `the send goes to ${JSON.stringify(b.personalizations)}, not only ${JSON.stringify(a.recipients)}`;
@@ -146,7 +147,7 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 					subject: p.subject,
 					content: [{ type: "text/plain", value }],
 					headers: { "List-Unsubscribe": `<${f.unsubscribe_url}>`, "List-Unsubscribe-Post": ONE_CLICK },
-					mail_settings: { sandbox_mode: { enable: cfg.sandbox }, footer: { enable: false } },
+					mail_settings: { sandbox_mode: { enable: sandbox }, footer: { enable: false } },
 					tracking_settings: TRACKING_OFF,
 				},
 				key,
@@ -164,7 +165,7 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		// has its effect. A lookup that lists a message with the key found it.
 		read(call, answer): Effect | null | "unknown" {
 			const a = answer as { status?: unknown; messages?: unknown } | null;
-			if (call.operation === "mail.send") return a?.status === (cfg.sandbox ? 200 : 202) ? { provider_ref: `${PROVIDER}:${call.key}`, amount_cents: 0 } : "unknown";
+			if (call.operation === "mail.send") return a?.status === (sandbox ? 200 : 202) ? { provider_ref: `${PROVIDER}:${call.key}`, amount_cents: 0 } : "unknown";
 			const key = new RegExp(`^unique_args\\['${KEY_ARG}'\\]="([A-Za-z0-9_-]+)"$`).exec(call.query.query ?? "")?.[1];
 			return Array.isArray(a?.messages) && a.messages.length && key ? { provider_ref: `${PROVIDER}:${key}`, amount_cents: 0 } : null;
 		},
