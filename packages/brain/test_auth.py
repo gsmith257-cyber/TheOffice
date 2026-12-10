@@ -220,6 +220,7 @@ class KeyCache(unittest.TestCase):
         slow = threading.Thread(target=k.get, args=("k1",))
         slow.start()
         self.assertTrue(started.wait(10))
+        clock[0] += RETRY  # the fetch is still running when the next try is due, as a slow lookup or answer makes it
         t = time.monotonic()
         self.assertIsNotNone(k.get("k1"), "the day-old keys serve until the fetch ends")
         waited = time.monotonic() - t
