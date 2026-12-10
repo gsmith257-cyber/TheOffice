@@ -118,7 +118,7 @@ async function publish(b: Brain, author: RoleId, verifier: RoleId, d: Draft, at 
 	return p.claim as MemoryClaimId;
 }
 
-test("Result: a GM browses its venture's README.md, and a search returns a verified lesson published in portfolio/", async () => {
+test("Result: a GM browses its venture's README.md, and its director's search returns a verified lesson published in portfolio/, which the GM does not read", async () => {
 	const { b } = await setup();
 	await publish(b, role.gmA, role.directorA, draft(`${A}/offer/refund-window.md`, A, "Refund requests cluster in the first 48 hours", "Nine of eleven refund requests arrived within 48 hours of the first charge."));
 	await publish(b, role.ceo, role.reviewer, draft("portfolio/refunds-arrive-early.md", "portfolio", "Refunds arrive in the first two days", "Across ventures, most refund requests arrive within two days of the first charge."));
