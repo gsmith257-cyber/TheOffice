@@ -1,13 +1,15 @@
 # The brain worker
 
-The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a Python worker that builds and searches the brain's indexes, as [search](../../docs/spec/09-memory.md#search) describes. It reads the brain's bare git repository read-only, keeps its indexes on local disk, and answers only control. It has no network egress and no database access. control decides which scopes a caller may read and checks every result again; see [the publisher](../control/brain/README.md).
+The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a Python worker that builds and searches the brain's indexes, as [search](../../docs/spec/09-memory.md#search) describes. It reads the brain's bare git repository read-only, keeps its indexes on local disk, and answers only control: each request needs an Entra ID token from control's managed identity, which `auth.py` checks. Its only outbound call fetches Entra ID's public signing keys, and it has no database access. control decides which scopes a caller may read and checks every result again; see [the publisher](../control/brain/README.md).
 
 | File | Holds |
 |---|---|
 | `brain.py` | the repository reader, chunking, the embedding port, one scope's index pair, the store, reciprocal rank fusion, and `Worker` |
-| `server.py` | the HTTP interface: `POST /sync`, `POST /search`, `POST /rebuild`, `GET /health` |
+| `server.py` | the HTTP interface: `POST /sync`, `POST /search`, `POST /rebuild`, `GET /health`, each answered 401 without control's token. `--no-auth` is for tests and binds only to loopback. |
+| `auth.py` | the caller check: an RS256 Entra ID v2.0 token signed by one of the tenant's keys, for the worker's client id, app-only, whose `oid` is control's managed identity, inside its lifetime with five minutes of skew. Standard library only. |
+| `auth.vectors.json` | a signature OpenSSL made, which `auth.py` must accept, so its verifier agrees with another implementation |
 | `bench.py` | the flat-index latency benchmark and the IVF training benchmark |
-| `test_brain.py` | the worker's tests |
+| `test_brain.py`, `test_auth.py` | the worker's tests |
 | `current.vectors.json` | current-retrieval cases that this worker and control must agree on |
 | `requirements.txt` | Faiss 1.16.0, NumPy and packaging, exact versions with their wheel hashes |
 

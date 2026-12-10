@@ -14,6 +14,14 @@
 			"type": "string",
 			"metadata": { "description": "The object id of the environment's system-assigned identity, which mounts the share over SMB." }
 		},
+		"controlPrincipalId": {
+			"type": "string",
+			"metadata": { "description": "The object id of control's managed identity, the only caller the brain worker answers. The worker checks it against each token's oid claim." }
+		},
+		"workerAudience": {
+			"type": "string",
+			"metadata": { "description": "The application (client) id of the worker's Entra app registration, with requestedAccessTokenVersion 2, so every token for it carries this id as aud. control asks its managed identity endpoint for a token with this id as the resource." }
+		},
 		"workerImage": {
 			"type": "string",
 			"metadata": { "description": "The brain worker's image: packages/brain with its pinned requirements and the embedding tier's open-weight model." }
@@ -115,7 +123,7 @@
 							"name": "brain",
 							"image": "[parameters('workerImage')]",
 							"command": ["python", "/app/server.py"],
-							"args": ["--repo", "/brain/brain.git", "--index", "/index", "--host", "0.0.0.0", "--port", "8080"],
+							"args": ["--repo", "/brain/brain.git", "--index", "/index", "--host", "0.0.0.0", "--port", "8080", "--auth-tenant", "[subscription().tenantId]", "--auth-audience", "[parameters('workerAudience')]", "--auth-caller", "[parameters('controlPrincipalId')]"],
 							"resources": { "cpu": 1, "memory": "2Gi" },
 							"volumeMounts": [
 								{ "volumeName": "brain", "mountPath": "/brain" },
@@ -134,6 +142,7 @@
 	],
 	"outputs": {
 		"controlStorage": { "type": "string", "value": "brain-rw" },
+		"workerResource": { "type": "string", "value": "[parameters('workerAudience')]" },
 		"bundleContainer": { "type": "string", "value": "[format('https://{0}.blob.{1}/{2}', variables('account'), environment().suffixes.storage, variables('bundles'))]" }
 	}
 }

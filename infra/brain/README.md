@@ -9,7 +9,7 @@ The brain is a git repository on an Azure Files share that control mounts read-w
 | role assignment | Storage File Data SMB MI Admin on the account, for the Container Apps environment's identity, which mounts the share |
 | environment storage `brain-rw` | the share, `ReadWrite`. control's container app mounts it; the environment's template (PR-18) defines that app. |
 | environment storage `brain-ro` | the same share, `ReadOnly`. Only the worker mounts it. |
-| container app `brain` | the worker: internal ingress only, one replica, the share at `/brain` read-only, and its indexes on an `EmptyDir` volume at `/index`, which a new replica starts empty, as the worker expects |
+| container app `brain` | the worker: internal ingress only, one replica, the share at `/brain` read-only, and its indexes on an `EmptyDir` volume at `/index`, which a new replica starts empty, as the worker expects. Its arguments make it answer only a token from control's managed identity: `--auth-tenant` the subscription's tenant, `--auth-audience` the `workerAudience` parameter, `--auth-caller` the `controlPrincipalId` parameter. |
 | blob container `bundles` | with blob versioning on, for control's nightly git bundle |
 
 ## Why mounts are decided in templates
@@ -21,7 +21,18 @@ From Microsoft Learn, read 10 December 2026:
 - [Azure built-in roles for Storage](https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-file-data-smb-mi-admin): the role's id, `a235d3ee-5935-4cfb-8cc5-a3303ad5995e`.
 - [managedEnvironments/storages template reference](https://learn.microsoft.com/azure/templates/microsoft.app/managedenvironments/storages): `azureFile.accessMode` is `ReadOnly` or `ReadWrite`.
 
-So nothing at the storage account stops a third app from mounting `brain-rw`: the identity that mounts is the environment's, with administrator rights on the share. The guard is the lint in `packages/control/brain/brain.unit.test.ts` (G-26), which reads every `infra/*/main.json` and fails when any container app other than `control` mounts `brain-rw`, any other than `brain` mounts `brain-ro`, `brain-ro` is not read-only, or the worker's ingress is external.
+So nothing at the storage account stops a third app from mounting `brain-rw`: the identity that mounts is the environment's, with administrator rights on the share. The guard is the lint in `packages/control/brain/brain.unit.test.ts` (G-26), which reads every `infra/*/main.json` and fails when any container app other than `control` mounts `brain-rw`, any other than `brain` mounts `brain-ro`, `brain-ro` is not read-only, the worker's ingress is external, or the worker does not check its caller.
+
+## How the worker knows its caller
+
+An internal ingress is reachable from every app in the environment, so the worker checks who calls. From Microsoft Learn, read 10 December 2026:
+
+- [Authentication and authorization in Azure Container Apps](https://learn.microsoft.com/azure/container-apps/authentication): the built-in authentication secures an app with external ingress. Learn does not describe it for an internal-ingress app called by another app's managed identity.
+- [Enable authentication with Microsoft Entra ID](https://learn.microsoft.com/azure/container-apps/authentication-entra): to accept only certain client applications, the app's own code checks the token, because the authentication layer does not.
+- [Access tokens](https://learn.microsoft.com/entra/identity-platform/access-tokens#validate-tokens) and [claims validation](https://learn.microsoft.com/entra/identity-platform/claims-validation): an API checks the signature against the tenant's signing keys, the issuer, `aud`, `tid`, and the subject's `oid`. With `requestedAccessTokenVersion` 2 on the API's app registration, every token for it is v2.0, whose `aud` is the API's client id. Checking `tid` alone would admit every service principal in the tenant.
+- [Managed identities in Azure Container Apps](https://learn.microsoft.com/azure/container-apps/managed-identity#connect-to-azure-services-in-app-code): an app gets its token from `IDENTITY_ENDPOINT` with `X-IDENTITY-HEADER`, `resource` and `api-version=2019-08-01`.
+
+So the worker checks the token itself, in `packages/brain/auth.py`, and control sends one from `managedIdentityToken` in `packages/control/brain/worker.ts`. No secret is involved: the worker reads only Entra ID's public signing keys. The G-26 lint fails a template whose worker runs with `--no-auth` or without the three `--auth-*` arguments bound to the tenant and the two parameters.
 
 ## Price
 
@@ -32,11 +43,13 @@ The template's `metadata.price` holds it: under 0.25 USD a month for a 1 GB brai
 A builder never runs these: they need the production subscription.
 
 1. Turn on the Container Apps environment's system-assigned identity, and turn on Managed Identity for SMB on the storage account once it exists, as the storage mounts page's prerequisites say.
-2. Deploy: `az deployment group create --resource-group <group> --template-file infra/brain/main.json --parameters environmentName=<environment> environmentPrincipalId=<its identity's object id> workerImage=<image>`.
-3. Initialize the repository from control: control's first start runs `open`, which creates `brain.git` with the layout's README files on the share.
-4. Check the boundary: from a shell in the worker's replica, a write under `/brain` fails with a read-only error, and the worker has no route out: its egress is the environment's network rule, which PR-18 sets.
+2. Register an Entra ID application for the worker, with `requestedAccessTokenVersion` set to 2 in its manifest, and note its client id. Note the object id of control's managed identity.
+3. Deploy: `az deployment group create --resource-group <group> --template-file infra/brain/main.json --parameters environmentName=<environment> environmentPrincipalId=<its identity's object id> controlPrincipalId=<control's identity's object id> workerAudience=<the worker application's client id> workerImage=<image>`. control asks for its token with the `workerResource` output as the resource.
+4. Initialize the repository from control: control's first start runs `open`, which creates `brain.git` with the layout's README files on the share.
+5. Check the boundary: from a shell in the worker's replica, a write under `/brain` fails with a read-only error, and its only route out is to `login.microsoftonline.com`, by the environment's network rule, which PR-18 sets. A request to the worker from any other app, or with no token, is answered 401.
 
 ## Not here yet
 
-- Blocking the worker's egress. Container Apps does not do it per app; the environment's virtual network does, in PR-18.
+- Blocking the worker's egress, except to `login.microsoftonline.com` for the signing keys. Container Apps does not do it per app; the environment's virtual network does, in PR-18.
+- Keeping `runner` away from the brain. PR-18 runs `runner` in its own Container Apps environment, apart from control and the worker, so it can neither name `brain-rw` or `brain-ro` nor reach the worker's internal ingress. If PR-18 keeps one environment, its network rule must block `runner`'s route to the worker; the token check already refuses `runner`'s identity.
 - control's write to `bundles`, and its role on that container.

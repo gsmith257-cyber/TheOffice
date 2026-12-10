@@ -3,12 +3,15 @@
 //   node --test packages/control/brain/brain.unit.test.ts
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { messageOf, type Write, writeOf } from "./brain.ts";
 import { ACTS, type ClaimFile, isCurrent, mayAuthor, mayRead, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, scan, serialize } from "./claim.ts";
+import { httpWorker, managedIdentityToken } from "./worker.ts";
 
 const bizA = newId("business") as BusinessId;
 const bizB = newId("business") as BusinessId;
@@ -144,7 +147,22 @@ test("a commit message's trailers carry the write, so the replay can rebuild its
 
 // G-26 for the brain share: across every template in infra/, only control mounts brain-rw and only brain mounts
 // brain-ro, which is read-only. The environment's identity holds the share, so a template is where a mount is decided.
-type App = { type: string; name: string; properties: { template?: { volumes?: { storageName?: string }[] }; configuration?: { ingress?: { external?: boolean } } } };
+type App = { type: string; name: string; properties: { template?: { volumes?: { storageName?: string }[]; containers?: { args?: string[] }[] }; configuration?: { ingress?: { external?: boolean } } } };
+// The worker checks every request for an Entra token from control's managed identity (packages/brain/auth.py).
+const AUTH_ARGS: Record<string, [value: string, what: string]> = {
+	"--auth-tenant": ["[subscription().tenantId]", "the subscription's tenant"],
+	"--auth-audience": ["[parameters('workerAudience')]", "the worker audience parameter"],
+	"--auth-caller": ["[parameters('controlPrincipalId')]", "control's principal id parameter"],
+};
+function workerAuthProblems(app: App): string[] {
+	const args = (app.properties.template?.containers ?? []).flatMap((c) => c.args ?? []);
+	if (args.includes("--no-auth")) return ["the brain worker runs with --no-auth"];
+	return Object.entries(AUTH_ARGS).flatMap(([flag, [value, what]]) => {
+		const at = args.indexOf(flag);
+		if (at < 0) return [`the brain worker does not check its caller: ${flag} is missing`];
+		return args[at + 1] === value ? [] : [`the brain worker's ${flag} is not ${what}`];
+	});
+}
 type Storage = { type: string; name: string; properties: { azureFile?: { accessMode?: string } } };
 function brainMountProblems(templates: Record<string, { resources: (App | Storage)[] }>): string[] {
 	const out: string[] = [];
@@ -157,6 +175,7 @@ function brainMountProblems(templates: Record<string, { resources: (App | Storag
 					if (v.storageName === "brain-ro" && app.name !== "brain") out.push(`${file}: ${app.name} mounts brain-ro`);
 				}
 				if (app.name === "brain" && app.properties.configuration?.ingress?.external !== false) out.push(`${file}: the brain worker's ingress is not internal`);
+				if (app.name === "brain") out.push(...workerAuthProblems(app).map((p) => `${file}: ${p}`));
 			}
 			if (r.type === "Microsoft.App/managedEnvironments/storages" && r.name.includes("/brain-ro") && (r as Storage).properties.azureFile?.accessMode !== "ReadOnly") out.push(`${file}: brain-ro is not ReadOnly`);
 		}
@@ -176,4 +195,49 @@ test("G-26: no template mounts the brain share into a process other than control
 	const writable = structuredClone(brain);
 	for (const r of writable.resources as unknown as Storage[]) if (r.properties.azureFile?.accessMode === "ReadOnly") r.properties.azureFile.accessMode = "ReadWrite";
 	assert.deepEqual(brainMountProblems({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly"]);
+	const withArgs = (f: (args: string[]) => string[]) => {
+		const t = structuredClone(brain);
+		const c = (t.resources.find((r) => r.name === "brain") as unknown as { properties: { template: { containers: { args: string[] }[] } } }).properties.template.containers[0];
+		if (c) c.args = f(c.args);
+		return { "infra/brain/main.json": t as never };
+	};
+	assert.deepEqual(brainMountProblems(withArgs((a) => [...a, "--no-auth"])), ["infra/brain/main.json: the brain worker runs with --no-auth"]);
+	assert.deepEqual(brainMountProblems(withArgs((a) => a.filter((x, i) => x !== "--auth-caller" && a[i - 1] !== "--auth-caller"))), ["infra/brain/main.json: the brain worker does not check its caller: --auth-caller is missing"]);
+	assert.deepEqual(brainMountProblems(withArgs((a) => a.map((x, i) => (a[i - 1] === "--auth-caller" ? "00000000-0000-4000-8000-0000000000cc" : x)))), ["infra/brain/main.json: the brain worker's --auth-caller is not control's principal id parameter"]);
+});
+
+test("control asks the managed identity endpoint for the worker's token, caches it until five minutes before it expires, and sends it to the worker", async () => {
+	const asked: { url: string; header: string | undefined; auth: string | undefined }[] = [];
+	let expiresOn = 1_800_000_000;
+	const server = createServer((req, res) => {
+		asked.push({ url: req.url ?? "", header: req.headers["x-identity-header"] as string | undefined, auth: req.headers.authorization });
+		res.setHeader("content-type", "application/json");
+		res.end(req.url?.startsWith("/identity") ? JSON.stringify({ access_token: `token-${asked.length}`, expires_on: String(expiresOn), resource: "r" }) : JSON.stringify({ commit: null, hits: [] }));
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	try {
+		const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+		const clock = { now: (expiresOn - 3600) * 1000 };
+		const env = { IDENTITY_ENDPOINT: `${base}/identity`, IDENTITY_HEADER: "test-identity-header" };
+		const token = managedIdentityToken("00000000-0000-4000-8000-0000000000aa", env, () => clock.now);
+		const worker = httpWorker(base, token);
+		await worker.search({ scopes: ["portfolio"], query: "q", limit: 1, current_at: null });
+		await worker.search({ scopes: ["portfolio"], query: "q", limit: 1, current_at: null });
+		assert.deepEqual(
+			asked.map((a) => [a.url.split("?")[0], a.header, a.auth]),
+			[
+				["/identity", "test-identity-header", undefined],
+				["/search", undefined, "Bearer token-1"],
+				["/search", undefined, "Bearer token-1"],
+			],
+			"one token fetch serves both calls",
+		);
+		assert.deepEqual(Object.fromEntries(new URL(asked[0]?.url ?? "", base).searchParams), { resource: "00000000-0000-4000-8000-0000000000aa", "api-version": "2019-08-01" });
+		clock.now = (expiresOn - 300) * 1000;
+		expiresOn += 3600;
+		assert.equal(await token(), "token-4", "five minutes before expires_on it fetches a new token");
+		await assert.rejects(managedIdentityToken("r", {})(), /IDENTITY_ENDPOINT and IDENTITY_HEADER are unset/);
+	} finally {
+		server.close();
+	}
 });

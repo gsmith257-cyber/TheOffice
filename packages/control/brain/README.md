@@ -7,7 +7,7 @@ control's side of [the brain](../../../docs/spec/09-memory.md), build plan [PR-1
 | `claim.ts` | pure rules: the claim file and its parser, claim paths, the scope table, the lifecycle, review windows, the pre-commit scan, the README generator |
 | `repo.ts` | the bare git repository through git's plumbing |
 | `brain.ts` | the publisher, the replay, and the reads: browse, read, search, and authority's claim source |
-| `worker.ts` | the worker port, its HTTP client, and the fake CI uses |
+| `worker.ts` | the worker port, its HTTP client, which sends control's token, `managedIdentityToken`, which asks Container Apps' managed identity endpoint for that token and caches it until five minutes before it expires, and the fake CI uses |
 | `crash.ts` | a test helper that kills control between a commit and its event |
 
 ## Contract

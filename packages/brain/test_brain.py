@@ -213,7 +213,7 @@ class Lifecycle(Fixture):
         from server import handler
         from http.server import ThreadingHTTPServer
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.worker))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.worker, lambda _: True))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             body = json.dumps({"scopes": ["portfolio"], "query": "refunds first two days", "limit": 3, "current_at": "2026-12-10T12:00:00.000Z"}).encode()
