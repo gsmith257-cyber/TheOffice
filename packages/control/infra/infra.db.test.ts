@@ -807,12 +807,31 @@ test("PR-09b SF2 (G-16): no second provider call goes while a change's first cal
 	assert.deepEqual([retry.calls.length, await countOf("select count(*)::int as n from change_attempt where plan = $1", [plan]), await v.stateOf(plan)], [0, 1, "delegated"]);
 });
 
-test("PR-09b SF3: a plan that costs nothing, such as a removal, reserves nothing and is applied after its approvals", async () => {
+// A plan of two resources: the server to start and a vault to create.
+const two = { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" };
+const vaultCreate = { resource: vault, change: "create" as const, size: "standard" };
+
+test("PR-09b SF2 (G-16): on a plan of two resources, one resource's result does not clear the other's call that may still land", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, two);
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 1) })).state, "delegated");
+	await assert.rejects(w.x.apply({ worker: w.platformWorker, target: vaultCreate, applier: { apply: async () => Promise.reject(new Error("Azure never answered")) }, at: hoursAfter(T1, 1) }), /never answered/);
+	const retry = fakeAzure();
+	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: vaultCreate, applier: retry, at: hoursAfter(T1, 2) })), "in_flight");
+	assert.deepEqual([retry.calls.length, await resultsOf(plan), await w.stateOf(plan)], [0, 1, "delegated"]);
+});
+
+test("PR-09b SF3: a plan that costs nothing, such as a removal, reserves nothing and is applied after its approvals, the board's among them", async () => {
 	const removal = { resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "remove", size: "Standard_B1ms" }], rollback: "restore the server from its backup" };
 	for (const cost of [monthly(0), once(0)]) {
 		const w = await world();
 		const sub = ok(await w.submit({ ...removal, ...cost }));
-		await approved(w, sub.plan);
+		// G-55: the board votes on a plan that costs nothing as on any other, so the spend approval alone reserves nothing.
+		ok(await w.x.decideSpend({ plan: sub.plan, approver: w.role.ceo, outcome: approve(), at: T1 }));
+		assert.equal(reason(await w.x.reserve({ plan: sub.plan, at: T1 })), "board_pending");
+		assert.deepEqual([await w.stateOf(sub.plan), await reservationsOf(sub.plan)], ["submitted", []]);
+		ok(await w.x.vote({ plan: sub.plan, by: w.role.controller, ballot: { vote: "approve" }, at: T1 }));
+		assert.equal(ok(await w.x.vote({ plan: sub.plan, by: w.role.independent_reviewer, ballot: { vote: "approve" }, at: T1 })).state, "approved");
 		assert.deepEqual(ok(await w.x.reserve({ plan: sub.plan, at: T1 })), { request: sub.request, reservation: null });
 		assert.deepEqual([await w.stateOf(sub.plan), await reservationsOf(sub.plan)], ["reserved", []]);
 		ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 24), at: T1 }));

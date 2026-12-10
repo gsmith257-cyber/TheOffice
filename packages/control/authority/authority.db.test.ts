@@ -238,6 +238,17 @@ test("G-13: a $28 a month plan with a 12-month term reserves 33,600 cents, route
 	assert.equal(await w.stateOf(unknown.request), "rejected");
 });
 
+test("G-13: a purchase of $0 goes to treasury, which refuses the zero amount, so only a plan that costs nothing skips the reservation", async () => {
+	const w = await world();
+	const zero = { period: "once", unit_cents: 0, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	ok(await w.a.recordQuote({ vendor: w.vendor, quoted_at: T1, period: "once", unit_cents: 0, min_term_months: 0, source: "price API" }));
+	const sub = ok(await w.submit("worker", w.purchase({ terms: zero })));
+	ok(await w.a.decide({ request: sub.request, approver: w.role[sub.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	assert.deepEqual(await w.a.reserve({ request: sub.request, at: T1 }), { ok: false, reason: "treasury_rejected", treasury: "invalid_amount" });
+	const held = await s.admin.query("select count(*)::int as n from reservation where action_request = $1", [sub.request]);
+	assert.deepEqual([await w.stateOf(sub.request), held.rows[0].n], ["rejected", 0]);
+});
+
 test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
 	const w = await world();
 	assert.equal(reason(await w.a.delegate(w.delegation(w.role.ceo, "spend", 2, false, ceoKey.privateKey))), "owner_signature_required");
