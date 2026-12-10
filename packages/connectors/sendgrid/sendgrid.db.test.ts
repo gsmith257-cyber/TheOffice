@@ -155,6 +155,11 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
 	assert.deepEqual(pending, { state: "pending", confirmation_sha256: sha256(confirmationBody(NEW)) });
 	assert.deepEqual(await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW.toUpperCase(), at: T1 }), pending, "the same address again changes nothing");
+	// Another business of the entity whose customer has the same id and the same pending address, so the same body.
+	const sibling = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Sibling')", [sibling, w.entity]);
+	await recordContact(s.control, { business: sibling, customer: "cus_1", address: OLD, at: T0 });
+	assert.deepEqual(await recordContact(s.control, { business: sibling, customer: "cus_1", address: NEW, at: T1 }), pending);
 	const asked = w.gate.asked.length;
 	const { request, cap } = await w.approved({ body_sha256: pending.confirmation_sha256 });
 	assert.deepEqual((await actionOf(request)).recipients, [OLD], "the link goes to the confirmed address on file, never the new one");
@@ -193,6 +198,7 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	assert.equal((await at("POST")).status, 200);
 	assert.equal((await at("POST")).status, 200, "a second click changes nothing");
 	assert.deepEqual(await contacts(w.business), [[OLD, "confirmed"], [NEW, "confirmed"]]);
+	assert.deepEqual(await contacts(sibling), [[OLD, "confirmed"], [NEW, "pending"]], "the link confirms its own business's contact alone");
 	const next = await w.approved();
 	assert.deepEqual((await actionOf(next.request)).recipients, [NEW], "mail goes to the new address once it is confirmed");
 	const gated = w.gate.asked.length;
@@ -228,6 +234,48 @@ test("Unit: a message to a pending contact other than its confirmation link is r
 	assert.equal(w.fake.received.length, 0);
 });
 
+// The confirmation endpoint's answer to a POST of the link for a customer's pending contact at `address`.
+const confirmByPost = async (business: BusinessId, customer: string, address: string, at: Instant) =>
+	(await confirmEndpoint(s.control, LINK_KEY, { method: "POST", url: new URL(confirmLink(CONFIRM, LINK_KEY, { business, customer, sha256: sha256(confirmationBody(address)) })).pathname }, at)).status;
+
+test("G-23: a pending contact's link goes to the latest confirmed address, not an older one", async () => {
+	const w = await world();
+	const NEWER = "pat.newer@customer.example.net";
+	await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	assert.equal(await confirmByPost(w.business, "cus_1", NEW, T1), 200);
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEWER, at: hoursAfter(T1, 1) });
+	assert.deepEqual(await contacts(w.business), [[OLD, "confirmed"], [NEW, "confirmed"], [NEWER, "pending"]]);
+	const { request } = await w.approved({ body_sha256: pending.confirmation_sha256 });
+	assert.deepEqual((await actionOf(request)).recipients, [NEW]);
+});
+
+test("G-23: two first contacts given at once: one is the contact on file, and the other waits for its link", async () => {
+	const w = await world();
+	// The race's own pool, whose lock waits end, so a lost race fails rather than hangs.
+	const u = new URL(s.url);
+	u.username = "office_control";
+	const racing = new pg.Pool({ connectionString: u.toString(), max: 4, options: "-c lock_timeout=10s" });
+	// SHARE on customer_contact lets a call read the table but not insert, so neither call can insert before both have
+	// had their chance to read it.
+	const hold = await s.admin.connect();
+	const waiting = async (): Promise<number> =>
+		(await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'")).rows[0].n;
+	try {
+		await hold.query("begin");
+		await hold.query("lock table customer_contact in share mode");
+		const both = Promise.all(["a@customer.example.net", "b@customer.example.net"].map((address) => recordContact(racing, { business: w.business, customer: "cus_2", address, at: T1 })));
+		for (let i = 0; (await waiting()) < 2; i++) {
+			if (i === 500) assert.fail("the two calls never both waited");
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		await hold.query("commit");
+		assert.deepEqual((await both).map((r) => r.state).sort(), ["confirmed", "pending"]);
+	} finally {
+		hold.release();
+		await close(racing);
+	}
+});
+
 // The adapter with its write's body changed after it was built, as a faulty or hostile adapter change would.
 const tampered = (a: Adapter, edit: (b: Record<string, any>) => void): Adapter => ({
 	...a,
@@ -247,6 +295,12 @@ test("Unit: a send that sets any suppression bypass flag is refused before the p
 		assert.equal(reason(await ex.execute(cap)), "disallowed", `${k} ${enable}`);
 		assert.equal(await calls(request), 0, "no provider.called");
 	}
+	// A confirmation link is checked like any other send.
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	const { request, cap } = await w.approved({ body_sha256: pending.confirmation_sha256 });
+	const ex = await w.start(w.fake, { adapter: tampered(w.adapter, (b) => (b.mail_settings.bypass_list_management = { enable: true })) });
+	assert.equal(reason(await ex.execute(cap)), "disallowed", "a confirmation link");
+	assert.equal(await calls(request), 0, "no provider.called");
 	assert.equal(w.fake.received.length, 0, "nothing reached SendGrid");
 });
 
@@ -276,6 +330,10 @@ test("no_sender: refused while the business has no live SendGrid connector, and 
 	const w = await world(null);
 	assert.equal(await w.submit(), "no_sender");
 	assert.equal(await w.submit({ data: ["public"] }), "no_sender");
+	// A confirmation link too: approved without a sender, it would wait at the executor with no connector to leave by.
+	await recordContact(s.control, { business: w.business, customer: "cus_2", address: OLD, at: T0 });
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_2", address: NEW, at: T1 });
+	assert.equal(await w.submit({ to: { customer: "cus_2" }, body_sha256: pending.confirmation_sha256 }), "no_sender");
 	// A connector of another provider, another business's live SendGrid connector, or one not yet live is no sender.
 	const mail = newId("connector") as ConnectorId;
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [mail, w.business]);
