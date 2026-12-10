@@ -1249,6 +1249,27 @@ test("G-33: a GM whose daily review missed today is refused a P1 to P3 task for 
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
 });
 
+// PR-12b fix round 4 (rv2 SF-B, probe RV2-3, plant V1): G-33's day is the control plane's, not UTC's. In Los Angeles a
+// review missed on D refuses the GM until 23:59 local on D, which is already D+1 in UTC, and not at 23:59 on D-1, which
+// is already D in UTC.
+test("SF-B: G-33 refuses the GM through the control plane's local day of the missed review, in a zone behind UTC", async () => {
+	const tz = "America/Los_Angeles";
+	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Zoned Shop', 'operating')", [x, w.entity]);
+	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
+	const D = "2026-12-08";
+	const nine = new Date(zoned(D, "09:00", tz));
+	await s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $2, 'missed', 'output_late', now())", [newId("cycle_run"), nine, w.entity, x]);
+	const at = async (local: [string, string]) => {
+		const o = await taskControl({ ...tcConfig(), tz, now: () => zoned(local[0], local[1], tz) }).open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() });
+		return o.ok ? "opened" : o.reason;
+	};
+	const seen: string[] = [];
+	for (const local of [[addDays(D, -1), "23:59"], [D, "00:00"], [D, "23:59"], [addDays(D, 1), "00:00"]] as [string, string][]) seen.push(await at(local));
+	assert.deepEqual(seen, ["opened", "daily_review_missed", "daily_review_missed", "opened"]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
+});
+
 // PR-12b fix round 3 (SF4, rv1 plants R5, R7 and R8): the open-task cap counts claimed and waiting tasks, adhoc work
 // meets both per-role caps, and two opens for one owner take turns on its lock.
 test("SF4: claimed and waiting tasks count toward the open-task cap, and openAdhoc meets both per-role caps", async () => {
