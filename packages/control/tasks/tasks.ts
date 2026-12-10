@@ -89,7 +89,8 @@ function recorded(x: { via: string; accepted: boolean; reason: string | null; re
 export type RoleCaps = { tasks_per_role_per_day: number; open_tasks_per_role: number };
 type Hit = { cap: keyof RoleCaps; role: string; day: string };
 
-// tz: the control plane's time zone, an IANA name, whose day the daily cap counts. now: the clock, for tests.
+// tz: the control plane's time zone, an IANA name, whose day the daily cap and G-33 count: the entity's, the same as the
+// loop's LoopConfig.tz. now: the clock, for tests.
 export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: LadderPolicy; briefingCap: number; review: Reviewer; tz: string; caps: RoleCaps; draw?: () => number; now?: () => number }) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));

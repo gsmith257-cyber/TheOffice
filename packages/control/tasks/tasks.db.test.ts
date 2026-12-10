@@ -25,7 +25,7 @@ import { type Deps, evaluationKey, runAgent } from "../../runner/run.ts";
 import { localStore } from "../../runner/transcript.ts";
 import { authority } from "../authority/authority.ts";
 import { projections } from "../briefings/load.ts";
-import { addDays, dayOf, zoned } from "../loop/cycles.ts";
+import { addDays, cycleNamed, dayOf, plan, zoned } from "../loop/cycles.ts";
 import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { BadRegistry, loadTaskTypes, REPO } from "./load.ts";
@@ -506,10 +506,11 @@ async function role(business: string | null, name: string) {
 	await s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);
 	return id;
 }
-// A business's daily review recorded missed on `day`, planned for 09:00 in the zone `tz` (G-33).
+// A business's daily review recorded missed on `day` in the zone `tz`, at the time and deadline the loop plans for it
+// (G-33): local midnight, the first instant of G-33's day.
 function missedOn(business: string, day: string, tz = "UTC") {
-	const nine = new Date(zoned(day, "09:00", tz));
-	return s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $2, 'missed', 'output_invalid', now())", [newId("cycle_run"), nine, w.entity, business]);
+	const [run] = plan(cycleNamed("venture.daily_review")!, tz, zoned(day, "00:00", tz), zoned(addDays(day, 1), "00:00", tz), [business]);
+	return s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $5, 'missed', 'output_invalid', now())", [newId("cycle_run"), new Date(run!.planned), w.entity, business, new Date(run!.deadline)]);
 }
 
 test("a person accepts a task of a type whose file names that person, and no one else does (plants P1 to P3)", async () => {
