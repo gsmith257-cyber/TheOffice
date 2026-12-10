@@ -37,8 +37,9 @@ export interface KeyResult {
 	baseline: number;
 	target: number;
 	current: number;
-	startAt: string;
+	startAt: string; // the objective's start
 	deadline: string;
+	objectiveDeadline: string;
 	lastDataAt: string;
 }
 
@@ -129,7 +130,8 @@ export function detect(snap: { tasks: Task[]; tickets: Ticket[]; keyResults: Key
 			continue;
 		}
 		const { progress, elapsed } = pace(kr, now);
-		if (elapsed * 10_000 >= p.kr_grace_bps && (elapsed - progress) * 10_000 > p.kr_pace_tolerance_bps)
+		const objective = Math.min(1, Math.max(0, hours(kr.startAt, now) / hours(kr.startAt, kr.objectiveDeadline)));
+		if (objective * 10_000 >= p.kr_grace_bps && (elapsed - progress) * 10_000 > p.kr_pace_tolerance_bps)
 			out.push({ kind: "objective_at_risk", item: kr.id, accountable: kr.owner, priority: "P2" });
 	}
 	return out;

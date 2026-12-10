@@ -42,7 +42,7 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 		const value = x.value === null ? null : Number(x.value);
 		const progress = progressBps(k, value);
 		const pace = paceBps(o.start, k.deadline, at);
-		o.krs.push({ metric: x.metric, ...k, value, asOf: x.as_of ? iso(x.as_of) : null, progress, pace, atRisk: o.state === "active" && atRisk(progress, pace, policy) });
+		o.krs.push({ metric: x.metric, ...k, value, asOf: x.as_of ? iso(x.as_of) : null, progress, pace, atRisk: o.state === "active" && atRisk({ progress, pace, elapsed: paceBps(o.start, o.deadline, at) }, policy) });
 	}
 	return [...out.values()];
 }
