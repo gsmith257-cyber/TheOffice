@@ -1415,3 +1415,25 @@ test("an adhoc run borrows the passing evaluation of a registered task type of i
 	assert.ok(!("ok" in sreq), JSON.stringify(sreq));
 	assert.deepEqual(sreq.borrowed, []);
 });
+
+// PR-12b fix round 5 (rv3 SF-1, probe RV3-1): a child task is of its parent's business unless the parent is outside
+// every business, so a role over one business cannot use up another business's fan-out or alert its supervisor.
+test("SF-1: open refuses a child under a parent of another business, so a business's fan-out is its own; a parent outside every business takes children of any business", async () => {
+	const [x, y] = [newId("business"), newId("business")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Low Shop', 'operating'), ($2, $3, 'High Shop', 'operating')", [x, y, w.entity]);
+	const [gmX, gmY, ceo] = [await role(x, "gm"), await role(y, "gm"), await role(null, "ceo")];
+	const note = (business: string | null, owner: string, creator: string | null, parent?: string) => tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: business ?? "none" }, deadline: deadline(), ...(parent ? { parent } : {}) });
+	const opened = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
+	const [rootY, rootCeo] = [await opened(await note(y, gmY, null)), await opened(await note(null, ceo, null))];
+	const before = await counts();
+	// X's GM, and the CEO with work outside every business, hang nothing under Y's task, and nothing is written.
+	for (let i = 0; i < 5; i++) assert.equal(refusal(await note(x, gmX, gmX, rootY)), "business_mismatch");
+	assert.equal(refusal(await note(null, ceo, ceo, rootY)), "business_mismatch");
+	assert.deepEqual(await counts(), before);
+	// Y's five children are Y's own to open.
+	const kids: string[] = [];
+	for (let i = 0; i < 5; i++) kids.push(await opened(await note(y, gmY, gmY, rootY)));
+	// A task outside every business, such as the CEO's, takes children of any business.
+	const wide = [await opened(await note(x, gmX, gmX, rootCeo)), await opened(await note(y, gmY, ceo, rootCeo))];
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[rootY, rootCeo, ...kids, ...wide]]);
+});

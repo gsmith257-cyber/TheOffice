@@ -66,6 +66,15 @@ async function rolesIn(q: pg.Pool, x: { entity: string; business: string | null 
 	return null;
 }
 
+// A child task's parent is of its entity, and of its business unless the parent is outside every business, such as a
+// CEO's task: so a role fills only its own business's fan-out. A task's business never changes, so the check holds.
+async function under(q: pg.Pool, x: { entity: string; business: string | null }, parent: string): Promise<Refusal | null> {
+	const wrong = await scoped(q, x.entity, { task: parent });
+	if (wrong) return wrong;
+	const p = (await q.query("select business from task where id = $1", [parent])).rows[0]!;
+	return p.business && p.business !== x.business ? refuse("business_mismatch", `task ${parent} is of ${p.business}, so no task ${x.business ? `of ${x.business}` : "outside any business"} goes under it`) : null;
+}
+
 const event = (c: pg.ClientBase, type: string, w: Who, payload: Record<string, unknown>) =>
 	c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, w.entity, w.business, payload, w.role ?? null, w.task ?? null]);
 
@@ -199,7 +208,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null) ?? (await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await under(pool, x, x.parent) : null) ??(await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
 		if (wrong) return wrong;
 		const task = newId("task");
 		let hits: Hit[];
