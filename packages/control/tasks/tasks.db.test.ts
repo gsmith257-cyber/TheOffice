@@ -3,13 +3,14 @@
 // task-type view. Also G-34 and G-35. No real CLI or account is used.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tasks/tasks.db.test.ts
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before } from "node:test";
 import pg from "pg";
+import { signDocument } from "../../core/authority/signed.ts";
 import { newId } from "../../core/ids.ts";
 import type { Reviewer } from "../../core/tasks/accept.ts";
 import type { Registry } from "../../core/tasks/registry.ts";
@@ -22,8 +23,9 @@ import { dbLedger, passedEvaluation } from "../../runner/ledger.ts";
 import { parseRegistry } from "../../runner/registry.ts";
 import { type Deps, evaluationKey, runAgent } from "../../runner/run.ts";
 import { localStore } from "../../runner/transcript.ts";
+import { authority } from "../authority/authority.ts";
 import { toolServer } from "../tools/server.ts";
-import { close, type Scratch, scratch } from "../treasury/fixture.ts";
+import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { BadRegistry, loadTaskTypes, REPO } from "./load.ts";
 import { taskControl } from "./tasks.ts";
 
@@ -49,6 +51,14 @@ const review: Reviewer = async (x) => {
 	return { reviewer: v.reviewer ?? w.reviewer, accepted: v.accepted, reason: v.accepted ? null : "not what the task asked" };
 };
 let tc: ReturnType<typeof taskControl>;
+// control's task configuration as production builds it from the operating policy.
+const tcConfig = () => ({ pool: s.control, registry, policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review });
+// The scratch database's URL as one of the process roles.
+const as = (user: string) => {
+	const u = new URL(s.url);
+	u.username = user;
+	return u.toString();
+};
 
 // The real task-types/ plus a fixture refund type that touches money and customer data.
 function fixtureTypes(dir: string) {
@@ -86,11 +96,6 @@ function fixtureTypes(dir: string) {
 
 before(async () => {
 	s = await scratch("tasks");
-	const as = (user: string) => {
-		const u = new URL(s.url);
-		u.username = user;
-		return u.toString();
-	};
 	runnerPool = new pg.Pool({ connectionString: as("office_runner"), max: 4 });
 	consolePool = new pg.Pool({ connectionString: as("office_console"), max: 2 });
 	tmp = mkdtempSync(join(tmpdir(), "tasks-"));
@@ -101,7 +106,7 @@ before(async () => {
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), w.entity, operating]);
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Quiet Hours Audio', 'operating'), ($2, $3, 'Ledger Lane', 'watch')", [w.a, w.b, w.entity]);
 	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, $4, 'gm'), ($5, $2, 'worker'), ($6, null, 'independent-reviewer'), ($7, null, 'owner')", [w.gm, w.a, w.gmB, w.b, w.worker, w.reviewer, w.owner]);
-	tc = taskControl({ pool: s.control, registry, policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review });
+	tc = taskControl(tcConfig());
 	await tc.sync();
 	server = await toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant }).listen(0);
 	mkdirSync(join(tmp, "bin"));
@@ -350,7 +355,7 @@ test("a level change between judgeRun's read and its write is never recorded: co
 	const scope = { task_type: "support.note", entity: w.entity, business: w.b };
 	const toL2 = () => s.admin.query("update task_type_state set level = 'L2', level_runs = 0, level_accepted = 0 where task_type = (select id from task_type where name = 'support.note') and business = $1", [w.b]);
 	const incident = (ref: string) => () => tc.ladder(scope, { kind: "incident", class: "data", ref }, null);
-	const raced = (hooks: Record<number, () => Promise<unknown>>) => taskControl({ pool: racing(hooks), registry, policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review, draw: () => 9999 });
+	const raced = (hooks: Record<number, () => Promise<unknown>>) => taskControl({ ...tcConfig(), pool: racing(hooks), draw: () => 9999 });
 	await toL2();
 	// The incident lands after the read at L2: the unsampled verdict is dropped and the run is judged again at L1.
 	let before = reviews.length;
@@ -377,7 +382,7 @@ test("two judgeRun calls for one run record one verdict, and the one that loses 
 	const run = await noteRun(w.a);
 	// A draw of 0 sends both calls to the reviewer, whose pause lets both pass the recorded-verdict check before either
 	// records, so one of them loses the insert.
-	const both = taskControl({ pool: s.control, registry, policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review, draw: () => 0 });
+	const both = taskControl({ ...tcConfig(), draw: () => 0 });
 	const asked = reviews.length;
 	pause = 50;
 	try {
@@ -398,7 +403,7 @@ test("a reviewer given by name is refused by name, not by a database error (prob
 	verdictOf = () => ({ accepted: true, reviewer: "independent-reviewer" });
 	try {
 		// A draw of 0 is always in the sample, at any level.
-		assert.equal(refusal(await taskControl({ pool: s.control, registry, policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review, draw: () => 0 }).judgeRun(run)), "unknown_reviewer");
+		assert.equal(refusal(await taskControl({ ...tcConfig(), draw: () => 0 }).judgeRun(run)), "unknown_reviewer");
 	} finally {
 		verdictOf = () => ({ accepted: true });
 	}
@@ -560,7 +565,7 @@ test("G-36: an edited schema, playbook or evaluation set changes the evaluation 
 	const task = await gmTask(w.a, "operating");
 	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
 	const requestOf = async () => {
-		const req = await taskControl({ pool: s.control, registry: loadTaskTypes(dir), policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review }).request(task, { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify([{ print: "x" }])}` }] });
+		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(task, { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify([{ print: "x" }])}` }] });
 		assert.ok(!("ok" in req), JSON.stringify(req));
 		return req;
 	};
@@ -685,12 +690,27 @@ test("a task's sixth child task is refused and goes to its supervisor, and a tre
 	assert.ok(grand.ok);
 	assert.equal(refusal(await note(grand.task)), "fan_out_cap");
 	assert.deepEqual((await events("task.capped")).at(-1), { parent: grand.task, cap: "tree_depth", task_type: "support.note", owner: w.worker, to: { title: "gm", business: w.a } });
-	// Two children racing for the last place: exactly one lands.
+	assert.equal((await events("task.capped")).length, 2, "one task.capped per refusal");
+	// Two children racing for the last place (S3): T1 inserts the fifth and holds its transaction open, so open()'s
+	// insert must wait on the parent's lock, and once T1 commits it is refused. Without the lock both would land.
 	const other = await note(null, w.gm);
 	assert.ok(other.ok);
 	for (let i = 0; i < 4; i++) assert.ok((await note(other.task)).ok);
-	const raced = await Promise.all([note(other.task), note(other.task)]);
-	assert.deepEqual(raced.map(refusal).sort(), ["fan_out_cap", "ok"]);
+	const t1 = await s.control.connect();
+	const waiting = new pg.Pool({ connectionString: as("office_control"), options: "-c lock_timeout=10000", max: 2 });
+	try {
+		await t1.query("begin");
+		await t1.query("insert into task (id, business, task_type, owner_role, deadline, priority, parent) select $1, business, task_type, owner_role, deadline, 'P2', $2 from task where id = $2", [newId("task"), other.task]);
+		const second = taskControl({ ...tcConfig(), pool: waiting }).open({ type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P2", parent: other.task });
+		const early = await Promise.race([second.then(() => "settled"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
+		assert.equal(early, "waiting", "the sixth child did not wait for the fifth's transaction");
+		await t1.query("commit");
+		assert.equal(refusal(await second), "fan_out_cap");
+	} finally {
+		await t1.query("rollback").catch(() => {});
+		t1.release();
+		await close(waiting);
+	}
 	assert.equal(await children(other.task), 5);
 });
 
@@ -703,6 +723,70 @@ test("a task opens with its priority class, and the runner's request carries it 
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	assert.equal(req.priority, "P0");
 	// A briefing whose playbook and task alone are over the cap is refused before the runner sees it.
-	const tight = taskControl({ pool: s.control, registry, policy: operating.loop.ladder, briefingCap: 5, review });
+	const tight = taskControl({ ...tcConfig(), briefingCap: 5 });
 	assert.equal(refusal((await tight.request(o.task, { entity: w.entity, policy: "", sections: [] })) as never), "briefing_over_cap");
+});
+
+// PR-12b fix round 1: the verifier's findings S1 and S2, as tests.
+const ownerKeys = generateKeyPairSync("ed25519");
+const signingKeys = generateKeyPairSync("ed25519");
+// A business of a new entity whose only policy version is the treasury policy, published as production publishes it:
+// signed by the owner, through publishPolicy, which refuses any key the treasury policy does not read (G-08).
+async function publishedEntity() {
+	const [entity, business, gm] = [newId("legal_entity"), newId("business"), newId("role")];
+	await s.admin.query("insert into entity values ($1, 'Published LLC')", [entity]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Published Shop', 'operating')", [business, entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	const a = authority({ pool: s.control, entity: entity as never, ownerKey: ownerKeys.publicKey, signingKey: signingKeys.privateKey, operating, claims: async () => new Map() });
+	const published = await a.publishPolicy(signDocument({ editor: "owner", effective_at: new Date().toISOString(), policy: vectors.policy as Record<string, unknown> }, ownerKeys.privateKey));
+	assert.ok(published.ok, JSON.stringify(published));
+	return { entity, business, gm };
+}
+const childOf = (x: { entity: string; business: string; gm: string }, parent?: string) => tc.open({ type: "support.note", entity: x.entity, business: x.business, owner: x.gm, input: { business: x.business }, deadline: deadline(), priority: "P2", ...(parent ? { parent } : {}) });
+
+test("S1: the fan-out caps come from the fan_out_limit row grants.sql seeds from operating.launch.json, so a child opens under a published policy", async () => {
+	assert.deepEqual((await s.admin.query("select children_per_task, tree_depth from fan_out_limit")).rows, [{ children_per_task: operating.loop.fan_out.children_per_task, tree_depth: operating.loop.fan_out.tree_depth }]);
+	const x = await publishedEntity();
+	assert.deepEqual((await s.admin.query("select document ? 'loop' as loop from policy_version where entity = $1", [x.entity])).rows, [{ loop: false }]);
+	const root = await childOf(x);
+	assert.ok(root.ok, JSON.stringify(root));
+	for (let i = 0; i < operating.loop.fan_out.children_per_task; i++) assert.ok((await childOf(x, root.task)).ok);
+	assert.equal(refusal(await childOf(x, root.task)), "fan_out_cap");
+});
+
+test("S1: with no fan_out_limit row every child is refused and goes to the supervisor, once (plants M1, M2)", async () => {
+	const x = await publishedEntity();
+	const root = await childOf(x);
+	assert.ok(root.ok, JSON.stringify(root));
+	const before = (await events("task.capped")).length;
+	const seeded = (await s.admin.query("delete from fan_out_limit returning children_per_task, tree_depth")).rows[0];
+	try {
+		assert.equal(refusal(await childOf(x, root.task)), "fan_out_cap");
+	} finally {
+		await s.admin.query("insert into fan_out_limit (children_per_task, tree_depth) values ($1, $2)", [seeded.children_per_task, seeded.tree_depth]);
+	}
+	const capped = (await events("task.capped")).slice(before);
+	assert.deepEqual(capped, [{ parent: root.task, cap: "no_limits", task_type: "support.note", owner: x.gm, to: { title: "ceo", business: x.business } }]);
+	assert.ok((await childOf(x, root.task)).ok);
+});
+
+test("S2: a child task is inserted only under READ COMMITTED, so a snapshot taken before the parent's lock cannot miss a sibling", async () => {
+	const x = await publishedEntity();
+	const root = await childOf(x);
+	assert.ok(root.ok, JSON.stringify(root));
+	const c = await s.control.connect();
+	const insert = () => c.query("insert into task (id, business, task_type, owner_role, deadline, priority, parent) select $1, business, task_type, owner_role, deadline, 'P2', $2 from task where id = $2", [newId("task"), root.task]);
+	try {
+		for (const level of ["repeatable read", "serializable"]) {
+			await c.query(`begin isolation level ${level}`);
+			await assert.rejects(insert(), new RegExp(`child task is inserted under read committed, not ${level}`), level);
+			await c.query("rollback");
+		}
+		await c.query("begin isolation level read committed");
+		await insert();
+		await c.query("rollback");
+	} finally {
+		await c.query("rollback").catch(() => {});
+		c.release();
+	}
 });

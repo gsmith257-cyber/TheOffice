@@ -27,7 +27,10 @@ const PROCESS_TABLES = [
 	["docs/spec/07-security.md", "| Process | Network egress | Credentials | Can change |"],
 ] as const;
 export const matrix: Matrix = JSON.parse(readFileSync(join(here, "grants.json"), "utf8"));
-export const accountingTypes: string[] = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8")).audit.accounting_event_types;
+const operating = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8"));
+export const accountingTypes: string[] = operating.audit.accounting_event_types;
+// The fan-out caps the task trigger enforces (0027): grants.sql writes them into fan_out_limit on every run.
+const fanOut: { children_per_task: number; tree_depth: number } = operating.loop.fan_out;
 
 // Each table's columns, as the CREATE TABLE statements in the migrations declare them, one per line,
 // then each ALTER TABLE ... ADD COLUMN in migration order.
@@ -117,6 +120,7 @@ export function problems(): string[] {
 	for (const t of launch) if (!inserterOf.has(t)) out.push(`launch event type ${t} has no inserting role`);
 	for (const t of inserterOf.keys()) if (!launch.includes(t)) out.push(`${t} is not a launch event type in docs/spec/03-domain-model.md`);
 	for (const t of accountingTypes) if (!inserterOf.has(t)) out.push(`accounting event type ${t} has no inserting role`);
+	for (const k of ["children_per_task", "tree_depth"] as const) if (!Number.isInteger(fanOut[k]) || fanOut[k] < (k === "tree_depth" ? 1 : 0)) out.push(`loop.fan_out.${k} is not a count`);
 	for (const t of m.action_request_types) if (!inserterOf.has(t) || accountingTypes.includes(t)) out.push(`action_request_types: ${t} is not an event type whose chain the money rail decides`);
 	return out;
 }
@@ -171,7 +175,9 @@ export function render(): string {
 	lines.push("insert into event_type (type, inserter, accounting, needs_action_request) values");
 	const types = [...inserterOf].sort(([a], [b]) => (a < b ? -1 : 1));
 	lines.push(types.map(([t, role]) => `\t('${t}', '${role}', ${accountingTypes.includes(t)}, ${m.action_request_types.includes(t)})`).join(",\n"));
-	lines.push("on conflict (type) do update set inserter = excluded.inserter, accounting = excluded.accounting, needs_action_request = excluded.needs_action_request;", "");
+	lines.push("on conflict (type) do update set inserter = excluded.inserter, accounting = excluded.accounting, needs_action_request = excluded.needs_action_request;");
+	lines.push(`insert into fan_out_limit (id, children_per_task, tree_depth) values (true, ${fanOut.children_per_task}, ${fanOut.tree_depth})`);
+	lines.push("on conflict (id) do update set children_per_task = excluded.children_per_task, tree_depth = excluded.tree_depth;", "");
 	return lines.join("\n");
 }
 

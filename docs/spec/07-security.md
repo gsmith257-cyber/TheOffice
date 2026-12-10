@@ -104,6 +104,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `event_type` | the migration runner, from `grants.json` | the migration runner |
 | `action_kind` | the migrations | the migrations |
 | `schema_migration` | the migration runner | nobody |
+| `fan_out_limit` | the migration runner, from `loop.fan_out` in `spec/policy/operating.launch.json`, on every run | the migration runner |
 
 ## Untrusted input
 

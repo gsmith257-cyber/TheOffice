@@ -119,7 +119,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	// as task.capped. The caps watchdog check reads the event and alerts the Platform lead.
 	async function capped(x: { entity: string; type: string; owner: string; parent: string }, message: string): Promise<Refusal> {
 		const p = (await pool.query("select t.business, r.name, exists (select from role d where d.business = t.business and d.name = 'director') as directed from task t join role r on r.id = t.owner_role where t.id = $1", [x.parent])).rows[0];
-		const cap = /fan_out_cap (\w+)/.exec(message)?.[1] ?? "no_policy";
+		const cap = /fan_out_cap (\w+)/.exec(message)![1]!;
 		const to = { title: supervisor(p.name as Owner, p.directed), business: p.business };
 		await tx(pool, (c) => event(c, "task.capped", { entity: x.entity, business: p.business, task: x.parent, role: x.owner }, { parent: x.parent, cap, task_type: x.type, owner: x.owner, to }));
 		return refuse("fan_out_cap", `${message.slice(message.indexOf("fan_out_cap"))}; the work goes to the ${to.title}`);

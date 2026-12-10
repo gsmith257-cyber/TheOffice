@@ -6,32 +6,45 @@ set role office_owner;
 -- this column, and the mail tasks outside the registry, have none, and the scheduler's queue holds only classed tasks.
 alter table task add column priority text check (priority in ('P0', 'P1', 'P2', 'P3'));
 
--- The fan-out caps: a task has at most loop.fan_out.children_per_task children, and the tree at most
--- loop.fan_out.tree_depth levels, as the parent's entity's latest policy version says. A policy that does not say
--- refuses every child. A lock per parent makes sibling inserts take turns, so two racing children cannot both be the
--- one past the cap. control's open() turns this refusal into task.capped, addressed to the supervisor.
+-- The fan-out caps the trigger below enforces. policy_version holds only the treasury keys publishPolicy reads (G-08),
+-- so the operating policy's loop.fan_out cannot come from it: grants.sql, which every migration run applies, writes
+-- this one row from spec/policy/operating.launch.json (packages/db/grants.ts), and grants.ts --check fails when the
+-- two differ. Without the row every child is refused.
+create table fan_out_limit (
+	id boolean primary key default true check (id),
+	children_per_task integer not null check (children_per_task >= 0),
+	tree_depth integer not null check (tree_depth >= 1)
+);
+
+-- A task has at most children_per_task children, and the tree at most tree_depth levels. A lock per parent makes
+-- sibling inserts take turns, and the count runs after it. That holds only under READ COMMITTED, where each statement
+-- here reads a snapshot taken after the lock: under REPEATABLE READ or SERIALIZABLE the transaction's snapshot can
+-- predate a sibling that a READ COMMITTED transaction added while this one waited, and SERIALIZABLE does not detect a
+-- conflict with a READ COMMITTED writer. So a child is inserted under READ COMMITTED only. control's open() turns a
+-- cap refusal into task.capped, addressed to the supervisor.
 create function task_fan_out_capped() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
-	fan jsonb;
+	cap fan_out_limit;
 	children int;
 	depth int;
 begin
+	if current_setting('transaction_isolation') <> 'read committed' then
+		raise exception 'task %: a child task is inserted under read committed, not %', new.id, current_setting('transaction_isolation');
+	end if;
 	perform pg_advisory_xact_lock(hashtextextended('task.children ' || new.parent, 0));
-	select p.document -> 'loop' -> 'fan_out' into fan from task t left join business b on b.id = t.business
-		join policy_version p on p.entity = coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1))
-		where t.id = new.parent order by p.version desc limit 1;
-	if jsonb_typeof(fan -> 'children_per_task') is distinct from 'number' or jsonb_typeof(fan -> 'tree_depth') is distinct from 'number' then
-		raise exception 'task %: fan_out_cap: the policy states no fan-out caps for the entity of task %', new.id, new.parent using errcode = '23514';
+	select * into cap from fan_out_limit;
+	if not found then
+		raise exception 'task %: fan_out_cap no_limits: no fan_out_limit row states the caps for task %', new.id, new.parent using errcode = '23514';
 	end if;
 	select count(*) into children from task where parent = new.parent and id <> new.id;
-	if children >= (fan ->> 'children_per_task')::int then
+	if children >= cap.children_per_task then
 		raise exception 'task %: fan_out_cap children_per_task: task % already has % children', new.id, new.parent, children using errcode = '23514';
 	end if;
 	with recursive up (id, parent, n) as (
 		select id, parent, 2 from task where id = new.parent
 		union all select t.id, t.parent, up.n + 1 from task t join up on t.id = up.parent
 	) select max(n) into depth from up;
-	if depth > (fan ->> 'tree_depth')::int then
+	if depth > cap.tree_depth then
 		raise exception 'task %: fan_out_cap tree_depth: it would be level % under task %', new.id, depth, new.parent using errcode = '23514';
 	end if;
 	return new;
