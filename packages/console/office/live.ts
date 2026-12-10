@@ -154,28 +154,45 @@ try {
 	step("390, reduced motion: the handoff is announced and the CEO's desk marked, with no baton");
 	await phone.locator("#office-timeline").screenshot({ path: join(shots, "07-table-390.png") });
 
-	// /office/live answers something other than the office for a while, on a fresh page each time. A failure that can
-	// pass keeps the page polling without a script error, and the page shows the next event once the poll gets through.
-	const answers: [string, (q: Route) => Promise<void>][] = [
-		["a network error", (q) => q.abort("failed")],
-		["a broken JSON body", (q) => q.fulfill({ status: 200, contentType: "application/json", body: "{not json" })],
+	// /office/live answers something other than the office for a while, on a fresh page each time. An answer that says
+	// the session ended stops polling for good, and the page says so. A failure that can pass keeps the page polling
+	// without a script error, and the page shows the next event once the poll gets through.
+	const SIGNED_OUT = "Signed out. Reload to sign in.";
+	const answers: [string, "stops" | "polls", (q: Route) => Promise<void>][] = [
+		["a 401", "stops", (q) => q.fulfill({ status: 401, contentType: "text/plain", body: "sign in first" })],
+		["a 200 HTML page", "stops", (q) => q.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: "<!doctype html><title>Sign in</title>" })],
+		["a 503", "polls", (q) => q.fulfill({ status: 503, contentType: "application/json", body: "{}" })],
+		["a 502 HTML page", "polls", (q) => q.fulfill({ status: 502, contentType: "text/html", body: "<html>bad gateway</html>" })],
+		["a network error", "polls", (q) => q.abort("failed")],
+		["a broken JSON body", "polls", (q) => q.fulfill({ status: 200, contentType: "application/json", body: "{not json" })],
 	];
-	for (const [label, answer] of answers) {
+	for (const [label, expect, answer] of answers) {
 		const p = await officePage(browser, w.base, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
 		let polls = 0;
 		p.on("request", (q) => {
 			if (q.url().includes("/office/live")) polls++;
 		});
 		const errors = pageErrors.length;
+		const said = () => p.evaluate<string[]>(`["office-status", "office-announce"].map((id) => document.getElementById(id).textContent)`);
 		await p.route("**/office/live*", answer);
 		await p.waitForTimeout(1200);
-		assert.ok(polls >= 2, `${label}: the page keeps polling (${polls} polls in 1.2 s)`);
-		assert.deepEqual(pageErrors.slice(errors), [], `${label}: no script error`);
+		const during = polls;
 		await p.unroute("**/office/live*");
 		const next = await task("venture.next_answer", r.gm, ledger);
-		await until(p, `!!document.querySelector('#office-timeline tr[data-task="${next}"]')`, 5000);
-		assert.notEqual(await p.evaluate<string>(`document.getElementById("office-status").textContent`), "Signed out. Reload to sign in.");
-		step(`${label} from /office/live: the page kept polling with no script error, and showed the next event`);
+		const shows = `!!document.querySelector('#office-timeline tr[data-task="${next}"]')`;
+		if (expect === "stops") {
+			await p.waitForTimeout(1200);
+			assert.deepEqual(await said(), [SIGNED_OUT, SIGNED_OUT], `${label}: the status line and the live region say so`);
+			assert.equal(polls, during, `${label}: no poll once the page is signed out`);
+			assert.equal(await p.evaluate<boolean>(shows), false, `${label}: the page does not show the next event`);
+			step(`${label} from /office/live: the page says it is signed out and stopped polling after ${during} poll`);
+		} else {
+			assert.ok(during >= 2, `${label}: the page keeps polling (${during} polls in 1.2 s)`);
+			await until(p, shows, 5000);
+			assert.notEqual((await said())[0], SIGNED_OUT, `${label}: the page is still signed in`);
+			step(`${label} from /office/live: the page kept polling with no script error, and showed the next event`);
+		}
+		assert.deepEqual(pageErrors.slice(errors), [], `${label}: no script error`);
 		await p.close();
 	}
 
