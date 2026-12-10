@@ -145,6 +145,7 @@ function deps(o: Partial<Deps> & { control?: http.Server; transcripts?: string }
 const gmRun = (steps: unknown[], o: Partial<RunRequest> = {}): RunRequest => ({
 	task: world.task,
 	task_type: "gm.daily_review",
+	task_type_sha256: "0".repeat(64),
 	role: world.gm,
 	identity: "gm",
 	entity: world.entity,

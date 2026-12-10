@@ -22,6 +22,8 @@ import { type Account, type AccountId, type PlanUsagePolicy, place, type Priorit
 export type RunRequest = {
 	task: string;
 	task_type: string;
+	// The content hash of the task type's files, from the task-type registry (packages/core/tasks/registry.ts).
+	task_type_sha256: string;
 	role: string;
 	identity: string;
 	entity: string;
@@ -65,16 +67,16 @@ export type RunOutcome =
 	| { kind: "queued"; reason: string }
 	| { kind: "finished"; run: string; account: AccountId; outcome: "succeeded" | "failed"; reason: string | null; transcript: { sha256: string; bytes: number } | null };
 
-// G-36: an evaluation record is keyed by everything the run would load: roles/COMMON.md, the skill, the task type and
-// the tools it grants, the tier binding's tool, model, agent model, effort, context size and data terms, and the pins of
-// the third-party skills the skill uses with the command each opens the session with. A change to any of them runs
-// only after its own evaluation passes. The task type counts by its name here: the content of its file, playbook,
-// schemas and evaluation set joins the key with the task-type registry (build plan PR-12a).
-export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "tier" | "tools">, b: Binding): string {
+// G-36: an evaluation record is keyed by everything the run would load: roles/COMMON.md, the skill, the task type with
+// the content hash of its files (its own file with both schemas, its playbook and its evaluation set), the tools it
+// grants, the tier binding's tool, model, agent model, effort, context size and data terms, and the pins of the
+// third-party skills the skill uses with the command each opens the session with. A change to any of them runs only
+// after its own evaluation passes.
+export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "task_type_sha256" | "tier" | "tools">, b: Binding): string {
 	const skill = loadSkill(rolesDir, r.skill);
 	const pins = loadThirdParty(rolesDir).filter((t) => skill.uses.includes(t.name)).map((t) => [t.name, t.commit, t.path, t.invoke]);
 	const common = sha256(readFileSync(join(rolesDir, "COMMON.md"), "utf8"));
-	return sha256(JSON.stringify([common, skill.sha256, r.task_type, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, b.context_tokens, [...b.data_classes].sort(), pins]));
+	return sha256(JSON.stringify([common, skill.sha256, r.task_type, r.task_type_sha256, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, b.context_tokens, [...b.data_classes].sort(), pins]));
 }
 
 // A placement can lose a race to another run's start, which then places the run again (ledger.ts).

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkHire, loadRegistry, type Registry } from "./registry.ts";
-import { ADHOC, context, evalSet, files, object, taskType, text } from "./fixture.ts";
+import { ADHOC, context, evalSet, fileOf, files, object, taskType, text } from "./fixture.ts";
 
 const load = (...raws: Record<string, unknown>[]) => loadRegistry(files(...raws), context(files(...raws)));
 const errors = (...raws: Record<string, unknown>[]) => {
@@ -51,7 +51,7 @@ test("registry load checks the schemas, the playbook, the evaluation set against
 	const bad = taskType("gm.daily_review", { eval_set: "bad.eval.json" });
 	const r = loadRegistry(files(bad), context(files(bad), { "bad.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "x", input: { business: "nope" }, accepted: true }] }) }));
 	assert.ok(!r.ok && r.errors.some((e) => /case x: \$\.business does not match its pattern/.test(e)), JSON.stringify(r));
-	const moved = loadRegistry([{ path: "gm/other.json", raw: taskType("gm.daily_review") }], context(files(taskType("gm.daily_review"))));
+	const moved = loadRegistry([fileOf(taskType("gm.daily_review"), "gm/other.json")], context(files(taskType("gm.daily_review"))));
 	assert.ok(!moved.ok && moved.errors.some((e) => /gm\/other\.json must be named gm\.other/.test(e)));
 });
 
@@ -83,7 +83,7 @@ test("whether a task type touches money or customer data comes from its schemas"
 test("an adhoc task gets half the usual budget, and a reviewer model must accept it", () => {
 	const r = registry(taskType("gm.daily_review"));
 	assert.deepEqual(r.adhoc.budget, { calls: 10, tokens: 30000, usage_bps: 10 });
-	assert.match(loadRegistry([{ path: "adhoc.json", raw: { ...files()[0]!.raw as object, acceptance: { kind: "check", check: "venture.daily_report" } } }], context([])).ok ? "" : "refused", /refused/);
+	assert.match(loadRegistry([fileOf({ ...ADHOC, acceptance: { kind: "check", check: "venture.daily_report" } }, "adhoc.json")], context([])).ok ? "" : "refused", /refused/);
 });
 
 // Whether a task type touches money or customer data fails closed (fix round 1, should-fix 1).
@@ -176,8 +176,7 @@ test("G-36: a task type's content hash covers its file with both schemas, its pl
 
 test("G-36: adhoc's content hash covers adhoc.json and adhoc.md, and is the same under every skill that takes adhoc work", () => {
 	const of = (adhoc: Record<string, unknown>, extra: Record<string, string> = {}) => {
-		const all = [{ path: "adhoc.json", text: JSON.stringify(adhoc) }];
-		const r = loadRegistry(all, context([], extra));
+		const r = loadRegistry([fileOf(adhoc, "adhoc.json")], context([], extra));
 		assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
 		return r.registry.adhoc;
 	};

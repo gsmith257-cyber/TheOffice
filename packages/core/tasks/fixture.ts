@@ -51,17 +51,18 @@ export function context(files: readonly TaskTypeFile[], extra: Record<string, st
 	const texts: Record<string, string> = { "adhoc.md": "# Ad hoc work\n", ...extra };
 	// Only at the default paths, so a test can name a file that does not exist.
 	for (const f of files) {
-		const base = String((f.raw as { name?: unknown }).name).replace(".", "/");
+		const base = String((JSON.parse(f.text) as { name?: unknown }).name).replace(".", "/");
 		texts[`${base}.md`] ??= "# Playbook\n";
 		texts[`${base}.eval.json`] ??= evalSet();
 	}
 	return {
 		skill: (name) => (SKILLS[name] ? { name, ...SKILLS[name] } : null),
+		agents: [...new Set(Object.values(SKILLS).flatMap((s) => s.runs_as))],
 		invoke: (thirdParty) => ({ pstack: "/pstack:poteto-mode", impeccable: "/impeccable" })[thirdParty] ?? null,
 		tools: TOOLS,
 		read: (path) => texts[path] ?? null,
 	};
 }
 
-export const fileOf = (raw: Record<string, unknown>): TaskTypeFile => ({ path: `${String(raw.name).replace(".", "/")}.json`, raw });
-export const files = (...raws: Record<string, unknown>[]): TaskTypeFile[] => [{ path: "adhoc.json", raw: ADHOC }, ...raws.map(fileOf)];
+export const fileOf = (raw: Record<string, unknown>, path = `${String(raw.name).replace(".", "/")}.json`): TaskTypeFile => ({ path, text: JSON.stringify(raw) });
+export const files = (...raws: Record<string, unknown>[]): TaskTypeFile[] => [fileOf(ADHOC, "adhoc.json"), ...raws.map((r) => fileOf(r))];

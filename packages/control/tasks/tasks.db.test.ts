@@ -15,7 +15,7 @@ import type { Reviewer } from "../../core/tasks/accept.ts";
 import type { Registry } from "../../core/tasks/registry.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { reads } from "../../console/read.ts";
-import { taskTypesPage } from "../../console/tasktypes.ts";
+import { ladderOf, taskTypesPage } from "../../console/tasktypes.ts";
 import { test } from "../../db/db-test.ts";
 import { dbLedger, passedEvaluation } from "../../runner/ledger.ts";
 import { parseRegistry } from "../../runner/registry.ts";
@@ -197,6 +197,10 @@ test("Result: the GM daily review runs as a registered task type, is judged, and
 	const html = taskTypesPage(rows).html;
 	assert.match(html, /<td[^>]*>gm\.daily_review<\/td>/);
 	assert.match(html, /data-field="acceptance"[^>]*>50%</);
+	// With the policy in force, which carries loop.ladder, the page states its thresholds, as the console's route does.
+	const ladder = ladderOf((await reads(consolePool, w.entity as never).policy()).document);
+	assert.match(taskTypesPage(rows, ladder).html, /after 20 runs with at least 95% accepted and no money or data incident\. At L2 and L3 a reviewer checks 10% of results/);
+	assert.match(taskTypesPage(rows, ladder).html, /2 of 20 runs, 50% accepted of the 95% needed for L2/);
 });
 
 test("Unit: a result that fails its output schema is rejected without a reviewer call", async () => {

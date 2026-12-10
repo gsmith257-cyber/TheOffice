@@ -24,7 +24,7 @@ export async function evaluate(x: {
 	record(e: Evaluation): Promise<void>;
 }): Promise<Evaluation> {
 	const first = x.cases[0]?.request;
-	if (!first || x.cases.some((c) => c.request.skill !== first.skill || c.request.task_type !== first.task_type || c.request.tier !== first.tier || c.request.tools.join() !== first.tools.join()))
+	if (!first || x.cases.some((c) => c.request.skill !== first.skill || c.request.task_type !== first.task_type || c.request.task_type_sha256 !== first.task_type_sha256 || c.request.tier !== first.tier || c.request.tools.join() !== first.tools.join()))
 		throw new Error("an evaluation set's cases share one skill, task type, tier and tool list");
 	const binding = bindingFor(x.deps.registry, first.tier, x.tool);
 	if (!binding) throw new Error(`no ${first.tier} binding on ${x.tool}`);

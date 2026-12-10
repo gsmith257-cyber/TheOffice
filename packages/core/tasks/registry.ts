@@ -2,6 +2,7 @@
 // `task-types/` holds the definition only: control keeps each task type's level and stats per business (G-35). Load is
 // all or nothing: one bad file fails it, so no run starts from a half-loaded registry. The file reader, the role skills
 // and the agent tools come in through Context, so this stays pure.
+import { createHash } from "node:crypto";
 import type { DataClass } from "../authority/kinds.ts";
 import { CHECKS } from "./accept.ts";
 import { BadSchema, holds, isObj, parseSchema, type Schema, validate } from "./schema.ts";
@@ -41,17 +42,23 @@ export type TaskType = {
 	// From the schemas' annotations, never declared.
 	touches: { money: boolean; customer_data: boolean; data_classes: readonly DataClass[] };
 	adhoc: boolean;
+	// G-36: the SHA-256 over the task type's files as loaded, each path with its text, in this order: its own file, which
+	// holds both schemas, then its playbook, then its evaluation set. The runner's evaluation key includes it.
+	sha256: string;
 };
 
 // Work that fits no task type: half the usual budget, and a reviewer model accepts every result.
 export type Adhoc = { budget: Budget; type(x: { role: string; skill: string; description?: string }): TaskType };
 export type Registry = { types: ReadonlyMap<string, TaskType>; adhoc: Adhoc };
 
-export type TaskTypeFile = { path: string; raw: unknown };
+// A task-type file's path under task-types/ and its text, which load parses and hashes.
+export type TaskTypeFile = { path: string; text: string };
 export type SkillInfo = { name: string; runs_as: readonly string[]; uses: readonly string[]; tier: string };
 export type Context = {
 	// roles/<name>/SKILL.md's frontmatter, or null when roles/ has no such skill.
 	skill(name: string): SkillInfo | null;
+	// Every role identity a skill in roles/ runs as. A person's acceptance names none of them.
+	agents: readonly string[];
 	// The command a pinned third-party skill is invoked with (roles/third-party.json), or null.
 	invoke(thirdParty: string): string | null;
 	tools: readonly string[];
@@ -62,9 +69,10 @@ export type Context = {
 const FIELDS = ["name", "role", "skill", "opens_with", "sandbox", "reusable_kind", "tier", "budget", "tools", "input", "output", "acceptance", "eval_set", "playbook"];
 const ADHOC_FIELDS = ["name", "usual_budget", "tools", "acceptance", "output", "playbook"];
 const CUSTOMER = new Set<DataClass>(["customer_personal", "payment_reference"]);
-// The agent tools that never reach authority (packages/control/tools/server.ts). Every other tool, request_action and
-// decide today, can move money, so a task type granted one touches money whatever its schemas say.
-const NO_MONEY_TOOLS: readonly string[] = ["query", "report", "submit", "consult", "propose_claim", "propose_improvement"];
+// The agent tools that never move money. Every other tool can, so a task type granted one touches money whatever its
+// schemas say: request_action and decide reach authority, and submit will create ledger corrections and change plans
+// (docs/spec/06-agents-and-models.md#runtime-contract).
+const NO_MONEY_TOOLS: readonly string[] = ["query", "report", "consult", "propose_claim", "propose_improvement"];
 const NAME = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
 
 class Bad extends Error {}
@@ -86,12 +94,16 @@ function budget(v: unknown, at: string): Budget {
 	need(Object.keys(b).sort().join() === "calls,tokens,usage_bps", `${at} has calls, tokens and usage_bps`);
 	return { calls: count(b.calls, `${at}.calls`), tokens: count(b.tokens, `${at}.tokens`), usage_bps: count(b.usage_bps, `${at}.usage_bps`) };
 }
-function acceptance(v: unknown, checks: readonly string[]): Acceptance {
+function acceptance(v: unknown, checks: readonly string[], ctx: Context): Acceptance {
 	need(isObj(v), "acceptance is not an object");
 	const a = v as Record<string, unknown>;
 	if (a.kind === "check") return (need(checks.includes(a.check as string), `acceptance.check must be one of ${checks.join(", ")}`), { kind: "check", check: a.check as string });
 	if (a.kind === "reviewer") return { kind: "reviewer", tier: oneOf(a.tier, TIERS, "acceptance.tier") };
-	if (a.kind === "person") return (need(typeof a.role === "string" && a.role, "acceptance.role names the person's role"), { kind: "person", role: a.role as string });
+	if (a.kind === "person") {
+		need(typeof a.role === "string" && a.role, "acceptance.role names the person's role");
+		need(!ctx.agents.includes(a.role as string), `acceptance.role ${String(a.role)} is an agent identity: a person accepts, such as the owner`);
+		return { kind: "person", role: a.role as string };
+	}
 	throw new Bad("acceptance.kind must be check, reviewer or person");
 }
 function tools(v: unknown, ctx: Context): string[] {
@@ -116,12 +128,11 @@ function touches(input: Schema, out: Schema, granted: readonly string[]): TaskTy
 	const classes = [...new Set([...a.dataClasses, ...b.dataClasses])].sort();
 	return { money: a.money || b.money || granted.some((t) => !NO_MONEY_TOOLS.includes(t)), customer_data: classes.some((c) => CUSTOMER.has(c)), data_classes: classes };
 }
+const contentHash = (files: readonly (readonly [path: string, text: string])[]) => createHash("sha256").update(JSON.stringify(files)).digest("hex");
 
 // The evaluation set: held-out inputs, each with the output it expects and whether that output is accepted. Every case
 // must fit the schemas, and when the task type is accepted by a deterministic check, the check must agree with it.
-function evalSet(v: unknown, ctx: Context, t: Pick<TaskType, "input" | "output">): EvalSet {
-	need(typeof v === "string" && v.endsWith(".eval.json"), "eval_set names a .eval.json file");
-	const text = ctx.read(v as string);
+function evalSet(v: unknown, text: string | null, t: Pick<TaskType, "input" | "output">): EvalSet {
 	need(text, `eval_set ${String(v)} does not exist`);
 	let raw: unknown;
 	try {
@@ -147,7 +158,7 @@ function evalSet(v: unknown, ctx: Context, t: Pick<TaskType, "input" | "output">
 	return { file: v as string, pass_bps: r.pass_bps as number, cases };
 }
 
-function taskType(path: string, raw: unknown, ctx: Context, checks: readonly string[]): TaskType {
+function taskType(path: string, text: string, raw: unknown, ctx: Context, checks: readonly string[]): TaskType {
 	need(isObj(raw), "the file is not a JSON object");
 	const f = raw as Record<string, unknown>;
 	for (const k of Object.keys(f)) need(FIELDS.includes(k), `${k} is not a task-type field${k === "level" || k === "stats" ? ": control keeps it per business (G-35)" : ""}`);
@@ -177,28 +188,34 @@ function taskType(path: string, raw: unknown, ctx: Context, checks: readonly str
 		tools: granted,
 		input,
 		output: out,
-		acceptance: acceptance(f.acceptance, checks),
+		acceptance: acceptance(f.acceptance, checks, ctx),
 		playbook: playbook(f.playbook, ctx),
 		touches: touches(input, out.schema, granted),
 		adhoc: false,
 	};
-	return { ...t, eval_set: evalSet(f.eval_set, ctx, t) };
+	need(typeof f.eval_set === "string" && f.eval_set.endsWith(".eval.json"), "eval_set names a .eval.json file");
+	const evalText = ctx.read(f.eval_set as string);
+	const evals = evalSet(f.eval_set, evalText, t);
+	return { ...t, eval_set: evals, sha256: contentHash([[path, text], [t.playbook.file, t.playbook.text], [evals.file, evalText as string]]) };
 }
 
-function adhocRules(raw: unknown, ctx: Context): Omit<Adhoc, "type"> & { base: Omit<TaskType, "name" | "role" | "skill" | "opens_with" | "sandbox" | "tier" | "eval_set"> } {
+// adhoc has no evaluation set, so its content hash covers adhoc.json and its playbook only.
+function adhocRules(text: string, raw: unknown, ctx: Context): Omit<Adhoc, "type"> & { base: Omit<TaskType, "name" | "role" | "skill" | "opens_with" | "sandbox" | "tier" | "eval_set"> } {
 	need(isObj(raw), "adhoc.json is not a JSON object");
 	const f = raw as Record<string, unknown>;
 	for (const k of Object.keys(f)) need(ADHOC_FIELDS.includes(k), `${k} is not an adhoc field`);
 	need(f.name === "adhoc", "adhoc.json names adhoc");
 	const usual = budget(f.usual_budget, "usual_budget");
-	const accept = acceptance(f.acceptance, []);
+	const accept = acceptance(f.acceptance, [], ctx);
 	need(accept.kind === "reviewer", "a reviewer model accepts every adhoc result");
 	const input = schema({ type: "object", properties: { description: { type: "string", maxLength: 500, "x-data-class": "business_internal", "x-money": false } }, required: ["description"], additionalProperties: false }, "input");
 	const out = output(f.output);
 	const granted = tools(f.tools, ctx);
 	const half = (n: number) => Math.max(1, Math.floor(n / 2));
 	const b = { calls: half(usual.calls), tokens: half(usual.tokens), usage_bps: half(usual.usage_bps) };
-	return { budget: b, base: { reusable_kind: null, budget: b, tools: granted, input, output: out, acceptance: accept, playbook: playbook(f.playbook, ctx), touches: touches(input, out.schema, granted), adhoc: true } };
+	const book = playbook(f.playbook, ctx);
+	const sha256 = contentHash([["adhoc.json", text], [book.file, book.text]]);
+	return { budget: b, base: { reusable_kind: null, budget: b, tools: granted, input, output: out, acceptance: accept, playbook: book, touches: touches(input, out.schema, granted), adhoc: true, sha256 } };
 }
 
 export function loadRegistry(files: readonly TaskTypeFile[], ctx: Context, checks: readonly string[] = Object.keys(CHECKS)): { ok: true; registry: Registry } | { ok: false; errors: string[] } {
@@ -206,11 +223,17 @@ export function loadRegistry(files: readonly TaskTypeFile[], ctx: Context, check
 	const types = new Map<string, TaskType>();
 	let adhoc: ReturnType<typeof adhocRules> | null = null;
 	for (const f of files) {
-		const at = isObj(f.raw) && typeof f.raw.name === "string" ? f.raw.name : f.path;
+		let raw: unknown = null;
 		try {
-			if (f.path === "adhoc.json") adhoc = adhocRules(f.raw, ctx);
+			raw = JSON.parse(f.text);
+		} catch {
+			// Not JSON: the file's checks refuse it below as not a JSON object.
+		}
+		const at = isObj(raw) && typeof raw.name === "string" ? raw.name : f.path;
+		try {
+			if (f.path === "adhoc.json") adhoc = adhocRules(f.text, raw, ctx);
 			else {
-				const t = taskType(f.path, f.raw, ctx, checks);
+				const t = taskType(f.path, f.text, raw, ctx, checks);
 				need(!types.has(t.name), `${t.name} is defined twice`);
 				types.set(t.name, t);
 			}

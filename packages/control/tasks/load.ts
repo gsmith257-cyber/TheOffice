@@ -15,19 +15,14 @@ export function taskTypeFiles(dir: string): TaskTypeFile[] {
 	return readdirSync(dir, { recursive: true, encoding: "utf8" })
 		.filter((f) => f.endsWith(".json") && !f.endsWith(".eval.json"))
 		.sort()
-		.map((f) => {
-			const path = f.split(sep).join("/");
-			try {
-				return { path, raw: JSON.parse(readFileSync(join(dir, f), "utf8")) };
-			} catch {
-				return { path, raw: null };
-			}
-		});
+		.map((f) => ({ path: f.split(sep).join("/"), text: readFileSync(join(dir, f), "utf8") }));
 }
 
 export function loadTaskTypes(dir = join(REPO, "task-types"), rolesDir = join(REPO, "roles")): Registry {
 	const thirdParty = loadThirdParty(rolesDir);
+	const skills = readdirSync(rolesDir, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(rolesDir, d.name, "SKILL.md")));
 	const r = loadRegistry(taskTypeFiles(dir), {
+		agents: [...new Set(skills.flatMap((d) => loadSkill(rolesDir, d.name).runs_as))],
 		skill(name) {
 			try {
 				const s = loadSkill(rolesDir, name);

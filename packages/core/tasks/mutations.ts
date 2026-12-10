@@ -43,6 +43,14 @@ const mutations: Mutation[] = [
 	["G-34: a claimant may accept its own result", "accept.ts", "if (r.reviewer === x.claimant) throw new SelfReview", "if (false) throw new SelfReview"],
 	["G-34: L1 results are sampled like L2", "ladder.ts", 'level === "L1" || draw < p.l2_sample_bps', "draw < p.l2_sample_bps"],
 	["G-35: a task-type file may declare its level", "registry.ts", "const FIELDS = [", 'const FIELDS = ["level", "stats", '],
+	["G-36: the content hash leaves out the task type's own file and its schemas", "registry.ts", "contentHash([[path, text], [t.playbook.file", "contentHash([[t.playbook.file"],
+	["G-36: the content hash leaves out the playbook", "registry.ts", ", [t.playbook.file, t.playbook.text], [evals.file", ", [evals.file"],
+	["G-36: the content hash leaves out the evaluation set", "registry.ts", ", [evals.file, evalText as string]]", "]"],
+	["G-36: adhoc's content hash leaves out its playbook", "registry.ts", '[["adhoc.json", text], [book.file, book.text]]', '[["adhoc.json", text]]'],
+	["Should-fix 3: submit is a tool that never moves money", "registry.ts", '["query", "report", "consult", "propose_claim", "propose_improvement"]', '["query", "report", "submit", "consult", "propose_claim", "propose_improvement"]'],
+	["Should-fix 5: money in a list's items is not seen", "schema.ts", ": [s.items]) {", ": []) {"],
+	["Nit N1: a person acceptance may name an agent identity", "registry.ts", "need(!ctx.agents.includes(a.role as string),", "need(true,"],
+	["Nit N3: a pattern that is not a regular expression throws past load", "schema.ts", "} catch {\n\t\tthrow new BadSchema(`${at}.pattern", "} catch (e) {\n\t\tthrow e;\n\t\tthrow new BadSchema(`${at}.pattern"],
 ];
 
 function copy(): string {

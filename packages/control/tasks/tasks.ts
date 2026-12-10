@@ -39,6 +39,14 @@ const STATE = "task_type = (select id from task_type where name = $1) and entity
 // entity whose task.created event opened it.
 const ENTITY = "coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1))";
 
+// A caller's scope: a business belongs to the entity named with it, or the call is refused before it writes anything.
+async function scoped(q: pg.Pool, entity: string, business: string | null): Promise<Refusal | null> {
+	if (business === null) return null;
+	const b = (await q.query("select entity from business where id = $1", [business])).rows[0];
+	if (!b) return refuse("unknown_business", `no business ${business}`);
+	return b.entity === entity ? null : refuse("entity_mismatch", `business ${business} belongs to ${b.entity}, not ${entity}`);
+}
+
 const event = (c: pg.ClientBase, type: string, w: Who, payload: Record<string, unknown>) =>
 	c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, w.entity, w.business, payload, w.role ?? null, w.task ?? null]);
 
@@ -105,6 +113,8 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (!t) return refuse("unknown_task_type", `${x.type} is not a registered task type`);
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
+		const wrong = await scoped(pool, x.entity, x.business);
+		if (wrong) return wrong;
 		const task = newId("task");
 		await tx(pool, async (c) => {
 			await c.query("insert into task (id, business, task_type, owner_role, deadline, input) select $1, $2, id, $4, $5, $6 from task_type where name = $3", [task, x.business, x.type, x.owner, x.deadline, x.input]);
@@ -123,6 +133,8 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		}
 		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
 		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");
+		const wrong = await scoped(pool, x.entity, x.business);
+		if (wrong) return wrong;
 		const task = newId("task");
 		return tx(pool, async (c) => {
 			const w = { entity: x.entity, business: x.business, task, role: x.owner };
@@ -158,6 +170,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		return {
 			task,
 			task_type: t.name,
+			task_type_sha256: t.sha256,
 			role: r.owner_role,
 			identity: t.role,
 			entity: x.entity,
@@ -269,12 +282,19 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const t = registry.types.get(s.task_type);
 		if (!t) return refuse("unknown_task_type", `${s.task_type} is not a registered task type`);
 		if (e.kind === "incident_reviewed" && !by) return refuse("no_reviewer", "an incident review names its reviewer");
+		const wrong = await scoped(pool, s.entity, s.business);
+		if (wrong) return wrong;
 		return tx(pool, async (c) => {
 			const before = await rung(c, s, t);
 			if (e.kind === "incident_reviewed") {
 				if (e.ref !== before.incident) return refuse("wrong_incident", before.incident ? `${s.task_type} is held by incident ${before.incident}` : `${s.task_type} is not held`);
 				if (!(await c.query("select from role where id = $1", [by])).rowCount) return refuse("unknown_reviewer", `${by} is not a role id`);
-				if ((await c.query("select from task_acceptance where task_type = (select id from task_type where name = $1) and claimant = $2 limit 1", [s.task_type, by])).rowCount) return refuse("self_review", `${by} has claimed runs of ${s.task_type} and may not review its incident`);
+				const claimed = await c.query(
+					`select from agent_run a join task t on t.id = a.task where t.task_type = (select id from task_type where name = $1) and a.role = $2
+					union all select from task_acceptance where task_type = (select id from task_type where name = $1) and claimant = $2 limit 1`,
+					[s.task_type, by],
+				);
+				if (claimed.rowCount) return refuse("self_review", `${by} has claimed runs of ${s.task_type} and may not review its incident`);
 			}
 			const next = step(before, e, policy);
 			await save(c, s, next.rung, null);

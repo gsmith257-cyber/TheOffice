@@ -41,6 +41,14 @@ function money(raw: Record<string, unknown>, at: string): boolean {
 	return m;
 }
 
+function pattern(source: string, at: string): RegExp {
+	try {
+		return new RegExp(source, "u");
+	} catch {
+		throw new BadSchema(`${at}.pattern is not a regular expression`);
+	}
+}
+
 export function parseSchema(raw: unknown, at = "schema"): Schema {
 	if (!isObj(raw)) throw new BadSchema(`${at} is not an object`);
 	const type = raw.type as Schema["type"];
@@ -60,7 +68,7 @@ export function parseSchema(raw: unknown, at = "schema"): Schema {
 		case "string": {
 			if (raw.enum !== undefined && (!Array.isArray(raw.enum) || !raw.enum.length || raw.enum.some((e) => typeof e !== "string"))) throw new BadSchema(`${at}.enum is not a list of strings`);
 			if (raw.pattern !== undefined && typeof raw.pattern !== "string") throw new BadSchema(`${at}.pattern is not a string`);
-			return { type, enum: (raw.enum as string[] | undefined) ?? null, pattern: raw.pattern === undefined ? null : new RegExp(raw.pattern as string, "u"), maxLength: whole(raw.maxLength, `${at}.maxLength`), money: money(raw, at), dataClass: dataClass(raw, at) };
+			return { type, enum: (raw.enum as string[] | undefined) ?? null, pattern: raw.pattern === undefined ? null : pattern(raw.pattern as string, at), maxLength: whole(raw.maxLength, `${at}.maxLength`), money: money(raw, at), dataClass: dataClass(raw, at) };
 		}
 		case "integer":
 			return { type, minimum: whole(raw.minimum, `${at}.minimum`), maximum: whole(raw.maximum, `${at}.maximum`), money: money(raw, at), dataClass: dataClass(raw, at) };

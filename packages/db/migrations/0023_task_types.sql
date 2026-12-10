@@ -20,8 +20,9 @@ create table task_type_state (
 );
 create unique index task_type_state_scope on task_type_state (task_type, entity, coalesce(business, ''));
 
--- An acceptance names a run of its own task: the composite foreign key below needs this key on agent_run.
+-- An acceptance names a run of its own task and its task's own type: the composite foreign keys below need these keys.
 alter table agent_run add constraint agent_run_id_task unique (id, task);
+alter table task add constraint task_id_task_type unique (id, task_type);
 
 -- G-34: one judgment per run. A rejected schema needs no reviewer, a deterministic check records its result, a reviewer
 -- is never the claimant, and an unsampled L2 or L3 run records the draw that left it out of the sample. A person who
@@ -40,6 +41,7 @@ create table task_acceptance (
 	usage_bps integer not null check (usage_bps >= 0),
 	recorded_at timestamptz not null default now(),
 	foreign key (run, task) references agent_run (id, task),
+	foreign key (task, task_type) references task (id, task_type),
 	check ((via = 'person') = (run is null)),
 	check ((via = 'person') = (level is null)),
 	check ((via in ('reviewer', 'person')) = (reviewer is not null)),
