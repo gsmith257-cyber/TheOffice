@@ -555,6 +555,24 @@ test("one supervisor: the CEO pool is no supervisor: a venture with CEO-pool all
 	assert.deepEqual(await rowsOf(v.b, w.route, r2), [[0, dA, 100], [1, dA, 50]]);
 });
 
+test("director routing: a director pool and a venture's pool name a role titled director, by control and by the database", async () => {
+	const w = await world();
+	const v = await venture(w, "NotADirector");
+	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: w.role.controller }, route: w.route, amount_bps: 100, at: T0 })), "unknown_role");
+	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: w.role.controller }, route: w.route, amount_bps: 100, at: T0 })), "unknown_role");
+	const insert = (holder: "director" | "venture", role: RoleId) =>
+		s.control.query(
+			"insert into staffing_allowance (entity, route, holder, business, director, pool, amount_bps, set_by, set_at) values ($1, $2, $3, $4, $5, $6, 0, $7, now())",
+			[w.entity, w.route, holder, holder === "venture" ? v.b : null, holder === "director" ? role : null, holder === "venture" ? role : null, w.role.ceo],
+		);
+	await assert.rejects(insert("director", w.role.controller), /names a role titled controller, not a director/);
+	await assert.rejects(insert("venture", w.role.controller), /names a role titled controller, not a director/);
+	const d = await director(w);
+	await insert("director", d);
+	await insert("venture", d);
+	assert.deepEqual(await rowsOf(v.b, w.route), [[0, d, 0]]);
+});
+
 test("director routing: a request filed under the venture's old pool is refused when approved, and can still be rejected", async () => {
 	const w = await world();
 	const [dA, dB] = [await director(w), await director(w)];
@@ -641,6 +659,15 @@ test("an authority with no staffing apply registered refuses a staffing decision
 	for (const outcome of [approve, { outcome: "rejected", reason: "no" } as DecisionOutcome]) assert.equal(reason(await bare.decide({ request: filed.action_request, approver: w.role.ceo, outcome, at: T0 })), "apply_missing");
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [filed.action_request])).rows[0].state, "pending_approval");
 	assert.deepEqual([await w.allowance(), await w.workers(), await decidedOf(w, filed.action_request)], [400, [], []]);
+});
+
+test("a second staffing on the same authority is refused at construction, so its apply never replaces the first one's", async () => {
+	const w = await world();
+	assert.throws(() => staffing({ pool: s.control, entity: w.entity, authority: w.a, registry, policy }), /staffing\.request already has an apply registered/);
+	// The first staffing's apply still runs.
+	const filed = ok(await w.request({ allowance_bps: 700 }));
+	ok(await answer(w, filed.request));
+	assert.equal(ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })).applied?.applied, "hired");
 });
 
 test("the agents' decide tool runs staffing's apply: the CEO's run approves a hire and the worker is hired", async () => {

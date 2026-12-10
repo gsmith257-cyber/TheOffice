@@ -132,7 +132,7 @@ const all: Mutation[] = [
 	{ name: "R7 the worker sum pools every department on a route together", file: DB, from: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business and w.department is not distinct from new.department;", to: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business;" },
 	{ name: "R8 the triggers accept SERIALIZABLE too, as the contract worded it", file: DB, from: "if current_setting('transaction_isolation') <> 'read committed' then", to: "if current_setting('transaction_isolation') not in ('read committed', 'serializable') then" },
 	{ name: "R9 a staffing approval records no staffing.decided event", file: CONTROL, from: "if (done.ok) await decided(c, d.action.business", to: "if (false) await decided(c, d.action.business" },
-	{ name: "R10 a director request whose director is not active stays routed to a director", file: "core/authority/decision.ts", from: 'titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff]', to: "titles: [r.staff]", equivalent: "a request routes to a director only when its venture's pool names a director's role row, and authority's active titles count every role row, so a director is always active for it" },
+	{ name: "R10 a director request whose director is not active stays routed to a director", file: "core/authority/decision.ts", from: 'titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff]', to: "titles: [r.staff]", equivalent: "a request routes to a director only when its venture's pool names a role titled director, which staffing_fits requires of every pool written by any path, and authority's active titles count every role row, so a director is always active for it" },
 	// The PR-12c fixer f4's rules. SF-A: a move is one act over the venture, on every route, and the database judges one
 	// supervisor at commit. Nit 5: on a route where a supervised venture holds nothing, it is in its director's pool.
 	{ name: "G1 the one-supervisor check runs at each statement, not at commit", file: DB, from: "on staffing_allowance deferrable initially deferred", to: "on staffing_allowance not deferrable" },
@@ -153,6 +153,9 @@ const all: Mutation[] = [
 	{ name: "RV2-7c pool_moved compares only a request filed under a director (core suite)", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director)', to: 'if (holder.kind === "venture" && x.terms.director !== null && poolOf(x.layers, holder.business) !== x.terms.director)', core: true },
 	{ name: "RV2-8 the console's approval drops the owner's session", file: "console/server.ts", from: "approver: cfg.owner, at, session: by, outcome", to: "approver: cfg.owner, at, outcome", console: true },
 	{ name: "RV2-9 the database lets anyone take a venture back to the CEO pool", file: DB, from: "moved := new.pool is distinct from old.pool;", to: "moved := new.pool is not null and new.pool is distinct from old.pool;" },
+	// f4's rules from rv2's nits: one apply per kind, and a pool belongs to a role titled director.
+	{ name: "G6 a second staffing on one authority replaces the first one's apply", file: AUTHORITY, from: "if (applies.has(kind)) throw new Error(`authority: ${kind} already has an apply registered`);", to: "" },
+	{ name: "G7 the database takes a pool on a role of any title", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name from role where id = coalesce(new.director, new.pool)) is distinct from 'director' then", to: "if false then" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

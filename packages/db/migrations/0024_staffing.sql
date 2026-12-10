@@ -125,6 +125,10 @@ begin
 		end if;
 		return new;
 	end if;
+	-- A director pool, and the pool a venture is in, belong to a role titled director.
+	if coalesce(new.director, new.pool) is not null and (select name from role where id = coalesce(new.director, new.pool)) is distinct from 'director' then
+		raise exception 'staffing allowance on %: % names a role titled %, not a director', new.route, coalesce(new.director, new.pool), (select name from role where id = coalesce(new.director, new.pool)) using errcode = '23514';
+	end if;
 	-- Only the CEO puts a venture in a director's pool, moves it to another or takes it back to the CEO pool
 	-- (docs/spec/06-agents-and-models.md#staffing-allowances). A new row in the pool of the director that already
 	-- supervises the venture on another route is no move. An upsert fires this as an insert first, then as the update it

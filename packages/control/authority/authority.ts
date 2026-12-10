@@ -742,8 +742,10 @@ export function authority(cfg: Config) {
 		}, db);
 	}
 
-	// The module that owns a kind registers what its decision does in the decision's transaction (DecisionMade).
+	// The module that owns a kind registers what its decision does in the decision's transaction (DecisionMade), once: a
+	// second registration would replace the first without a word, so it throws.
 	function onDecision<K extends ActionKind>(kind: K, apply: Apply<K>): void {
+		if (applies.has(kind)) throw new Error(`authority: ${kind} already has an apply registered`);
 		applies.set(kind, apply as unknown as Apply);
 	}
 
