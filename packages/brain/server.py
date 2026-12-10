@@ -3,8 +3,9 @@
     python packages/brain/server.py --repo <bare repository> --index <local directory> [--port 0] [--host 127.0.0.1]
         (--auth-tenant <tenant id> --auth-audience <worker's client id> --auth-caller <control's principal id> | --no-auth)
 
-POST /sync {commit}, POST /search {scopes, query, limit, current_at}, POST /rebuild {}, GET /health. Each request needs
-an Entra token from control's managed identity (auth.py), else it is answered 401. --no-auth is for tests and binds only
+POST /sync {commit}, POST /search {scopes, query, limit, current_at, proposed, author}, POST /rebuild {}, GET /health.
+A body with a field missing or one more is answered 400. Each request needs an Entra token from control's managed
+identity (auth.py), else it is answered 401. --no-auth is for tests and binds only
 to loopback. On start it deletes the index directory and rebuilds every scope, then prints "listening <port>".
 """
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import asdict
@@ -22,6 +24,15 @@ from brain import HashEmbedder, Worker
 
 MAX_BODY = 100_000
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
+ROLE = re.compile(r"^role_[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+
+
+def fields(body: object, *names: str) -> list:
+    """The values of a JSON object that holds exactly these keys. A missing or an unknown key is a ValueError, so a caller
+    built for another version of the request is answered 400 rather than half understood."""
+    if not isinstance(body, dict) or set(body) != set(names):
+        raise ValueError("the request's fields")
+    return [body[n] for n in names]
 
 
 def handler(worker: Worker, authorize: Callable[[str | None], bool]) -> type[BaseHTTPRequestHandler]:
@@ -57,15 +68,28 @@ def handler(worker: Worker, authorize: Callable[[str | None], bool]) -> type[Bas
             try:
                 body = json.loads(self.rfile.read(size) or b"{}")
                 if self.path == "/sync":
-                    worker.sync(str(body["commit"]))
+                    (commit,) = fields(body, "commit")
+                    if not isinstance(commit, str):
+                        raise ValueError("commit")
+                    worker.sync(commit)
                     return self.send(200, {"commit": worker.commit})
                 if self.path == "/search":
-                    limit = int(body["limit"])
-                    if not 0 < limit <= 100 or not isinstance(body["query"], str) or not isinstance(body["scopes"], list):
+                    scopes, query, limit, current_at, proposed, author = fields(body, "scopes", "query", "limit", "current_at", "proposed", "author")
+                    if (
+                        type(limit) is not int
+                        or not 0 < limit <= 100
+                        or not isinstance(query, str)
+                        or not (current_at is None or isinstance(current_at, str))
+                        or not isinstance(scopes, list)
+                        or not isinstance(proposed, list)
+                        or not set(proposed) <= set(scopes)
+                        or not (isinstance(author, str) and ROLE.match(author))
+                    ):
                         return self.send(400, {"error": "bad request"})
-                    hits = worker.search(body["scopes"], body["query"], limit, body.get("current_at"))
+                    hits = worker.search(scopes, query, limit, current_at, set(proposed), author)
                     return self.send(200, {"commit": worker.commit, "hits": [asdict(h) for h in hits]})
                 if self.path == "/rebuild":
+                    fields(body)
                     return self.send(200, worker.rebuild())
                 self.send(404, {"error": "not found"})
             except (KeyError, ValueError, TypeError):

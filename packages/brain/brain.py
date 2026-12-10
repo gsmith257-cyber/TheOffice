@@ -22,7 +22,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Callable, Protocol
+from typing import Callable, Collection, Protocol
 
 import faiss
 import numpy as np
@@ -65,6 +65,7 @@ class ClaimText:
     title: str
     description: str
     status: str
+    author: str
     review_by: str
     body: str
 
@@ -75,9 +76,28 @@ def parse_claim(path: str, text: str) -> ClaimText | None:
         return None
     fields = dict(line.split(": ", 1) for line in m.group(1).split("\n") if ": " in line)
     try:
-        return ClaimText(path, fields["id"], fields["title"], fields["description"], fields["status"], fields["review_by"], m.group(2).strip())
+        return ClaimText(path, fields["id"], fields["title"], fields["description"], fields["status"], fields["author"], fields["review_by"], m.group(2).strip())
     except KeyError:
         return None
+
+
+@dataclass(frozen=True)
+class Visible:
+    """The claims of one scope that a search may score. With current_at, only claims current then. Otherwise every state,
+    but a proposed claim only when the caller verifies the scope (proposed) or wrote the claim (author), so a proposal
+    hidden from the caller is never a hit."""
+
+    current_at: str | None
+    proposed: bool
+    author: str | None
+
+    def where(self) -> tuple[str, tuple]:
+        """An SQL condition on the claim table `k`, with its arguments."""
+        if self.current_at is not None:
+            return "k.status = 'verified' and k.deadline > ?", (instant(self.current_at).timestamp(),)
+        if self.proposed:
+            return "true", ()
+        return "(k.status <> 'proposed' or k.author = ?)", (self.author,)
 
 
 def chunks(body: str) -> list[str]:
@@ -153,13 +173,13 @@ class ScopeIndex:
         os.makedirs(tmp)
         db = sqlite3.connect(os.path.join(tmp, "index.sqlite"))
         db.executescript(
-            "create table claim (n integer primary key, path text not null, id text not null, status text not null, deadline real not null);"
+            "create table claim (n integer primary key, path text not null, id text not null, status text not null, author text not null, deadline real not null);"
             "create table chunk (n integer primary key, claim integer not null, passage text not null);"
             "create virtual table fts using fts5(text, tokenize = 'unicode61');"
         )
         texts = []
         for n, c in enumerate(claims):
-            db.execute("insert into claim values (?, ?, ?, ?, ?)", (n, c.path, c.id, c.status, deadline(c.review_by).timestamp()))
+            db.execute("insert into claim values (?, ?, ?, ?, ?, ?)", (n, c.path, c.id, c.status, c.author, deadline(c.review_by).timestamp()))
             for passage in chunks(c.body):
                 row = len(texts)
                 text = f"{c.title}\n{c.description}\n{passage}"
@@ -177,29 +197,28 @@ class ScopeIndex:
         os.replace(tmp, where)
         return load_scope(where)
 
-    def eligible(self, current_at: str | None) -> np.ndarray | None:
-        """The chunk numbers a current search may score, or None when every chunk may be."""
-        if current_at is None:
+    def eligible(self, visible: Visible) -> np.ndarray | None:
+        """The chunk numbers a search may score, or None when every chunk may be."""
+        cond, args = visible.where()
+        if cond == "true":
             return None
-        rows = self.db.execute(
-            "select c.n from chunk c join claim k on k.n = c.claim where k.status = 'verified' and k.deadline > ?", (instant(current_at).timestamp(),)
-        ).fetchall()
+        rows = self.db.execute(f"select c.n from chunk c join claim k on k.n = c.claim where {cond}", args).fetchall()
         return None if len(rows) == self.size else np.array([r[0] for r in rows], dtype="int64")
 
-    def vector_ranks(self, q: np.ndarray, depth: int, current_at: str | None) -> list[int]:
-        ok = self.eligible(current_at)
+    def vector_ranks(self, q: np.ndarray, depth: int, visible: Visible) -> list[int]:
+        ok = self.eligible(visible)
         if self.size == 0 or (ok is not None and len(ok) == 0):
             return []
         params = None if ok is None else faiss.SearchParameters(sel=faiss.IDSelectorBatch(ok))
         _, ids = self.vectors.search(q, min(depth, self.size), params=params)
         return [int(i) for i in ids[0] if i >= 0]
 
-    def keyword_ranks(self, query: str, depth: int, current_at: str | None) -> list[int]:
+    def keyword_ranks(self, query: str, depth: int, visible: Visible) -> list[int]:
         expr = fts_query(query)
         if expr is None:
             return []
-        filt, args = ("", ()) if current_at is None else (" and k.status = 'verified' and k.deadline > ?", (instant(current_at).timestamp(),))
-        sql = f"select f.rowid from fts f join chunk c on c.n = f.rowid join claim k on k.n = c.claim where fts match ?{filt} order by bm25(fts) limit ?"
+        cond, args = visible.where()
+        sql = f"select f.rowid from fts f join chunk c on c.n = f.rowid join claim k on k.n = c.claim where fts match ? and {cond} order by bm25(fts) limit ?"
         return [r[0] for r in self.db.execute(sql, (expr, *args, depth))]
 
     def chunk(self, n: int) -> tuple[str, str, str]:
@@ -358,8 +377,9 @@ class Worker:
                 self._build(scope, claims)
             self.commit = commit
 
-    def search(self, scopes: list[str], query: str, limit: int, current_at: str | None) -> list[Hit]:
-        """Claims of these scopes only, best first, each with its best passage. current_at set: only claims current then."""
+    def search(self, scopes: list[str], query: str, limit: int, current_at: str | None, proposed: Collection[str] = (), author: str | None = None) -> list[Hit]:
+        """Claims of these scopes only, best first, each with its best passage. current_at set: only claims current then.
+        A proposed claim only from a scope in `proposed`, which the caller verifies, or one whose author is `author`."""
         if not all(isinstance(s, str) and SCOPE.match(s) for s in scopes):
             raise ValueError("every scope names a brain scope")
         q = self.embedder.embed([query])
@@ -368,7 +388,8 @@ class Worker:
             index = self.store.get(scope)
             if index is None:
                 continue
-            for ranks in (index.vector_ranks(q, DEPTH, current_at), index.keyword_ranks(query, DEPTH, current_at)):
+            visible = Visible(current_at, scope in proposed, author)
+            for ranks in (index.vector_ranks(q, DEPTH, visible), index.keyword_ranks(query, DEPTH, visible)):
                 rankings.append([(scope, n) for n in ranks])
             owners[scope] = index
         best: dict[str, Hit] = {}

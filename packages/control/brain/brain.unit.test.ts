@@ -365,8 +365,9 @@ test("control asks the managed identity endpoint for the worker's token, caches 
 		const env = { IDENTITY_ENDPOINT: `${base}/identity`, IDENTITY_HEADER: "test-identity-header" };
 		const token = managedIdentityToken("00000000-0000-4000-8000-0000000000aa", env, () => clock.now);
 		const worker = httpWorker(base, token);
-		await worker.search({ scopes: ["portfolio"], query: "q", limit: 1, current_at: null });
-		await worker.search({ scopes: ["portfolio"], query: "q", limit: 1, current_at: null });
+		const q = { scopes: ["portfolio"], query: "q", limit: 1, current_at: null, proposed: [], author: newId("role") as RoleId };
+		await worker.search(q);
+		await worker.search(q);
 		assert.deepEqual(
 			asked.map((a) => [a.url.split("?")[0], a.header, a.auth]),
 			[

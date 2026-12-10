@@ -278,7 +278,7 @@ class Server(unittest.TestCase):
             return e.code
 
     def test_only_control_s_token_is_answered(self) -> None:
-        search = json.dumps({"scopes": ["portfolio"], "query": "q", "limit": 3, "current_at": None}).encode()
+        search = json.dumps({"scopes": ["portfolio"], "query": "q", "limit": 3, "current_at": None, "proposed": [], "author": "role_01JF0000000000000000000001"}).encode()
         runner = sign({"alg": "RS256", "kid": "k1"}, {**GOOD, "oid": RUNNER, "sub": RUNNER}, KEY)
         control = sign({"alg": "RS256", "kid": "k1"}, GOOD, KEY)
         self.assertEqual([self.status("/health", None), self.status("/search", None, search), self.status("/rebuild", None, b"{}")], [401, 401, 401])

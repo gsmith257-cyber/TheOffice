@@ -27,11 +27,14 @@ B = "ventures/biz_01JFBBBBBBBBBBBBBBBBBBBBBB"
 SECRET = "The Lisbon warehouse ships wholesale candles on Thursdays only"
 
 
-def claim(n: int, title: str, body: str, scope: str, status: str = "verified", review_by: str = "2027-06-01") -> str:
+AUTHOR = "role_01JF0000000000000000000001"
+
+
+def claim(n: int, title: str, body: str, scope: str, status: str = "verified", review_by: str = "2027-06-01", author: str = AUTHOR) -> str:
     verified = "null" if status == "proposed" else "role_01JF0000000000000000000002"
     return (
         f"---\nid: clm_01JF{n:022d}\ntitle: {title}\ndescription: {title}.\nkind: other\nscope: {scope}\nstatus: {status}\n"
-        f"data_class: business_internal\nowner: role_01JF0000000000000000000001\nauthor: role_01JF0000000000000000000001\n"
+        f"data_class: business_internal\nowner: {author}\nauthor: {author}\n"
         f"verifier: {verified}\nsource: evt_01JF0000000000000000000000\nobserved_at: 2026-12-01\nconfidence: medium\n"
         f"jurisdiction: null\nverified_at: {'null' if status == 'proposed' else '2026-12-02'}\nreview_by: {review_by}\nsupersedes: null\n---\n\n{body}\n"
     )
@@ -134,8 +137,28 @@ class Search(Fixture):
         named = lambda hits: {h.path.split("/")[-1] for h in hits if h.path.split("/")[-1].startswith("s-")}  # noqa: E731
         current = named(self.worker.search([A], "lighthouse keepers beam", 20, "2026-12-10T12:00:00.000Z"))
         self.assertEqual(current, {"s-verified.md"})
-        every = named(self.worker.search([A], "lighthouse keepers beam", 20, None))
+        every = named(self.worker.search([A], "lighthouse keepers beam", 20, None, {A}))
         self.assertEqual(every, {f"s-{s}.md" for s in states} | {"s-late.md"})
+
+    def test_a_proposed_claim_is_returned_only_to_its_author_and_the_scope_s_verifiers(self) -> None:
+        mine, theirs = "role_01JF0000000000000000000007", "role_01JF0000000000000000000008"
+        self.worker.sync(
+            self.repo.commit(
+                {
+                    f"{A}/experiments/mine.md": claim(40, "Beacon note mine", "Beacon keepers log the amber flare.", A, status="proposed", author=mine),
+                    f"{A}/experiments/theirs.md": claim(41, "Beacon note theirs", "Beacon keepers log the amber flare.", A, status="proposed", author=theirs),
+                }
+            )
+        )
+
+        def found(proposed: set[str], author: str | None) -> set[str]:
+            names = {h.path.split("/")[-1] for h in self.worker.search([A], "beacon keepers amber flare", 20, None, proposed, author)}
+            return names & {"mine.md", "theirs.md"}
+
+        self.assertEqual(found(set(), mine), {"mine.md"}, "a reader of A sees only its own proposal")
+        self.assertEqual(found(set(), None), set(), "with no author, no proposal")
+        self.assertEqual(found({A}, mine), {"mine.md", "theirs.md"}, "a verifier of A sees every proposal in A")
+        self.assertEqual(found({B}, mine), {"mine.md"}, "verifying B reaches no proposal in A")
 
     def test_a_claim_s_passage_is_its_best_fused_chunk(self) -> None:
         class Stub:
@@ -234,15 +257,36 @@ class Lifecycle(Fixture):
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.worker, lambda _: True))
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/search"
+        good = {"scopes": ["portfolio"], "query": "refunds first two days", "limit": 3, "current_at": "2026-12-10T12:00:00.000Z", "proposed": [], "author": AUTHOR}
         try:
-            body = json.dumps({"scopes": ["portfolio"], "query": "refunds first two days", "limit": 3, "current_at": "2026-12-10T12:00:00.000Z"}).encode()
-            req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/search", body, {"content-type": "application/json"})
-            answer = json.loads(urllib.request.urlopen(req).read())
+            answer = json.loads(urllib.request.urlopen(urllib.request.Request(url, json.dumps(good).encode())).read())
             self.assertEqual([h["path"] for h in answer["hits"]], ["portfolio/refund-lesson.md"])
-            bad = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/search", json.dumps({"scopes": ["../x"], "query": "q", "limit": 3}).encode())
+            # A control built before `proposed` and `author` sends neither: the worker refuses it rather than return every
+            # proposed claim. A field the worker does not know is refused too.
+            old = {k: v for k, v in good.items() if k not in ("proposed", "author")}
+            for bad in [old, {**good, "scopes": ["../x"]}, {**good, "extra": 1}, {**good, "proposed": [A]}, {**good, "author": "gm"}, {**good, "limit": "3"}]:
+                with self.assertRaises(urllib.error.HTTPError, msg=str(bad)) as e:
+                    urllib.request.urlopen(urllib.request.Request(url, json.dumps(bad).encode()))
+                self.assertEqual(e.exception.code, 400, bad)
+        finally:
+            server.shutdown()
+
+    def test_http_search_of_an_old_control_returns_no_proposal(self) -> None:
+        from server import handler
+        from http.server import ThreadingHTTPServer
+
+        self.worker.sync(self.repo.commit({f"{A}/experiments/draft.md": claim(50, "Ember draft", "Ember wicks burn longer.", A, status="proposed", author="role_01JF0000000000000000000009")}))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.worker, lambda _: True))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/search"
+        try:
             with self.assertRaises(urllib.error.HTTPError) as e:
-                urllib.request.urlopen(bad)
+                urllib.request.urlopen(urllib.request.Request(url, json.dumps({"scopes": [A], "query": "ember wicks", "limit": 5, "current_at": None}).encode()))
             self.assertEqual(e.exception.code, 400)
+            reader = {"scopes": [A], "query": "ember wicks", "limit": 5, "current_at": None, "proposed": [], "author": AUTHOR}
+            hits = json.loads(urllib.request.urlopen(urllib.request.Request(url, json.dumps(reader).encode())).read())["hits"]
+            self.assertEqual([h["path"] for h in hits], [f"{A}/offer/lisbon.md"], "A's verified claim, and not the proposal")
         finally:
             server.shutdown()
 

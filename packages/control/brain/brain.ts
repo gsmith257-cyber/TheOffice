@@ -443,13 +443,18 @@ export function brain(cfg: Config) {
 
 		// A directory's README.md, for a caller who may read its scope. It is rendered at read time, so it lists the claims
 		// current at `at` even before the daily expire job moves a stale one; the stored copy is for a reader of the repository.
+		// A reader learns of a directory only through a claim it sees there or below: one whose only claims are proposals it
+		// may not see answers as one never written, and its parent does not list it. The layout's directories always exist.
 		browse: (c: { role: RoleId; dir: string; at: Instant }) =>
 			run(async () => {
 				const scope = scopeOfDir(c.dir) ?? refuse("unknown_dir");
-				if (!mayRead(await readerOf(c.role), scope)) refuse("forbidden_scope");
-				const s = await snapshot();
-				if (!s.files.has(readmePath(c.dir))) refuse("unknown_dir");
-				return readmeOf(s, c.dir, {}, c.at);
+				const reader = await readerOf(c.role);
+				if (!mayRead(reader, scope)) refuse("forbidden_scope");
+				const seen = [...(await claimIndex(await snapshot())).byPath.values()].filter((x) => x.path.startsWith(`${c.dir}/`) && shows(reader, scope, x.claim));
+				if (!seen.length && !LAYOUT.includes(c.dir)) refuse("unknown_dir");
+				const inDir = seen.filter((x) => parentOf(x.path) === c.dir).map((x) => ({ file: under(c.dir, x.path), claim: x.claim }));
+				const dirs = new Set(seen.filter((x) => parentOf(x.path) !== c.dir).map((x) => under(c.dir, x.path).split("/")[0] ?? ""));
+				return readme(c.dir, inDir, [...dirs], c.at);
 			}),
 		// One claim by path. Historical mode reads every state; any other mode reads as current and refuses a claim that is
 		// not current. A proposed claim shows only to its author and the scope's verifiers. A reader whose grant holds per
@@ -470,19 +475,23 @@ export function brain(cfg: Config) {
 				const cited = (await pool.query("select decision from decision_citation where claim = $1 order by decision", [claim.id])).rows.map((r) => r.decision as string);
 				return { path: c.path, claim, cited_by: cited };
 			}),
-		// A search of the named scopes. Only those the caller may read reach the worker; the rest come back in `refused`.
+		// A search of the named scopes. Only those the caller may read reach the worker; the rest come back in `refused`. The
+		// worker returns a proposed claim only from a scope the caller verifies, or one the caller wrote, so a hidden
+		// proposal is never a hit and costs control no file read.
 		search: (c: { role: RoleId; scopes: readonly string[]; query: string; limit: number; mode: Mode; at: Instant }) =>
 			run(async () => {
 				if (!Number.isInteger(c.limit) || c.limit < 1 || c.limit > MAX_SEARCH_LIMIT) refuse("invalid_limit");
 				const reader = await readerOf(c.role);
-				const readable = c.scopes.filter((n) => {
+				const scopes = c.scopes.flatMap((n) => {
 					const s = parseScope(n);
-					return s !== null && mayRead(reader, s);
+					return s !== null && mayRead(reader, s) ? [[n, s] as const] : [];
 				});
+				const readable = scopes.map(([n]) => n);
 				const refused = c.scopes.filter((n) => !readable.includes(n));
 				if (!readable.length) return { hits: [], refused };
 				const current = c.mode !== "historical";
-				const answer = await cfg.worker.search({ scopes: readable, query: c.query, limit: c.limit, current_at: current ? c.at : null });
+				const proposed = scopes.filter(([, s]) => mayVerify(reader, s)).map(([n]) => n);
+				const answer = await cfg.worker.search({ scopes: readable, query: c.query, limit: c.limit, current_at: current ? c.at : null, proposed, author: reader.role });
 				const s = await snapshot();
 				const paths = answer.hits.map((h) => h.path).filter((p) => {
 					const w = parseClaimPath(p);

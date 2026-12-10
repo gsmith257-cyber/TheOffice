@@ -420,6 +420,45 @@ test("Unit: a proposed claim shows only to its author and the scope's verifiers,
 	assert.deepEqual([await read(role.gmA), await read(role.directorA)], ["ok", "ok"]);
 });
 
+test("Unit: the worker never returns a proposed claim the caller may not see, so a hidden proposal costs control no file read", async () => {
+	const returned: string[][] = [];
+	const { b } = await setup((w) => ({ ...w, search: async (q) => {
+		const answer = await w.search(q);
+		returned.push(answer.hits.map((h) => h.path));
+		return answer;
+	} }));
+	const path = `${A}/offer/hidden-price.md`;
+	value(await b.propose({ role: role.gmA, draft: draft(path, A, "Hidden candle price", "Candles may sell at fourteen dollars."), at: T0 }));
+	for (const [who, sees] of [[role.workerA, []], [role.gmA, [path]], [role.directorA, [path]]] as const) {
+		returned.length = 0;
+		for (const mode of ["historical", "current"] as const) value(await b.search({ role: who, scopes: [A], query: "candles fourteen dollars", limit: 5, mode, at: T0 }));
+		assert.deepEqual(returned, [sees, []], `historical then current, for ${who === role.workerA ? "A's worker" : who === role.gmA ? "its author" : "A's director"}`);
+	}
+});
+
+test("Unit: a worker that returns every proposed claim, as one older than control would, gets no hidden proposal past control", async () => {
+	const { b } = await setup((w) => ({ ...w, search: (q) => w.search({ ...q, proposed: q.scopes }) }));
+	const path = `${A}/offer/older-worker.md`;
+	value(await b.propose({ role: role.gmA, draft: draft(path, A, "Older worker price", "Candles may sell at fifteen dollars."), at: T0 }));
+	const found = async (who: RoleId) => value(await b.search({ role: who, scopes: [A], query: "candles fifteen dollars", limit: 5, mode: "historical", at: T0 })).hits.map((h) => h.path);
+	assert.deepEqual([await found(role.workerA), await found(role.directorA)], [[], [path]]);
+});
+
+test("Unit: browse answers a directory whose only claims are hidden proposals as one never written, and its parent does not list it", async () => {
+	const { b } = await setup();
+	value(await b.propose({ role: role.gmA, draft: draft(`${A}/experiments/hidden-test.md`, A, "Hidden test", "Candle test note."), at: T0 }));
+	const browse = async (who: RoleId, dir: string) => {
+		const r = await b.browse({ role: who, dir, at: T0 });
+		return r.ok ? (/experiments\//.test(r.value) ? "lists experiments" : "ok") : r.reason;
+	};
+	assert.deepEqual([await browse(role.workerA, `${A}/experiments`), await browse(role.workerA, `${A}/vendors`), await browse(role.workerA, A)], ["unknown_dir", "unknown_dir", "unknown_dir"], "A's worker, who may not see the proposal");
+	assert.deepEqual([await browse(role.gmA, `${A}/experiments`), await browse(role.gmA, A)], ["ok", "lists experiments"], "its author");
+	assert.deepEqual([await browse(role.directorA, `${A}/experiments`), await browse(role.directorA, A)], ["ok", "lists experiments"], "A's director");
+	await publish(b, role.gmA, role.directorA, draft(`${A}/offer/seen.md`, A, "Seen offer", "Candle offer note."));
+	assert.deepEqual([await browse(role.workerA, A), await browse(role.workerA, `${A}/experiments`)], ["ok", "unknown_dir"], "a claim it sees makes the venture's directory known, not the hidden one's");
+	assert.equal(await browse(role.workerA, "roles/worker"), "ok", "a layout directory is always known");
+});
+
 test("Unit: supersede needs a current claim that names the old one in supersedes", async () => {
 	const { b } = await setup();
 	const old = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/old-price.md`, A, "Old price", "Candles cost ten dollars."));

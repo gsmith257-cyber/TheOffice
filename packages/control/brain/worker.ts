@@ -1,11 +1,15 @@
 // control's side of the `brain` worker (docs/spec/09-memory.md#search): the port, the HTTP client control uses, and a
 // fake that CI's TypeScript tests use in its place, since CI has no Faiss. The worker answers over its internal ingress,
 // and only control's managed identity; its one outbound call fetches Entra's public signing keys. It has no database.
+import type { RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { isCurrent, parseClaim, parseClaimPath } from "./claim.ts";
 import { repo } from "./repo.ts";
 
-export type SearchRequest = { scopes: readonly string[]; query: string; limit: number; current_at: Instant | null };
+// `proposed` holds the scopes whose proposed claims the caller sees, those it verifies; elsewhere it sees only the proposed
+// claims it wrote itself, as `author`. The worker returns no other proposed claim, in any mode, and answers 400 to a
+// request that lacks a field or adds one.
+export type SearchRequest = { scopes: readonly string[]; query: string; limit: number; current_at: Instant | null; proposed: readonly string[]; author: RoleId };
 // The worker answers a search for 1 to this many hits, and 400 to any other limit (packages/brain/server.py).
 export const MAX_SEARCH_LIMIT = 100;
 // One claim the worker matched, with its best passage. The worker's view may lag the repository: control reads the file
@@ -59,8 +63,9 @@ export function managedIdentityToken(resource: string, env: Readonly<Record<stri
 	};
 }
 
-// A stand-in with the worker's contract: it reads only the scopes it is given, from the repository at its head, and
-// ranks claims by how many of the query's words they hold. `asked` records the scopes of each search.
+// A stand-in with the worker's contract: it reads only the scopes it is given, from the repository at its head, returns a
+// proposed claim only as the request allows, and ranks claims by how many of the query's words they hold. `asked`
+// records the scopes of each search.
 export function fakeWorker(dir: string): Worker & { asked: string[][] } {
 	const git = repo(dir);
 	const asked: string[][] = [];
@@ -79,6 +84,7 @@ export function fakeWorker(dir: string): Worker & { asked: string[][] } {
 			const hits = paths.flatMap((path) => {
 				const c = parseClaim(text.get(files.get(path) ?? "") ?? "");
 				if (!c.ok || (q.current_at && !isCurrent(c.value, q.current_at))) return [];
+				if (c.value.status === "proposed" && c.value.author !== q.author && !q.proposed.some((s) => path.startsWith(`${s}/`))) return [];
 				const has = words(`${c.value.title} ${c.value.description} ${c.value.body}`);
 				const score = [...want].filter((w) => has.has(w)).length;
 				const passage = c.value.body.split(/\n\s*\n/).find((p) => [...words(p)].some((w) => want.has(w))) ?? c.value.body.split(/\n\s*\n/)[0] ?? "";

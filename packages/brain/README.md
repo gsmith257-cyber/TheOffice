@@ -5,7 +5,7 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
 | File | Holds |
 |---|---|
 | `brain.py` | the repository reader, chunking, the embedding port, one scope's index pair, the store, reciprocal rank fusion, and `Worker` |
-| `server.py` | the HTTP interface: `POST /sync`, `POST /search`, `POST /rebuild`, `GET /health`, each answered 401 without control's token. `--no-auth` is for tests and binds only to loopback. |
+| `server.py` | the HTTP interface: `POST /sync`, `POST /search`, `POST /rebuild`, `GET /health`, each answered 401 without control's token. A body with a field missing or an unknown one is answered 400, so a control built for another version of the request fails rather than is half understood. `--no-auth` is for tests and binds only to loopback. |
 | `auth.py` | the caller check: an RS256 Entra ID v2.0 token signed by one of the tenant's keys, for the worker's client id, app-only, whose `oid` is control's managed identity, inside its lifetime with five minutes of skew. It fetches the tenant's keys at start, again once they are a day old, at most every 30 seconds while that fails, and for an unknown kid at most every five minutes. So a token signed with a key Entra ID has just rotated in is answered 401 until the next fetch, up to 300 seconds after the last one, and a worker started while the keys URL is down serves anyway, answering 401 to every token until a fetch, at most every 30 seconds, succeeds. One fetch runs at a time, and no other request waits on it. Only the `Bearer` scheme is read. Standard library only. |
 | `auth.vectors.json` | a signature OpenSSL made, which `auth.py` must accept, so its verifier agrees with another implementation |
 | `bench.py` | the flat-index latency benchmark and the IVF training benchmark |
@@ -15,9 +15,9 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
 
 ## How it works
 
-- Each scope (`portfolio`, `ventures/biz_<id>`, `departments/<department>`, `roles/<role>`) gets its own directory under the index root, holding `vectors.faiss`, a flat inner-product index over normalized vectors, and `index.sqlite`, with the FTS5 table, the chunks and each claim's status and review deadline. Task scratch and library items are not indexed.
+- Each scope (`portfolio`, `ventures/biz_<id>`, `departments/<department>`, `roles/<role>`) gets its own directory under the index root, holding `vectors.faiss`, a flat inner-product index over normalized vectors, and `index.sqlite`, with the FTS5 table, the chunks and each claim's status, author and review deadline. Task scratch and library items are not indexed.
 - A claim's body is split at its headings into chunks of at most 300 words, about 400 tokens. Each chunk's indexed text carries the claim's title and description.
-- A search takes the scopes control passed, and reaches each index only through `Store.get(scope)`. It ranks chunks in both indexes, merges them by reciprocal rank fusion (k = 60), and returns claims, each with its best passage. A passage is a slice of the claim's body, never rewritten, because control drops one that is not. With `current_at` set, both indexes score only chunks of claims that are verified and in date.
+- A search takes the scopes control passed, and reaches each index only through `Store.get(scope)`. It ranks chunks in both indexes, merges them by reciprocal rank fusion (k = 60), and returns claims, each with its best passage. A passage is a slice of the claim's body, never rewritten, because control drops one that is not. With `current_at` set, both indexes score only chunks of claims that are verified and in date. Without it they score every state, but a proposed claim only from a scope in `proposed`, the scopes the caller verifies, or by `author`, the caller, so a proposal hidden from the caller is never a hit.
 - On start the worker deletes its index root and builds every scope at the head. `sync(commit)` rebuilds each scope with a file changed since the last indexed commit. A scope whose files fail to load is deleted and rebuilt, never repaired.
 
 ## The embedding port
