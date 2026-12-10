@@ -212,6 +212,10 @@ const all: Mutation[] = [
 		to: "memo.ranking.some(",
 		equivalent: "options are one per subject, so the draft ranks options + 1 subjects, the most a ranking may hold before the transaction; a shorter one differs at its first missing subject",
 	},
+	{ name: "a list item's end does not end an indented fence", file: M, from: '\t\tif (/[^ \\t]/.test(line) && line.search(/[^ ]/) < open.indent) return { reason: "ambiguous_fence" };\n', to: "" },
+	{ name: "a line of a no-break space is blank inside an indented fence", file: M, from: "if (/[^ \\t]/.test(line) &&", to: 'if (line.trim() !== "" &&' },
+	{ name: "a blank line inside an indented fence refuses the file", file: M, from: "/[^ \\t]/.test(line) && line.search", to: "line.search" },
+	{ name: "a line indented as far as its fence refuses the file", file: M, from: "line.search(/[^ ]/) < open.indent", to: "line.search(/[^ ]/) <= open.indent" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

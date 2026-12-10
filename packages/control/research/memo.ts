@@ -74,7 +74,7 @@ const VALID: Record<Kind, (v: unknown) => boolean> = {
 	percent: (v) => typeof v === "string" && /^\d{1,3}\.\d%$/.test(v),
 };
 
-export type MemoReason = "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "raw_html" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "design_out_of_range" | "rate_mismatch";
+export type MemoReason = "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "raw_html" | "ambiguous_fence" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "design_out_of_range" | "rate_mismatch";
 export type MemoParsed = { ok: true; value: Memo } | { ok: false; reason: MemoReason; field: string | null };
 
 const at = (o: unknown, path: string): unknown => path.split(".").reduce<unknown>((x, k) => (isObject(x) && Object.hasOwn(x, k) ? x[k] : undefined), o);
@@ -98,6 +98,10 @@ const opensHtml = (line: string) => /^ {0,3}</.test(line) && HTML_START.some((st
 // at LF, CRLF or CR, as in CommonMark. A fence is three or more backticks or tildes, indented at most three spaces,
 // closed by a line of the same character at least as long with nothing after it. A block inside another fence is an
 // example.
+// The scan does not track list items. A fence indented one to three spaces may sit in one, and CommonMark ends the
+// item, and the fence with it, at the first non-blank line indented less than the item's text, which is at most the
+// fence's indent. So such a line inside an indented fence refuses the file. A blank line holds only spaces and tabs: a
+// no-break space is text.
 // Raw HTML can hide a block from the rendered memo, so a file with an HTML block start on any line outside the memo
 // block is refused, whatever the paragraph around it. That includes lines inside other fences: a fence in a list item
 // ends with the item, and this scan does not track lists.
@@ -105,17 +109,18 @@ const opensHtml = (line: string) => /^ {0,3}</.test(line) && HTML_START.some((st
 // UTF-16 unit, so a longer string is refused without being read.
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_BLOCK_BYTES = 64 * 1024;
-function memoBlock(markdown: string): { json: string } | { reason: "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "raw_html" } {
+function memoBlock(markdown: string): { json: string } | { reason: "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "raw_html" | "ambiguous_fence" } {
 	if (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };
 	const blocks: string[] = [];
-	let open: { fence: string; lines: string[] | null } | null = null;
+	let open: { fence: string; indent: number; lines: string[] | null } | null = null;
 	for (const line of markdown.split(/\r\n?|\n/)) {
 		if (!open?.lines && opensHtml(line)) return { reason: "raw_html" };
 		if (!open) {
-			const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-			if (fence && !(fence[1]!.startsWith("`") && fence[2]!.includes("`"))) open = { fence: fence[1]!, lines: line === "```research-memo" ? [] : null };
+			const fence = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+			if (fence && !(fence[2]!.startsWith("`") && fence[3]!.includes("`"))) open = { fence: fence[2]!, indent: fence[1]!.length, lines: line === "```research-memo" ? [] : null };
 			continue;
 		}
+		if (/[^ \t]/.test(line) && line.search(/[^ ]/) < open.indent) return { reason: "ambiguous_fence" };
 		const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
 		if (close !== undefined && close[0] === open.fence[0] && close.length >= open.fence.length) {
 			if (open.lines) blocks.push(open.lines.join("\n"));

@@ -169,6 +169,31 @@ test("a backtick fence's info string holds no backtick, as in CommonMark, and a 
 	assert.equal(buyer(parseMemo(`\`\`\`\`\nan example\n\`\`\`\`\`\n\n${md}`)), memoOf(md).buyer);
 });
 
+test("a fence indented one to three spaces may sit in a list item, so a later line indented less, which would end the item and the fence, refuses the file", () => {
+	const md = fixture("data-digest.md");
+	const a = md.match(BLOCK)![0];
+	const b = withMemo(md, { ...memoOf(md), buyer: "another buyer" }).match(BLOCK)![0];
+	const json = (block: string) => block.split("\n").slice(1, -1).join("\n");
+	const indented = (text: string) => text.replace(/^/gm, "  ");
+	// rv3's cases. CommonMark ends the item, and its fence, at the first line indented less than the item's text, so the
+	// rendered memo is b, or no memo, where the scanner would read a.
+	for (const doc of [
+		`- item\n\n  \`\`\`\n${a}\n${b}\n`,
+		`- item\n\n  \`\`\`\nprose\n  \`\`\`\n${a}\n`,
+		`- item\n\n  ~~~\n${b}\n  ~~~\n${a}\n`,
+		`1. item\n\n   ~~~\n${b}\n   ~~~\n${a}\n`,
+		`- item\n  ~~~\n${b}\n  ~~~\n${a}\n`,
+		`- item\n\n  \`\`\`\n${b}\n  \`\`\`\n${a}\n`,
+		// A no-break space is text to CommonMark, not a blank, so its line ends the item too.
+		`- item\n\n  ~~~\n \n  \`\`\`research-memo\n${indented(json(b))}\n  \`\`\`\n  ~~~\n${a}\n`,
+	])
+		assert.deepEqual(parseMemo(doc), { ok: false, reason: "ambiguous_fence", field: null }, doc.slice(0, 30));
+	// The cost: a fence indented at the top level whose lines are indented less than it is refused the same way.
+	assert.deepEqual(parseMemo(`  ~~~\n${b}\n  ~~~\n\n${md}`), { ok: false, reason: "ambiguous_fence", field: null });
+	// A fence in a list item whose lines keep the item's indent, blank lines included, reads as CommonMark reads it.
+	assert.equal(buyer(parseMemo(`1. Run the test:\n\n   \`\`\`sh\n   node test.ts\n\n   echo done\n   \`\`\`\n\n${md}`)), memoOf(md).buyer);
+});
+
 test("memo text is at most 2,000 characters that Postgres stores as given: well-formed UTF-16 with no NUL", () => {
 	const md = fixture("data-digest.md");
 	const withBuyer = (buyer: string) => {
