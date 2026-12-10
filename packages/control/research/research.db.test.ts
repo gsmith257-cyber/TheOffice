@@ -216,6 +216,97 @@ test("a registration under an experiment id that a bare treasury experiment hold
 	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(idea, { experiment: bare }), T1), { ok: false, reason: "experiment_id_taken", field: bare });
 });
 
+test("V1: racing registrations each take the chain heads first, so the Test limit holds", async () => {
+	const { w: c, lead: l } = await company();
+	// The first registration opens the research business, so the race is over the limit alone.
+	ok(await registerExperiment(s.control, l, operating, registration(await modeled(DIGEST, l)), T1));
+	const ideas: IdeaId[] = [];
+	for (let i = 0; i < 4; i++) ideas.push(await modeled(DIGEST, l));
+	const pool = lockingPool();
+	try {
+		const held = await holdChainHeads(pool);
+		const racing = ideas.map((idea) => registerExperiment(pool, l, operating, registration(idea), T1));
+		await waiting(ideas.length);
+		await held.release();
+		const results = await Promise.all(racing);
+		assert.deepEqual(results.map((r) => (r.ok ? "ok" : `${r.reason} ${r.field}`)).sort(), ["ok", "ok", "stage_full test", "stage_full test"]);
+	} finally {
+		await close(pool);
+	}
+	assert.equal(await count("experiment x join idea i on i.id = x.idea where i.entity = $1", [c.entity]), operating.loop.wip.test);
+});
+
+// Revenue of $50 and acquisition of $12 for one venture, with $3 of shared overhead and the cash side of each, posted
+// as one journal entry on the table owner's session.
+async function ledger(c: Awaited<ReturnType<typeof world>>, business: string) {
+	const lines = [["1000", 5_000], ["4000", -5_000], ["5200", 1_200], ["1000", -1_200], ["6000", 300], ["1000", -300]] as const;
+	const source = (await s.admin.query("select id from event where entity = $1 order by seq limit 1", [c.entity])).rows[0].id;
+	const entry = newId("journal_entry");
+	const k = await s.admin.connect();
+	try {
+		await k.query("begin");
+		await k.query("insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo) values ($1, $2, $3, $4, $5, $6, 'fixture')", [entry, c.entity, T0.slice(0, 10), T0.slice(0, 7), source, c.policyId]);
+		for (const [i, [account, cents]] of lines.entries()) await k.query("insert into posting (entry, line, account, business, amount_cents) values ($1, $2, $3, $4, $5)", [entry, i + 1, account, business, cents]);
+		await k.query("commit");
+	} finally {
+		k.release();
+	}
+}
+
+test("V4: a venture's contribution is its revenue less refunds and direct costs, accounts 4000 to 5400", async () => {
+	const { w: c } = await company();
+	await fund(c, 30_000, T0);
+	const biz = await c.business();
+	await ledger(c, biz);
+	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, [], T1));
+	assert.deepEqual(memo.ventures, [{ business: biz, state: "incubating", contribution_cents: 3_800 }]);
+});
+
+test("V5: only incubating ventures count against the live-pilot limit", async () => {
+	const { w: c, lead: l } = await company();
+	await fund(c, 30_000, T0);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Operating', 'operating')", [newId("business"), c.entity]);
+	const idea = await pitched(await modeled(DIGEST, l));
+	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(idea, 1_000, 0, 2_000, 0)], T1));
+	assert.deepEqual(memo.live_pilots, { limit: operating.loop.wip.live_pilots, incubating: 0 });
+	assert.deepEqual(memo.ranking.map((r) => [r.subject, r.flags]), [[idea, []], [HOLD, []]]);
+});
+
+test("V7: a memo filed archived needs no room in Screen", async () => {
+	const { lead: l } = await company();
+	const full = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, screen: 0 } } };
+	assert.deepEqual(await importMemo(s.control, l, full, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }), { ok: false, reason: "stage_full", field: "screen" });
+	assert.equal(ok(await importMemo(s.control, l, full, { source: `research/idea-${++n}.md`, markdown: fixture("phone-concierge.md"), at: T0 })).stage, "archived");
+});
+
+test("V9: control may move an idea but never rewrite its facts", async () => {
+	const { lead: l } = await company();
+	const idea = await modeled(DIGEST, l);
+	const c = await s.control.connect();
+	try {
+		await assert.rejects(c.query("update idea set facts = '{}' where id = $1", [idea]), { code: "42501" });
+	} finally {
+		c.release();
+	}
+});
+
+test("V10: an idea that needs exactly the owner's monthly minutes moves to Model", async () => {
+	const { lead: l } = await company();
+	const limit = operating.loop.owner_minutes_per_idea_per_month;
+	const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: variant((m) => (m.owner_minutes_per_month = limit)), at: T0 }));
+	ok(await moveIdea(s.control, l, operating, { idea, to: "model" }));
+});
+
+test("V11: a rate exactly at the policy's limit registers, and one basis point over it is refused", async () => {
+	const { lead: l } = await company();
+	const idea = await modeled(DIGEST, l);
+	const limits = (fail: number, pass: number) => ({ ...operating, experiments: { ...operating.experiments, max_false_fail_bps: fail, max_false_pass_bps: pass } });
+	// The example design: 969 and 956 basis points.
+	assert.deepEqual(await registerExperiment(s.control, l, limits(969, 955), registration(idea), T1), { ok: false, reason: "false_pass_above_limit", field: "956" });
+	assert.deepEqual(await registerExperiment(s.control, l, limits(968, 956), registration(idea), T1), { ok: false, reason: "false_fail_above_limit", field: "969" });
+	assert.deepEqual(ok(await registerExperiment(s.control, l, limits(969, 956), registration(idea), T1)).false_pass_bps, 956);
+});
+
 test("Unit: an experiment with a false-pass or false-fail rate above 20% is refused, at the limit the policy sets", async () => {
 	const idea = await modeled();
 	const before = [await count("experiment"), await count("forecast"), await count("ceiling")];

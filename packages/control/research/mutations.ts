@@ -74,7 +74,7 @@ const all: Mutation[] = [
 		also: { from: 'if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "test.spend_ceiling_cents" };', to: "" },
 	},
 	{ name: "a registration uses the facts it read before the lock without reading them again", file: R, from: 'if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);', to: "" },
-	{ name: "registration ignores the Test limit", file: R, from: 'await room(c, ctx.entity, "test", policy);', to: "" },
+	{ name: "V2 registration ignores the Test limit", file: R, from: 'await room(c, ctx.entity, "test", policy);', to: "" },
 	{ name: "a capital memo may name a subject twice", file: C, from: 'if (options.some((p) => p.subject === o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };', to: "" },
 	{ name: "a CRLF memo is read as it is", file: M, from: 'markdown.replace(/\\r\\n/g, "\\n").split("\\n")', to: 'markdown.split("\\n")' },
 	{ name: "a memo block inside another fence is read", file: M, from: "} else open.lines?.push(line);", to: '} else if (line === "```research-memo") open = { fence: "```", lines: [] };\n\t\telse open.lines?.push(line);' },
@@ -93,6 +93,20 @@ const all: Mutation[] = [
 		},
 	},
 	{ name: "Test's limit counts ideas, not experiments", file: R, from: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\",", to: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\"," },
+	// The first verification's plants, V1 to V14. V2 is above.
+	{ name: "V1 research transactions skip lock_chain_heads", file: R, from: '\t\t\tawait c.query("select lock_chain_heads()");\n', to: "" },
+	{ name: "V3 the memo cites the oldest treasury review", file: C, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq asc limit 1" },
+	{ name: "V4 contribution reads every account", file: C, from: "p.account between '4000' and '5400'", to: "p.account between '1000' and '9999'" },
+	{ name: "V5 live pilots count every venture", file: C, from: 'ventures.rows.filter((v) => v.state === "incubating").length', to: "ventures.rows.length" },
+	{ name: "V6 the live-pilot flag applies to expansions", file: C, from: 'if (r.subject.startsWith("idea_") && pilots <= 0)', to: "if (pilots <= 0)" },
+	{ name: "V7 an archived import needs room in Screen", file: R, from: 'if (!archived) await room(c, ctx.entity, "screen", policy);', to: 'await room(c, ctx.entity, "screen", policy);' },
+	{ name: "V8 a registration may be half-written", file: SQL, from: "num_nulls(idea, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) in (0, 6)", to: "true" },
+	{ name: "V9 control may rewrite an idea's facts", file: "db/grants.sql", from: "grant select, insert, update (stage, archived_reason) on table idea to office_control;", to: "grant select, insert, update on table idea to office_control;" },
+	{ name: "V10 owner minutes at the limit are refused", file: R, from: "m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month", to: "m.owner_minutes_per_month >= policy.loop.owner_minutes_per_idea_per_month" },
+	{ name: "V11 a rate of exactly the limit is refused", file: R, from: "if (rates.false_pass_bps > policy.experiments.max_false_pass_bps)", to: "if (rates.false_pass_bps >= policy.experiments.max_false_pass_bps)" },
+	{ name: "V12 rates round down", file: P, from: "Math.ceil(x * 10_000 - 1e-9)", to: "Math.floor(x * 10_000)" },
+	{ name: "V13 Model's limit is not checked", file: R, from: 'model: { from: ["screen"], wip: "model", guard: screened },', to: 'model: { from: ["screen"], wip: null, guard: screened },' },
+	{ name: "V14 the research lead may file the capital memo", file: C, from: 'await actingAs(c, ctx, ["ceo"]);', to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
