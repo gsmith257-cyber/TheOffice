@@ -30,8 +30,8 @@ const all: Mutation[] = [
 	{
 		name: "an agent-supplied rate replaces the computed one",
 		file: R,
-		from: "const rates = ratesBps(design);",
-		to: "const rates = { ...ratesBps(design), ...Object.fromEntries(Object.entries(raw as object).filter(([k]) => RATE.test(k))) };",
+		from: 'const rates = ratesBps(design);\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["research_lead"]);',
+		to: 'const rates = { ...ratesBps(design), ...Object.fromEntries(Object.entries(raw as object).filter(([k]) => RATE.test(k))) };\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["research_lead"]);',
 		also: { from: 'if (RATE.test(k)) return { ok: false, reason: "rate_supplied", field: k };', to: "if (RATE.test(k)) continue;" },
 	},
 	{ name: "a metric with no power function is taken as paid acquisition", file: R, from: 'metric: (v) => typeof v === "string" && hasPower(v),', to: 'metric: (v) => typeof v === "string",' },
