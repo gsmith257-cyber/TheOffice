@@ -10,7 +10,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BoardPolicy, parseBoardPolicy } from "../../core/infra/board.ts";
 import type { Applier, ApplyCall } from "../../core/infra/grant.ts";
-import { parseResourceId, type ResourceId } from "../../core/infra/plan.ts";
+import { parsePlan, parseResourceId, planDigest, type ResourceId } from "../../core/infra/plan.ts";
 import { type BusinessId, type ChangePlanId, type LegalEntityId, newId, type RoleId, type TaskId, type TicketId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
@@ -133,10 +133,10 @@ async function world(opts: { tz?: string } = {}) {
 type W = Awaited<ReturnType<typeof world>>;
 
 // The board's two of three, then the routed spend approver, then treasury.
-async function approved(w: W, plan: ChangePlanId, spender: RoleId = w.role.ceo) {
+async function approved(w: W, plan: ChangePlanId, spender: RoleId = w.role.ceo, until: Instant = WEEK) {
 	ok(await w.x.vote({ plan, by: w.role.controller, ballot: { vote: "approve" }, at: T1 }));
 	assert.equal(ok(await w.x.vote({ plan, by: w.role.independent_reviewer, ballot: { vote: "approve" }, at: T1 })).state, "approved");
-	ok(await w.x.decideSpend({ plan, approver: spender, outcome: approve(), at: T1 }));
+	ok(await w.x.decideSpend({ plan, approver: spender, outcome: approve(until), at: T1 }));
 }
 
 test("PR-09b Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
@@ -309,13 +309,13 @@ const reservationsOf = async (plan: ChangePlanId) =>
 	(await s.admin.query("select r.state from reservation r join action_request q on q.id = r.action_request where q.action ->> 'plan' = $1 order by r.month nulls first", [plan])).rows.map((r) => r.state);
 const resultsOf = async (plan: ChangePlanId) => (await s.admin.query("select count(*)::int as n from change_result where plan = $1", [plan])).rows[0].n;
 
-// A company plan delegated to the platform worker until a day after T1. Each $39 plan fits the $60 tools envelope
-// once, so a second one takes the pilot envelope.
-async function delegated(w: W, over: Record<string, unknown> = {}, category: Category = "tools") {
+// A company plan delegated to the platform worker until `until`, a day after T1 unless the test says. Each $39 plan
+// fits the $60 tools envelope once, so a second one takes the pilot envelope.
+async function delegated(w: W, over: Record<string, unknown> = {}, category: Category = "tools", until: Instant = hoursAfter(T1, 24)) {
 	const sub = ok(await w.submit(over, category));
 	await approved(w, sub.plan);
 	const reserved = ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
-	ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 24), at: T1 }));
+	ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: until, at: T1 }));
 	return { plan: sub.plan, request: reserved.request };
 }
 
@@ -343,10 +343,11 @@ test("PR-09b B1: an owner stop or a hold over the plan stops its change before t
 	}
 });
 
-// A venture plan delegated by its GM to its own worker until a day after T1.
-async function delegatedVenture(w: W) {
+// A venture plan delegated by its GM to its own worker until a day after T1. Its director approved the spend until
+// `until`.
+async function delegatedVenture(w: W, until: Instant = WEEK) {
 	const sub = ok(await w.submit({ business: w.business }, "pilot"));
-	await approved(w, sub.plan, w.role.director);
+	await approved(w, sub.plan, w.role.director, until);
 	ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
 	ok(await w.x.delegate({ plan: sub.plan, by: w.role.gm, worker: w.ventureWorker, expires_at: hoursAfter(T1, 24), at: T1 }));
 	return sub.plan;
@@ -508,4 +509,173 @@ test("PR-09b S6 (D5): a venture's plan cites an S1 ticket of its own venture, an
 	assert.equal(reason(await w.x.approveIncident({ plan: venture.plan, by: w.role.ceo, at: T1 })), "other_business");
 	const company = ok(await w.submit({ incident: ticket }));
 	assert.equal(ok(await w.x.approveIncident({ plan: company.plan, by: w.role.ceo, at: T1 })).ticket, ticket);
+});
+
+test("PR-09b NS1: the daily run neither expires nor frees a plan while a change is in flight, and the change's result then applies it", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
+	let during: unknown[] = [];
+	// The provider call straddles the plan's expiry: the daily run comes while Azure is still working.
+	const slow: Applier = {
+		async apply(c) {
+			during = [ok(await w.x.expire({ at: hoursAfter(T1, 5) })), await w.stateOf(plan), await reservationsOf(plan)];
+			return fakeAzure().apply(c);
+		},
+	};
+	const done = ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: slow, at: hoursAfter(T1, 4) }));
+	assert.deepEqual(during, [[], "delegated", ["open", "open", "open"]]);
+	assert.deepEqual([done.state, await reservationsOf(plan)], ["applied", ["open", "open", "open"]]);
+});
+
+test("PR-09b NS1: a change whose call never answered keeps its plan's cost past the plan's expiry, until its result is recorded", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
+	const lost: Applier = {
+		async apply() {
+			throw new Error("Azure never answered");
+		},
+	};
+	await assert.rejects(w.x.apply({ worker: w.platformWorker, target: start, applier: lost, at: hoursAfter(T1, 1) }), /never answered/);
+	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 6) })), []);
+	assert.deepEqual([await w.stateOf(plan), await reservationsOf(plan)], ["delegated", ["open", "open", "open"]]);
+	// The executor's reconciliation (PR-12h) records the call's result: it failed, so the next daily run expires the
+	// plan and frees its cost.
+	await s.admin.query("insert into change_result (plan, resource, change, worker, receipt, outcome, applied_at) values ($1, $2, 'start', $3, 'arm-op-lost', 'failed', $4)", [plan, server, w.platformWorker, hoursAfter(T1, 6)]);
+	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 7) })), [plan]);
+	assert.deepEqual([await w.stateOf(plan), await reservationsOf(plan)], ["expired", ["released", "released", "released"]]);
+});
+
+test("PR-09b NS1: a plan that fails while another of its changes is in flight keeps its cost, and the change that lands keeps it", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" });
+	let during: unknown[] = [];
+	// While Azure starts the server, the vault's create fails.
+	const slow: Applier = {
+		async apply(c) {
+			const vaultFailed = ok(await w.x.apply({ worker: w.platformWorker, target: { resource: vault, change: "create", size: "standard" }, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) }));
+			during = [vaultFailed.state, await reservationsOf(plan)];
+			return fakeAzure().apply(c);
+		},
+	};
+	const done = ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: slow, at: hoursAfter(T1, 1) }));
+	assert.deepEqual(during, ["failed", ["open", "open", "open"]]);
+	assert.deepEqual([done.outcome, done.state, await reservationsOf(plan)], ["succeeded", "failed", ["open", "open", "open"]]);
+	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 2) })), []);
+	assert.deepEqual(await reservationsOf(plan), ["open", "open", "open"]);
+});
+
+test("PR-09b NS2 (G-20): a revoked delegation of the grant's issuer or of the spend approver, or a spend approval past its expiry, stops the change before the applier", async () => {
+	// A venture's plan: its director approves the spend, and its GM issues the grant. Each acts under its own kind, so
+	// the issuer's spend delegation and the approver's infra delegation do not stop the change.
+	const revoke = (title: RoleTitle, kind: string) => async (w: W) => ok(await w.a.delegate(signDocument({ role: w.role[title], kind, scope: { entity: w.entity }, limits: {}, version: 2, revoked: true }, owner.privateKey)));
+	const decisionOf = async (plan: ChangePlanId) => (await s.admin.query("select d.id from decision d join action_request q on q.id = d.action_request where q.action ->> 'plan' = $1", [plan])).rows[0].id;
+	for (const [name, until, change, want] of [
+		["the issuer's infra delegation revoked", WEEK, revoke("gm", "infra"), async (w: W) => [{ blocker: "delegation_revoked", role: w.role.gm }]],
+		["the spend approver's spend delegation revoked", WEEK, revoke("director", "spend"), async (w: W) => [{ blocker: "delegation_revoked", role: w.role.director }]],
+		["the spend approval past its expiry", hoursAfter(T1, 2), async () => {}, async (_: W, plan: ChangePlanId) => [{ blocker: "approval_expired", decision: await decisionOf(plan) }]],
+		["the issuer's spend delegation revoked", WEEK, revoke("gm", "spend"), async () => null],
+		["the spend approver's infra delegation revoked", WEEK, revoke("director", "infra"), async () => null],
+	] as const) {
+		const w = await world();
+		const plan = await delegatedVenture(w, until);
+		await change(w);
+		const azure = fakeAzure();
+		const r = await w.x.apply({ worker: w.ventureWorker, target: start, applier: azure, at: hoursAfter(T1, 3) });
+		const blockers = await want(w, plan);
+		const expected = blockers ? ["blocked", blockers, 0, "delegated"] : ["ok", undefined, 1, "applied"];
+		assert.deepEqual([reason(r), r.ok ? undefined : r.blockers, azure.calls.length, await w.stateOf(plan)], expected, name);
+	}
+});
+
+// A NewPlan for authority.submit, as infra's submit builds one, with its digest given to forge one. Its store writes
+// the plan with that digest.
+function newPlan(w: W, over: Record<string, unknown> = {}, digest?: string) {
+	const parsed = parsePlan(w.plan(over));
+	const body = parsed.ok ? parsed.value : assert.fail(parsed.errors.join("; "));
+	const id = newId("change_plan") as ChangePlanId;
+	const d = digest ?? planDigest(body);
+	const store = async (c: import("pg").PoolClient) => {
+		await c.query("insert into change_plan (id, business, requester, entity, digest, body, submitted_at) values ($1, $2, $3, $4, $5, $6, $7)", [id, body.business, w.role.platform_lead, body.entity, d, body, T1]);
+	};
+	return { id, digest: d, body, store };
+}
+const draftOf = (w: W, p: { id: ChangePlanId; body: { business: BusinessId | null } }) => ({ kind: "infra.change", entity: w.entity, business: p.body.business, plan: p.id, category: "tools", ceilings: [], expires_at: "2026-12-31T00:00:00.000Z" });
+const countOf = async (sql: string, values: unknown[]) => (await s.admin.query(sql, values)).rows[0].n as number;
+const plansOf = (w: W) => countOf("select count(*)::int as n from change_plan where entity = $1", [w.entity]);
+const requestsOf = (plan: ChangePlanId) => countOf("select count(*)::int as n from action_request where action ->> 'plan' = $1", [plan]);
+
+test("PR-09b NS3: authority stores a new plan only under its body's own digest", async () => {
+	const w = await world();
+	const forged = newPlan(w, {}, "d".repeat(64));
+	assert.equal(reason(await w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, forged), at: T1 }, forged)), "digest_mismatch");
+	assert.deepEqual([await plansOf(w), await requestsOf(forged.id)], [0, 0]);
+	const real = newPlan(w);
+	ok(await w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, real), at: T1 }, real));
+	const row = (await s.admin.query("select digest from change_plan where id = $1", [real.id])).rows[0];
+	const req = (await s.admin.query("select action ->> 'plan_digest' as digest from action_request where action ->> 'plan' = $1", [real.id])).rows[0];
+	assert.deepEqual([row.digest, req.digest], [planDigest(real.body), planDigest(real.body)]);
+});
+
+test("PR-09b NS4: an infra.change draft is accepted only with the new plan it names, and a plan is requested once", async () => {
+	const w = await world();
+	const stored = ok(await w.submit());
+	const submit = (draft: unknown, plan?: ReturnType<typeof newPlan>) => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft, at: T1 }, plan);
+	// request_action, or any caller that brings no plan, opens no request, even for a stored plan.
+	assert.equal(reason(await submit(draftOf(w, { id: stored.plan, body: { business: null } }))), "plan_required");
+	// A new plan that is not the one the draft names is refused, and stored nowhere.
+	const other = newPlan(w, { rollback: "other" });
+	assert.equal(reason(await submit({ ...draftOf(w, other), plan: stored.plan }, other)), "unknown_plan");
+	// A new plan that reuses a stored plan's id is refused.
+	const reused = { ...newPlan(w, { rollback: "reused" }), id: stored.plan };
+	assert.equal(reason(await submit(draftOf(w, reused), reused)), "plan_exists");
+	assert.deepEqual([await requestsOf(stored.plan), await plansOf(w)], [1, 1]);
+});
+
+test("PR-09b N4: a new plan of another entity, or of a business other than its draft's, is refused and stored nowhere", async () => {
+	const w = await world();
+	const other = newId("legal_entity") as LegalEntityId;
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	const foreign = newPlan(w, { entity: other });
+	const venture = newPlan(w, { business: w.business });
+	const submit = (draft: unknown, plan: ReturnType<typeof newPlan>) => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft, at: T1 }, plan);
+	assert.equal(reason(await submit(draftOf(w, foreign), foreign)), "unknown_plan");
+	assert.equal(reason(await submit({ ...draftOf(w, venture), business: null }, venture)), "unknown_plan");
+	assert.deepEqual([await countOf("select count(*)::int as n from change_plan where entity = $1 or entity = $2", [w.entity, other]), await requestsOf(foreign.id), await requestsOf(venture.id)], [0, 0, 0]);
+});
+
+test("PR-09b N2: a plan frees its months latest first, each under its own key, so a retry releases what is left", async () => {
+	const w = await world();
+	const { plan } = await delegated(w);
+	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) })).state, "failed");
+	const released = (
+		await s.admin.query(
+			"select e.payload ->> 'id' as key, r.id, r.month::text as month from event e join reservation r on r.id = e.payload ->> 'reservation' where e.entity = $1 and e.type = 'reservation.released' order by e.seq",
+			[w.entity],
+		)
+	).rows;
+	assert.equal(released.length, 3);
+	assert.deepEqual(
+		released.map((x) => x.month),
+		released.map((x) => x.month).sort((a, b) => b.localeCompare(a)),
+	);
+	assert.deepEqual(
+		released.map((x) => x.key),
+		released.map((x) => `${plan}/free/${x.id}`),
+	);
+});
+
+test("PR-09b N3: a board seat, or the CEO on the S1 path, with a spend delegation and no infra one is refused", async () => {
+	const w = await world();
+	const only = async (title: RoleTitle) => {
+		const role = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, null, $2)", [role, title]);
+		ok(await w.a.delegate(signDocument({ role, kind: "spend", scope: { entity: w.entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+		return role;
+	};
+	const sub = ok(await w.submit());
+	assert.equal(reason(await w.x.vote({ plan: sub.plan, by: await only("controller"), ballot: { vote: "approve" }, at: T1 })), "no_delegation");
+	const ticket = newId("ticket") as TicketId;
+	await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $2, $3, 'S1')", [ticket, w.business, w.role.gm]);
+	const s1 = ok(await w.submit({ incident: ticket }));
+	assert.equal(reason(await w.x.approveIncident({ plan: s1.plan, by: await only("ceo"), at: T1 })), "no_delegation");
 });
