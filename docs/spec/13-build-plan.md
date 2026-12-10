@@ -271,7 +271,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: in SendGrid's sandbox mode, send one message and one confirmation link, and record the request and the answer.
 - [ ] Perf: none.
 
-Until the authority's `launch` source is wired from the venture's declared offer, production sends only confirmation links. A `mail.send` cannot say whether it is a campaign, and `launchBlockers` takes an offer that no registry maps to a business yet, so every other new message is refused with `launch_gate`, as [legal and compliance](11-legal-compliance.md#what-is-not-wired-yet) says. The recommended follow-up entry adds a `purpose` to `mail.send`, `transactional` or `campaign`, under the digest. A transactional message names an order or charge of that customer, which the authority resolves as it resolves a refund's original charge, and only a campaign asks the gate.
+Nothing records a pending contact yet, so production sends no customer message, and once the contact-change action lands it sends only confirmation links until the authority's `launch` source is wired from the venture's declared offer. A `mail.send` cannot say whether it is a campaign, and `launchBlockers` takes an offer that no registry maps to a business yet, so every other new message is refused with `launch_gate`, as [legal and compliance](11-legal-compliance.md#what-is-not-wired-yet) says. The recommended follow-up entry adds a `purpose` to `mail.send`, `transactional` or `campaign`, under the digest. A transactional message names an order or charge of that customer, which the authority resolves as it resolves a refund's original charge, and only a campaign asks the gate.
 
 ## PR-12: Runner and model gateway
 
