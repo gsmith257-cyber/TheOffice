@@ -4,7 +4,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/brain/brain.db.test.ts
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before } from "node:test";
@@ -517,6 +517,47 @@ test("Unit: transition tells a role nothing of a claim it may not read: a missin
 	assert.equal(await verify(role.workerA, proposed), "unknown_claim");
 	// A verifier learns the state.
 	assert.equal(await verify(role.directorA, verified), "wrong_state");
+});
+
+test("Unit: an act outside the lifecycle is refused invalid_act, not thrown", async () => {
+	const { b } = await setup();
+	const claim = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/acts.md`, A, "Acts", "Candle acts note."));
+	for (const act of ["bogus", "toString", "__proto__"]) assert.equal(reason(await b.transition({ role: role.directorA, claim, act: act as never, at: T0 })), "invalid_act", act);
+});
+
+test("Unit: a commit that repeats another commit's Event trailer is malformed, and the event keeps naming the first commit", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const w: Write = { event: newId("event"), type: "claim.proposed", actor: role.gmA, claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/dup.md`, scope: A, business: biz.a, act: "propose", from: null, to: "proposed" };
+	const first = (await git.write(await git.head(), { "junk.txt": "1" }, messageOf(w), T0)) as string;
+	const again = (await git.write(first, { "junk.txt": "2" }, messageOf(w), T0)) as string;
+	assert.deepEqual(await b.replay(), { events: [w.event], malformed: [again] }, "both commits in one replay");
+	const later = (await git.write(again, { "junk.txt": "3" }, messageOf(w), T0)) as string;
+	assert.deepEqual(await b.replay(), { events: [], malformed: [later] }, "a repeat after the event was appended");
+	assert.deepEqual((await s.admin.query("select payload ->> 'commit' as c from event where id = $1", [w.event])).rows.map((r) => r.c), [first]);
+	const alerts = (await s.admin.query("select payload from event where type = 'brain.commit_malformed' and payload ->> 'commit' = any($1) order by seq", [[again, later]])).rows;
+	assert.deepEqual(alerts.map((r) => [r.payload.commit, r.payload.errors]), [[again, ["Event repeats another commit's"]], [later, ["Event repeats another commit's"]]]);
+});
+
+test("Unit: a ref lock held for over a minute comes back locked, writes nothing, and the write lands once the lock is cleared", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const head = await git.head();
+	const lock = join(dir, "refs", "heads", "main.lock");
+	writeFileSync(lock, "");
+	const old = new Date(Date.now() - 61_000);
+	utimesSync(lock, old, old);
+	const d = draft(`${A}/offer/stale-lock.md`, A, "Stale lock", "Candles behind a stale lock.");
+	assert.equal(reason(await b.propose({ role: role.gmA, draft: d, at: T0 })), "locked");
+	assert.equal(await git.head(), head);
+	rmSync(lock);
+	value(await b.propose({ role: role.gmA, draft: d, at: T0 }));
+});
+
+test("Unit: control returns at most limit hits, whatever the worker sends", async () => {
+	const { b } = await setup((w) => ({ ...w, search: (q) => w.search({ ...q, limit: 100 }) }));
+	for (const n of ["one", "two", "three"]) await publish(b, role.gmA, role.directorA, draft(`${A}/offer/many-${n}.md`, A, `Many ${n}`, `Candle many ${n}.`));
+	assert.equal(value(await b.search({ role: role.gmA, scopes: [A], query: "candle many", limit: 2, mode: "current", at: T0 })).hits.length, 2);
 });
 
 test("G-45: a claim one day past review_by is absent from search, its README and a current-mode read", async () => {

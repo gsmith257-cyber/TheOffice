@@ -58,7 +58,9 @@ export type Refusal =
 	| "forbidden_scope"
 	| "not_current"
 	| "invalid_limit"
-	| "conflict";
+	| "invalid_act"
+	| "conflict"
+	| "locked";
 export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal; errors?: string[] };
 export type Mode = "current" | "historical";
 
@@ -111,6 +113,7 @@ const TRAILERS = { Event: "event", Type: "type", Actor: "actor", Claim: "claim",
 const businessOf = (s: Scope) => (s.kind === "venture" ? s.business : null);
 // The root commit writes the layout and is the only commit with no trailers.
 const LAYOUT_MESSAGE = "brain: layout\n";
+const STALE_LOCK_MS = 60_000;
 
 export function messageOf(w: Write): string {
 	const lines = Object.entries(TRAILERS).map(([k, f]) => `${k}: ${w[f] ?? "none"}`);
@@ -307,7 +310,9 @@ export function brain(cfg: Config) {
 		const found = scanned.flatMap(([p, t]) => scan(t).map((rule) => `${p}: ${rule}`));
 		if (found.length) refuse("scan", found);
 		await cfg.beforeWrite?.();
-		const id = (await git.write(s.head, files, message, at)) ?? refuse("conflict");
+		// A lock older than a minute is a writer that died while moving the branch: no retry clears it, the runbook does
+		// (infra/brain/README.md).
+		const id = (await git.write(s.head, files, message, at)) ?? refuse(((await git.lockAge()) ?? 0) > STALE_LOCK_MS ? "locked" : "conflict");
 		await cfg.afterCommit?.(id);
 		await append(write, id);
 		// The index is derived: a worker that misses this sync catches up at its next sync or its nightly rebuild.
@@ -352,6 +357,7 @@ export function brain(cfg: Config) {
 
 	type Move = { role: RoleId | null; claim: MemoryClaimId; act: Act; at: Instant; review_by?: string; by?: MemoryClaimId };
 	async function transitionIn(m: Move) {
+		if (!isAct(m.act)) refuse("invalid_act");
 		const reader = m.role === null ? null : await readerOf(m.role);
 		const s = await snapshot();
 		const found = (await claimIndex(s)).byId.get(m.claim);
@@ -379,21 +385,33 @@ export function brain(cfg: Config) {
 	}
 
 	// Appends the event of each write commit that lacks one, in commit order. A commit that is neither the layout nor a
-	// well-formed write is skipped, with one brain.commit_malformed alert naming it, however many replays find it.
+	// well-formed write is skipped, with one brain.commit_malformed alert naming it, however many replays find it. So is a
+	// commit whose Event trailer names an event that an earlier commit names, or that was appended for another commit.
 	async function replayIn(): Promise<{ events: string[]; malformed: string[] }> {
-		const writes: { w: Write; commit: string }[] = [];
-		const bad: { commit: string; errors: string[] }[] = [];
+		const log: { commit: string; r: ReturnType<typeof writeOf> }[] = [];
 		for (const [i, c] of (await git.log()).entries()) {
 			if (i === 0 && c.message === LAYOUT_MESSAGE) continue;
-			const r = writeOf(c.message);
-			if (r.ok) writes.push({ w: r.value, commit: c.id });
-			else bad.push({ commit: c.id, errors: r.errors });
+			log.push({ commit: c.id, r: writeOf(c.message) });
+		}
+		// The commit each event id belongs to: the one its appended event names, else the first commit that names it.
+		const ids = log.flatMap(({ r }) => (r.ok ? [r.value.event] : []));
+		const owner = new Map<string, string | null>((await pool.query("select id, payload ->> 'commit' as commit from event where id = any($1)", [ids])).rows.map((e) => [e.id, e.commit]));
+		const appended = new Set(owner.keys());
+		const writes: { w: Write; commit: string }[] = [];
+		const bad: { commit: string; errors: string[] }[] = [];
+		for (const { commit, r } of log) {
+			if (!r.ok) bad.push({ commit, errors: r.errors });
+			else if (owner.has(r.value.event) && owner.get(r.value.event) !== commit) bad.push({ commit, errors: ["Event repeats another commit's"] });
+			else if (!appended.has(r.value.event)) {
+				owner.set(r.value.event, commit);
+				writes.push({ w: r.value, commit });
+			}
 		}
 		const alerts = bad.map((x) => [alertId(x.commit), x] as const);
-		const have = new Set((await pool.query("select id from event where id = any($1)", [[...writes.map((x) => x.w.event), ...alerts.map(([id]) => id)]])).rows.map((r) => r.id));
+		const have = new Set((await pool.query("select id from event where id = any($1)", [alerts.map(([id]) => id)])).rows.map((r) => r.id));
 		const events: string[] = [];
 		const malformed: string[] = [];
-		for (const x of writes) if (!have.has(x.w.event) && (await append(x.w, x.commit))) events.push(x.w.event);
+		for (const x of writes) if (await append(x.w, x.commit)) events.push(x.w.event);
 		for (const [id, x] of alerts) if (!have.has(id) && (await appendEvent(id, "brain.commit_malformed", null, x, null))) malformed.push(x.commit);
 		return { events, malformed };
 	}

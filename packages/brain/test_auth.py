@@ -240,6 +240,14 @@ class Endpoints(unittest.TestCase):
         self.assertEqual(asked, [f"https://login.microsoftonline.com/{TENANT}/discovery/v2.0/keys"])
         self.assertEqual(POLICY.issuer, f"https://login.microsoftonline.com/{TENANT}/v2.0")
 
+    def test_only_a_bearer_token_is_checked(self) -> None:
+        with mock.patch("auth.fetch_keys", lambda url: JWKS):
+            authorize = authorizer(POLICY, now=lambda: NOW)
+        token = sign({"alg": "RS256", "kid": "k1"}, GOOD, KEY)
+        self.assertTrue(authorize(f"bearer {token}"))
+        for header in (f"Basic {token}", f"Token {token}", token, None):
+            self.assertFalse(authorize(header), header)
+
 
 class Server(unittest.TestCase):
     def setUp(self) -> None:

@@ -69,6 +69,7 @@ A builder never runs these: they need the production subscription.
 3. Deploy: `az deployment group create --resource-group <group> --template-file infra/brain/main.json --parameters environmentName=<environment> environmentPrincipalId=<its identity's object id> environmentSubnetId=<its subnet's resource id> controlPrincipalId=<control's identity's object id> workerAudience=<the worker application's client id> workerImage=<image>`. control asks for its token with the `workerResource` output as the resource.
 4. Initialize the repository from control: control's first start runs `open`, which creates `brain.git` with the layout's README files on the share.
 5. Check the boundary: from a shell in the worker's replica, a write under `/brain` fails with a read-only error, and its only route out is to `login.microsoftonline.com`, by the environment's network rule, which PR-18 sets. A request to the worker from any other app, or with no token, is answered 401.
+6. When writes come back `locked`: `brain.git/refs/heads/main.lock` on the share is over a minute old, left by a control process that died while it moved the branch, and every write is refused until it goes. No event is raised for it. Stop every control replica, or check that none is writing, then delete that one file from a shell in a control replica (the worker's mount is read-only). Start control again: its `open` replays any commit whose event is missing, and the next write lands.
 
 ## Not here yet
 

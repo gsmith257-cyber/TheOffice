@@ -3,12 +3,14 @@
 // half-written: a crash before the ref moves leaves only unreachable objects, and a crash after it leaves a commit whose
 // event the replay appends.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const BRANCH = "refs/heads/main";
 const IDENTITY = { GIT_AUTHOR_NAME: "brain-publisher", GIT_AUTHOR_EMAIL: "brain-publisher", GIT_COMMITTER_NAME: "brain-publisher", GIT_COMMITTER_EMAIL: "brain-publisher" };
+// git's messages in English whatever the host's locale, for the one that write() reads.
+const ENV = { GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" };
 
 export type Commit = { id: string; message: string };
 
@@ -16,7 +18,7 @@ export function repo(dir: string) {
 	function git(args: readonly string[], opts: { input?: string; env?: Record<string, string>; allow?: number[] } = {}): Promise<{ code: number; out: string; err: string }> {
 		return new Promise((resolve, reject) => {
 			const p = spawn("git", ["-c", `safe.directory=${dir}`, "--git-dir", dir, ...args], {
-				env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", ...IDENTITY, ...opts.env },
+				env: { ...process.env, ...ENV, GIT_TERMINAL_PROMPT: "0", ...IDENTITY, ...opts.env },
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 			const out: Buffer[] = [];
@@ -47,6 +49,11 @@ export function repo(dir: string) {
 			const r = await git(["rev-parse", "--verify", "--quiet", BRANCH], { allow: [1] });
 			return r.code === 0 ? r.out.trim() : null;
 		},
+		// How long the branch's lock file has existed, in milliseconds, or null when no writer holds it.
+		async lockAge(): Promise<number | null> {
+			const at = statSync(join(dir, `${BRANCH}.lock`), { throwIfNoEntry: false })?.mtimeMs;
+			return at === undefined ? null : Date.now() - at;
+		},
 		// Every file of the commit, path to blob id.
 		async files(commit: string | null): Promise<Map<string, string>> {
 			if (!commit) return new Map();
@@ -65,7 +72,7 @@ export function repo(dir: string) {
 		async blobs(ids: readonly string[]): Promise<Map<string, string>> {
 			const want = [...new Set(ids)];
 			if (!want.length) return new Map();
-			const proc = spawn("git", ["-c", `safe.directory=${dir}`, "--git-dir", dir, "cat-file", "--batch"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } });
+			const proc = spawn("git", ["-c", `safe.directory=${dir}`, "--git-dir", dir, "cat-file", "--batch"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...ENV } });
 			const chunks: Buffer[] = [];
 			proc.stdout.on("data", (b: Buffer) => chunks.push(b));
 			const done = new Promise<void>((resolve, reject) => proc.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`git cat-file exited ${code}`)))));
