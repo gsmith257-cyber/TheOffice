@@ -86,20 +86,18 @@ export function loop(cfg: LoopConfig) {
 	}
 
 	// A run's output: cycle.completed when it parses (G-33) and arrives by the deadline, else cycle.missed with the
-	// reason. Output after the deadline is refused as the run's output, whether or not the watchdog has recorded the run
-	// missed yet; a cycle.missed event keeps it, so a late money check's problems still reach the watchdog.
+	// reason. Output that does not parse is no report, on time or late: its event keeps only the schema's problems.
+	// Output that parses after the deadline is refused as the run's output, whether or not the watchdog has recorded the
+	// run missed yet; a cycle.missed event keeps it, so a late money check's problems still reach the watchdog.
 	async function complete(name: string, business: string | null, planned: Instant, output: unknown, at: Instant, started: Instant | null = null): Promise<Recorded> {
 		const c0 = cycleNamed(name, registry);
 		if (!c0) return { ok: false, reason: "unknown_cycle" };
 		const p = Date.parse(planned);
 		const deadline = deadlineOf(c0, p, cfg.tz);
+		const problems = outputProblems(c0, output);
+		const invalid = problems.length ? { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } } : null;
 		const late = { reason: `output after its deadline ${iso(deadline)}`, event: { reason: "output_late", output } };
-		let missed: { reason: string; event: object } | null = null;
-		if (Date.parse(at) > deadline) missed = late;
-		else {
-			const problems = outputProblems(c0, output);
-			if (problems.length) missed = { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } };
-		}
+		const missed = invalid ?? (Date.parse(at) > deadline ? late : null);
 		const state = missed ? "missed" : "completed";
 		const id = newId("cycle_run") as CycleRunId;
 		const r = await locked(async (c): Promise<Recorded> => {
@@ -116,7 +114,7 @@ export function loop(cfg: LoopConfig) {
 			);
 			const run = passed.rows[0]?.id as CycleRunId | undefined;
 			if (!run) return { ok: false, reason: "already_recorded" };
-			await append(c, "cycle.missed", business, { cycle: name, cycle_run: run, planned_at: planned, ...late.event });
+			await append(c, "cycle.missed", business, { cycle: name, cycle_run: run, planned_at: planned, ...(invalid ?? late).event });
 			return { ok: true, run, state: "missed" };
 		});
 		if (r.ok && r.state === "completed" && c0.beat) await cfg.beat(c0.beat, at);
@@ -203,7 +201,8 @@ export function loop(cfg: LoopConfig) {
 				[entity],
 			)
 		).rows.map((x) => ({ id: String(x.id), opened: ms(x.opened) }));
-		// The latest money check that reported: one on time, or one late, whose problems its cycle.missed event keeps.
+		// The latest money check that reported: one on time, or one late whose output parsed, which its cycle.missed event
+		// keeps. Output that did not parse is no report.
 		const m = (
 			await pool.query(
 				`select planned_at, problems from (
@@ -227,7 +226,7 @@ export function loop(cfg: LoopConfig) {
 			caps: [],
 			requests: [],
 			workers: [],
-			money: m ? { planned: ms(m.planned_at), problems: (m.problems ?? []) as string[] } : null,
+			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
 		};
 	}
 
