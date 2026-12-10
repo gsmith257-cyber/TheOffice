@@ -72,6 +72,13 @@ test("the Staffing page shows only its own entity's staffing", async () => {
 		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'support', '{support.reply}', 'fast', 'claude-a', 900, 'active', $4, $5, now())",
 		[wk, other, biz, gm, stf],
 	);
+	// And a routed request of the other entity's that waits on a decision, a copy of one of this entity's.
+	const q = newId("action_request");
+	await w.s.admin.query(
+		"insert into action_request select (jsonb_populate_record(null::action_request, to_jsonb(a) || jsonb_build_object('id', $1::text, 'entity', $2::text, 'business', $3::text))).* from action_request a where a.state = 'pending_approval' limit 1",
+		[q, other, biz],
+	);
+	await w.s.admin.query("insert into staffing_request (id, business, requester, entity, act, allowance_bps, route, decider, need_bps, facts, action_request, filed_at) values ($1, $2, $3, $4, 'allowance', 900, 'claude-a', 'ceo', 900, '{}', $5, now())", [newId("staffing_request"), biz, gm, other, q]);
 	const c = client(w.base);
 	await c.signIn();
 	const { html } = await c.get("/staffing");

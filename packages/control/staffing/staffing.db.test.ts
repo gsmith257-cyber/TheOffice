@@ -19,7 +19,7 @@ import { loop } from "../loop/store.ts";
 import { limitsOf } from "../loop/watchdog.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { openTreasury } from "../treasury/treasury.ts";
-import { staffing } from "./staffing.ts";
+import { retireIdle, staffing, watchStaffing } from "./staffing.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const policy = ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parsePolicy(operating));
@@ -167,6 +167,11 @@ test("Unit: with no director, a GM's request beyond its allowance routes to the 
 	// A department's request goes to the CEO too.
 	const dept = ok(await w.x.request({ by: w.role.research_lead, task: w.researchTask, act: "allowance", holder: { kind: "department", department: "research" }, route: w.route, allowance_bps: 50, justification: why, expires_at: WEEK, at: T0 }));
 	assert.deepEqual(await w.hop(dept.request), ["ceo"]);
+	// Only the holder's own manager files for it.
+	assert.equal(reason(await w.x.request({ by: w.role.research_lead, task: w.researchTask, act: "allowance", holder: w.venture, route: w.route, allowance_bps: 50, justification: why, expires_at: WEEK, at: T0 })), "not_manager");
+	// The watchdog's input check reads both, as requests that wait on the CEO without the Controller's answer.
+	const waiting = (await watchStaffing(s.control, w.entity, T0)).requests.map((r) => [r.id, r.answered]);
+	assert.deepEqual(waiting.sort(), [[filed.request, false], [dept.request, false]].sort());
 	// An agent's own staffing.request draft names no filed request.
 	assert.equal(reason(await w.a.submit({ requester: w.role.gm, task: w.ventureTask, draft: { kind: "staffing.request", entity: w.entity, business: w.business, expires_at: WEEK, staffing: newId("staffing_request") }, at: T0 })), "not_filed");
 });
@@ -185,9 +190,12 @@ test("Unit: a CEO staffing decision without the Controller's input is refused, b
 	await assert.rejects(s.control.query("insert into staffing_input values ($1, $2, $3, 'approve', 'x', now())", [filed.request, w.role.controller, off]), /differ from the StaffingFacts snapshot/);
 	// Only the Controller answers the consult.
 	assert.equal(reason(await w.x.input({ by: w.role.ceo, request: filed.request, input: { facts: f, recommendation: "approve", reason: "x" }, at: T0 })), "not_controller");
+	await assert.rejects(s.control.query("insert into staffing_input values ($1, $2, $3, 'approve', 'x', now())", [filed.request, w.role.ceo, f]), /only the Controller answers the consult/);
 	ok(await answer(w, filed.request));
 	assert.equal(reason(await answer(w, filed.request)), "already_answered");
 	ok(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 }));
+	// A decided request takes no input.
+	assert.equal(reason(await answer(w, filed.request)), "wrong_state");
 });
 
 test("Unit: a sixth worker in one venture is refused, and so is a GM's frontier-tier hire", async () => {
@@ -209,6 +217,14 @@ test("Unit: a sixth worker in one venture is refused, and so is a GM's frontier-
 	assert.equal(await v.allowance(), 400);
 	// A hire names one skill, and each task type names it.
 	assert.equal(reason(await v.hire({ task_types: ["finance.match"] })), "skill_mismatch");
+	// An approval checks the cap again: a fifth worker hired after filing leaves no place for the approved one.
+	const u = await world();
+	for (let i = 0; i < 4; i++) ok(await u.hire({ allowance_bps: 10 }));
+	const late = ok(await u.request({ task_types: ["support.escalation"], allowance_bps: 100 }));
+	ok(await u.hire({ allowance_bps: 10 }));
+	ok(await answer(u, late.request));
+	assert.equal(reason(await u.x.decide({ request: late.request, approver: u.role.ceo, outcome: approve, at: T0 })), "worker_cap");
+	assert.equal((await u.workers()).length, 5);
 });
 
 test("Unit: a paused worker keeps its place under the worker cap, so no resume ever makes a sixth active worker", async () => {
@@ -244,6 +260,25 @@ test("Unit: a worker with no task for 14 days is retired, and its allowance retu
 	ok(await w.hire({ allowance_bps: 300 }));
 	// Retired is terminal.
 	await assert.rejects(s.control.query("update worker set state = 'active', retired_at = null, retired_reason = null where role = $1", [idle.worker]), /retired is terminal/);
+});
+
+test("idleness counts from the worker's last task, and a claimed or waiting task keeps it", async () => {
+	const w = await world();
+	const [recent, claimed, waiting] = [ok(await w.hire()), ok(await w.hire()), ok(await w.hire())];
+	// All three were hired 20 days ago. The first had a task created now that is closed; the others hold a claimed and a
+	// waiting task.
+	await s.admin.query("update worker set hired_at = $2::timestamptz - interval '20 days' where entity = $1", [w.entity, T0]);
+	const tty = (await s.admin.query("select id from task_type limit 1")).rows[0].id;
+	const tasks = [newId("task"), newId("task"), newId("task")];
+	await s.admin.query(
+		"insert into task (id, business, task_type, owner_role, deadline, state) values ($1, $4, $5, $6, now() + interval '1 day', 'cancelled'), ($2, $4, $5, $7, now() + interval '1 day', 'claimed'), ($3, $4, $5, $8, now() + interval '1 day', 'waiting')",
+		[...tasks, w.business, tty, recent.worker, claimed.worker, waiting.worker],
+	);
+	await s.control.query("select append_event($1, 'task.created', $2, $3, (select id from policy_version where entity = $2), jsonb_build_object('task', $4::text), null, $4)", [newId("event"), w.entity, w.business, tasks[0]]);
+	assert.deepEqual(await w.x.retireIdle({ at: after_(T0, 13 * DAY) }), []);
+	// The watchdog's retire act retires only the workers it names.
+	assert.deepEqual(await retireIdle(s.control as unknown as pg.ClientBase, w.entity, after_(T0, 14 * DAY + 60_000), 14, []), []);
+	assert.deepEqual(await w.x.retireIdle({ at: after_(T0, 14 * DAY + 60_000) }), [recent.worker]);
 });
 
 test("Unit: the watchdog's retire act retires the idle worker in its own pass", async () => {
@@ -346,6 +381,9 @@ test("director routing: only the CEO puts a venture in a director's pool, and th
 	ok(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b }, route: w.route, amount_bps: 150, at: T0 }));
 	assert.equal(reason(await w.x.assign({ by: dB, target: { kind: "venture", business: v.b }, route: w.route, amount_bps: 200, at: T0 })), "not_allocator");
 	assert.deepEqual(await v.amount(), { amount_bps: 150, pool: dA });
+	// dA's pool never drops below what its ventures hold.
+	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 149, at: T0 })), "below_assigned");
+	await assert.rejects(s.control.query("update staffing_allowance set amount_bps = 149 where director = $1", [dA]), /below the 150 bps its ventures hold/);
 	// The venture keeps its pool, whoever asks, and the database refuses a move.
 	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dB }, route: w.route, amount_bps: 150, at: T0 })), "pool_fixed");
 	// control holds no update on the column, and a write past the grants meets the trigger.

@@ -13,7 +13,8 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path under packages/. `also` is a second edit in the same file.
-type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
+// `console` runs the console's staffing tests instead of this package's.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; console?: true };
 
 const CORE = "core/staffing/staffing.ts";
 const CONTROL = "control/staffing/staffing.ts";
@@ -72,13 +73,31 @@ const all: Mutation[] = [
 	{ name: "the database records another director's staffing decision", file: DB, from: "if title = 'director' and (select director from staffing_request where id = stf) is distinct from new.approver then", to: "if false then" },
 	{ name: "a request names no pool director", file: CONTROL, from: 'const director = x.holder.kind === "venture" ? poolOf(layers, x.holder.business) : null;', to: "const director = null;" },
 	{ name: "the pools move as the decider filed, not as the one who decided", file: CONTROL, from: "const raise = raiseFor({ decider, terms: t, layers });", to: "const raise = raiseFor({ decider: t.decider, terms: t, layers });" },
+	// The PR-12c verifier's plants (v1), kept. V3 targets the CEO's named pool, since a director no longer places one.
+	{ name: "V1 the database takes an input from any role", file: DB, from: "if (select name from role where id = new.controller) is distinct from 'controller' then", to: "if false then" },
+	{ name: "V2 control takes an input on a decided request", file: CONTROL, from: 'if (r.state !== "pending_approval") refuse("wrong_state");', to: "" },
+	{ name: "V3 the CEO's named pool is dropped on a venture's first assignment", file: CONTROL, from: "pool: t.pool ?? (", to: "pool: (" },
+	{ name: "V4 a director's approval draws on the CEO pool", file: CORE, from: '(x.decider === "director" || short > unassigned', to: "(short > unassigned" },
+	{ name: "V5 the watchdog's input check watches director requests only", file: CONTROL, from: "&& array['ceo', 'owner']", to: "&& array['director']" },
+	{ name: "V6 idleness counts from the hire, never the last task", file: CONTROL, from: "last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0)", to: "last_task: r.hired_at.getTime()" },
+	{ name: "V7 a claimed or waiting task is not open", file: CONTROL, from: "t.state in ('open', 'claimed', 'waiting')", to: "t.state in ('open')" },
+	{ name: "V8 the snapshot counts usage from every week", file: CONTROL, from: "and p.reserved_at > ${WEEK_START}), 0)::integer as used", to: "and p.reserved_at > $2::timestamptz - interval '1000 days'), 0)::integer as used" },
+	{ name: "V9 an approval skips the worker cap", file: CONTROL, from: 'if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) refuse("worker_cap");', to: "" },
+	{ name: "V10 the database lets ventures sum past their director's pool", file: DB, from: "if used + new.amount_bps > coalesce(cap, 0) then", to: "if false then" },
+	{ name: "V11 the database lowers a director pool below its ventures", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'director pool", to: "if false then\n\t\t\traise exception 'director pool" },
+	{ name: "V12 anyone files a request for any holder", file: CONTROL, from: "await managerOf(c, x.by, x.holder);\n\t\t\tconst layers", to: "const layers" },
+	{ name: "V13 a resize skips the tier cap", file: CORE, from: 'if (tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: 'if (x.replaces_bps === undefined && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";' },
+	{ name: "V14 the watchdog's retire act ignores the roles it was given", file: CONTROL, from: "if ((only && !only.includes(w.role)) || !isIdle", to: "if (!isIdle" },
+	{ name: "C1 the console lists every entity's open requests", file: "console/staffing.ts", from: "where r.entity = $1 and q.state in", to: "where $1::text is not null and q.state in", console: true },
+	{ name: "C2 the console lists every entity's workers", file: "console/staffing.ts", from: "where k.entity = $1 and (k.state", to: "where $1::text is not null and (k.state", console: true },
+	{ name: "C3 the console lists every entity's allowances", file: "console/staffing.ts", from: "where a.entity = $1 order by", to: "where $1::text is not null order by", console: true },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-staffing-mutant-"));
-	for (const p of ["core", "db", "control", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
-	for (const p of ["db", "runner", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+	for (const p of ["core", "db", "control", "runner", "console"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	for (const p of ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
@@ -86,10 +105,10 @@ function copy(): string {
 	return dir;
 }
 
-async function suite(dir: string): Promise<string | null> {
-	const cwd = join(dir, "packages/control/staffing");
+async function suite(dir: string, inConsole = false): Promise<string | null> {
+	const cwd = join(dir, inConsole ? "packages/console" : "packages/control/staffing");
 	try {
-		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...(inConsole ? ["staffing.db.test.ts"] : readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")))], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
 		const out = String((err as { stdout?: string }).stdout ?? err);
@@ -108,7 +127,7 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages", m.file), source);
-		const failed = await suite(dir);
+		const failed = await suite(dir, m.console);
 		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -122,7 +141,9 @@ if (!mutations.length) {
 	process.exit(1);
 }
 const baseline = copy();
-const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+const broken = await Promise.resolve()
+	.then(async () => (await suite(baseline)) ?? (await suite(baseline, true)))
+	.finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
 	console.log(`FAIL the unmutated copy fails: ${broken}`);
 	process.exit(1);
