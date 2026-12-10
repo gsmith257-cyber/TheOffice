@@ -26,20 +26,34 @@ Each function that applies a limit takes a `ResearchPolicy`. The caller passes `
 
 ## The memo format
 
-An R-01 memo is `research/<name>.md`. The prose is for people. The importer reads only the fenced block that opens
-with a line of exactly ` ```research-memo ` outside any other fence, which holds one JSON object with the fields the [operating loop](../../../docs/spec/14-operating-loop.md#research-starts-before-the-platform)
+An R-01 memo is `research/<name>.md`. The prose is for people. The importer reads only the memo block: the fenced
+block outside any other fence whose info string's first word is `research-memo`, as CommonMark tags it, such as
+` ```research-memo ` or ` ~~~research-memo `. It holds one JSON object with the fields the [operating loop](../../../docs/spec/14-operating-loop.md#research-starts-before-the-platform)
 lists. `fixtures/data-digest.md` is a complete example. Every field below is required, and a memo missing one is
 refused with the field's path.
 
-- **One block.** A file with two such blocks is refused (`two_memo_blocks`). A block inside another fence, such as
-  an example inside ` ~~~ ` or a longer backtick fence, is not read. A fence is CommonMark's: three or more backticks
-  or tildes indented at most three spaces, closed by a line of the same character at least as long.
+- **One block.** A file with two memo blocks is refused (`two_memo_blocks`), whatever their fences. A block inside
+  another fence, such as an example inside ` ~~~ ` or a longer backtick fence, is not read. A fence is CommonMark's:
+  three or more backticks or tildes indented at most three spaces, closed by a line of the same character at least
+  as long, or else by the end of the file. So a memo block left open runs to the end of the file and is read, as
+  CommonMark renders it.
+- **No fence the importer cannot place.** The importer does not track list items, and a list item changes where
+  CommonMark opens and ends a fence. So a file is refused (`ambiguous_fence`) when:
+  - the memo block opens indented one to three spaces. It may sit in a list item's fence, where CommonMark renders
+    it as plain code. A memo block opens at indent 0, where a line ends any list item.
+  - a fence opens indented one to three spaces and a later non-blank line, before it closes, is indented less. A list
+    item that holds the fence ends at that line, and the fence with it. A blank line holds only spaces and tabs.
+  - the first word of a fence's info string holds a `\` or an `&`. CommonMark decodes escapes and character
+    references there, so ` ```research&#45;memo ` is a memo block too.
+  - the file starts with a byte order mark and then a fence. cmark, which GitHub uses, drops the mark, and
+    commonmark.js keeps it as text, so only one of them opens the fence. Otherwise the importer drops the mark.
 - **No raw HTML.** HTML can hide part of the memo when it renders, and the hidden part would still be imported. So a
   file is refused (`raw_html`) when any line outside the memo block meets one of CommonMark's HTML block start
   conditions, types 1 to 7, comments included: a line indented at most three spaces that opens with `<!--`, `<?`,
   `<!` and a letter, `<![CDATA[`, `<script`, `<pre`, `<style` or `<textarea`, a block tag such as `<div`, or a
   complete tag alone on its line. That holds whatever the paragraph around it, and inside example fences too, since
-  a fence in a list item ends with the item. Inline HTML after text and autolinks such as `<https://...>` are fine.
+  a fence in a list item ends with the item: a memo cannot show HTML even in an example. Inline HTML after text and
+  autolinks such as `<https://...>` are fine.
 - **At most 256 kB, and a block of at most 64 kB.** A file over 256 kB is refused before it is read, so no memo holds
   control's event loop, and a longer block before it is parsed. Both are `memo_too_large`, and both count bytes.
 - **LF, CRLF or CR.** Each ends a line, as in CommonMark. The memo's digest is of the file as given.
