@@ -19,6 +19,10 @@
 	--stop-tint: oklch(95% 0.03 28);
 	--warn: oklch(52% 0.12 70);
 	--ok-tint: oklch(94% 0.04 155);
+	--working: oklch(58% 0.11 155);
+	--waiting: oklch(60% 0.12 70);
+	--offline: oklch(60% 0.01 160);
+	--idle: oklch(84% 0.03 160);
 	--radius: 6px;
 	--font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
 	color-scheme: light;
@@ -151,3 +155,82 @@ body.signin .banner { color: oklch(38% 0.14 28); }
 .passkeys li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .passkeys code { overflow-wrap: anywhere; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The live office (office/README.md): the portfolio as a building section. Ventures are floors, the four shared rooms
+   are the ground floor, and each desk's avatar marks its state by shape as well as colour. */
+.office { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1.25rem; align-items: start; margin: 0 0 1.25rem; }
+.building { container-type: inline-size; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: 0 1px 2px oklch(30% 0.02 160 / 0.06); }
+.room { padding: 0.9rem 1.1rem 1rem; border-bottom: 3px solid oklch(86% 0.015 165); }
+.floors .room { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: 0.5rem 1rem; align-items: start; }
+.room h3 { margin: 0.15rem 0 0.4rem; font-size: 0.92rem; }
+.room .empty { font-size: 0.85rem; margin: 0.15rem 0; }
+.ground { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: oklch(94.5% 0.012 165); border-top: 3px solid var(--rail); }
+.ground .room { border-bottom: 0; border-left: 1px solid var(--line); }
+.ground .room:first-child { border-left: 0; }
+.desks { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.ground .desks { flex-direction: column; }
+.ground .desk { min-width: 0; max-width: none; }
+.desk { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.45rem 0.6rem 0.5rem; min-width: 11rem; max-width: 16rem; transition: border-color 160ms ease-out, box-shadow 160ms ease-out; }
+.desk > a { display: flex; align-items: center; gap: 0.55rem; color: var(--ink); text-decoration: none; border-radius: 4px; }
+.desk > a:hover .role { text-decoration: underline; text-underline-offset: 0.18em; }
+.desk:has(> a[aria-current="true"]) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.desk .ident { display: grid; line-height: 1.25; min-width: 0; }
+.desk .role { font-weight: 600; font-size: 0.9rem; }
+.desk .state { font-size: 0.78rem; color: var(--ink-2); }
+.avatar { flex: none; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--idle); }
+.s-working .avatar { background: var(--working); box-shadow: 0 0 0 3px oklch(88% 0.06 155); }
+.s-waiting .avatar { background: transparent; border: 3px solid var(--waiting); }
+.s-held .avatar { background: var(--stop); border-radius: 4px; }
+.s-offline .avatar { background: transparent; border: 2px dashed var(--offline); }
+.chips { list-style: none; margin: 0.35rem 0 0; padding: 0; display: grid; gap: 0.15rem; font-size: 0.8rem; color: var(--ink-2); }
+.chip { display: flex; align-items: center; gap: 0.35rem; overflow-wrap: anywhere; }
+.chip .dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--idle); }
+.chip.s-working .dot { background: var(--working); }
+.chip.s-waiting .dot { background: transparent; border: 2px solid var(--waiting); }
+.chip.s-held .dot { background: var(--stop); border-radius: 1px; }
+.chip.s-offline .dot { background: transparent; border: 1px dashed var(--offline); }
+.desk.received { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.baton { position: fixed; top: 0; left: 0; z-index: 10; pointer-events: none; font-size: 0.8rem; font-weight: 600; padding: 0.2rem 0.65rem; border-radius: 99px; background: var(--rail); color: var(--rail-ink); box-shadow: 0 6px 16px oklch(30% 0.03 160 / 0.25); white-space: nowrap; }
+.desk-panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.2rem; position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: auto; }
+.desk-panel h2:focus { outline: none; }
+.desk-panel h3 { margin: 1rem 0 0.3rem; font-size: 0.9rem; overflow-wrap: anywhere; }
+.desk-panel .task + .task { border-top: 1px solid var(--line); }
+dl.facts { display: grid; gap: 0.35rem; margin: 0; font-size: 0.86rem; }
+dl.facts div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0.5rem; }
+dl.facts dt { color: var(--ink-2); font-weight: 600; }
+dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+.na { display: block; font-weight: 600; color: var(--ink-2); }
+.controls { margin: 0; padding-left: 1.1rem; font-size: 0.88rem; }
+.pill.s-working { background: var(--ok-tint); color: oklch(38% 0.09 155); }
+.pill.s-waiting { background: oklch(95% 0.04 80); color: oklch(42% 0.1 70); }
+.pill.s-held { background: var(--stop-tint); color: var(--stop); }
+.pill.s-offline { background: oklch(93% 0.005 160); color: oklch(42% 0.01 160); }
+table.timeline tr.selected { background: oklch(94% 0.03 160); }
+table.timeline td:first-child { white-space: nowrap; color: var(--ink-2); }
+.handoffs { margin: 0; padding-left: 1.4rem; display: grid; gap: 0.3rem; font-size: 0.9rem; }
+.handoffs time { color: var(--ink-2); }
+@media (max-width: 1100px) {
+	.office { grid-template-columns: 1fr; }
+	.desk-panel { position: static; max-height: none; }
+}
+/* The building answers to its own width, which the desk panel beside it narrows, rather than the window's. */
+@container (max-width: 720px) {
+	.ground { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.ground .room:nth-child(3) { border-left: 0; }
+	.ground .room:nth-child(n + 3) { border-top: 1px solid var(--line); }
+}
+@container (max-width: 560px) {
+	.floors .room { grid-template-columns: 1fr; }
+	.desk { min-width: 0; max-width: none; flex: 1 1 100%; }
+}
+@container (max-width: 420px) {
+	.ground { grid-template-columns: 1fr; }
+	.ground .room { border-left: 0; }
+	.ground .room + .room { border-top: 1px solid var(--line); }
+}
+@media (max-width: 760px) {
+	table.timeline thead { display: none; }
+	table.timeline tr { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0 0.6rem; border-bottom: 1px solid var(--line); padding: 0.45rem 0; }
+	table.timeline td { border: 0; padding: 0.1rem 0.3rem; }
+	dl.facts div { grid-template-columns: 1fr; gap: 0; }
+}

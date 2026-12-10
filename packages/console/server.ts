@@ -16,6 +16,8 @@ import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
+import { after, formatCursor, parseCursor } from "./office/project.ts";
+import { building, handoffList, liveHandoff, officePage, panel, status, timeline } from "./office/page.ts";
 import { previewPolicy } from "./preview.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
@@ -46,6 +48,7 @@ const BODY_LIMIT = 256 * 1024;
 const STATIC: Record<string, [string, string]> = {
 	"/static/console.css": ["text/css; charset=utf-8", "console.css"],
 	"/static/console.js": ["text/javascript; charset=utf-8", "console.js"],
+	"/static/office.js": ["text/javascript; charset=utf-8", "office.js"],
 	"/static/passkey.js": ["text/javascript; charset=utf-8", "passkey.js"],
 	"/static/timer.js": ["text/javascript; charset=utf-8", "timer.js"],
 };
@@ -172,6 +175,21 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
+				case "/office": {
+					await cfg.reads.office.refresh();
+					return show("Office", officePage(cfg.reads.office.view(), url.searchParams.get("desk"), at));
+				}
+				case "/office/live": {
+					// The regions the page swaps in, and the handoffs whose events committed after the page's cursor: the
+					// only ones it animates.
+					const since = parseCursor(url.searchParams.get("since"));
+					if (!since) return send(400, "text/plain", "since must be a cursor such as g0.a0");
+					await cfg.reads.office.refresh();
+					const o = cfg.reads.office.view();
+					const desk = url.searchParams.get("desk");
+					const regions = { status: status(o, at).html, building: building(o, desk).html, panel: panel(o, desk, at).html, timeline: timeline(o, desk).html, handoffs: handoffList(o.handoffs).html };
+					return send(200, "application/json", JSON.stringify({ cursor: formatCursor(o.cursor), regions, handoffs: after(o.handoffs, since).map(liveHandoff) }));
+				}
 			}
 			return send(404, "text/plain", "not found");
 		}

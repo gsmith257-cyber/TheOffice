@@ -1,0 +1,89 @@
+# Office
+
+The live office, build plan [PR-16](../../../docs/spec/13-build-plan.md#pr-16-office-view): the [live office](../../../docs/spec/12-metrics-and-office.md#the-live-office) as a page of the owner's console. It is a projection of the `event` table that the console reads as `office_console`. It writes nothing and calls no control. Like every console page it is rendered on the server with the console's escaping `h` template, and the browser never builds markup from data.
+
+## Data shape
+
+`project.ts` is pure. `read.ts` feeds it from Postgres. `page.ts` renders it.
+
+| Part | Shape |
+|---|---|
+| `OfficeEvent` | the envelope `{ id, chain, seq, at, business, role, task }` and, per type, only the payload fields in `READS`. `role` is the actor's role id, the part of `actor` before `@`. `task` is the event's `correlation`, else `payload.task`, else the task of the `action_request` the payload names |
+| `State` | the per-chain cursor `{ general, accounting }`; each open task with its lifecycle, claimant, runs in flight, pending requests, last event and the time of its last change; the tasks that ended; the active holds and their reach; the businesses whose latest cycle was missed; the last 50 handoffs |
+| `Facts` | from the `task`, `role` and `business` rows: each task's type, owner role, deadline and parent, the role names, and the entity's businesses |
+| `Office` | `view(state, facts)`: the rooms with their desks, the open tasks latest change first, the handoffs with both desks, and the cursor |
+
+A room is a venture of the entity, or one of the four shared rooms: Research, Executive review, Compliance and Finance. A task with a business sits in that venture's room. A task without one sits in a shared room by its role's name: research and analyst roles in Research, the compliance and law roles in Compliance, the controller, clerk and procurement in Finance, and every other role in Executive review. A desk is a room and a role. A task's role is its last claimant, else the task row's owner role, else the role that created it.
+
+## Which events drive which state
+
+| Event | Payload read | Effect |
+|---|---|---|
+| `task.created` | none | the task appears, `idle` |
+| `task.claimed` | none | the task is claimed by the event's role. A claim by a role other than the previous claimant is a handoff |
+| `task.waiting` | none | the task is `waiting` |
+| `task.done`, `task.failed`, `task.cancelled` | none | the task leaves the office |
+| `agent_run.started`, `agent_run.finished` | none | one more, or one fewer, run in flight on the task |
+| `owner.stop`, `hold.placed` | `hold`, `scope` | a hold is active over its scope |
+| `owner.resume`, `hold.released` | `hold` | the hold ends |
+| `cycle.started`, `cycle.completed`, `cycle.missed` | none | a venture's latest cycle was, or was not, missed. Cycles of the whole entity are ignored |
+| `action.requested`, `approval.requested`, `approval.decided` | `action_request` and `kind`, `approvers`, `outcome` | the request pending on its task, for the desk panel |
+
+The avatar shows the strongest state of its tasks, in this order:
+
+1. `held`: an active stop or hold over the portfolio, the entity, or the task's venture. A hold on one action class or one connector does not stop a desk.
+2. `working`: claimed, with a run in flight.
+3. `waiting`: the last lifecycle event is `task.waiting`.
+4. `offline`: the venture's latest cycle event is `cycle.missed`.
+5. `idle`: anything else.
+
+A task appears only when a lifecycle event (`task.created`, `task.claimed` or `task.waiting`) is in the log. The task row alone does not place it.
+
+## What a handoff is
+
+A handoff is a `task.claimed` event whose role differs from the role of the task's previous `task.claimed` event. Both roles come from the events. This is the narrowest reading of "a handoff animates only when the event log records one". The first claim, a task's creation, a wait, a run, a child task and a second claim by the same role are not handoffs. The office invents no event type for one.
+
+The page animates a handoff only when the live endpoint returns it, and it returns only handoffs whose event is after the page's cursor. A baton carrying the task type travels from the old desk to the new one, and the new desk is outlined. Under `prefers-reduced-motion: reduce` nothing travels: the new desk is outlined and a polite live region announces the handoff.
+
+## What the page shows
+
+- The building: a floor per venture, sorted by name, over a ground floor of the shared rooms. Each desk shows its avatar, role, state and tasks. The avatar's shape differs by state as well as its colour.
+- The desk panel, for the desk in `?desk=`: each task's state and last change, the requested decision, the evidence, the current spend, the remaining authority, the dependency, the next deadline and the last heartbeat. The owner controls are links to the console pages that hold them: Approvals, the stops on Cash, the weekly batch and Policy.
+- The timeline: one row per open task, the same tasks as the map, latest change first.
+- The handoffs, oldest first.
+
+Arrow keys, Home and End move between desks. Tab reaches every desk and every row. Enter on either opens the panel and moves focus to its heading.
+
+### Not available
+
+The panel says "Not available" for each fact that no event carries:
+
+- Evidence: no event names an artifact or receipt for a task. An owner-routed request links to Approvals.
+- Current spend: no event ties a reservation to its task, and no entry yet names one.
+- Remaining authority: no event carries a role's remaining authority, and no entry yet names one.
+- Last heartbeat: no event records a run heartbeat. [PR-09a](../../../docs/spec/13-build-plan.md#pr-09a-loop-cycles-watchdog-and-dead-mans-switch) adds the loop's heartbeats. No entry yet names a heartbeat event type for a run.
+
+Revoking a connector and the vault page are not in the console yet, so the panel names them and links nothing.
+
+## What it never shows
+
+`parseEvent` copies only the payload fields `READS` lists for each type, so a reasoning trace, a credential, a session or any other field never reaches the page. Events of another entity are dropped. Task facts come only for tasks of the entity. The unit and database tests put reasoning, a key and an owner session into payloads and check that none of them is rendered.
+
+## Live updates
+
+`read.ts` keeps one projection per console process. Each request first applies the events after its cursor. Each chain's `seq` commits in order, because `append_event` holds the chain's head row until commit, so a cursor per chain misses nothing. The cursor passes every event it reads, including those the office ignores.
+
+`static/office.js` polls `GET /office/live?since=g<seq>.a<seq>&desk=<key>` every 500 milliseconds. The answer is JSON with the server-rendered regions and the handoffs after `since`. The script replaces only the regions that changed and keeps focus by element id. The page polls because nothing on main sends `NOTIFY` for events, and this entry adds no migration.
+
+Ordering across the two chains in one request is by `at`, then chain, then `seq`. Two events on different chains in the same second may apply in either order. Only the handoff list's order and the "since" time can show it.
+
+## Run and test
+
+| Command | Does |
+|---|---|
+| `pnpm --filter @theoffice/console test` | runs `office.unit.test.ts`: the handoffs in order, a handoff animates only when its event exists, the map and the table show the same tasks, each avatar state, entity scoping, the allow-list and escaping, and the desk panel |
+| `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | runs `office.db.test.ts`: the same Result on Postgres through `append_event`, the live endpoint, the console role, entity scoping, the allow-list with a real owner stop, and a stop holding desks |
+| `DATABASE_URL=... node packages/console/office/live.ts [folder]` | the Live item. Playwright replays events while Chromium shows the office at 1280 and 390 pixels wide, writes screenshots and `walkthrough.log`, walks every desk and row by keyboard, and checks the baton and the reduced-motion announcement |
+| `DATABASE_URL=... node packages/console/office/perf.ts [events]` | the Perf item. It commits `task.created` at 10 a second and measures each event's lag from commit to its row in Chromium. It fails if any lag reaches 2 seconds |
+
+`live.ts` and `perf.ts` need Playwright and Chromium on the machine (`npm install -g playwright`, then `npx playwright install chromium`). Both use the console's harness, with a throwaway database and the fake Entra tenant.

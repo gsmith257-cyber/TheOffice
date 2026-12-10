@@ -1,0 +1,88 @@
+// The office's browser code (build plan PR-16). It polls /office/live, swaps in the regions the server rendered and
+// escaped, and animates each handoff the server names. The server names a handoff only when its event committed after
+// this page's cursor, so nothing moves without an event. Reduced motion keeps the outline and the announcement and
+// drops the travel.
+export const POLL_MS = 500;
+const REGIONS = { status: "office-status", building: "office-building", panel: "desk-panel", timeline: "office-timeline", handoffs: "office-handoffs" };
+
+export function office() {
+	const root = document.getElementById("office");
+	if (!root) return;
+	let cursor = root.dataset.cursor;
+	let desk = root.dataset.desk || "";
+	const shown = new Map();
+	const still = matchMedia("(prefers-reduced-motion: reduce)");
+	let busy = false;
+
+	function travel(from, to, text) {
+		const baton = document.createElement("span");
+		baton.className = "baton";
+		baton.textContent = text;
+		document.body.append(baton);
+		const b = baton.getBoundingClientRect();
+		const at = (r) => `translate(${r.left + r.width / 2 - b.width / 2}px, ${r.top + r.height / 2 - b.height / 2}px)`;
+		baton.animate([{ transform: at(from), opacity: 0.2 }, { transform: at(from), opacity: 1, offset: 0.15 }, { transform: at(to.getBoundingClientRect()), opacity: 1 }], { duration: 700, easing: "cubic-bezier(0.16, 1, 0.3, 1)" }).finished.finally(() => baton.remove());
+	}
+
+	async function poll(focusPanel = false) {
+		if (busy || document.visibilityState === "hidden") return;
+		busy = true;
+		try {
+			const r = await fetch(`/office/live?${new URLSearchParams({ since: cursor, desk })}`, { headers: { accept: "application/json" } });
+			if (!r.ok) return;
+			const live = await r.json();
+			const before = new Map(live.handoffs.map((x) => [x.event, document.getElementById(x.from)?.getBoundingClientRect() ?? null]));
+			const focused = document.activeElement?.id;
+			for (const [k, id] of Object.entries(REGIONS)) {
+				const el = document.getElementById(id);
+				if (el && shown.get(k) !== live.regions[k]) {
+					el.innerHTML = live.regions[k];
+					shown.set(k, live.regions[k]);
+				}
+			}
+			if (focused && document.activeElement?.id !== focused) document.getElementById(focused)?.focus({ preventScroll: true });
+			for (const x of live.handoffs) {
+				const to = document.getElementById(x.to);
+				root.dataset.animated = `${root.dataset.animated ?? ""} ${x.event}`.trim();
+				document.getElementById("office-announce").textContent = x.text;
+				if (!to) continue;
+				to.dataset.handoff = x.event;
+				to.classList.add("received");
+				setTimeout(() => to.classList.remove("received"), 1600);
+				const from = before.get(x.event);
+				if (from && !still.matches) travel(from, to, to.querySelector(".chip")?.textContent ?? "");
+			}
+			cursor = live.cursor;
+			root.dataset.cursor = cursor;
+			if (focusPanel) document.getElementById("desk-title")?.focus();
+		} finally {
+			busy = false;
+		}
+	}
+
+	// A desk on the map or a row in the timeline opens that desk's panel without leaving the page.
+	document.addEventListener("click", (e) => {
+		const a = e.target.closest?.("a[data-desk]");
+		if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
+		e.preventDefault();
+		desk = a.dataset.desk;
+		root.dataset.desk = desk;
+		history.replaceState(null, "", a.href);
+		shown.clear();
+		const go = () => (busy ? setTimeout(go, 50) : poll(true));
+		go();
+	});
+
+	// Arrow keys, Home and End move between desks on the map; Tab and Enter work as everywhere else.
+	document.getElementById("office-building").addEventListener("keydown", (e) => {
+		const links = [...document.querySelectorAll("#office-building a[data-desk]")];
+		const i = links.indexOf(document.activeElement);
+		if (i < 0) return;
+		const next = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: links.length - 1 }[e.key];
+		if (next === undefined) return;
+		e.preventDefault();
+		links[Math.max(0, Math.min(links.length - 1, next))].focus();
+	});
+
+	setInterval(poll, POLL_MS);
+}

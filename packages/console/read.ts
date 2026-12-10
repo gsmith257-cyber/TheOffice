@@ -7,6 +7,7 @@ import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
+import { officeFeed } from "./office/read.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -174,7 +175,10 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses };
+	// The live office: one projection of the event stream per console process (office/README.md).
+	const office = officeFeed(pool, entity);
+
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses, office };
 }
 
 export type Reads = ReturnType<typeof reads>;

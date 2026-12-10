@@ -17,6 +17,7 @@
 | `standing(now)` | `StandingRow[]`: every standing authorization, live or lapsed | `standing_authorization` |
 | `policy()`, `state(now)` | the latest policy version, and the treasury state with its policy | `policy_version`, treasury's loader |
 | `kept()` | the open reservations the owner cannot release by hand, and why: an executor claimed its capability, `capability_claimed`, or it is a subscription's month, `subscription_month`. The Policy page shows neither with a Release | `reservation`, `capability`, `business` |
+| `office` | the live office's projection, `officeFeed(pool, entity)`: `refresh()` applies the events after its cursor, and `view()` returns the rooms, desks, open tasks and handoffs. See [office/README.md](office/README.md) | `event`, `action_request`, `task`, `task_type`, `role`, `business` |
 | `decisions()` | the latest owner decision record's version and decisions. Whether it is in force is control's own `startCheck`, which the page shows: a signature that no longer verifies, or a decision missing or past its review date, with the version to sign again | `owner_decision_record` |
 | control's `passkeys()` | the credential ids of the passkeys whose enrollment the owner key or an enrolled passkey signed and that no signed removal withdrew, oldest first: the passkey page's list, its Create and Remove, and the browser's allowed credentials. A row nobody signed adds or hides nothing | control's `passkeysOf` over `owner_passkey` |
 
@@ -62,9 +63,10 @@ Passkeys follow [the owner's signature](../../docs/spec/07-security.md#the-owner
 
 | Command | Does |
 |---|---|
-| `pnpm --filter @theoffice/console test` | `tsc`, then `entra.unit.test.ts`, `preview.unit.test.ts` and `timer.unit.test.ts` |
-| `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | `console.db.test.ts`: the Result, the preview against a real state, G-08, G-10, G-70, the weekly batch, the standing editor, and the Perf item. `owner.db.test.ts`: the four stop scopes, the owner's session on events, the owner decision record and what the start check refuses of it, the reservation flag and the release by hand, enrolling, adding and removing passkeys, recovery with the owner key, and the session, cookie, sign-in and banner rules |
+| `pnpm --filter @theoffice/console test` | `tsc`, then `entra.unit.test.ts`, `preview.unit.test.ts`, `timer.unit.test.ts` and `office/office.unit.test.ts` |
+| `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | `console.db.test.ts`: the Result, the preview against a real state, G-08, G-10, G-70, the weekly batch, the standing editor, and the Perf item. `owner.db.test.ts`: the four stop scopes, the owner's session on events, the owner decision record and what the start check refuses of it, the reservation flag and the release by hand, enrolling, adding and removing passkeys, recovery with the owner key, and the session, cookie, sign-in and banner rules. `office/office.db.test.ts`: the office on Postgres, as [office/README.md](office/README.md) lists |
 | `DATABASE_URL=... node packages/console/perf.ts` | the inbox load at 500, 2,000 and 5,000 open requests, split into the HTTP load, the query and the render |
+| `DATABASE_URL=... node packages/console/office/live.ts`, `office/perf.ts` | the office's Live and Perf items, as [office/README.md](office/README.md) describes |
 | `DATABASE_URL=... node packages/console/live/console.live.ts` | the Live item: Playwright drives the console in Chromium with its virtual authenticator through sign-in, passkey enrollment, approve, the batch's owner minutes, each stop scope and resume, a passkey-signed policy change, and recovery from a lost only passkey with the owner key, and writes `live/screenshots/` |
 
 `harness.ts` builds a whole console on a throwaway database with a fake Entra tenant (`fake-entra.ts`) and a software passkey (`packages/core/authority/soft-passkey.ts`). No real tenant or credential is used.
@@ -75,4 +77,4 @@ Passkeys follow [the owner's signature](../../docs/spec/07-security.md#the-owner
 - `control` keeps no passkey signature counter, so it cannot tell a cloned authenticator. Each assertion is bound to its body's digest, and a replayed document adds nothing: a policy version or an owner decision record must take effect after the latest one (`stale_policy`, `stale_record`), and a standing authorization's or delegation's replay returns the record it already made.
 - A batch item that names no request has no deep link: no code opens one yet. The stop runbook's exceptions, which 07-security gives a deep link, add a column for it.
 - The weekly batch lists owner exceptions. The CEO's proposed standing authorizations and onboarding packets join it when their records exist.
-- The office view, timeline and metric views: PR-16 and PR-15b.
+- The metric views: PR-15b. The office's facts that no event carries yet, as [office/README.md](office/README.md#not-available) lists.

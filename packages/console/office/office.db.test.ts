@@ -1,0 +1,155 @@
+// The office on Postgres (build plan PR-16): events appended through append_event() as the processes that own them,
+// read back as office_console through the console's own pages. Each run creates its own database and drops it.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/office/office.db.test.ts
+import assert from "node:assert/strict";
+import { after, before } from "node:test";
+import pg from "pg";
+import { test } from "../../db/db-test.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { client, type Harness, harness } from "../harness.ts";
+
+let w: Harness;
+let policy: string;
+// The runner writes agent_run.* events, so they go through a pool that logs in as office_runner.
+let runner: pg.Pool;
+before(async () => {
+	w = await harness("office");
+	policy = (await w.s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	const url = new URL(w.s.url);
+	url.username = "office_runner";
+	runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
+});
+after(async () => {
+	await runner.end();
+	await w.close();
+});
+
+// One event as control writes it: its role on the envelope and its task as the correlation. Returns its position.
+async function append(type: string, task: TaskId | null, role: RoleId | null, payload: object = {}, o: { entity?: LegalEntityId; business?: BusinessId | null; policy?: string } = {}) {
+	const r = await (type.startsWith("agent_run.") ? runner : w.s.control).query("select (e).chain, (e).seq from (select append_event($1, $2, $3, $4, $5, $6, $7, $8) as e) x", [
+		newId("event"),
+		type,
+		o.entity ?? w.entity,
+		o.business === undefined ? w.businesses[0] : o.business,
+		o.policy ?? policy,
+		{ ...(task ? { task } : {}), ...payload },
+		role,
+		task,
+	]);
+	return r.rows[0] as { chain: string; seq: string };
+}
+async function newTask(owner: RoleId, type: string, business: BusinessId | null = w.businesses[0] as BusinessId, entity: LegalEntityId = w.entity) {
+	const task = newId("task") as TaskId;
+	const tty = (await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
+	await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, owner]);
+	await append("task.created", task, owner, { task_type: type }, { entity, business });
+	return task;
+}
+const signedIn = async () => {
+	const c = client(w.base);
+	await c.signIn();
+	return c;
+};
+const live = async (c: Awaited<ReturnType<typeof signedIn>>, since: string) => {
+	const r = await c.raw(`/office/live?since=${since}`);
+	assert.equal(r.status, 200);
+	return (await r.json()) as { cursor: string; regions: Record<string, string>; handoffs: { event: string; from: string; to: string; text: string }[] };
+};
+const cursorOf = (html: string) => /data-cursor="([^"]+)"/.exec(html)?.[1] as string;
+
+test("Result on Postgres: a replayed event stream shows its handoffs in order, and the live feed sends each once", async () => {
+	const c = await signedIn();
+	const review = await newTask(w.role.gm, "venture.daily_review");
+	await append("task.claimed", review, w.role.gm);
+	await append("agent_run.started", review, w.role.gm);
+	const start = cursorOf((await c.get("/office")).html);
+	const first = await append("task.claimed", review, w.role.worker);
+	const close = await newTask(w.role.controller, "finance.close", null);
+	await append("task.claimed", close, w.role.controller, {}, { business: null });
+	const second = await append("task.claimed", close, w.role.ceo, {}, { business: null });
+	const page = await c.get("/office");
+	assert.equal(page.status, 200);
+	assert.match(page.html, /<h1>Office<\/h1>/);
+	const order = [...page.html.matchAll(/data-handoff="([^"]+)"/g)].map((m) => m[1]);
+	const ids = (await w.s.admin.query("select id from event where type = 'task.claimed' and entity = $1 and (chain, seq) in (($2, $3), ($4, $5)) order by seq", [w.entity, first.chain, first.seq, second.chain, second.seq])).rows.map((r) => r.id);
+	assert.deepEqual(order, ids, "the page lists both handoffs in commit order");
+	assert.match(page.html, /venture\.daily_review<\/strong> from GM to Worker, Ledgerline Templates/);
+	assert.match(page.html, /finance\.close<\/strong> from Controller to CEO, Executive review/);
+
+	const sent = await live(c, start);
+	assert.deepEqual(sent.handoffs.map((x) => x.event), ids, "a page that saw the stream before both handoffs animates both");
+	await append("task.waiting", close, w.role.ceo, {}, { business: null });
+	await newTask(w.role.gm, "venture.refresh");
+	const quiet = await live(c, sent.cursor);
+	assert.deepEqual(quiet.handoffs, [], "events that move no task between roles animate nothing");
+	assert.notEqual(quiet.cursor, sent.cursor);
+	assert.match(quiet.regions.timeline as string, /venture\.refresh/);
+	assert.equal((await c.raw("/office/live?since=nonsense")).status, 400);
+});
+
+test("The map and the table show the same tasks, read as office_console", async () => {
+	const c = await signedIn();
+	const page = (await c.get("/office")).html;
+	const tasks = (from: string, to: string) => new Set([...page.slice(page.indexOf(from), page.indexOf(to, page.indexOf(from))).matchAll(/data-task="([^"]+)"/g)].map((m) => m[1]));
+	const map = tasks('id="office-building"', 'id="desk-panel"');
+	assert.ok(map.size >= 3);
+	assert.deepEqual(map, tasks('id="office-timeline"', "</table>"));
+	assert.equal((await w.consolePool.query("select current_user as u")).rows[0].u, "office_console");
+});
+
+test("Another entity's events never appear", async () => {
+	const other = newId("legal_entity") as LegalEntityId;
+	const biz = newId("business") as BusinessId;
+	const stranger = newId("role") as RoleId;
+	const otherPolicy = newId("policy_version");
+	await w.s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	await w.s.admin.query("insert into policy_version (id, entity, version, document, signature) select $1, $2, 1, document, signature from policy_version where id = $3", [otherPolicy, other, policy]);
+	await w.s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Other Venture', 'operating')", [biz, other]);
+	await w.s.admin.query("insert into role values ($1, $2, 'gm')", [stranger, biz]);
+	const task = newId("task") as TaskId;
+	const tty = (await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'their.private_task', 'manual') returning id", [newId("task_type")])).rows[0].id;
+	await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, biz, tty, stranger]);
+	await append("task.created", task, stranger, {}, { entity: other, business: biz, policy: otherPolicy });
+	await append("task.claimed", task, stranger, {}, { entity: other, business: biz, policy: otherPolicy });
+	// An entity-wide task of the other entity, which names no business this office could fail to find.
+	const ceo = newId("role") as RoleId;
+	await w.s.admin.query("insert into role values ($1, null, 'ceo')", [ceo]);
+	const wide = newId("task") as TaskId;
+	await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [wide, tty, ceo]);
+	await append("task.created", wide, ceo, {}, { entity: other, business: null, policy: otherPolicy });
+	const c = await signedIn();
+	const page = (await c.get("/office")).html;
+	for (const s of [task, wide, "their.private_task", "Other Venture", biz]) assert.ok(!page.includes(s), `the office shows ${s}`);
+	const all = JSON.stringify(await live(c, "g0.a0"));
+	assert.ok(!all.includes(task) && !all.includes(wide));
+});
+
+test("Fields outside the allow-list never reach the page: a reasoning trace, a credential, the owner's session", async () => {
+	const c = await signedIn();
+	const t = await newTask(w.role.worker, "support.reply");
+	await append("task.claimed", t, w.role.worker, { reasoning: "<script>alert('x')</script> chain of thought", api_key: "sk-live-0000", note: "internal" });
+	// A real owner stop through control carries the owner's session: its Entra object id must not show.
+	const stop = await w.a.stop({ scope: { scope: "business", business: w.businesses[1] as BusinessId, except: [] }, owner: w.role.owner, at: new Date().toISOString() as Instant, session: { id: "sess-public-id", oid: "11111111-2222-4333-8444-555555555555", signed_in_at: new Date().toISOString() as Instant } });
+	assert.ok(stop.ok);
+	const page = (await c.get("/office")).html;
+	for (const s of ["chain of thought", "alert(", "sk-live-0000", "internal", "11111111-2222-4333-8444-555555555555", "sess-public-id"]) assert.ok(!page.includes(s), `the office shows ${s}`);
+	assert.match(page, /support\.reply/);
+	if (stop.ok) await w.a.releaseHold({ hold: stop.value, by: w.role.owner, at: new Date().toISOString() as Instant });
+});
+
+test("A stop holds the desks it covers, and the desk panel links to the console's own controls", async () => {
+	const c = await signedIn();
+	const t = await newTask(w.role.gm, "venture.pricing");
+	await append("task.claimed", t, w.role.gm);
+	const stop = await w.a.stop({ scope: { scope: "business", business: w.businesses[0] as BusinessId, except: [] }, owner: w.role.owner, at: new Date().toISOString() as Instant });
+	assert.ok(stop.ok);
+	const desk = `${w.businesses[0]}/${w.role.gm}`;
+	const page = (await c.get(`/office?desk=${encodeURIComponent(desk)}`)).html;
+	assert.match(page, /class="desk s-held"/);
+	const panel = page.slice(page.indexOf('id="desk-panel"'), page.indexOf("</aside>"));
+	assert.match(panel, /<h2 id="desk-title" tabindex="-1">GM, Ledgerline Templates<\/h2>/);
+	assert.match(panel, /href="\/">Stop or resume on Cash/);
+	if (stop.ok) assert.ok((await w.a.releaseHold({ hold: stop.value, by: w.role.owner, at: new Date().toISOString() as Instant })).ok);
+	assert.match((await c.get("/office")).html, /<a href="\/office" aria-current="page">Office<\/a>/);
+});

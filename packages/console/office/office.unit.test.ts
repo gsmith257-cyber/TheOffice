@@ -1,0 +1,213 @@
+// The office projection and page on a fixture event stream (build plan PR-16): its Result and Unit items, entity
+// scoping, the payload allow-list and escaping. No database: the rows are what the console's read returns.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { officePage } from "./page.ts";
+import { after, type EventRow, type Facts, initial, type OfficeEvent, parseEvent, replay, type TaskFacts, view } from "./project.ts";
+
+const E = newId("legal_entity") as LegalEntityId;
+const OTHER = newId("legal_entity") as LegalEntityId;
+const B1 = newId("business") as BusinessId;
+const B2 = newId("business") as BusinessId;
+const B9 = newId("business") as BusinessId;
+const role = { gm: newId("role"), worker: newId("role"), controller: newId("role"), ceo: newId("role"), stranger: newId("role") };
+const T = { review: newId("task"), reply: newId("task"), close: newId("task"), theirs: newId("task"), loud: newId("task"), audit: newId("task"), shipped: newId("task") };
+const AT = Date.parse("2026-12-10T09:00:00Z");
+const NOW = "2026-12-10T10:00:00.000Z" as Instant;
+
+let seq = 0;
+type Opt = { task?: TaskId; role?: RoleId | null; business?: BusinessId | null; entity?: LegalEntityId; payload?: Record<string, unknown>; chain?: string };
+const ev = (type: string, o: Opt = {}): EventRow => {
+	seq++;
+	return {
+		id: `evt_${String(seq).padStart(26, "0")}`,
+		chain: o.chain ?? "general",
+		seq,
+		type,
+		at: new Date(AT + seq * 1000),
+		entity: o.entity ?? E,
+		business: o.business === undefined ? B1 : o.business,
+		actor: o.role ? `${o.role}@office_control` : "office_control",
+		correlation: o.task ?? null,
+		payload: { ...(o.task ? { task: o.task } : {}), ...o.payload },
+		request_task: null,
+	};
+};
+const fact = (owner: RoleId, type: string): TaskFacts => ({ owner, type, deadline: "2026-12-11T09:00:00.000Z" as Instant, parent: null });
+const facts: Facts = {
+	tasks: new Map([
+		[T.review, fact(role.gm, "venture.daily_review")],
+		[T.reply, fact(role.worker, "support.reply")],
+		[T.close, fact(role.controller, "finance.close")],
+		[T.theirs, fact(role.stranger, "their.secret_task")],
+		[T.loud, fact(role.worker, "<b>bold</b> & 'quoted'")],
+		[T.audit, fact(role.worker, "quiet.audit")],
+		[T.shipped, fact(role.gm, "venture.shipped")],
+	]),
+	roles: new Map([
+		[role.gm, "gm"],
+		[role.worker, "worker"],
+		[role.controller, "controller"],
+		[role.ceo, "ceo"],
+		[role.stranger, "stranger"],
+	]),
+	businesses: new Map([
+		[B1, "Ledgerline Templates"],
+		[B2, "Quiet Hours Audio"],
+	]),
+};
+
+// The fixture stream: three handoffs among other changes, another entity's task, and a payload with fields the office
+// must never show.
+seq = 0;
+const STREAM: EventRow[] = [
+	ev("task.created", { task: T.review, role: role.gm }),
+	ev("task.claimed", { task: T.review, role: role.gm }),
+	ev("agent_run.started", { task: T.review, role: role.gm, chain: "accounting" }),
+	ev("task.created", { task: T.reply, role: role.worker }),
+	ev("task.claimed", { task: T.review, role: role.worker }),
+	ev("task.created", { task: T.close, role: role.controller, business: null }),
+	ev("task.claimed", { task: T.close, role: role.controller, business: null }),
+	ev("task.claimed", { task: T.close, role: role.ceo, business: null }),
+	ev("task.waiting", { task: T.review, role: role.worker }),
+	ev("task.claimed", { task: T.review, role: role.gm }),
+	ev("task.created", { task: T.theirs, role: role.stranger, entity: OTHER, business: B9 }),
+	ev("task.created", { task: T.loud, role: role.worker, payload: { reasoning: "secret plan: undercut the vendor", credential: "sk-live-XYZ", task_type: "<script>alert(1)</script>" } }),
+	ev("task.created", { task: T.audit, role: role.worker, business: B2 }),
+	ev("cycle.missed", { business: B2, payload: { cycle: "venture.daily_review" } }),
+	ev("task.created", { task: T.shipped, role: role.gm }),
+	ev("task.claimed", { task: T.shipped, role: role.gm }),
+	ev("task.done", { task: T.shipped, role: role.gm }),
+];
+const HANDOFF_EVENTS = [STREAM[4], STREAM[7], STREAM[9]].map((r) => (r as EventRow).id);
+
+const parse = (rows: EventRow[]) => rows.map((r) => parseEvent(r, E)).filter((e): e is OfficeEvent => e !== null);
+const render = (rows: EventRow[], desk: string | null = null) => {
+	const o = view(replay(parse(rows)), facts);
+	return { o, html: officePage(o, desk, NOW).html };
+};
+const region = (html: string, id: string, until: string) => html.slice(html.indexOf(`id="${id}"`), html.indexOf(until, html.indexOf(`id="${id}"`)));
+const tasksIn = (html: string) => new Set([...html.matchAll(/data-task="([^"]+)"/g)].map((m) => m[1]));
+
+test("Result: replaying a fixture event stream shows the handoffs in order", () => {
+	const { o, html } = render(STREAM);
+	assert.deepEqual(
+		o.handoffs.map((h) => [h.event, h.fromName, h.toName]),
+		[
+			[HANDOFF_EVENTS[0], "gm", "worker"],
+			[HANDOFF_EVENTS[1], "controller", "ceo"],
+			[HANDOFF_EVENTS[2], "worker", "gm"],
+		],
+	);
+	const list = region(html, "office-handoffs", "</ol>");
+	assert.deepEqual([...list.matchAll(/data-handoff="([^"]+)"/g)].map((m) => m[1]), HANDOFF_EVENTS, "the page lists the handoffs in event order");
+	assert.match(list, /daily_review<\/strong> from GM to Worker, Ledgerline Templates/);
+	assert.match(list, /finance\.close<\/strong> from Controller to CEO, Executive review/);
+});
+
+test("Unit: a handoff animates only when its event exists", () => {
+	// The same changes of hands without a task.claimed by another role: a first claim by a role that does not own the
+	// task, a wait and a run by other roles, and a reclaim by the same role. None is a handoff.
+	seq = 100;
+	const t = newId("task") as TaskId;
+	const quiet = [
+		ev("task.created", { task: t, role: role.gm }),
+		ev("task.claimed", { task: t, role: role.worker }),
+		ev("task.waiting", { task: t, role: role.gm }),
+		ev("agent_run.started", { task: t, role: role.ceo }),
+		ev("task.claimed", { task: t, role: role.worker }),
+	];
+	assert.deepEqual(view(replay(parse(quiet)), facts).handoffs, []);
+	// The page animates what /office/live sends: the handoffs after the cursor it last saw.
+	const s = replay(parse(STREAM.slice(0, 6)));
+	const seen = { ...s.cursor };
+	replay(parse(STREAM.slice(6)), s);
+	const o = view(s, facts);
+	assert.deepEqual(after(o.handoffs, seen).map((h) => h.event), HANDOFF_EVENTS.slice(1), "only the handoffs whose events came after the page's cursor");
+	assert.deepEqual(after(o.handoffs, o.cursor), [], "no handoff to animate once the page has seen every event");
+	replay(parse([ev("task.waiting", { task: T.close, role: role.ceo }), ev("task.created", { task: newId("task") as TaskId, role: role.gm })]), s);
+	assert.deepEqual(after(view(s, facts).handoffs, o.cursor), [], "events that move tasks without a handoff animate nothing");
+	assert.match(region(officePage(o, null, NOW).html, "office-building", 'class="ground"'), /id="desk-[^"]+"/, "the desks a baton travels between carry their ids");
+});
+
+test("Unit: the map and the table show the same tasks", () => {
+	const { o, html } = render(STREAM);
+	const map = tasksIn(region(html, "office-building", 'id="desk-panel"'));
+	const table = tasksIn(region(html, "office-timeline", "</table>"));
+	assert.equal(map.size, 5);
+	assert.ok(!map.has(T.shipped), "a done task leaves the map");
+	assert.deepEqual(map, table);
+	assert.deepEqual(map, new Set(o.tasks.map((t) => t.id)));
+	// Each state looks different: its own class on the desk.
+	const states = new Set([...region(html, "office-building", 'id="desk-panel"').matchAll(/class="desk s-(\w+)"/g)].map((m) => m[1]));
+	assert.deepEqual(states, new Set(["working", "idle", "offline"]), "the GM's run is in flight, the worker's tasks wait unclaimed, and Quiet Hours missed its cycle");
+});
+
+test("Each avatar state comes from its event and looks different", () => {
+	seq = 200;
+	const t = { w: newId("task"), q: newId("task"), h: newId("task"), off: newId("task"), i: newId("task") };
+	const f: Facts = { ...facts, tasks: new Map(Object.values(t).map((id) => [id, fact(role.gm, `type.${id.slice(-4)}`)])) };
+	const roles = [role.gm, role.worker, role.controller, role.ceo, role.stranger];
+	const rows = [
+		...Object.values(t).flatMap((id, i) => [ev("task.created", { task: id, role: roles[i] ?? null, business: id === t.off ? B2 : id === t.h ? null : B1 })]),
+		ev("task.claimed", { task: t.w, role: role.gm }),
+		ev("agent_run.started", { task: t.w, role: role.gm }),
+		ev("task.claimed", { task: t.q, role: role.worker }),
+		ev("agent_run.started", { task: t.q, role: role.worker }),
+		ev("task.waiting", { task: t.q, role: role.worker }),
+		ev("cycle.missed", { business: B2, payload: { cycle: "venture.daily_review" } }),
+	];
+	const by = (o: ReturnType<typeof view>) => Object.fromEntries(o.tasks.map((x) => [x.id, x.state]));
+	const s = replay(parse(rows));
+	assert.deepEqual(by(view(s, f)), { [t.w]: "working", [t.q]: "waiting", [t.h]: "idle", [t.off]: "offline", [t.i]: "idle" });
+	const hold = newId("hold");
+	replay(parse([ev("hold.placed", { business: null, payload: { hold, scope: { scope: "business", business: B1, except: [] }, class: "treasury" } })]), s);
+	assert.deepEqual(by(view(s, f)), { [t.w]: "held", [t.q]: "held", [t.h]: "idle", [t.off]: "offline", [t.i]: "held" }, "a hold on the business holds its desks only");
+	replay(parse([ev("owner.stop", { business: null, payload: { hold: newId("hold"), scope: { scope: "entity", entity: E } } })]), s);
+	assert.ok(Object.values(by(view(s, f))).every((x) => x === "held"), "an entity stop holds every desk");
+	replay(parse([ev("cycle.started", { business: B2, payload: { cycle: "venture.daily_review" } }), ev("hold.released", { business: null, payload: { hold } })]), s);
+	assert.equal(by(view(s, f))[t.w], "held", "the stop still holds after the hold is released");
+	const html = officePage(view(s, f), null, NOW).html;
+	assert.match(html, /class="desk s-held"/);
+});
+
+test("Another entity's events never appear", () => {
+	const { o, html } = render(STREAM);
+	assert.equal(parseEvent(STREAM[10] as EventRow, E), null);
+	assert.ok(!o.tasks.some((t) => t.id === T.theirs));
+	assert.doesNotMatch(html, new RegExp(`${T.theirs}|their\\.secret_task|stranger`, "i"));
+	// A task event of this entity that names a business it does not own shows nowhere.
+	seq = 300;
+	const lost = newId("task") as TaskId;
+	const o2 = view(replay(parse([ev("task.created", { task: lost, role: role.gm, business: B9 })])), facts);
+	assert.ok(!o2.tasks.some((t) => t.id === lost));
+});
+
+test("A payload field outside the allow-list is never rendered, and every value is escaped", () => {
+	const { o, html } = render(STREAM, `${B1}/${role.worker}`);
+	const loud = o.tasks.find((t) => t.id === T.loud);
+	assert.ok(loud, "the task itself shows");
+	for (const secret of ["secret plan", "undercut", "sk-live-XYZ", "alert(1)", "reasoning", "credential"]) assert.ok(!html.includes(secret), `the page shows ${secret}`);
+	assert.ok(!html.includes("<b>bold</b>"), "a task type is escaped");
+	assert.ok(html.includes("&lt;b&gt;bold&lt;/b&gt; &amp; &#39;quoted&#39;"));
+	const e = parseEvent(STREAM[11] as EventRow, E) as OfficeEvent;
+	assert.deepEqual(Object.keys(e).sort(), ["at", "business", "chain", "id", "role", "seq", "task", "type"], "parseEvent keeps no payload field of task.created");
+});
+
+test("The desk panel shows what 12 lists, and says what no event carries", () => {
+	seq = 400;
+	const t = T.reply;
+	const req = newId("action_request");
+	const rows = [...STREAM, { ...ev("action.requested", { role: role.worker, payload: { action_request: req, kind: "purchase", digest: "x" } }), request_task: t }, { ...ev("approval.requested", { payload: { action_request: req, hop: 1, approvers: ["owner"], reason: "routed" } }), request_task: t }];
+	const html = render(rows, `${B1}/${role.worker}`).html;
+	const p = region(html, "desk-panel", "</aside>");
+	assert.match(p, /Worker, Ledgerline Templates/);
+	assert.match(p, /<dt>Requested decision<\/dt><dd>purchase, waiting on owner<\/dd>/);
+	assert.match(p, new RegExp(`href="/approvals#${req}"`));
+	for (const dt of ["Current spend", "Remaining authority", "Last heartbeat"]) assert.match(p, new RegExp(`<dt>${dt}</dt><dd><span class="na">Not available</span>`));
+	assert.match(p, /<dt>Next deadline<\/dt><dd>2026-12-11 09:00 UTC, in 23 h<\/dd>/);
+	assert.match(p, /href="\/batch"/);
+	assert.equal(initial().handoffs.length, 0);
+});

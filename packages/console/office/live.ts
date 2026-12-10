@@ -1,0 +1,138 @@
+// Build plan PR-16, Live: Playwright drives the office in Chromium while a fixture event stream replays through
+// append_event(). It takes screenshots of the map and the table at 1280 and 390 pixels wide, walks every desk and
+// timeline row by keyboard alone, and checks that a baton travels only for a handoff event, and not at all under
+// reduced motion, and saves the rendered page for the design detector. It runs on a throwaway database with the fake
+// Entra tenant, so no tenant or credential is involved.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/office/live.ts [screenshot folder]
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { type BusinessId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { harness } from "../harness.ts";
+import { appender, chromium, officePage, type Page, pageErrors, until } from "./browser.ts";
+
+const shots = process.argv[2] ?? join(tmpdir(), "office-live");
+mkdirSync(shots, { recursive: true });
+const log: string[] = [];
+const step = (s: string) => {
+	log.push(s);
+	console.log(s);
+};
+
+const w = await harness("office_live");
+const url = new URL(w.s.url);
+url.username = "office_runner";
+const runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
+const append = appender(w, runner);
+const browser = await chromium().launch();
+try {
+	const [ledger, quiet] = w.businesses as [BusinessId, BusinessId];
+	const role = async (name: string, business: BusinessId | null) => {
+		const id = newId("role") as RoleId;
+		await w.s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);
+		return id;
+	};
+	const r = { gm: w.role.gm, worker: w.role.worker, ceo: w.role.ceo, controller: w.role.controller, support: await role("support", ledger), gm2: await role("gm", quiet), designer: await role("designer", quiet), research: await role("research-lead", null), compliance: await role("compliance", null) };
+	const task = async (type: string, owner: RoleId, business: BusinessId | null) => {
+		const id = newId("task") as TaskId;
+		const tty = (await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
+		await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 hours')", [id, business, tty, owner]);
+		await append("task.created", id, owner, business);
+		return id;
+	};
+	// The morning before the replay: work already on the floors.
+	const review = await task("venture.daily_review", r.gm, ledger);
+	await append("task.claimed", review, r.gm, ledger);
+	await append("agent_run.started", review, r.gm, ledger);
+	const reply = await task("support.reply", r.support, ledger);
+	await append("task.claimed", reply, r.support, ledger);
+	await append("task.waiting", reply, r.support, ledger);
+	const pricing = await task("pricing.experiment", r.gm2, quiet);
+	await append("task.claimed", pricing, r.gm2, quiet);
+	const landing = await task("design.landing_refresh", r.designer, quiet);
+	await task("research.weekly_review", r.research, null);
+	const close = await task("finance.monthly_close", r.controller, null);
+	await append("task.claimed", close, r.controller, null);
+	await append("agent_run.started", close, r.controller, null);
+	await task("compliance.refund_policy", r.compliance, null);
+	await task("capital.memo", r.ceo, null);
+
+	const wide = await officePage(browser, w.base, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+	const animated = (p: Page) => p.evaluate<string>(`document.getElementById("office").dataset.animated ?? ""`);
+	const animatedHas = (event: string) => `(document.getElementById("office").dataset.animated ?? "").split(" ").includes(${JSON.stringify(event)})`;
+	await wide.screenshot({ path: join(shots, "01-map-1280-before.png"), fullPage: true });
+	step(`1280: the office shows ${await wide.locator("#office-building a[data-desk]").count()} desks and ${await wide.locator("#office-timeline tr[data-task]").count()} timeline rows`);
+
+	// The replay: a handoff from the GM to the worker, then work that moves without a handoff.
+	await append("task.claimed", review, r.worker, ledger);
+	const handed = (await w.s.admin.query("select id from event where type = 'task.claimed' and correlation = $1 order by seq desc limit 1", [review])).rows[0].id;
+	await until(wide, animatedHas(handed), 5000);
+	await until(wide, `document.querySelector(".baton") !== null`, 2000);
+	await wide.waitForTimeout(250);
+	await wide.screenshot({ path: join(shots, "02-map-1280-handoff.png"), fullPage: false });
+	step(`handoff ${handed} animated: the baton travelled from the GM's desk to the worker's`);
+	await append("agent_run.finished", review, r.gm, ledger);
+	await append("agent_run.started", review, r.worker, ledger);
+	await append("task.claimed", landing, r.designer, quiet);
+	await append("cycle.missed", null, null, quiet, { cycle: "venture.daily_review" });
+	await append("task.waiting", close, r.controller, null);
+	await wide.waitForTimeout(1500);
+	assert.equal(await animated(wide), handed, "events that are not handoffs animate nothing");
+	step("five more events, none a handoff: nothing else animated");
+	await wide.screenshot({ path: join(shots, "03-map-1280-after.png"), fullPage: true });
+	await wide.locator("#office-timeline").screenshot({ path: join(shots, "04-table-1280.png") });
+
+	// Keyboard alone: Tab reaches every desk and every timeline row, Enter opens it, arrows move between desks.
+	const ids = await wide.evaluate<string[]>(`[...document.querySelectorAll("#office-building a[data-desk], #office-timeline a[data-desk]")].map((a) => a.id)`);
+	await wide.goto(`${w.base}/office`);
+	const reached = new Set<string>();
+	for (let i = 0; i < 80 && reached.size < ids.length; i++) {
+		await wide.keyboard.press("Tab");
+		const id = await wide.evaluate<string>("document.activeElement.id");
+		if (ids.includes(id)) reached.add(id);
+	}
+	assert.deepEqual([...ids].filter((x) => !reached.has(x)), [], "every desk and timeline row takes focus by Tab");
+	step(`Tab reached all ${ids.length} desks and timeline rows`);
+	for (const id of ids) {
+		await wide.locator(`#${id}`).focus();
+		await wide.keyboard.press("Enter");
+		const desk = await wide.evaluate<string>(`document.getElementById("${id}").dataset.desk`);
+		const d = JSON.stringify(desk);
+		await until(wide, `document.getElementById("office").dataset.desk === ${d} && document.activeElement.id === "desk-title" && document.querySelector('#office-building a[aria-current="true"]')?.dataset.desk === ${d}`, 5000);
+		step(`Enter on ${id}: the panel shows ${await wide.evaluate<string>(`document.getElementById("desk-title").textContent`)}, focus on its heading`);
+	}
+	const first = ids[0] as string;
+	await wide.locator(`#${first}`).focus();
+	await wide.keyboard.press("ArrowRight");
+	const second = await wide.evaluate<string>("document.activeElement.id");
+	await wide.keyboard.press("End");
+	const last = await wide.evaluate<string>("document.activeElement.id");
+	await wide.keyboard.press("Home");
+	assert.equal(await wide.evaluate<string>("document.activeElement.id"), first);
+	assert.notEqual(second, first);
+	step(`Arrow keys: ${first} -> ${second}; End -> ${last}; Home -> ${first}`);
+	await wide.screenshot({ path: join(shots, "05-desk-1280.png"), fullPage: false });
+	// The rendered page, with a desk open, for the design detector.
+	writeFileSync(join(shots, "office-1280.html"), await wide.evaluate<string>("document.documentElement.outerHTML"));
+
+	// Phone width, and reduced motion: the handoff marks the desk and is announced, and no baton travels.
+	const phone = await officePage(browser, w.base, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, reducedMotion: "reduce", isMobile: true, hasTouch: true });
+	await phone.screenshot({ path: join(shots, "06-map-390.png"), fullPage: true });
+	await phone.evaluate(`new MutationObserver(() => { if (document.querySelector(".baton")) window.batonSeen = true; }).observe(document.body, { childList: true })`);
+	await append("task.claimed", close, r.ceo, null);
+	const second_handoff = (await w.s.admin.query("select id from event where type = 'task.claimed' and correlation = $1 order by seq desc limit 1", [close])).rows[0].id;
+	await until(phone, animatedHas(second_handoff), 5000);
+	assert.equal(await phone.evaluate<boolean>("window.batonSeen === true"), false, "no baton travels under reduced motion");
+	assert.match(await phone.evaluate<string>(`document.getElementById("office-announce").textContent`), /finance\.monthly_close handed from Controller to CEO/);
+	step("390, reduced motion: the handoff is announced and the CEO's desk marked, with no baton");
+	await phone.locator("#office-timeline").screenshot({ path: join(shots, "07-table-390.png") });
+	assert.deepEqual(pageErrors, []);
+	writeFileSync(join(shots, "walkthrough.log"), `${log.join("\n")}\n`);
+	console.log(`screenshots and walkthrough.log in ${shots}`);
+} finally {
+	await browser.close();
+	await runner.end();
+	await w.close();
+}
