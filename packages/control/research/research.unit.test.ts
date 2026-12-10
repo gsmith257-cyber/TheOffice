@@ -143,7 +143,7 @@ test("a fence whose info string's first word is research-memo opens a memo block
 	const md = fixture("data-digest.md");
 	const other = JSON.stringify({ ...memoOf(md), buyer: "another buyer" }, null, "\t");
 	// CommonMark tags each of these research-memo: alone it is the memo, and after the memo it is a second block.
-	for (const [open, close] of [["~~~research-memo", "~~~"], ["````research-memo", "````"], ["```research-memo  ", "```"], ["``` research-memo", "```"], ["```research-memo extra", "```"], ["```research-memo extra", "```"]]) {
+	for (const [open, close] of [["~~~research-memo", "~~~"], ["````research-memo", "````"], ["```research-memo  ", "```"], ["``` research-memo", "```"], ["```research-memo extra", "```"], ["```research-memo\xa0extra", "```"]]) {
 		assert.equal(buyer(parseMemo(`${open}\n${other}\n${close}\n`)), "another buyer", open);
 		assert.deepEqual(parseMemo(`${md}\n${open}\n${other}\n${close}\n`), { ok: false, reason: "two_memo_blocks", field: null }, open);
 	}
@@ -160,6 +160,17 @@ test("a fence whose info string's first word is research-memo opens a memo block
 		`${md}\n\`\`\`research-memo&nbsp;x\n${other}\n\`\`\`\n`,
 	])
 		assert.deepEqual(parseMemo(doc), AMBIGUOUS, doc.slice(0, 40));
+});
+
+test("a leading byte order mark is dropped, as cmark drops it, and a fence right after it, which commonmark.js reads as text, refuses the file", () => {
+	const md = fixture("data-digest.md");
+	const block = md.match(BLOCK)![0];
+	assert.equal(buyer(parseMemo(`\u{FEFF}${md}`)), memoOf(md).buyer);
+	// After the mark, an HTML line is the file's first line, so it is refused as HTML: cmark hides the memo in it.
+	assert.deepEqual(parseMemo(`\u{FEFF}<div>\n${block}\n`), { ok: false, reason: "raw_html", field: null });
+	// cmark opens a fence on the first line and commonmark.js does not, so they render different memos.
+	const other = withMemo(md, { ...memoOf(md), buyer: "another buyer" }).match(BLOCK)![0];
+	for (const doc of [`\u{FEFF}${block}\n`, `\u{FEFF}~~~\n${other}\n~~~\n${block}\n`]) assert.deepEqual(parseMemo(doc), AMBIGUOUS, doc.slice(0, 20));
 });
 
 test("a memo block left open runs to the end of the file, as in CommonMark: alone it is the memo, and after another it is a second block", () => {
@@ -216,7 +227,7 @@ test("a fence indented one to three spaces may sit in a list item, so a later li
 		`- item\n  ~~~\n${b}\n  ~~~\n${a}\n`,
 		`- item\n\n  \`\`\`\n${b}\n  \`\`\`\n${a}\n`,
 		// A no-break space is text to CommonMark, not a blank, so its line ends the item too.
-		`- item\n\n  ~~~\n \n  \`\`\`research-memo\n${indented(json(b))}\n  \`\`\`\n  ~~~\n${a}\n`,
+		`- item\n\n  ~~~\n\xa0\n  \`\`\`research-memo\n${indented(json(b))}\n  \`\`\`\n  ~~~\n${a}\n`,
 	])
 		assert.deepEqual(parseMemo(doc), AMBIGUOUS, doc.slice(0, 30));
 	// The cost: a fence indented at the top level whose lines are indented less than it is refused the same way.

@@ -114,9 +114,13 @@ const MAX_FILE_BYTES = 256 * 1024;
 const MAX_BLOCK_BYTES = 64 * 1024;
 function memoBlock(markdown: string): { json: string } | { reason: "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "raw_html" | "ambiguous_fence" } {
 	if (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };
+	// cmark, which GitHub uses, drops a leading byte order mark, and commonmark.js keeps it as text. The scan drops it, so
+	// an HTML line after it is refused, and refuses a fence right after it, which only one of the two opens.
+	const body = markdown.startsWith("\u{FEFF}") ? markdown.slice(1) : markdown;
+	if (body !== markdown && /^ {0,3}(?:```|~~~)/.test(body)) return { reason: "ambiguous_fence" };
 	const blocks: string[] = [];
 	let open: { fence: string; indent: number; lines: string[] | null } | null = null;
-	for (const line of markdown.split(/\r\n?|\n/)) {
+	for (const line of body.split(/\r\n?|\n/)) {
 		if (!open?.lines && opensHtml(line)) return { reason: "raw_html" };
 		if (!open) {
 			const fence = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
