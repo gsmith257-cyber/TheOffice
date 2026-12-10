@@ -164,14 +164,29 @@ function workerAuthProblems(app: App): string[] {
 	});
 }
 type Storage = { type: string; name: string; properties: { azureFile?: { accessMode?: string } } };
-// The brain's storage account: no shared keys, so only identities reach the share, and SMB OAuth on, which the
-// environment's managed-identity mount needs.
-type Account = { type: string; properties: { allowSharedKeyAccess?: boolean; azureFilesIdentityBasedAuthentication?: { smbOAuthSettings?: { isSmbOAuthEnabled?: boolean } } } };
+// The brain's storage account: no shared keys, so only identities reach the share; SMB OAuth on, which the
+// environment's managed-identity mount needs; and reachable only from the environment's subnet, or not publicly at all.
+type Account = {
+	type: string;
+	properties: {
+		allowSharedKeyAccess?: boolean;
+		azureFilesIdentityBasedAuthentication?: { smbOAuthSettings?: { isSmbOAuthEnabled?: boolean } };
+		publicNetworkAccess?: string;
+		networkAcls?: { defaultAction?: string; ipRules?: unknown[]; ipv6Rules?: unknown[]; resourceAccessRules?: unknown[]; virtualNetworkRules?: { id?: string }[] };
+	};
+};
+const ENVIRONMENT_SUBNET = "[parameters('environmentSubnetId')]";
 function accountProblems(a: Account): string[] {
 	const p = a.properties;
+	const acls = p.networkAcls;
+	const open = p.publicNetworkAccess !== "Disabled";
 	return [
 		...(p.allowSharedKeyAccess === false ? [] : ["the brain's storage account allows shared keys"]),
 		...(p.azureFilesIdentityBasedAuthentication?.smbOAuthSettings?.isSmbOAuthEnabled === true ? [] : ["the brain's storage account does not have SMB OAuth on"]),
+		...(open && acls?.defaultAction !== "Deny" ? ["the brain's storage account is open to every network"] : []),
+		...(open && (acls?.ipRules?.length || acls?.ipv6Rules?.length) ? ["the brain's storage account admits IP ranges"] : []),
+		...(open && acls?.resourceAccessRules?.length ? ["the brain's storage account admits resource instances"] : []),
+		...(open && (acls?.virtualNetworkRules ?? []).some((r) => r.id !== ENVIRONMENT_SUBNET) ? ["the brain's storage account admits a subnet other than the environment's"] : []),
 	];
 }
 function brainMountProblems(templates: Record<string, { resources: (App | Storage | Account)[] }>): string[] {
@@ -222,6 +237,14 @@ test("G-26: no template mounts the brain share into a process other than control
 	};
 	assert.deepEqual(brainMountProblems(withAccount((p) => (p.allowSharedKeyAccess = true))), ["infra/brain/main.json: the brain's storage account allows shared keys"]);
 	assert.deepEqual(brainMountProblems(withAccount((p) => delete p.azureFilesIdentityBasedAuthentication)), ["infra/brain/main.json: the brain's storage account does not have SMB OAuth on"]);
+	const acls = (f: (a: Record<string, unknown>) => void) => withAccount((p) => f(p.networkAcls as Record<string, unknown>));
+	assert.deepEqual(brainMountProblems(acls((a) => (a.defaultAction = "Allow"))), ["infra/brain/main.json: the brain's storage account is open to every network"]);
+	assert.deepEqual(brainMountProblems(withAccount((p) => delete p.networkAcls)), ["infra/brain/main.json: the brain's storage account is open to every network"]);
+	assert.deepEqual(brainMountProblems(acls((a) => (a.ipRules = [{ value: "203.0.113.0/24", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
+	assert.deepEqual(brainMountProblems(acls((a) => (a.ipv6Rules = [{ value: "2001:db8::/32", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
+	assert.deepEqual(brainMountProblems(acls((a) => (a.resourceAccessRules = [{ tenantId: "t", resourceId: "r" }]))), ["infra/brain/main.json: the brain's storage account admits resource instances"]);
+	assert.deepEqual(brainMountProblems(acls((a) => (a.virtualNetworkRules = [{ id: "[parameters('runnerSubnetId')]", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits a subnet other than the environment's"]);
+	assert.deepEqual(brainMountProblems(withAccount((p) => Object.assign(p, { publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Allow" } }))), [], "no public endpoint at all also passes");
 });
 
 test("control asks the managed identity endpoint for the worker's token, caches it until five minutes before it expires, and sends it to the worker", async () => {

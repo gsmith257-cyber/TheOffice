@@ -4,7 +4,7 @@ The brain is a git repository on an Azure Files share that control mounts read-w
 
 | Resource | Does |
 |---|---|
-| storage account `brain<hash>` | shared keys and public blob access off, and Managed Identity for SMB (`smbOAuthSettings.isSmbOAuthEnabled`) on, which the environment's mount needs |
+| storage account `brain<hash>` | shared keys and public blob access off, and Managed Identity for SMB (`smbOAuthSettings.isSmbOAuthEnabled`) on, which the environment's mount needs. Its public endpoint denies every network but the environment's subnet (`environmentSubnetId`): no IP ranges, no resource instances, no trusted-service bypass. |
 | file share `brain` | SMB, hot tier, 100 GiB quota. Holds the bare repository at `brain.git`. |
 | role assignment | Storage File Data SMB MI Admin on the account, for the Container Apps environment's identity, which mounts the share |
 | environment storage `brain-rw` | the share, `ReadWrite`. control's container app mounts it; the environment's template (PR-18) defines that app. |
@@ -23,6 +23,17 @@ From Microsoft Learn, read 10 December 2026:
 - [storageAccounts template reference, 2025-01-01](https://learn.microsoft.com/azure/templates/microsoft.storage/2025-01-01/storageaccounts): `azureFilesIdentityBasedAuthentication.smbOAuthSettings.isSmbOAuthEnabled` turns on Managed Identity for SMB, with `directoryServiceOptions` `None`. The storage mounts page also needs the account's SMB security settings to allow Kerberos, which they do unless changed. The template's Storage resources use that apiVersion.
 
 So nothing at the storage account stops a third app from mounting `brain-rw`: the identity that mounts is the environment's, with administrator rights on the share. The guard is the lint in `packages/control/brain/brain.unit.test.ts` (G-26), which reads every `infra/*/main.json` and fails when any container app other than `control` mounts `brain-rw`, any other than `brain` mounts `brain-ro`, `brain-ro` is not read-only, the worker's ingress is external, or the worker does not check its caller.
+
+## Why the account admits one subnet
+
+From Microsoft Learn, read 10 December 2026:
+
+- [Use storage mounts in Azure Container Apps](https://learn.microsoft.com/azure/container-apps/storage-mounts#azure-files-volume): the storage account must be reachable from the container app's virtual network, and an environment with a custom virtual network must allow port 445 in the subnet's network security group.
+- [Configure network endpoints for Azure file shares](https://learn.microsoft.com/azure/storage/files/storage-files-networking-endpoints#restrict-public-endpoint-access) and [virtual network rules](https://learn.microsoft.com/azure/storage/common/storage-network-security#virtual-network-rules): a virtual network rule admits a subnet with the storage service endpoint on, and network rules take effect only when the default action is `Deny`.
+- [Network security best practices](https://learn.microsoft.com/troubleshoot/azure/azure-storage/blobs/networking/best-practices-for-storage-network-security#use-service-endpoints-with-explicit-virtual-network-rules): prefer the `Microsoft.Storage.Global` service endpoint; a subnet cannot have both.
+- [storageAccounts template reference, 2025-01-01](https://learn.microsoft.com/azure/templates/microsoft.storage/2025-01-01/storageaccounts): `networkAcls` holds `defaultAction`, `bypass`, `ipRules`, `ipv6Rules`, `resourceAccessRules` and `virtualNetworkRules`; `publicNetworkAccess` is `Enabled`, `Disabled` or `SecuredByPerimeter`.
+
+So the template keeps the public endpoint on and admits only the environment's subnet. A private endpoint with `publicNetworkAccess` `Disabled` would close the endpoint entirely, but needs a private DNS zone and an endpoint subnet that the environment's template (PR-18) does not hold yet. The G-26 lint accepts either: it fails an account whose public endpoint is on with a default action other than `Deny`, any IP or resource rule, or a subnet other than `environmentSubnetId`.
 
 ## How the worker knows its caller
 
@@ -44,8 +55,8 @@ The template's `metadata.price` holds it: under 0.25 USD a month for a 1 GB brai
 A builder never runs these: they need the production subscription.
 
 1. Turn on the Container Apps environment's system-assigned identity, as the storage mounts page's prerequisites say. The template turns on Managed Identity for SMB on the storage account.
-2. Register an Entra ID application for the worker, with `requestedAccessTokenVersion` set to 2 in its manifest, and note its client id. Note the object id of control's managed identity.
-3. Deploy: `az deployment group create --resource-group <group> --template-file infra/brain/main.json --parameters environmentName=<environment> environmentPrincipalId=<its identity's object id> controlPrincipalId=<control's identity's object id> workerAudience=<the worker application's client id> workerImage=<image>`. control asks for its token with the `workerResource` output as the resource.
+2. Check that the environment runs in a custom virtual network whose subnet has the `Microsoft.Storage.Global` service endpoint on and allows port 445 outbound. Register an Entra ID application for the worker, with `requestedAccessTokenVersion` set to 2 in its manifest, and note its client id. Note the object id of control's managed identity.
+3. Deploy: `az deployment group create --resource-group <group> --template-file infra/brain/main.json --parameters environmentName=<environment> environmentPrincipalId=<its identity's object id> environmentSubnetId=<its subnet's resource id> controlPrincipalId=<control's identity's object id> workerAudience=<the worker application's client id> workerImage=<image>`. control asks for its token with the `workerResource` output as the resource.
 4. Initialize the repository from control: control's first start runs `open`, which creates `brain.git` with the layout's README files on the share.
 5. Check the boundary: from a shell in the worker's replica, a write under `/brain` fails with a read-only error, and its only route out is to `login.microsoftonline.com`, by the environment's network rule, which PR-18 sets. A request to the worker from any other app, or with no token, is answered 401.
 
@@ -54,3 +65,4 @@ A builder never runs these: they need the production subscription.
 - Blocking the worker's egress, except to `login.microsoftonline.com` for the signing keys. Container Apps does not do it per app; the environment's virtual network does, in PR-18.
 - Keeping `runner` away from the brain. PR-18 runs `runner` in its own Container Apps environment, apart from control and the worker, so it can neither name `brain-rw` or `brain-ro` nor reach the worker's internal ingress. If PR-18 keeps one environment, its network rule must block `runner`'s route to the worker; the token check already refuses `runner`'s identity.
 - control's write to `bundles`, and its role on that container.
+- The environment's custom virtual network, its subnet and service endpoint, which the account's network rule names. PR-18 creates them.

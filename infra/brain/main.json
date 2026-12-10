@@ -14,6 +14,10 @@
 			"type": "string",
 			"metadata": { "description": "The object id of the environment's system-assigned identity, which mounts the share over SMB." }
 		},
+		"environmentSubnetId": {
+			"type": "string",
+			"metadata": { "description": "The resource id of the subnet the Container Apps environment runs in (PR-18), with the Microsoft.Storage.Global or Microsoft.Storage service endpoint on. The storage account admits only this subnet." }
+		},
 		"controlPrincipalId": {
 			"type": "string",
 			"metadata": { "description": "The object id of control's managed identity, the only caller the brain worker answers. The worker checks it against each token's oid claim." }
@@ -49,6 +53,13 @@
 				"allowSharedKeyAccess": false,
 				"allowBlobPublicAccess": false,
 				"azureFilesIdentityBasedAuthentication": { "directoryServiceOptions": "None", "smbOAuthSettings": { "isSmbOAuthEnabled": true } },
+				"publicNetworkAccess": "Enabled",
+				"networkAcls": {
+					"defaultAction": "Deny",
+					"bypass": "None",
+					"ipRules": [],
+					"virtualNetworkRules": [{ "id": "[parameters('environmentSubnetId')]", "action": "Allow" }]
+				},
 				"minimumTlsVersion": "TLS1_2",
 				"supportsHttpsTrafficOnly": true
 			}
