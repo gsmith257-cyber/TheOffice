@@ -217,6 +217,15 @@ test("Unit: a hit whose passage is not in the claim control reads again is dropp
 	assert.equal(value(await twice.search({ role: role.gmA, scopes: [A], query: "candles dup", limit: 5, mode: "current", at: T0 })).hits.length, 1);
 });
 
+test("Unit: a lagging worker's hit that is no longer current is dropped from a current search by control's own check", async () => {
+	const { b } = await setup((w) => ({ ...w, search: (q) => w.search({ ...q, current_at: null }) }));
+	const claim = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/lagging.md`, A, "Lagging note", "Candles lag note."));
+	value(await b.transition({ role: role.directorA, claim, act: "contest", at: T0 }));
+	const ask = async (mode: Mode) => value(await b.search({ role: role.gmA, scopes: [A], query: "candles lag", limit: 5, mode, at: T0 })).hits.map((h) => h.status);
+	assert.deepEqual(await ask("current"), [], "the worker returned the contested claim; control dropped it");
+	assert.deepEqual(await ask("historical"), ["contested"]);
+});
+
 test("Unit: the publisher refuses a file that holds an email address or a key-like string, and writes nothing", async () => {
 	const { b, dir } = await setup();
 	const git = repo(dir);

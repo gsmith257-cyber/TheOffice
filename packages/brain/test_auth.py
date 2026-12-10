@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 from math import gcd
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -186,6 +187,17 @@ class KeyCache(unittest.TestCase):
         clock[0] += REFRESH
         self.assertIsNone(k.get("k1"), "keys a day old that cannot be fetched again are dropped")
         self.assertEqual(parse_keys({"keys": [{"kty": "EC", "kid": "x"}, {"kty": "RSA", "kid": "y", "use": "enc", "n": "AQAB", "e": "AQAB"}, "junk"]}), {})
+
+
+class Endpoints(unittest.TestCase):
+    def test_keys_come_from_the_tenant_s_discovery_endpoint_and_tokens_name_its_v2_issuer(self) -> None:
+        # Learn's access-tokens page: "jwks_uri": "https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys".
+        asked: list[str] = []
+        with mock.patch("auth.fetch_keys", lambda url: (asked.append(url), JWKS)[1]):
+            authorize = authorizer(POLICY, now=lambda: NOW)
+            self.assertTrue(authorize(f"Bearer {sign({'alg': 'RS256', 'kid': 'k1'}, GOOD, KEY)}"))
+        self.assertEqual(asked, [f"https://login.microsoftonline.com/{TENANT}/discovery/v2.0/keys"])
+        self.assertEqual(POLICY.issuer, f"https://login.microsoftonline.com/{TENANT}/v2.0")
 
 
 class Server(unittest.TestCase):

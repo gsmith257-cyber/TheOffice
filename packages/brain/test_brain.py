@@ -121,6 +121,10 @@ class Search(Fixture):
         self.assertEqual(hits[0].path, f"{A}/offer/lisbon.md")
         self.assertIn("Returns take ten days", hits[0].passage)
         self.assertEqual(len({h.path for h in hits}), len(hits), "one hit per claim")
+        # control drops a hit whose passage is not text of the claim's body, as it reads the file again.
+        for h in hits:
+            body = Path(self.repo.root, h.path).read_text().split("\n---\n\n", 1)[1].strip()
+            self.assertIn(h.passage, body, h.path)
 
     def test_current_search_omits_every_state_but_verified_and_in_date(self) -> None:
         states = ["verified", "proposed", "contested", "expired", "withdrawn"]
