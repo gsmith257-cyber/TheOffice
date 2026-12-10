@@ -183,8 +183,8 @@ body.signin .banner { color: oklch(38% 0.14 28); }
 .s-held .avatar { background: var(--stop); border-radius: 4px; }
 .s-offline .avatar { background: transparent; border: 2px dashed var(--offline); }
 .chips { list-style: none; margin: 0.35rem 0 0; padding: 0; display: grid; gap: 0.15rem; font-size: 0.8rem; color: var(--ink-2); }
-.chip { display: flex; align-items: center; gap: 0.35rem; overflow-wrap: anywhere; }
-.chip .dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--idle); }
+.chip { display: flex; align-items: flex-start; gap: 0.35rem; overflow-wrap: anywhere; }
+.chip .dot { flex: none; width: 0.5rem; height: 0.5rem; margin-top: 0.35rem; border-radius: 50%; background: var(--idle); }
 .chip.s-working .dot { background: var(--working); }
 .chip.s-waiting .dot { background: transparent; border: 2px solid var(--waiting); }
 .chip.s-held .dot { background: var(--stop); border-radius: 1px; }
