@@ -138,7 +138,7 @@ A change plan names its entity, and its venture or, for company hosting, none. I
 
 | From | Trigger | To | Event |
 |---|---|---|---|
-| none | a role writes the plan. `control` stores it with its digest in the transaction that records its `infra.change` request, so a refused request stores no plan. | `submitted` | `change.planned` |
+| none | a role writes the plan. `control` submits it with its `infra.change` request, the only way such a request opens. Authority checks that the digest is the body's own and stores the plan in the transaction that records the request, so a refused request stores no plan. | `submitted` | `change.planned` |
 | `submitted` | a board seat votes on the digest | `submitted` | `change.voted` |
 | `submitted` | two seats other than the requester's approve, or the CEO approves alone under an open S1 ticket | `approved` | `change.approved`, and `change.review_opened` on the S1 path |
 | `submitted` | the seats left cannot reach two approvals | `returned` when a seat returned it, else `rejected` | `change.voted` |
@@ -146,9 +146,9 @@ A change plan names its entity, and its venture or, for company hosting, none. I
 | `reserved` | the issuer grants the plan to a named worker | `delegated` | `change.delegated` |
 | `delegated` | the executor's result for every listed resource succeeded | `applied` | `change.applied` |
 | `delegated` | the executor's result for a resource failed | `failed` | `change.failed` |
-| `submitted`, `approved`, `reserved`, `delegated` | `control`'s daily run finds the plan's expiry passed | `expired` | `change.expired` |
+| `submitted`, `approved`, `reserved`, `delegated` | `control`'s daily run finds the plan's expiry passed and no change of it in flight | `expired` | `change.expired` |
 
-A failed or expired plan frees its cost: treasury releases each open reservation of its `infra.change` request, unless a resource it lists already changed, since that resource still costs money. The request keeps its state. No capability is ever issued for an `infra.change`: the infra grant is the worker's authority, so neither a capability's expiry nor `control`'s restart releases the plan's reservations.
+A failed or expired plan frees its cost: treasury releases each open reservation of its `infra.change` request, unless a resource it lists already changed, since that resource still costs money. The request keeps its state. Before each provider call, `control` commits a `change_attempt` row for the resource. Until that resource's result is recorded, the change is in flight, and the plan neither expires nor frees its cost. No capability is ever issued for an `infra.change`: the infra grant is the worker's authority, so neither a capability's expiry nor `control`'s restart releases the plan's reservations.
 
 ## Holds
 

@@ -76,6 +76,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `change_vote` | `control` | nobody. A seat votes once per digest. |
 | `change_review` | `control` | nobody |
 | `infra_grant` | `control` | nobody. A plan is delegated once. |
+| `change_attempt` | `control`, committed before it calls the executor's applier for a resource | nobody |
 | `change_result` | `control` | nobody |
 | `followup` | `control` | nobody |
 | `library_item` | `control` | nobody |

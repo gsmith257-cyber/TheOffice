@@ -60,6 +60,7 @@
 		"change_vote": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"change_review": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"infra_grant": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
+		"change_attempt": {"office_control": ["SELECT", "INSERT"]},
 		"change_result": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"followup": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"library_item": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},

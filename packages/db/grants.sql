@@ -69,6 +69,7 @@ grant select on table ceiling to office_executor;
 grant select on table challenge to office_audit;
 grant select on table challenge to office_console;
 grant select, insert on table challenge to office_control;
+grant select, insert on table change_attempt to office_control;
 grant select on table change_plan to office_console;
 grant select, insert, update (state) on table change_plan to office_control;
 grant select on table change_result to office_audit;

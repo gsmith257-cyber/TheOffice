@@ -51,6 +51,15 @@ create table infra_grant (
 	expires_at timestamptz(3) not null check (expires_at > issued_at)
 );
 
+-- A change in flight: control commits this row before it calls the executor's applier for the resource. Until the
+-- resource's result is recorded, the daily run neither expires nor frees the plan, since the resource may have changed.
+create table change_attempt (
+	plan text not null references infra_grant,
+	resource text not null,
+	started_at timestamptz(3) not null,
+	primary key (plan, resource)
+);
+
 -- What the executor's applier returned for each resource of a delegated plan. The board's record of the plan links to
 -- these rows through `plan`.
 create table change_result (
@@ -61,7 +70,8 @@ create table change_result (
 	receipt text not null,
 	outcome text not null check (outcome in ('succeeded', 'failed')),
 	applied_at timestamptz(3) not null,
-	primary key (plan, resource)
+	primary key (plan, resource),
+	foreign key (plan, resource) references change_attempt
 );
 
 -- PR-09b decision D2: a reservation, and the subscription it belongs to, names either a business or, for company

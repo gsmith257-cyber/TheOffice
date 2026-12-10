@@ -545,6 +545,16 @@ test("PR-09b NS1: a change whose call never answered keeps its plan's cost past 
 	assert.deepEqual([await w.stateOf(plan), await reservationsOf(plan)], ["expired", ["released", "released", "released"]]);
 });
 
+test("PR-09b NS1: a plan that expires after apply found its grant live, and before the change starts, is never changed", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
+	// The daily run comes while authority checks the stops.
+	const late = infra({ pool: s.control, entity: w.entity, board, tz: "UTC", authority: { ...w.a, blockers: async (x, at) => (ok(await w.x.expire({ at: hoursAfter(T1, 5) })), w.a.blockers(x, at)) } });
+	const azure = fakeAzure();
+	assert.equal(reason(await late.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 4) })), "no_delegation");
+	assert.deepEqual([azure.calls.length, await w.stateOf(plan), await reservationsOf(plan)], [0, "expired", ["released", "released", "released"]]);
+});
+
 test("PR-09b NS1: a plan that fails while another of its changes is in flight keeps its cost, and the change that lands keeps it", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" });
@@ -587,17 +597,11 @@ test("PR-09b NS2 (G-20): a revoked delegation of the grant's issuer or of the sp
 	}
 });
 
-// A NewPlan for authority.submit, as infra's submit builds one, with its digest given to forge one. Its store writes
-// the plan with that digest.
+// A NewPlan for authority.submit, as infra's submit builds one, with its digest given to forge one.
 function newPlan(w: W, over: Record<string, unknown> = {}, digest?: string) {
 	const parsed = parsePlan(w.plan(over));
 	const body = parsed.ok ? parsed.value : assert.fail(parsed.errors.join("; "));
-	const id = newId("change_plan") as ChangePlanId;
-	const d = digest ?? planDigest(body);
-	const store = async (c: import("pg").PoolClient) => {
-		await c.query("insert into change_plan (id, business, requester, entity, digest, body, submitted_at) values ($1, $2, $3, $4, $5, $6, $7)", [id, body.business, w.role.platform_lead, body.entity, d, body, T1]);
-	};
-	return { id, digest: d, body, store };
+	return { id: newId("change_plan") as ChangePlanId, digest: digest ?? planDigest(body), body };
 }
 const draftOf = (w: W, p: { id: ChangePlanId; body: { business: BusinessId | null } }) => ({ kind: "infra.change", entity: w.entity, business: p.body.business, plan: p.id, category: "tools", ceilings: [], expires_at: "2026-12-31T00:00:00.000Z" });
 const countOf = async (sql: string, values: unknown[]) => (await s.admin.query(sql, values)).rows[0].n as number;
@@ -606,11 +610,16 @@ const requestsOf = (plan: ChangePlanId) => countOf("select count(*)::int as n fr
 
 test("PR-09b NS3: authority stores a new plan only under its body's own digest", async () => {
 	const w = await world();
+	const submit = (p: ReturnType<typeof newPlan>) => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, p), at: T1 }, p);
 	const forged = newPlan(w, {}, "d".repeat(64));
-	assert.equal(reason(await w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, forged), at: T1 }, forged)), "digest_mismatch");
-	assert.deepEqual([await plansOf(w), await requestsOf(forged.id)], [0, 0]);
+	assert.equal(reason(await submit(forged)), "digest_mismatch");
+	// A body that is not its parsed form, under the parsed form's digest: its resource id spelled in capitals.
+	const parsed = newPlan(w, { rollback: "spelled" });
+	const spelled = { ...parsed, body: { ...parsed.body, resources: parsed.body.resources.map((x) => ({ ...x, id: x.id.toUpperCase() })) as unknown as typeof parsed.body.resources } };
+	assert.equal(reason(await submit(spelled)), "digest_mismatch");
+	assert.deepEqual([await plansOf(w), await requestsOf(forged.id), await requestsOf(spelled.id)], [0, 0, 0]);
 	const real = newPlan(w);
-	ok(await w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, real), at: T1 }, real));
+	ok(await submit(real));
 	const row = (await s.admin.query("select digest from change_plan where id = $1", [real.id])).rows[0];
 	const req = (await s.admin.query("select action ->> 'plan_digest' as digest from action_request where action ->> 'plan' = $1", [real.id])).rows[0];
 	assert.deepEqual([row.digest, req.digest], [planDigest(real.body), planDigest(real.body)]);

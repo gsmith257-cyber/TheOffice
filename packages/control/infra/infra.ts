@@ -125,14 +125,15 @@ export function infra(cfg: Config) {
 	const votesOf = async (c: Db | pg.Pool, p: ChangePlan) => (await c.query("select * from change_vote where plan = $1 and digest = $2 order by voted_at, title", [p.id, p.digest])).rows.map(voteOf);
 
 	// The plan's live infra.change request: the latest one for this digest that is not dead.
-	const requestOf = async (c: Db | pg.Pool, p: ChangePlan) =>
+	const requestOf = async (c: Db | pg.Pool, p: Pick<ChangePlan, "id" | "digest">) =>
 		(await one(c, "select id, state from action_request where action ->> 'kind' = 'infra.change' and action ->> 'plan' = $1 and action ->> 'plan_digest' = $2 and state not in ('rejected', 'returned', 'expired') order by id desc limit 1", [p.id, p.digest])) as
 			| { id: ActionRequestId; state: string }
 			| undefined;
 
-	// A role writes a plan. control submits its cost as an infra.change request, whose spend approver is routed by the
-	// amount treasury will reserve, and stores the plan with its digest in the transaction that records the request, so
-	// a request authority refuses leaves no plan. The board votes on the plan meanwhile.
+	// A role writes a plan. control submits its cost as an infra.change request that brings the new plan, whose spend
+	// approver is routed by the amount treasury will reserve. Authority checks the plan's digest against its body and
+	// stores it in the transaction that records the request, so a request authority refuses leaves no plan. The board
+	// votes on the plan meanwhile.
 	async function submit(r: { requester: RoleId; task: TaskId; plan: unknown; category: Category; ceilings?: readonly CeilingId[]; at: Instant }) {
 		const parsed = parsePlan(r.plan);
 		if (!parsed.ok) return { ok: false as const, reason: "invalid_plan" as const };
@@ -140,12 +141,8 @@ export function infra(cfg: Config) {
 		if (body.entity !== entity) return { ok: false as const, reason: "wrong_entity" as const };
 		const id = newId("change_plan") as ChangePlanId;
 		const digest = planDigest(body);
-		const store = async (c: Db) => {
-			await c.query("insert into change_plan (id, business, requester, entity, digest, body, submitted_at) values ($1, $2, $3, $4, $5, $6, $7)", [id, body.business, r.requester, entity, digest, body, r.at]);
-			await append(c, "change.planned", body.business, { plan: id, digest, requester: r.requester, resources: body.resources.map((x) => x.id) }, r.requester);
-		};
 		const draft = { kind: "infra.change", entity, business: body.business, plan: id, category: r.category, ceilings: r.ceilings ?? [], expires_at: body.expires_at };
-		const req = await cfg.authority.submit({ requester: r.requester, task: r.task, draft, at: r.at }, { id, digest, body, store });
+		const req = await cfg.authority.submit({ requester: r.requester, task: r.task, draft, at: r.at }, { id, digest, body });
 		if (!req.ok) return req;
 		return { ok: true as const, value: { plan: id, digest, request: req.value.request, approvers: req.value.approvers } };
 	}
@@ -265,18 +262,28 @@ export function infra(cfg: Config) {
 	});
 
 	// The executor's applier changes one resource for a worker. Only a live grant of the worker's own, on a delegated
-	// plan, that lists the resource with that change and size reaches the applier, and only while no owner stop, hold
-	// or write freeze stops the plan's business, as blockedBy() stops a capability. The result is recorded once per
+	// plan, that lists the resource with that change and size reaches the applier, and only while authority.blockers
+	// finds nothing that would stop a capability (G-20): an owner stop, hold or write freeze over the plan's business, a
+	// spend approval past its expiry or under a revoked `spend` delegation, or an issuer whose `infra` delegation is
+	// revoked. The change is in flight from a row that commits before the call, while the plan is still delegated, so
+	// the daily run leaves the plan and its cost alone until the result is recorded. The result is recorded once per
 	// resource, and once every listed resource succeeded the plan is applied; a failure fails it and frees its cost.
 	async function apply(r: { worker: RoleId; target: Target; applier: Applier; at: Instant }): Promise<Outcome<{ plan: ChangePlanId; receipt: string; outcome: "succeeded" | "failed"; state: PlanState }>> {
 		const grants = (await pool.query("select g.* from infra_grant g join change_plan p on p.id = g.plan where g.worker = $1 and p.entity = $2 and p.state = 'delegated'", [r.worker, entity])).rows.map(grantOf);
 		const covered = changeRefusal(r.worker, r.target, grants, r.at);
 		if (!covered.ok) return covered;
-		const { business } = (await one(pool, "select business from change_plan where id = $1", [covered.grant.plan])) as { business: BusinessId | null };
-		const stopped = await cfg.authority.blockers({ business, kind: "infra.change" }, r.at);
+		const { grant } = covered;
+		const q = await requestOf(pool, { id: grant.plan, digest: grant.digest });
+		if (!q) return { ok: false, reason: "no_request" };
+		const stopped = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);
 		if (!stopped.ok) return stopped;
 		if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };
-		const done = await applyChange(r.applier, r.worker, r.target, [covered.grant], r.at);
+		const started = await run(async (c) => {
+			if ((await load(c, grant.plan, true)).state !== "delegated") return refuse("no_delegation");
+			await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [grant.plan, r.target.resource, r.at]);
+		});
+		if (!started.ok) return started;
+		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at);
 		if (!done.ok) return done;
 		const out = await run(async (c) => {
 			const p = await load(c, done.plan, true);
@@ -306,14 +313,18 @@ export function infra(cfg: Config) {
 		return freed.ok ? out : freed;
 	}
 
+	// A change in flight on plan $1: the applier was called for a resource and its result is not recorded yet.
+	const IN_FLIGHT = "exists (select from change_attempt a where a.plan = $1 and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource))";
+
 	// A failed or expired plan frees its cost: treasury releases each open reservation of its infra.change requests,
 	// the latest month first so a subscription stops, each under its own key so a retry releases what is left. A plan
-	// with a resource that already changed keeps its cost, since that resource still costs money.
+	// with a resource that already changed keeps its cost, since that resource still costs money, and so does a plan
+	// with a change in flight until its result is recorded.
 	async function free(plan: ChangePlanId, at: Instant): Promise<Outcome<null>> {
 		const open = await pool.query(
 			`select r.id from reservation r join action_request q on q.id = r.action_request
 			where q.action ->> 'kind' = 'infra.change' and q.action ->> 'plan' = $1 and r.state = 'open'
-			and not exists (select from change_result x where x.plan = $1 and x.outcome = 'succeeded') order by r.month desc nulls last`,
+			and not exists (select from change_result x where x.plan = $1 and x.outcome = 'succeeded') and not ${IN_FLIGHT} order by r.month desc nulls last`,
 			[plan],
 		);
 		for (const { id } of open.rows) {
@@ -323,8 +334,9 @@ export function infra(cfg: Config) {
 		return { ok: true, value: null };
 	}
 
-	// control's daily run: each plan whose expiry passed before it was applied moves to expired, and each failed or
-	// expired plan frees its cost. It returns the plans it expired, so a second run returns none.
+	// control's daily run: each plan whose expiry passed before it was applied moves to expired, unless a change of it
+	// is in flight, and each failed or expired plan frees its cost. It returns the plans it expired, so a second run
+	// returns none. A plan whose call never answered waits for its result, which the executor's reconciliation records.
 	async function expire(r: { at: Instant }): Promise<Outcome<ChangePlanId[]>> {
 		const due = await pool.query("select id from change_plan where entity = $1 and state in ('submitted', 'approved', 'reserved', 'delegated') and (body ->> 'expires_at')::timestamptz <= $2 order by id", [entity, r.at]);
 		const expired: ChangePlanId[] = [];
@@ -332,6 +344,8 @@ export function infra(cfg: Config) {
 			const moved = await run(async (c) => {
 				const p = await load(c, id, true);
 				if (nextState(p.state, "expire") === null || Date.parse(p.body.expires_at) > Date.parse(r.at)) return false;
+				// Under the plan's row lock, which apply takes to start a change, so no change starts after this check.
+				if ((await one(c, `select ${IN_FLIGHT} as busy`, [p.id]))?.busy) return false;
 				await step(c, p, "expire");
 				await append(c, "change.expired", p.body.business, { plan: p.id, digest: p.digest, expires_at: p.body.expires_at }, null);
 				return true;
