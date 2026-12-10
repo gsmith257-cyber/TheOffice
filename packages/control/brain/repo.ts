@@ -13,7 +13,7 @@ const IDENTITY = { GIT_AUTHOR_NAME: "brain-publisher", GIT_AUTHOR_EMAIL: "brain-
 export type Commit = { id: string; message: string };
 
 export function repo(dir: string) {
-	function git(args: readonly string[], opts: { input?: string; env?: Record<string, string>; allow?: number[] } = {}): Promise<{ code: number; out: string }> {
+	function git(args: readonly string[], opts: { input?: string; env?: Record<string, string>; allow?: number[] } = {}): Promise<{ code: number; out: string; err: string }> {
 		return new Promise((resolve, reject) => {
 			const p = spawn("git", ["-c", `safe.directory=${dir}`, "--git-dir", dir, ...args], {
 				env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", ...IDENTITY, ...opts.env },
@@ -25,8 +25,9 @@ export function repo(dir: string) {
 			p.stderr.on("data", (b: Buffer) => err.push(b));
 			p.on("error", reject);
 			p.on("close", (code) => {
-				if (code === 0 || opts.allow?.includes(code ?? -1)) resolve({ code: code ?? -1, out: Buffer.concat(out).toString("utf8") });
-				else reject(new Error(`git ${args[0]} exited ${code}: ${Buffer.concat(err).toString("utf8").trim().slice(0, 300)}`));
+				const e = Buffer.concat(err).toString("utf8").trim();
+				if (code === 0 || opts.allow?.includes(code ?? -1)) resolve({ code: code ?? -1, out: Buffer.concat(out).toString("utf8"), err: e });
+				else reject(new Error(`git ${args[0]} exited ${code}: ${e.slice(0, 300)}`));
 			});
 			// A git command that reads no input may exit before the write: its EPIPE is not a failure, its exit code is.
 			p.stdin.on("error", () => {});
@@ -82,8 +83,9 @@ export function repo(dir: string) {
 			}
 			return out;
 		},
-		// A commit on `parent` that writes `files`, and moves the branch to it only if the branch is still at `parent`.
-		async write(parent: string | null, files: Readonly<Record<string, string>>, message: string, at: string): Promise<string> {
+		// A commit on `parent` that writes `files`, and moves the branch to it only if the branch is still at `parent`. Null
+		// when another writer moved the branch first: the commit is left unreachable and nothing changes.
+		async write(parent: string | null, files: Readonly<Record<string, string>>, message: string, at: string): Promise<string | null> {
 			const tmp = mkdtempSync(join(tmpdir(), "brain-index-"));
 			const env = { GIT_INDEX_FILE: join(tmp, "index"), GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
 			try {
@@ -94,8 +96,14 @@ export function repo(dir: string) {
 				}
 				const tree = (await git(["write-tree"], { env })).out.trim();
 				const commit = (await git(["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-F", "-"], { input: message, env })).out.trim();
-				await git(["update-ref", BRANCH, commit, parent ?? "0000000000000000000000000000000000000000"]);
-				return commit;
+				const moved = await git(["update-ref", BRANCH, commit, parent ?? "0000000000000000000000000000000000000000"], { allow: [1, 128] });
+				if (moved.code === 0) return commit;
+				// Decided by the head read again, not by git's message: the branch is elsewhere, or its lock is held by the
+				// writer that is moving it.
+				const now = await this.head();
+				if (now === commit) return commit;
+				if (now !== parent || /cannot lock ref/.test(moved.err)) return null;
+				throw new Error(`git update-ref exited ${moved.code}: ${moved.err.slice(0, 300)}`);
 			} finally {
 				rmSync(tmp, { recursive: true, force: true });
 			}

@@ -53,7 +53,8 @@ export type Refusal =
 	| "unknown_dir"
 	| "scan"
 	| "forbidden_scope"
-	| "not_current";
+	| "not_current"
+	| "conflict";
 export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal; errors?: string[] };
 export type Mode = "current" | "historical";
 
@@ -198,6 +199,12 @@ export function brain(cfg: Config) {
 			throw e;
 		}
 	}
+	// Another control instance moved the branch between this write's read and its commit: the write runs once more on the
+	// new head, and a second loss comes back as conflict.
+	async function retried<T>(f: () => Promise<T>): Promise<Outcome<T>> {
+		const r = await run(f);
+		return !r.ok && r.reason === "conflict" ? run(f) : r;
+	}
 
 	async function readerOf(role: RoleId): Promise<Reader> {
 		const r = (await pool.query("select name, business from role where id = $1", [role])).rows[0];
@@ -265,7 +272,7 @@ export function brain(cfg: Config) {
 		const scanned: [string, string][] = [["path", w.path], ["commit message", message], ...Object.entries(files)];
 		const found = scanned.flatMap(([p, t]) => scan(t).map((rule) => `${p}: ${rule}`));
 		if (found.length) refuse("scan", found);
-		const id = await git.write(s.head, files, message, at);
+		const id = (await git.write(s.head, files, message, at)) ?? refuse("conflict");
 		await cfg.afterCommit?.(id);
 		await append(write, id);
 		// The index is derived: a worker that misses this sync catches up at its next sync or its nightly rebuild.
@@ -362,16 +369,20 @@ export function brain(cfg: Config) {
 				if (!(await git.head())) await git.write(null, Object.fromEntries(LAYOUT.map((d) => [readmePath(d), readme(d, [], LAYOUT.filter((x) => x && parentOf(x) === d).map((x) => under(d, x)), at)])), LAYOUT_MESSAGE, at);
 				return replayIn();
 			}),
-		propose: (c: { role: RoleId; draft: Draft; at: Instant }) => serial(() => run(() => proposeIn(c.role, c.draft, c.at))),
+		propose: (c: { role: RoleId; draft: Draft; at: Instant }) => serial(() => retried(() => proposeIn(c.role, c.draft, c.at))),
 		// A reviewer's move on a claim: verify, reject, contest, revalidate (with a new review_by), supersede (naming the
 		// verified claim that supersedes it) or withdraw.
-		transition: (m: Move & { role: RoleId }) => serial(() => run(() => transitionIn(m))),
+		transition: (m: Move & { role: RoleId }) => serial(() => retried(() => transitionIn(m))),
 		// control's daily job (G-45): each verified claim whose review_by has passed moves to expired, one commit each.
 		expire: (at: Instant) =>
 			serial(async () => {
 				const due = [...(await claimIndex(await snapshot())).values()].filter((x) => x.claim.status === "verified" && !isCurrent(x.claim, at));
 				const out = [];
-				for (const x of due) out.push(await transitionIn({ role: null, claim: x.claim.id, act: "expire", at }));
+				for (const x of due) {
+					// A claim another instance moved first comes back refused, and the next run looks again.
+					const r = await retried(() => transitionIn({ role: null, claim: x.claim.id, act: "expire", at }));
+					if (r.ok) out.push(r.value);
+				}
 				return out;
 			}),
 		// Returns the event ids it appended and the malformed commits it raised an alert for.

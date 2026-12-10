@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
 import { isCurrentClaim } from "../../core/authority/citation.ts";
 import { type BusinessId, type MemoryClaimId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -267,6 +268,36 @@ test("Unit: a write commit with damaged trailers is skipped with one alert, and 
 	const alerts = (await s.admin.query("select payload, actor from event where type = 'brain.commit_malformed' and payload ->> 'commit' = any($1) order by seq", [[noType, bare]])).rows;
 	assert.deepEqual(alerts.map((r) => [r.payload.commit, r.payload.errors.includes("Type is missing"), r.payload.errors.includes("Event is missing")]), [[noType, true, false], [bare, true, true]]);
 	assert.deepEqual(await b.replay(), { events: [], malformed: [] }, "a second replay appends nothing, and raises no alert again");
+});
+
+test("Unit: a write on a head that moved lands nothing and says so, and the branch stays where the other writer put it", async () => {
+	const { dir } = await setup();
+	const git = repo(dir);
+	const stale = (await git.head()) as string;
+	const moved = await git.write(stale, { "a.txt": "a" }, "first\n", T0);
+	assert.equal(await git.write(stale, { "b.txt": "b" }, "second\n", T0), null);
+	assert.equal(await git.head(), moved);
+});
+
+test("Unit: two control instances writing at once each land or come back conflict, with one retry, and every commit has its event", async () => {
+	const { b, dir } = await setup();
+	// control's own pool, with each lock wait capped, so a call stuck behind another fails in bounded time.
+	const u = new URL(s.url);
+	u.username = "office_control";
+	const pool = new pg.Pool({ connectionString: u.toString(), max: 10, options: "-c lock_timeout=10s" });
+	stops.push(() => void pool.end());
+	const b2 = brain({ pool, entity: entity as never, dir, worker: fakeWorker(dir) });
+	const before = (await repo(dir).log()).length;
+	const rs = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => (i % 2 ? b : b2).propose({ role: role.gmA, draft: draft(`${A}/offer/race-${i}.md`, A, `Race ${i}`, `Race note ${i}.`), at: T0 })));
+	const shape = rs.map((r) => (r.status === "rejected" ? `threw: ${String(r.reason).slice(0, 120)}` : reason(r.value)));
+	assert.ok(
+		shape.every((x) => x === "ok" || x === "conflict"),
+		JSON.stringify(shape),
+	);
+	const commits = (await repo(dir).log()).length - before;
+	const events = Number((await s.admin.query("select count(*) from event where type = 'claim.proposed' and payload ->> 'path' like $1", [`${A}/offer/race-%`])).rows[0].count);
+	assert.deepEqual([commits, events], [shape.filter((x) => x === "ok").length, shape.filter((x) => x === "ok").length]);
+	assert.ok(shape.includes("ok"), "some write lands");
 });
 
 test("G-45: a claim one day past review_by is absent from search, its README and a current-mode read", async () => {
