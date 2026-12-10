@@ -1003,6 +1003,101 @@ test("SF3: a briefing's alerts hold the open holds and owner exceptions in the r
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [g.task]);
 });
 
+// PR-12b fix round 3 (SF4, rv1 plants R1 to R4 and R10): a role over the whole entity, such as the CEO, gets only its
+// own entity's alerts, capped work and decisions, the work capped for it in the last 8 days, and only its open work.
+test("SF4: a CEO's briefing holds its entity's alerts, capped work and decisions only, capped work for 8 days, and open work only", async () => {
+	const [x, far] = [await publishedEntity(), await publishedEntity()];
+	const ceo = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'ceo')", [ceo]);
+	const to = [{ title: "ceo", business: null }];
+	const policy = "(select id from policy_version where entity = $2 order by version desc limit 1)";
+	const capped = async (entity: string, role: string) => (await s.control.query(`select (append_event($1, 'task.capped', $2, null, ${policy}, $3)).at`, [newId("event"), entity, { cap: "open_tasks_per_role", role, task_type: "support.note", owner: role, creator: null, day: dayOf(Date.now(), "UTC"), to: to[0] }])).rows[0].at as Date;
+	const alert = (entity: string, key: string) => s.control.query(`select append_event($1, 'watchdog.alert', $2, null, ${policy}, $3)`, [newId("event"), entity, { key, state: "open", check: "p0", to, subject: `subject of ${key}`, acts: [] }]);
+	const mine = await tc.open({ type: "support.note", entity: x.entity, business: null, owner: ceo, creator: null, input: { business: "none" }, deadline: deadline() });
+	const done = await tc.open({ type: "support.note", entity: x.entity, business: null, owner: ceo, creator: null, input: { business: "none" }, deadline: deadline() });
+	const theirs = await tc.open({ type: "support.note", entity: far.entity, business: far.business, owner: far.gm, creator: null, input: { business: far.business }, deadline: deadline() });
+	assert.ok(mine.ok && done.ok && theirs.ok, JSON.stringify([mine, done, theirs]));
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [done.task]);
+	const [ours, other] = [newId("action_request"), newId("action_request")];
+	for (const [req, entity, business, task] of [[ours, x.entity, x.business, mine.task], [other, far.entity, far.business, theirs.task]] as const) {
+		await s.admin.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, task, ceo, sha256(req), { kind: "purchase", entity, business, expires_at: deadline() }]);
+		await s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{ceo}', 'routed')", [req]);
+	}
+	await alert(x.entity, `p0/${x.entity}/ceo`);
+	await alert(far.entity, `p0/${far.entity}/ceo`);
+	const at = await capped(x.entity, "role_ours");
+	await capped(far.entity, "role_theirs");
+	const t = registry.types.get("support.note")!;
+	const brief = (now: number) => projections(s.control, { entity: x.entity, task: mine.task, role: ceo, budget: t.budget, now });
+	const p = await brief(Date.now());
+	assert.deepEqual(p.work.tasks, []);
+	assert.deepEqual(p.work.decisions.map((d) => d.request), [ours]);
+	assert.deepEqual(p.alerts.watchdog.map((a) => a.key), [`p0/${x.entity}/ceo`]);
+	assert.deepEqual(p.alerts.capped.map((c) => c.role), ["role_ours"]);
+	// Capped work stays in the briefing for 8 days, the watchdog's lookback, and then leaves it.
+	const day = 86_400_000;
+	assert.deepEqual((await brief(at.getTime() + 8 * day - 60_000)).alerts.capped.map((c) => c.role), ["role_ours"]);
+	assert.deepEqual((await brief(at.getTime() + 8 * day + 60_000)).alerts.capped, []);
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[mine.task, theirs.task]]);
+});
+
+// PR-12b fix round 3 (SF4, rv1 plants R5, R7 and R8): the open-task cap counts claimed and waiting tasks, adhoc work
+// meets both per-role caps, and two opens for one owner take turns on its lock.
+test("SF4: claimed and waiting tasks count toward the open-task cap, and openAdhoc meets both per-role caps", async () => {
+	const [x, gm, w1, w2] = [newId("business"), newId("role"), newId("role"), newId("role")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Held Shop', 'operating')", [x, w.entity]);
+	await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'worker'), ($3, $4, 'worker')", [gm, w1, w2, x]);
+	const t = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 4, open_tasks_per_role: 2 } });
+	const note = (owner: string) => t.open({ type: "support.note", entity: w.entity, business: x, owner, creator: gm, input: { business: x }, deadline: deadline() });
+	const adhoc = (owner: string) => t.openAdhoc({ entity: w.entity, business: x, owner, creator: gm, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline() });
+	const [a, b] = [await note(w1), await note(w1)];
+	assert.ok(a.ok && b.ok, JSON.stringify([a, b]));
+	await s.admin.query("update task set state = 'claimed' where id = $1", [a.task]);
+	await s.admin.query("update task set state = 'waiting' where id = $1", [b.task]);
+	assert.equal(refusal(await note(w1)), "wip_cap");
+	assert.equal(refusal(await adhoc(w1)), "wip_cap");
+	// The GM has created 2 tasks today: adhoc work counts toward its daily cap of 4, and is refused at it.
+	assert.ok((await adhoc(w2)).ok);
+	assert.ok((await note(w2)).ok);
+	assert.equal(refusal(await adhoc(w2)), "fan_out_cap");
+	await s.admin.query("update task set state = 'cancelled' where owner_role = any($1)", [[w1, w2]]);
+});
+
+test("SF4: two opens for one owner one below its open-task cap take turns, so the second is refused (probe RV1-e)", async () => {
+	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Race Shop', 'operating')", [x, w.entity]);
+	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
+	const caps = { tasks_per_role_per_day: 100, open_tasks_per_role: 2 };
+	const args = { type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() };
+	assert.ok((await taskControl({ ...tcConfig(), caps }).open(args)).ok);
+	// The first open holds its transaction at its commit, so the second must wait for its lock, not race it.
+	let release!: () => void;
+	const gate = new Promise<void>((r) => (release = r));
+	let reached!: () => void;
+	const atCommit = new Promise<void>((r) => (reached = r));
+	const held = {
+		connect: async () => {
+			const c = await s.control.connect();
+			return Object.assign(Object.create(c), { query: async (q: string, v?: unknown[]) => (q === "commit" && (reached(), await gate), c.query(q, v)), release: () => c.release() });
+		},
+		query: (q: string, v?: unknown[]) => s.control.query(q, v),
+	} as unknown as pg.Pool;
+	const waiting = new pg.Pool({ connectionString: as("office_control"), options: "-c lock_timeout=5000", max: 2 });
+	try {
+		const first = taskControl({ ...tcConfig(), caps, pool: held }).open(args);
+		await atCommit;
+		const second = taskControl({ ...tcConfig(), caps, pool: waiting }).open(args);
+		const early = await Promise.race([second.then(() => "settled"), new Promise((r) => setTimeout(() => r("waiting"), 500))]);
+		release();
+		assert.deepEqual([early, refusal(await first), refusal(await second)], ["waiting", "ok", "wip_cap"]);
+		assert.equal(Number((await s.admin.query("select count(*) as n from task where owner_role = $1 and state = 'open'", [w1])).rows[0].n), 2);
+	} finally {
+		release();
+		await close(waiting);
+		await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
+	}
+});
+
 // PR-12b fix round 2 (S6): control loads a run's briefing sections from its rows. The run's role sees its own open
 // tasks, the requests whose latest hop waits on its title in its business, the open watchdog alerts addressed to it,
 // and the work capped for it, so a task at a cap reaches the supervisor's briefing. Metrics, claims and the role's and

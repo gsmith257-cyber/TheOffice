@@ -44,7 +44,7 @@ after(async () => {
 	await s.drop();
 });
 
-async function world(live: Record<string, Instant> = {}, funded = true, pool: pg.Pool = s.control) {
+async function world(live: Record<string, Instant> = {}, funded = true, pool: pg.Pool = s.control, tz = TZ) {
 	const w = await treasuryWorld(s);
 	if (funded) await fund(w, 500_000, at(NOW - 2 * H));
 	const business = await w.business();
@@ -62,7 +62,7 @@ async function world(live: Record<string, Instant> = {}, funded = true, pool: pg
 	const l = loop({
 		pool,
 		entity: w.entity,
-		tz: TZ,
+		tz,
 		live,
 		limits: LIMITS,
 		treasuryHold: async (t, c) => a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: role.controller as RoleId, at: t }, c),
@@ -703,6 +703,21 @@ test("Unit: a pass counts only its own entity's tasks outside any business, so a
 	} finally {
 		await s.admin.query("update task set state = 'cancelled' where id = any($1)", [tasks]);
 	}
+});
+
+// PR-12b fix round 3 (SF4, rv1 plant R9): the pass dates a task.capped by the control plane's day, so one role and day
+// make one alert whichever side of a UTC midnight the event falls.
+test("Unit: the pass keys a task.capped alert by the control plane's day, not the UTC one (SF4)", async () => {
+	// A zone whose date differs from UTC's now: at any instant UTC-12 or UTC+14 has another date.
+	const now = Date.now();
+	const tz = ["Etc/GMT+12", "Etc/GMT-14"].find((z) => dayOf(now, z) !== dayOf(now, "UTC"))!;
+	const w = await world({}, true, s.control, tz);
+	const role = newId("role") as RoleId;
+	const e = await s.control.query("select (append_event($1, 'task.capped', $2, null, $3, $4)).at", [newId("event"), w.entity, w.policyId, { cap: "tasks_per_role_per_day", role, task_type: "support.note", to: { title: "gm", business: null } }]);
+	const day = dayOf(e.rows[0].at.getTime(), tz);
+	assert.notEqual(day, dayOf(e.rows[0].at.getTime(), "UTC"));
+	assert.deepEqual((await w.l.snapshot(at(now))).caps.filter((c) => c.role === role), [{ cap: "tasks_per_role_per_day", role, day }]);
+	assert.deepEqual((await w.l.watch(at(now))).raised.filter((a) => a.check === "caps").map((a) => a.key), [`caps/tasks_per_role_per_day/${role}/${day}`]);
 });
 
 test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {

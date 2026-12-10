@@ -5,7 +5,7 @@
 // drops them. Each test fails after 30 s (db-test.ts).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, before } from "node:test";
@@ -979,6 +979,35 @@ test("an unbalanced journal entry or one with no postings fails at commit, and a
 	assert.equal(sql(`select count(*) from posting where entry = '${id("jnl", 2)}';`).stdout.trim(), "3");
 	assert.equal(sql(`select count(*) from journal_entry where id = '${id("jnl", 1)}';`).stdout.trim(), "0");
 	refused(sql(`begin; insert into journal_entry values ('${id("jnl", 3)}', '${E}', '2026-11-30', '2026-11', '${source}', '${P}', 'empty'); commit;`, as("office_control")), "23514", /has 0 postings, and needs at least two/);
+});
+
+// PR-12b (S4, rv1 plant R13): 0027 gives the mail tasks already open their class, as its trigger gives new ones. The
+// database is migrated from a copy of this package without 0027 and the grants.sql lines for its table, then mail tasks
+// are added, then the real package migrates it.
+test("0027 gives the mail tasks opened before it their class: inbound mail P0, a left draft P1, any other none", async () => {
+	const db = `${name}_mail`;
+	const copy = mkdtempSync(join(tmpdir(), "office-db-"));
+	const here = new URL(".", import.meta.url).pathname;
+	cpSync(here, copy, { recursive: true, filter: (f) => basename(f) !== "node_modules" && basename(f) !== "0027_scheduler.sql" });
+	symlinkSync(join(here, "node_modules"), join(copy, "node_modules"));
+	const grants = readFileSync(join(here, "grants.sql"), "utf8");
+	writeFileSync(join(copy, "grants.sql"), grants.replace(/^grant [^\n]* fan_out_limit [^\n]*\n/gm, "").replace(/^insert into fan_out_limit [^;]*;\n/m, ""));
+	ok(psql(admin, `create database ${db};`));
+	try {
+		const early = await migrateProcess(db, { from: copy });
+		assert.equal(early.status, 0, early.stderr);
+		const tasks = ["mail.inbound", "mail.draft_left", "support.note"].map((type, i) => `('${id("task", 900 + i)}', '${id("biz", 900)}', (select id from task_type where name = '${type}'), '${id("role", 900)}', now())`);
+		ok(psql(at(db), `insert into entity values ('${id("ent", 900)}', 'Mail LLC');
+			insert into business (id, entity, name) values ('${id("biz", 900)}', '${id("ent", 900)}', 'Mail Shop');
+			insert into role values ('${id("role", 900)}', '${id("biz", 900)}', 'gm');
+			insert into task_type (id, name, automation_level) values ('${id("tty", 900)}', 'mail.inbound', 'manual'), ('${id("tty", 901)}', 'mail.draft_left', 'manual'), ('${id("tty", 902)}', 'support.note', 'manual');
+			insert into task (id, business, task_type, owner_role, deadline) values ${tasks.join(", ")};`));
+		assert.deepEqual(await migrate(at(db)), ["0027_scheduler"]);
+		assert.equal(psql(at(db), `select string_agg(y.name || '=' || coalesce(t.priority, 'none'), ',' order by t.id) from task t join task_type y on y.id = t.task_type;`).stdout.trim(), "mail.inbound=P0,mail.draft_left=P1,support.note=none");
+	} finally {
+		psql(admin, `drop database if exists ${db} with (force);`);
+		rmSync(copy, { recursive: true, force: true });
+	}
 });
 
 test("a decision whose approver is its requester fails by check constraint", () => {
