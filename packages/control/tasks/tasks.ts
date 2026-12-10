@@ -209,7 +209,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await under(pool, x, x.parent) : null) ??(await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await under(pool, x, x.parent) : null) ?? (await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
 		if (wrong) return wrong;
 		const task = newId("task");
 		let hits: Hit[];
