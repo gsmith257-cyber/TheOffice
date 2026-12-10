@@ -111,8 +111,9 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		}
 	}
 
-	// A task of a registered type, whose input its type's input schema accepts.
-	async function open(x: { type: string; entity: string; business: string | null; owner: string; input: unknown; deadline: string }): Promise<{ ok: true; task: string } | Refusal> {
+	// A task of a registered type, whose input its type's input schema accepts. `within` opens the task in the caller's
+	// transaction, so the change that needs the task commits with it: an S1 ticket and its P0 task (packages/control/delivery).
+	async function open(x: { type: string; entity: string; business: string | null; owner: string; input: unknown; deadline: string }, within?: pg.ClientBase): Promise<{ ok: true; task: string } | Refusal> {
 		const t = registry.types.get(x.type);
 		if (!t) return refuse("unknown_task_type", `${x.type} is not a registered task type`);
 		const bad = validate(t.input, x.input);
@@ -120,21 +121,17 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const wrong = await scoped(pool, x.entity, { business: x.business });
 		if (wrong) return wrong;
 		const task = newId("task");
-		await tx(pool, async (c) => {
+		const body = async (c: pg.ClientBase) => {
 			await c.query("insert into task (id, business, task_type, owner_role, deadline, input) select $1, $2, id, $4, $5, $6 from task_type where name = $3", [task, x.business, x.type, x.owner, x.deadline, x.input]);
 			await event(c, "task.created", { entity: x.entity, business: x.business, task, role: x.owner }, { task, task_type: x.type });
-		});
+		};
+		await (within ? body(within) : tx(pool, body));
 		return { ok: true, task };
 	}
 
 	// Work no task type fits. The third time the same work is opened in an entity, control files an improvement item
 	// proposing a task type for it, once.
-	// `priority` is recorded in task.created for the scheduler: a P0 task is an S1 ticket's (packages/control/delivery).
-	// `within` opens the task in the caller's transaction, so the change that needs the task commits with it.
-	async function openAdhoc(
-		x: { entity: string; business: string | null; owner: string; identity: string; skill: string; description: string; deadline: string; priority?: Priority },
-		within?: pg.ClientBase,
-	): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
+	async function openAdhoc(x: { entity: string; business: string | null; owner: string; identity: string; skill: string; description: string; deadline: string }): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
 		try {
 			registry.adhoc.type({ role: x.identity, skill: x.skill });
 		} catch (e) {
@@ -145,12 +142,12 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const wrong = await scoped(pool, x.entity, { business: x.business });
 		if (wrong) return wrong;
 		const task = newId("task");
-		const body = async (c: pg.ClientBase) => {
+		return tx(pool, async (c) => {
 			const w = { entity: x.entity, business: x.business, task, role: x.owner };
 			await c.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`adhoc:${x.entity}:${key}`]);
 			await c.query("insert into task (id, business, task_type, owner_role, deadline, input) select $1, $2, id, $3, $4, $5 from task_type where name = 'adhoc'", [task, x.business, x.owner, x.deadline, { description: x.description }]);
 			await c.query("insert into adhoc_work (task, entity, role, skill, key_sha256, description) values ($1, $2, $3, $4, $5, $6)", [task, x.entity, x.identity, x.skill, key, x.description]);
-			await event(c, "task.created", w, { task, task_type: "adhoc", skill: x.skill, adhoc_key: key, ...(x.priority ? { priority: x.priority } : {}) });
+			await event(c, "task.created", w, { task, task_type: "adhoc", skill: x.skill, adhoc_key: key });
 			const same = (await c.query("select task from adhoc_work where entity = $1 and key_sha256 = $2 order by recorded_at, task", [x.entity, key])).rows.map((r) => r.task as string);
 			let improvement: string | null = null;
 			if (filesImprovement(same.length)) {
@@ -166,8 +163,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 				}
 			}
 			return { ok: true as const, task, nth: same.length, improvement };
-		};
-		return within ? body(within) : tx(pool, body);
+		});
 	}
 
 	// The runner's request for a task, built from its registered type: skill, role, tier, tools, budget, sandbox and the

@@ -10,7 +10,7 @@
 | SOD-11 and G-54: the developer who wrote the fix never verifies it | `may("verify")` refuses a fixer | `verify` | `fixers`, which only `ticket_rules()` writes, and the check `verified_by <> all (fixers)` |
 | G-54: a bug closes only when its check passes on the released code, by QA | `may("verify")` | `verify` | `ticket_rules()` needs a `qa` role and `verified_on = released_in` |
 | G-54: each move changes only its own columns, and a ticket's owner is a role of its venture | `may` and the lifecycle | each move sets only its own columns; `triage` refuses an owner of another venture | `ticket_rules()` lists the columns each move may change: only triage sets severity, what an S1 breaks and the owner, only triage and reopening the due time and the P0 task. A ticket `office_control` files is owned by a role of its venture |
-| G-54: an S1 opens a P0 task and holds checkout | `needsP0`, `holdsCheckout` | `file`, `triage` and `reopen` open the P0 task through PR-12a's `openAdhoc` in the ticket's transaction | an S1 that `office_control` files, and any S1 from triage to review, needs `p0_task`. `hold_checkout()` refuses a `provider.called` row for `checkout` while `checkout_held()` |
+| G-54: an S1 opens a P0 task and holds checkout | `needsP0`, `holdsCheckout` | `file`, `triage` and `reopen` open the P0 task, a `developer.fix_s1_ticket` task, through PR-12a's `open` in the ticket's transaction | an S1 that `office_control` files, and any S1 from triage to review, needs `p0_task`, and `p0_task_follows_owner()` hands the live P0 task to the owner triage names. `hold_checkout()` refuses a `provider.called` row for `checkout` while `checkout_held()` |
 
 ## Decisions where the spec is silent
 
@@ -18,7 +18,7 @@
 - The verdict reads each key result's latest reading at or before its own deadline. A reading older than `accountability.kr_data_max_age_days` decides nothing (`no_data`).
 - A ticket's owner is the venture's GM until triage. Due times count from filing, and from reopening for a reopened ticket.
 - `fixers` holds every role that ever held the ticket's claim, whichever update set it. A reopened ticket keeps them.
-- The P0 task is an adhoc `developer` task run as `worker`, owned by the ticket's owner, due when the ticket is, with `priority: "P0"` in `task.created`. A live P0 task is kept. A new one opens only when the last one ended.
+- The P0 task is a task of the registered type [`developer.fix_s1_ticket`](../../../task-types/developer/fix_s1_ticket.json), run as `worker` with the `developer` skill, whose input names the ticket and its business. Its result is accepted by the deterministic `ticket.fix` check, and its evaluation set sits beside it, as PR-12a's registry requires. It is held by the ticket's owner and due when the ticket is. A live P0 task is kept. A new one opens only when the last one ended. A task has no priority field on this base: PR-12b's scheduler takes a run's priority from its caller, so it requests this type at P0.
 - The checkout hold is derived from the tickets and has no `hold` row, because the `hold` table has no scope for one operation of one venture. The executor's checkout record is refused, so the executor sends nothing. The refusal is a database error: mapping it to the executor's `blocked` answer is left to PR-08's executor and PR-10's checkout path.
 - A support worker files tickets from support cases. Other workers do not file tickets.
 

@@ -51,7 +51,7 @@ test("PR-12d Result: the owner opens a venture's board and sees its objectives w
 	// Tasks in flight: the S1's P0 task held by the GM, and the venture's other open task held by the worker.
 	const tasks = html.split('id="tasks"')[1]!.split("</section>")[0]!;
 	assert.match(tasks, /Tasks in flight <span class="sub">2, 1 P0<\/span>/);
-	assert.match(tasks, new RegExp(`${f.tickets.s1.p0_task}</span> <span class="pill stop">P0</span></th><td>adhoc</td><td><span class="label">held by </span>GM</td><td>open</td>`));
+	assert.match(tasks, new RegExp(`${f.tickets.s1.p0_task}</span> <span class="pill stop">P0</span></th><td>developer\\.fix_s1_ticket</td><td><span class="label">held by </span>GM</td><td>open</td>`));
 	assert.match(tasks, new RegExp(`${w.task}</span></th><td>[^<]+</td><td><span class="label">held by </span>Worker</td>`));
 	assert.match(html, /<li><strong>Checkout<\/strong> <span class="sub">held by an open S1 ticket until its fix ships<\/span><\/li>/);
 });

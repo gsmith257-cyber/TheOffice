@@ -248,6 +248,15 @@ begin
 end $$;
 create trigger ticket_rules before insert or update on ticket for each row execute function ticket_rules();
 
+-- An S1's P0 task is held by the ticket's owner: when triage names the owner, the live P0 task moves to it. Control
+-- may change only a task's state, so the database makes this one move.
+create function p0_task_follows_owner() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+	update public.task set owner_role = new.owner_role where id = new.p0_task and owner_role <> new.owner_role and state in ('open', 'claimed', 'waiting');
+	return null;
+end $$;
+create trigger p0_task_follows_owner after update of owner_role on ticket for each row when (new.p0_task is not null) execute function p0_task_follows_owner();
+
 -- An S1 that breaks checkout or customer data holds checkout for its venture until its fix ships: from filing until the
 -- ticket reaches verifying, and again when it is reopened. The hold is read from the tickets, so it has no row of its
 -- own; checkout_held() is what the board and control read. The executor's hosted-checkout call commits its

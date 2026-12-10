@@ -18,6 +18,7 @@ const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.laun
 let s: Scratch;
 let executor: pg.Pool;
 let d: Delivery;
+let tasks: ReturnType<typeof taskControl>;
 const w = { entity: "", other: "", a: "", b: "", far: "", owner: "", ceo: "", director: "", gm: "", gmB: "", gmFar: "", qa: "", qa2: "", dev: "", con: "", conB: "" };
 
 before(async () => {
@@ -34,7 +35,7 @@ before(async () => {
 		[w.owner, w.ceo, w.director, w.gm, w.gmB, w.gmFar, w.qa, w.qa2, w.dev, w.a, w.b, w.far],
 	);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live'), ($3, $4, 'stripe', 'live')", [w.con, w.a, w.conB, w.b]);
-	const tasks = taskControl({ pool: s.control, registry: loadTaskTypes(), policy: operating.loop.ladder, review: async () => ({ reviewer: w.qa, accepted: true, reason: null }) });
+	tasks = taskControl({ pool: s.control, registry: loadTaskTypes(), policy: operating.loop.ladder, review: async () => ({ reviewer: w.qa, accepted: true, reason: null }) });
 	await tasks.sync();
 	d = delivery({ pool: s.control, tasks, policy: operating });
 	assert.deepEqual(await d.registerMetric({ name: "paying_customers", description: "Customers with a paid order in the period" }), { ok: true });
@@ -233,8 +234,14 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	const t = ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Checkout returns a 500", source: "synthetic_check", found_by: "synthetic check: checkout", evidence: { status: 500 }, key_result: null, at }));
 	assert.ok(t.p0_task);
 	assert.equal(t.checkout_held, true);
-	const task = (await s.admin.query("select t.owner_role, t.deadline, t.state, e.payload from task t join event e on e.correlation = t.id and e.type = 'task.created' where t.id = $1", [t.p0_task])).rows[0];
-	assert.deepEqual([task.owner_role, task.deadline.toISOString(), task.state, task.payload.priority, task.payload.skill], [w.gm, "2026-12-07T14:00:00.000Z", "open", "P0", "developer"]);
+	// The P0 task is a developer.fix_s1_ticket task for the ticket, held by the GM until triage and due when the ticket is.
+	const p0 = async (id: string) => (await s.admin.query("select tt.name, t.owner_role, t.deadline, t.state, t.input from task t join task_type tt on tt.id = t.task_type where t.id = $1", [id])).rows[0];
+	const task = await p0(t.p0_task!);
+	assert.deepEqual([task.name, task.owner_role, task.deadline.toISOString(), task.state, task.input], ["developer.fix_s1_ticket", w.gm, "2026-12-07T14:00:00.000Z", "open", { ticket: t.ticket, business: w.a }]);
+	// A registered type, so the runner builds its run from the type's own files and evaluation (G-36), as the developer.
+	const run = await tasks.request(t.p0_task!, { entity: w.entity, priority: "P0", briefing: "S1" });
+	assert.ok(!("ok" in run));
+	assert.deepEqual([run.task_type, run.skill, run.identity, run.sandbox, run.role], ["developer.fix_s1_ticket", "developer", "worker", true, w.gm]);
 	const filed = (await s.admin.query("select payload from event where type = 'ticket.transitioned' and payload ->> 'ticket' = $1", [t.ticket])).rows[0].payload;
 	assert.deepEqual([filed.alert, filed.p0_task, filed.checkout_held], [{ gm: w.gm }, t.p0_task, true]);
 	// Held: the checkout call's record is refused, so the executor sends nothing. Other ventures and other calls go on.
@@ -245,6 +252,8 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	assert.equal(await checkout(w.b, w.conB), "ok");
 	ok(await d.triage({ entity: w.entity, ticket: t.ticket, by: w.qa, severity: "S1", breaks: ["checkout"], owner: w.dev, at }));
 	assert.equal((await s.admin.query("select p0_task from ticket where id = $1", [t.ticket])).rows[0].p0_task, t.p0_task);
+	// Triage hands the P0 task to the ticket's new owner.
+	assert.equal((await p0(t.p0_task!)).owner_role, w.dev);
 	ok(await d.claim({ entity: w.entity, ticket: t.ticket, by: w.dev, at }));
 	ok(await d.openReview({ entity: w.entity, ticket: t.ticket, by: w.dev, pull_request: "PR 42", at }));
 	assert.equal(await checkout(w.a, w.con), "23514");

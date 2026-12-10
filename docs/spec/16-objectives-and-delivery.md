@@ -94,7 +94,7 @@ A ticket (`tkt_`) records the venture, its kind (bug, feature or chore), its sev
 
 The due times are the `tickets` section of `spec/policy/operating.launch.json`. They count from filing, and from reopening for a reopened ticket. Until triage, a ticket's owner is the venture's GM.
 
-An S1's P0 task is an adhoc developer task for the ticket's owner, due when the ticket is. `control` opens it in the transaction that files the S1, or that triages or reopens a ticket as an S1 whose last P0 task has ended. Checkout is held while an S1 that breaks checkout or customer data is `new`, `triaged`, `in_progress` or `in_review`. The database refuses the executor's `provider.called` record of a `checkout` call for that venture, so no checkout session opens. The hold ends when the fix ships, at `verifying`, and returns when the ticket is reopened.
+An S1's P0 task is a task of the registered type `developer.fix_s1_ticket`, with its own evaluation set, so it runs under G-36 like any registered type. It is held by the ticket's owner and due when the ticket is. `control` opens it in the transaction that files the S1, or that triages or reopens a ticket as an S1 whose last P0 task has ended, and when triage names the owner the task moves to that role. Checkout is held while an S1 that breaks checkout or customer data is `new`, `triaged`, `in_progress` or `in_review`. The database refuses the executor's `provider.called` record of a `checkout` call for that venture, so no checkout session opens. The hold ends when the fix ships, at `verifying`, and returns when the ticket is reopened.
 
 | From | Trigger | To |
 |---|---|---|

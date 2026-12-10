@@ -308,10 +308,10 @@ test("G-34: a task whose only judgment rejected its result is not done, and no t
 });
 
 test("registry load at control: task-types/ loads, and a developer task type without /pstack:poteto-mode does not", () => {
-	assert.deepEqual([...loadTaskTypes().types.keys()], ["gm.daily_review"]);
+	assert.deepEqual([...loadTaskTypes().types.keys()], ["developer.fix_s1_ticket", "gm.daily_review"]);
 	const dir = join(tmp, "bad-types");
 	cpSync(join(REPO, "task-types"), dir, { recursive: true });
-	mkdirSync(join(dir, "developer"));
+	mkdirSync(join(dir, "developer"), { recursive: true });
 	writeFileSync(join(dir, "developer", "fix.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "gm", "daily_review.json"), "utf8")), name: "developer.fix", role: "worker", skill: "developer", sandbox: true, opens_with: null, eval_set: "gm/daily_review.eval.json", playbook: "gm/daily_review.md" }));
 	assert.throws(() => loadTaskTypes(dir), (e: Error) => e instanceof BadRegistry && /developer\.fix: a development task type opens with \/pstack:poteto-mode/.test(e.message));
 	// Every identity a skill in roles/ runs as is an agent's, so a person's acceptance names none of them.

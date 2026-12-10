@@ -18,7 +18,9 @@ class Refused extends Error {
 	}
 }
 export type DeliveryPolicy = { tickets: TicketPolicy; accountability: { kr_data_max_age_days: number } };
-type Tasks = Pick<ReturnType<typeof taskControl>, "openAdhoc">;
+type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
+// The registered task type of an S1's P0 task (task-types/developer/fix_s1_ticket.json).
+export const P0_TASK_TYPE = "developer.fix_s1_ticket";
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
 const TERMINAL_TASK = ["done", "failed", "cancelled"];
 
@@ -180,15 +182,13 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		return t;
 	}
 
-	// An S1 between filing and its fix shipping is a P0 task's work: a developer's adhoc task for the ticket's owner, due
-	// when the ticket is, opened in the ticket's transaction (PR-12a's task registry). A live P0 task is kept.
-	async function p0(c: pg.ClientBase, entity: string, t: { id: string; business: string; severity: Severity; state: TicketState; owner_role: string; summary: string | null; due_at: string | null; p0_task: string | null; p0_state: string | null }): Promise<string | null> {
+	// An S1 between filing and its fix shipping is a P0 task's work: a developer.fix_s1_ticket task for the ticket's owner,
+	// due when the ticket is, opened in the ticket's transaction (PR-12a's task registry). A live P0 task is kept, and
+	// migration 0025 hands it to the owner that triage names.
+	async function p0(c: pg.ClientBase, entity: string, t: { id: string; business: string; severity: Severity; state: TicketState; owner_role: string; due_at: string | null; p0_task: string | null; p0_state: string | null }): Promise<string | null> {
 		if (!needsP0(t)) return t.p0_task;
 		if (t.p0_task && !TERMINAL_TASK.includes(t.p0_state ?? "")) return t.p0_task;
-		const r = await cfg.tasks.openAdhoc(
-			{ entity, business: t.business, owner: t.owner_role, identity: "worker", skill: "developer", description: `Fix the S1 ticket ${t.id} and ship the fix: ${t.summary ?? "see the ticket"}`.slice(0, 500), deadline: t.due_at!, priority: "P0" },
-			c,
-		);
+		const r = await cfg.tasks.open({ type: P0_TASK_TYPE, entity, business: t.business, owner: t.owner_role, input: { ticket: t.id, business: t.business }, deadline: t.due_at! }, c);
 		if (!r.ok) throw new Refused(refuse("p0_task_refused", r.message));
 		return r.task;
 	}
@@ -214,7 +214,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			if (!gm) throw new Refused(refuse("no_gm", `business ${x.business} has no GM to own its tickets`));
 			const id = newId("ticket");
 			const due = dueAt(x.severity, x.at, cfg.policy.tickets);
-			const task = await p0(c, x.entity, { id, business: x.business, severity: x.severity, state: "new", owner_role: gm, summary: x.summary, due_at: due, p0_task: null, p0_state: null });
+			const task = await p0(c, x.entity, { id, business: x.business, severity: x.severity, state: "new", owner_role: gm, due_at: due, p0_task: null, p0_state: null });
 			await c.query(
 				`insert into ticket (id, business, owner_role, severity, kind, breaks, summary, source, found_by, evidence, key_result, filed_by, filed_at, due_at, p0_task)
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
