@@ -310,8 +310,8 @@ export function brain(cfg: Config) {
 		const found = scanned.flatMap(([p, t]) => scan(t).map((rule) => `${p}: ${rule}`));
 		if (found.length) refuse("scan", found);
 		await cfg.beforeWrite?.();
-		// A lock older than a minute is a writer that died while moving the branch: no retry clears it, the runbook does
-		// (infra/brain/README.md).
+		// A lock older than a minute is a writer that died while moving the branch, or one that stalled there and may still
+		// finish: no retry clears it, the runbook does, once every control replica is stopped (infra/brain/README.md).
 		const id = (await git.write(s.head, files, message, at)) ?? refuse(((await git.lockAge()) ?? 0) > STALE_LOCK_MS ? "locked" : "conflict");
 		await cfg.afterCommit?.(id);
 		await append(write, id);
