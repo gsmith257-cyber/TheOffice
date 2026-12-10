@@ -25,7 +25,8 @@ test("a briefing under the cap keeps every section whole, in the spec's order", 
 	assert.deepEqual(r.briefing.kept, ["work", "alerts", "budget"]);
 	assert.deepEqual(r.briefing.dropped, []);
 	assert.equal(r.briefing.text, ["playbook", "policy", `## Work\n\n${s[1]!.text}`, `## Alerts\n\n${s[2]!.text}`, `## Budget\n\n${s[0]!.text}`].join("\n\n"));
-	assert.equal(r.briefing.tokens, tokens("playbook") + tokens("policy") + tokens(`## Work\n\n${s[1]!.text}`) + tokens(`## Alerts\n\n${s[2]!.text}`) + tokens(`## Budget\n\n${s[0]!.text}`));
+	// Five parts, and one token for each of the four blank lines between them.
+	assert.equal(r.briefing.tokens, tokens("playbook") + tokens("policy") + tokens(`## Work\n\n${s[1]!.text}`) + tokens(`## Alerts\n\n${s[2]!.text}`) + tokens(`## Budget\n\n${s[0]!.text}`) + 4);
 });
 
 test("a briefing over the cap drops its lowest-priority sections first, whole, never part of one (PR-12b Unit)", () => {
@@ -51,11 +52,26 @@ test("a briefing over the cap drops its lowest-priority sections first, whole, n
 });
 
 test("a briefing whose fixed part alone is over the cap is refused, and the cap counts the note it adds", () => {
-	assert.deepEqual(compose({ fixed: ["f".repeat(3 * CAP + 1)], sections: [], cap: CAP }), { ok: false, reason: "briefing_over_cap", tokens: CAP + 1 });
+	assert.deepEqual(compose({ fixed: ["f".repeat(3 * CAP + 1)], sections: [], cap: CAP }), { ok: false, reason: "briefing_over_cap", tokens: CAP + 1, fixed: CAP + 1 });
 	// The fixed part fits exactly, so a section that would fit without the note cannot stay, and the note itself is
-	// refused once nothing more can be dropped.
+	// refused once nothing more can be dropped. The refusal tells the fixed part's own count from the total (N2).
 	const r = compose({ fixed: ["f".repeat(3 * CAP)], sections: [block("budget", 3)], cap: CAP });
 	assert.equal(r.ok, false);
+	assert.ok(!r.ok && r.fixed === CAP && r.tokens > CAP, JSON.stringify(r));
+});
+
+// PR-12b fix round 2 (N1): the text joins its parts with a blank line, two bytes, so each part after the first counts
+// one token more, and a briefing within the cap is within it by the text's own count.
+test("a briefing's count includes the blank line between its parts, so its text never counts more than the cap", () => {
+	// 3 bytes and "## Work" with 3 bytes, 12: 1 and 4 tokens per part, but 17 bytes, 6 tokens, joined.
+	const one = compose({ fixed: ["abc"], sections: [{ name: "work", text: "xyz" }], cap: 100 });
+	assert.ok(one.ok);
+	assert.deepEqual([tokens(one.briefing.text), one.briefing.tokens], [6, 6]);
+	const parts = [block("work", 30), block("metrics", 33), block("alerts", 36), block("claims", 39), block("budget", 42)];
+	for (let cap = 1; cap <= 120; cap++) {
+		const r = compose({ fixed: ["f".repeat(9), "g".repeat(12)], sections: parts, cap });
+		if (r.ok) assert.ok(tokens(r.briefing.text) <= r.briefing.tokens && r.briefing.tokens <= cap, `cap ${cap}: ${tokens(r.briefing.text)} by the text, ${r.briefing.tokens} counted`);
+	}
 });
 
 test("each projection renders as its own section, an empty one is left out, and one with no store says which entry adds it", () => {

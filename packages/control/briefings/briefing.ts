@@ -22,22 +22,24 @@ export const tokens = (text: string): number => Math.ceil(Buffer.byteLength(text
 
 const note = (dropped: readonly SectionName[]) => `Left out to fit the briefing cap: ${dropped.join(", ")}. Call query for them.`;
 
-export function compose(x: { fixed: readonly string[]; sections: readonly Section[]; cap: number }): { ok: true; briefing: Briefing } | { ok: false; reason: "briefing_over_cap"; tokens: number } {
+// The count of parts joined by a blank line: each part's tokens, and one more for each blank line, whose two bytes no
+// part counts. So the count is never below tokens() of the joined text.
+const joined = (parts: readonly string[]) => parts.reduce((n, p) => n + tokens(p), 0) + Math.max(0, parts.length - 1);
+
+// tokens: the briefing's count with every section it could drop dropped; fixed: the fixed part's own.
+export function compose(x: { fixed: readonly string[]; sections: readonly Section[]; cap: number }): { ok: true; briefing: Briefing } | { ok: false; reason: "briefing_over_cap"; tokens: number; fixed: number } {
 	const names = x.sections.map((s) => s.name);
 	if (new Set(names).size !== names.length) throw new Error(`a briefing names a section twice: ${names.join(", ")}`);
 	const blocks = SECTIONS.flatMap((n) => x.sections.filter((s) => s.name === n).map((s) => ({ name: n, text: `## ${TITLE[n]}\n\n${s.text}` })));
-	const fixed = x.fixed.reduce((n, f) => n + tokens(f), 0);
 	const dropped: SectionName[] = [];
-	const cost = () => fixed + blocks.filter((b) => !dropped.includes(b.name)).reduce((n, b) => n + tokens(b.text), 0) + (dropped.length ? tokens(note(dropped)) : 0);
+	const parts = () => [...x.fixed, ...blocks.filter((b) => !dropped.includes(b.name)).map((b) => b.text), ...(dropped.length ? [note(dropped)] : [])];
 	for (const name of DROP_ORDER) {
-		if (cost() <= x.cap) break;
+		if (joined(parts()) <= x.cap) break;
 		if (names.includes(name)) dropped.push(name);
 	}
-	const total = cost();
-	if (total > x.cap) return { ok: false, reason: "briefing_over_cap", tokens: total };
-	const kept = blocks.filter((b) => !dropped.includes(b.name));
-	const text = [...x.fixed, ...kept.map((b) => b.text), ...(dropped.length ? [note(dropped)] : [])].join("\n\n");
-	return { ok: true, briefing: { text, tokens: total, kept: kept.map((b) => b.name), dropped } };
+	const total = joined(parts());
+	if (total > x.cap) return { ok: false, reason: "briefing_over_cap", tokens: total, fixed: joined(x.fixed) };
+	return { ok: true, briefing: { text: parts().join("\n\n"), tokens: total, kept: blocks.map((b) => b.name).filter((n) => !dropped.includes(n)), dropped } };
 }
 
 // A projection no build-plan entry has built yet: its section says which entry adds it.

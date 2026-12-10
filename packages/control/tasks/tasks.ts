@@ -263,7 +263,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
 		const b = compose({ fixed: [t.playbook.text, x.policy, `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
-		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.tokens} tokens, over the cap of ${cfg.briefingCap}`);
+		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.fixed} tokens${b.tokens > b.fixed ? `, and ${b.tokens} with the note naming the sections left out` : ""}, over the cap of ${cfg.briefingCap}`);
 		return {
 			task,
 			task_type: t.name,
