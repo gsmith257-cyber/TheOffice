@@ -220,7 +220,7 @@ const all: Mutation[] = [
 	{ name: "only a line of exactly ```research-memo opens the memo", file: M, from: 'const memo = tag === "research-memo";', to: 'const memo = line === "```research-memo";' },
 	{ name: "a tag that starts with research-memo opens the memo", file: M, from: 'const memo = tag === "research-memo";', to: 'const memo = tag.startsWith("research-memo");' },
 	{ name: "an info string's first word ends only at a space or a tab", file: M, from: "const tag = fence[3]!.trim().split(/\\s+/)[0]!;", to: "const tag = fence[3]!.trim().split(/[ \\t]+/)[0]!;" },
-	{ name: "a memo opener may be indented", file: M, from: " || (memo && fence[1] !== \"\")", to: "" },
+	{ name: "a memo opener may be indented", file: M, from: " || (memo && indent > 0)", to: "" },
 	{ name: "a tag's escapes and character references are read as written", file: M, from: "/[\\\\&]/.test(tag) || ", to: "" },
 	{ name: "a leading byte order mark is kept", file: M, from: 'const body = markdown.startsWith("\\u{FEFF}") ? markdown.slice(1) : markdown;', to: "const body = markdown;" },
 	{ name: "a fence right after a leading byte order mark opens", file: M, from: '\tif (body !== markdown && /^ {0,3}(?:```|~~~)/.test(body)) return { reason: "ambiguous_fence" };\n', to: "" },

@@ -99,16 +99,14 @@ const opensHtml = (line: string) => /^ {0,3}</.test(line) && HTML_START.some((st
 // CommonMark tags it. A line ends at LF, CRLF or CR, as in CommonMark. A fence is three or more backticks or tildes,
 // indented at most three spaces, closed by a line of the same character at least as long with nothing after it, or
 // else by the end of the file. A block inside another fence is an example.
-// The memo block opens at indent 0, where a line ends any list item. An opener indented one to three spaces may sit in
-// a list item's fence that opens on the item's own line, which this scan cannot see, so it refuses the file. So does a
-// tag holding a backslash or an ampersand: CommonMark decodes escapes and character references in an info string.
-// The scan does not track list items. A fence indented one to three spaces may sit in one, and CommonMark ends the
-// item, and the fence with it, at the first non-blank line indented less than the item's text, which is at most the
-// fence's indent. So such a line inside an indented fence refuses the file. A blank line holds only spaces and tabs: a
-// no-break space is text.
-// Raw HTML can hide a block from the rendered memo, so a file with an HTML block start on any line outside the memo
-// block is refused, whatever the paragraph around it. That includes lines inside other fences: a fence in a list item
-// ends with the item, and this scan does not track lists.
+// The scan does not track list items, so it refuses a file where one would change what CommonMark renders:
+// - a memo opener indented one to three spaces, which may sit in a list item's fence that opens on the item's own
+//   line. The memo block opens at indent 0, where a line ends any list item.
+// - inside a fence indented one to three spaces, a non-blank line indented less: a list item holding the fence ends
+//   there, and the fence with it. A blank line holds only spaces and tabs, so a no-break space is text.
+// - raw HTML, which can hide a block from the rendered memo, on any line outside the memo block, whatever the
+//   paragraph around it, inside other fences too, since a fence in a list item ends with the item.
+// A tag holding a backslash or an ampersand is refused too: CommonMark decodes escapes and character references there.
 // A file over 256 kB is refused before the scan, so no memo holds the event loop: UTF-8 takes at least a byte for each
 // UTF-16 unit, so a longer string is refused without being read.
 const MAX_FILE_BYTES = 256 * 1024;
@@ -128,8 +126,9 @@ function memoBlock(markdown: string): { json: string } | { reason: "no_memo_bloc
 			if (!fence || (fence[2]!.startsWith("`") && fence[3]!.includes("`"))) continue;
 			const tag = fence[3]!.trim().split(/\s+/)[0]!;
 			const memo = tag === "research-memo";
-			if (/[\\&]/.test(tag) || (memo && fence[1] !== "")) return { reason: "ambiguous_fence" };
-			open = { fence: fence[2]!, indent: fence[1]!.length, lines: memo ? [] : null };
+			const indent = fence[1]!.length;
+			if (/[\\&]/.test(tag) || (memo && indent > 0)) return { reason: "ambiguous_fence" };
+			open = { fence: fence[2]!, indent, lines: memo ? [] : null };
 			continue;
 		}
 		if (/[^ \t]/.test(line) && line.search(/[^ ]/) < open.indent) return { reason: "ambiguous_fence" };
