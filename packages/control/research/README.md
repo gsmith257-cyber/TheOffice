@@ -38,9 +38,10 @@ refused with the field's path.
 | `test.spend_ceiling_cents`, `test.pass_at_least`, `test.window_days` | the spend ceiling, the pass rule's paid orders, the window |
 | `test.false_fail`, `test.false_pass` | the rates as `node spec/research/power.ts` prints them, such as `9.7%` |
 
-The importer computes both rates again and refuses a memo whose typed rates differ (`rate_mismatch`). A memo with a
-"no" on any operability line, or a failed launch-constraint check, is filed archived with that reason. Any other memo
-files an idea in Screen, within Screen's work-in-progress limit. A memo is keyed by its path: importing the same file
+The importer refuses a test past the largest design, more than 10,000 sales needed or expected
+(`design_out_of_range`). It computes both rates again and refuses a memo whose typed rates differ (`rate_mismatch`).
+A memo with a "no" on any operability line, or a failed launch-constraint check, is filed archived with that reason.
+Any other memo files an idea in Screen, within Screen's work-in-progress limit. A memo is keyed by its path: importing the same file
 again changes nothing and returns the same records, and a changed file at an imported path is refused
 (`memo_changed`), since its forecast is archived.
 
@@ -48,7 +49,8 @@ again changes nothing and returns the same records, and a changed file at an imp
 
 | Rule | Enforced by |
 |---|---|
-| The error rates come from code (G-41) | `registerExperiment` computes both from the idea's model-stage values. A registration that names a rate is refused (`rate_supplied`), as is a metric with no power function. |
+| The error rates come from code (G-41) | `registerExperiment` computes both from the idea's model-stage values. A registration that names a rate is refused (`rate_supplied`), as is a metric with no power function. It computes them before it takes the chain heads, so no other write waits on the sum, and refuses the registration (`memo_changed`) if the idea's facts differ once it holds the idea. |
+| A design needs and expects at most 10,000 sales | `parseRegistration` refuses a pass rule above 10,000 sales, and `registerExperiment` a spend ceiling that expects more than 10,000 at the idea's better acquisition cost, both as `design_out_of_range`. `parseMemo` refuses either in a memo. The sum takes one step per sale needed, and `node spec/research/power.ts --check` checks it against exact sums up to this size. |
 | A rate above `experiments.max_false_fail_bps` or `max_false_pass_bps` is refused | `registerExperiment`, with the limits from the operating policy it is given |
 | Every registered experiment has its forecast (G-41) | `registerExperiment` inserts both in one transaction, and a deferred constraint trigger refuses the commit otherwise |
 | The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |

@@ -91,6 +91,8 @@ Compliance reviews the plan with counsel, and the Controller reviews it with the
 
 The launch rule: registration fails when either rate is above `experiments.max_false_fail_bps` or `experiments.max_false_pass_bps`, 20% each at launch. A test that cannot tell good from bad at its spend ceiling is not worth its spend. Change the ceiling, the threshold, the channel or the offer first.
 
+`control` computes the rates only for a design of at most 10,000 sales: a pass rule of at most 10,000 sales, and at most 10,000 sales expected at the better acquisition cost, which is the spend ceiling over that cost. It refuses a larger design as `design_out_of_range`, in a registration and in an imported memo. The rate is a sum with one step per sale the pass rule needs, so the bound keeps each computation under a millisecond. The sum runs in log space, because e to the minus mean is 0 in floating point above a mean of about 745. `node spec/research/power.ts --check` compares it with exact sums up to the bound. A launch test, paid from the research and pilot envelopes, needs a few dozen sales.
+
 The research envelope and the pilot envelope pay for tests. The experiment's loss cap is a ceiling in [treasury](05-treasury.md), so a new cash event never resets it.
 
 ## Example: a $49 a month data digest

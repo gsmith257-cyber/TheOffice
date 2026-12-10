@@ -2,7 +2,7 @@
 // memo is Markdown, and its first fenced block tagged `research-memo` holds one JSON object with the fields the spec
 // lists. The prose around the block is for people and is not imported. README.md describes the format.
 import { createHash } from "node:crypto";
-import { type Design, hasPower, percent, POWER } from "./power.ts";
+import { type Design, expectedSales, hasPower, MAX_SALES, percent, POWER } from "./power.ts";
 
 // The six lines of the agent-operability test (docs/spec/10-research-and-ventures.md#the-agent-operability-test).
 export const OPERABILITY = ["recurring_operations", "no_person", "partners_api", "stack_path", "obligations_priced", "compliance_path"] as const;
@@ -65,7 +65,7 @@ const VALID: Record<Kind, (v: unknown) => boolean> = {
 	percent: (v) => typeof v === "string" && /^\d{1,3}\.\d%$/.test(v),
 };
 
-export type MemoReason = "no_memo_block" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "rate_mismatch";
+export type MemoReason = "no_memo_block" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "design_out_of_range" | "rate_mismatch";
 export type MemoParsed = { ok: true; value: Memo } | { ok: false; reason: MemoReason; field: string | null };
 
 const at = (o: unknown, path: string): unknown => path.split(".").reduce<unknown>((x, k) => (isObject(x) && Object.hasOwn(x, k) ? x[k] : undefined), o);
@@ -86,7 +86,10 @@ export function parseMemo(markdown: string): MemoParsed {
 		if (!VALID[kind](v)) return { ok: false, reason: kind === "metric" ? "no_power_function" : "invalid_field", field: path };
 	}
 	const m = raw as Memo;
-	const r = POWER[m.test.metric](designOf(m));
+	const design = designOf(m);
+	if (design.pass_at_least > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "test.pass_at_least" };
+	if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "test.spend_ceiling_cents" };
+	const r = POWER[m.test.metric](design);
 	if (percent(r.falseFail) !== m.test.false_fail) return { ok: false, reason: "rate_mismatch", field: "test.false_fail" };
 	if (percent(r.falsePass) !== m.test.false_pass) return { ok: false, reason: "rate_mismatch", field: "test.false_pass" };
 	return { ok: true, value: m };

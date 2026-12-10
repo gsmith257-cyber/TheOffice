@@ -1,7 +1,7 @@
 // The error rates of a test, computed by control and never typed by an agent
 // (docs/spec/10-research-and-ventures.md#registering-an-experiment, G-41). Each metric design is one case of a tagged
-// union with its own power function. paid_acquisition ports spec/research/power.ts, and power.unit.test.ts compares the
-// two on that script's example table.
+// union with its own power function. paid_acquisition ports spec/research/power.ts, and research.unit.test.ts compares
+// the two.
 
 // Sales are Poisson with mean spend / CAC. The test passes at `pass_at_least` paid orders or more.
 export type PaidAcquisition = { metric: "paid_acquisition"; spend_cents: number; pass_at_least: number; good_cac_cents: number; bad_cac_cents: number };
@@ -10,20 +10,33 @@ export type Metric = Design["metric"];
 // falseFail: a good offer fails the test. falsePass: a bad offer passes it.
 export type Rates = { falseFail: number; falsePass: number };
 
-function poissonAtLeast(k: number, mean: number): number {
-	let term = Math.exp(-mean);
-	let below = 0;
+// The largest design control computes rates for: at most this many sales needed to pass, and at most this many expected
+// at the better acquisition cost. The sum below takes one step per sale needed, so it stays under a millisecond, and
+// `node spec/research/power.ts --check` checks it against exact sums up to these values.
+export const MAX_SALES = 10_000;
+export const expectedSales = (d: PaidAcquisition) => d.spend_cents / Math.min(d.good_cac_cents, d.bad_cac_cents);
+
+// P(sales < k), summed in log space. exp(-mean) is 0 in a double above a mean of about 745, so a sum that starts from it
+// reads a good offer that cannot make k sales as one that always passes.
+function poissonBelow(k: number, mean: number): number {
+	const step = Math.log(mean);
+	let term = -mean; // ln P(sales = i)
+	let top = term;
+	let sum = 0; // the terms so far, over exp(top)
 	for (let i = 0; i < k; i++) {
-		below += term;
-		term *= mean / (i + 1);
+		if (i > 0) term += step - Math.log(i);
+		if (term > top) {
+			sum = sum * Math.exp(top - term) + 1;
+			top = term;
+		} else sum += Math.exp(term - top);
 	}
-	return 1 - below;
+	return Math.min(1, Math.exp(top) * sum);
 }
 
 export const POWER: { readonly [M in Metric]: (d: Extract<Design, { metric: M }>) => Rates } = {
 	paid_acquisition: (d) => ({
-		falseFail: 1 - poissonAtLeast(d.pass_at_least, d.spend_cents / d.good_cac_cents),
-		falsePass: poissonAtLeast(d.pass_at_least, d.spend_cents / d.bad_cac_cents),
+		falseFail: poissonBelow(d.pass_at_least, d.spend_cents / d.good_cac_cents),
+		falsePass: 1 - poissonBelow(d.pass_at_least, d.spend_cents / d.bad_cac_cents),
 	}),
 };
 

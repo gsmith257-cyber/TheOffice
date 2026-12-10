@@ -3,12 +3,13 @@
 //
 // Lock order: every transaction calls lock_chain_heads() first (docs/spec/17-audit-and-transcripts.md), then locks the
 // idea row, then takes the treasury's own locks when a registration sets its loss cap.
+import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
 import { archiveReason, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
-import { hasPower, type Metric, ratesBps } from "./power.ts";
+import { expectedSales, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
 export type Db = pg.PoolClient;
 export type Ctx = { entity: LegalEntityId; policyVersion: PolicyVersionId; role: RoleId };
@@ -132,6 +133,8 @@ export async function importMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy
 	if (!parsed.ok) return parsed;
 	const memo = parsed.value;
 	const digest = digestOf(m.markdown);
+	const design = designOf(memo);
+	const rates = ratesBps(design);
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["research_lead", "owner"]);
 		const was = await c.query("select i.id, i.digest, i.stage, f.id as forecast from idea i join forecast f on f.subject = i.id and f.kind = 'memo' where i.entity = $1 and i.source = $2", [ctx.entity, m.source]);
@@ -146,8 +149,7 @@ export async function importMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy
 		const stage: Stage = archived ? "archived" : "screen";
 		await c.query("insert into idea (id, entity, source, digest, facts, stage, archived_reason, filed_by, filed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [idea, ctx.entity, m.source, digest, memo, stage, archived, ctx.role, m.at]);
 		await append(c, ctx, "idea.filed", null, { idea, source: m.source, digest, stage, archived_reason: archived });
-		const design = designOf(memo);
-		const forecast = await archive(c, ctx, idea, "memo", { model: memo.model, design, rates: ratesBps(design) }, m.at);
+		const forecast = await archive(c, ctx, idea, "memo", { model: memo.model, design, rates }, m.at);
 		return { idea, forecast, stage, created: true };
 	});
 }
@@ -212,22 +214,30 @@ export function parseRegistration(raw: unknown): Result<Registration> {
 		if (r[k] === undefined || r[k] === null) return { ok: false, reason: "missing_field", field: k };
 		if (!valid(r[k])) return { ok: false, reason: k === "metric" ? "no_power_function" : "invalid_field", field: k };
 	}
+	if ((r.pass_at_least as number) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "pass_at_least" };
 	return { ok: true, value: r as Registration };
 }
 
 export type Registered = { experiment: ExperimentId; business: BusinessId; forecast: ForecastId; ceiling: string; false_fail_bps: number; false_pass_bps: number; created: boolean };
 
-// G-41 and G-12: register an experiment for an idea in Model or Test. In one transaction, control computes the rates
-// and refuses either one above its policy limit, moves the idea into Test, inserts the experiment under the research
+// G-41 and G-12: register an experiment for an idea in Model or Test. control computes the rates from the idea's facts
+// before it takes the chain heads. Then, in one transaction, it refuses a registration whose idea's facts changed since,
+// or with either rate above its policy limit, moves the idea into Test, inserts the experiment under the research
 // business, archives its forecast and sets its loss cap, a treasury ceiling of the spend ceiling. The same registration
 // again returns the same records; a different one under the same experiment id is refused.
 export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Registered>> {
 	const parsed = parseRegistration(raw);
 	if (!parsed.ok) return parsed;
 	const g = parsed.value;
+	const facts: Memo | undefined = (await pool.query("select facts from idea where id = $1 and entity = $2", [g.idea, ctx.entity])).rows[0]?.facts;
+	if (!facts) return { ok: false, reason: "unknown_idea", field: g.idea };
+	const design = { metric: g.metric, spend_cents: g.spend_ceiling_cents, pass_at_least: g.pass_at_least, good_cac_cents: facts.model.good_cac_cents, bad_cac_cents: facts.model.bad_cac_cents };
+	if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "spend_ceiling_cents" };
+	const rates = ratesBps(design);
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["research_lead"]);
 		const idea = await lockIdea(c, ctx.entity, g.idea);
+		if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);
 		const was = (
 			await c.query(
 				`select x.registration = $2::jsonb as same, x.business, x.false_fail_bps, x.false_pass_bps, f.id as forecast, l.id as ceiling from experiment x
@@ -240,8 +250,6 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 			return { experiment: g.experiment, business: was.business, forecast: was.forecast, ceiling: was.ceiling, false_fail_bps: was.false_fail_bps, false_pass_bps: was.false_pass_bps, created: false };
 		}
 		if (idea.stage !== "model" && idea.stage !== "test") throw new Refusal("wrong_stage", idea.stage);
-		const design = { metric: g.metric, spend_cents: g.spend_ceiling_cents, pass_at_least: g.pass_at_least, good_cac_cents: idea.facts.model.good_cac_cents, bad_cac_cents: idea.facts.model.bad_cac_cents };
-		const rates = ratesBps(design);
 		if (rates.false_fail_bps > policy.experiments.max_false_fail_bps) throw new Refusal("false_fail_above_limit", String(rates.false_fail_bps));
 		if (rates.false_pass_bps > policy.experiments.max_false_pass_bps) throw new Refusal("false_pass_above_limit", String(rates.false_pass_bps));
 		if (idea.stage === "model") await move(c, ctx, policy, idea, "test", null);

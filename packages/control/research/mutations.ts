@@ -17,6 +17,10 @@ const R = "control/research/research.ts";
 const C = "control/research/capital.ts";
 const M = "control/research/memo.ts";
 const SQL = "db/migrations/0026_research.sql";
+const P = "control/research/power.ts";
+// The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
+// log-space function stays below it under another name.
+const FROM_EXP = "function poissonBelow(k: number, mean: number): number {\n\tlet t = Math.exp(-mean);\n\tlet s = 0;\n\tfor (let i = 0; i < k; i++) {\n\t\ts += t;\n\t\tt *= mean / (i + 1);\n\t}\n\treturn s;\n}\nfunction logSpace(k: number, mean: number): number {\n";
 
 const all: Mutation[] = [
 	{ name: "a 21% false-pass rate is accepted", file: R, from: "rates.false_pass_bps > policy.experiments.max_false_pass_bps", to: "rates.false_pass_bps > policy.experiments.max_false_pass_bps + 100" },
@@ -58,6 +62,18 @@ const all: Mutation[] = [
 	{ name: "the research business may leave incubating", file: SQL, from: "alter table business add constraint business_research_not_venture check (not research or state = 'incubating');", to: "" },
 	{ name: "the capital memo lists the research business as a venture", file: C, from: "where b.entity = $1 and not b.research group by", to: "where b.entity = $1 group by" },
 	{ name: "the research business may be a capital option", file: C, from: "where entity = $1 and not research and id = any", to: "where entity = $1 and id = any" },
+	{ name: "the port sums the tail from exp(-mean), which underflows", file: P, from: "function poissonBelow(k: number, mean: number): number {\n", to: FROM_EXP },
+	{ name: "the spec script sums the tail from exp(-mean), which underflows", file: "../spec/research/power.ts", from: "function poissonBelow(k: number, mean: number): number {\n", to: FROM_EXP },
+	{ name: "a pass rule past 10,000 sales is registered", file: R, from: 'if ((r.pass_at_least as number) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "pass_at_least" };', to: "" },
+	{ name: "a spend that expects more than 10,000 sales is registered", file: R, from: 'if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "spend_ceiling_cents" };', to: "" },
+	{
+		name: "a memo past the largest design is imported",
+		file: M,
+		from: 'if (design.pass_at_least > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "test.pass_at_least" };',
+		to: "",
+		also: { from: 'if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "test.spend_ceiling_cents" };', to: "" },
+	},
+	{ name: "a registration uses the facts it read before the lock without reading them again", file: R, from: 'if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { HOLD, type Option, rank } from "./capital.ts";
 import { parseMemo } from "./memo.ts";
-import { percent, POWER } from "./power.ts";
+import { percent, POWER, ratesBps } from "./power.ts";
 import { parseRegistration } from "./research.ts";
 
 const REPO = new URL("../../../", import.meta.url);
@@ -26,6 +26,24 @@ test("the power port agrees with the script on tests outside its example", () =>
 	for (const [spend, k, good, bad] of [[340, 9, 30, 90], [230, 4, 20, 100], [1000, 12, 45, 140]] as const) {
 		const r = port(spend, k, good, bad);
 		assert.equal(script(String(spend), String(k), String(good), String(bad)).trim(), `false fail ${percent(r.falseFail)}, false pass ${percent(r.falsePass)}`);
+	}
+});
+
+test("the script's rates match exact sums, past the mean where exp(-mean) underflows and up to the largest design", () => {
+	assert.match(script("--check"), /^ok: /);
+});
+
+test("the power port computes large means in log space: a good offer that needs more sales than it expects fails, never 0", () => {
+	// Exact rates from 120-digit sums, in basis points rounded up: a mean of 1,000 needing 2,000 sales, of 746 needing
+	// 800 (exp(-746) is 0 in a double), and the largest design, 10,000 sales expected.
+	for (const [spend, k, good, bad, falseFail, falsePass] of [
+		[100_000, 2_000, 100, 300, 10_000, 0],
+		[74_600, 800, 100, 248, 9_740, 0],
+		[1_000_000, 10_000, 100, 200, 4_987, 0],
+		[1_000_000, 9_800, 100, 105, 223, 25],
+	] as const) {
+		const d = { metric: "paid_acquisition", spend_cents: spend, pass_at_least: k, good_cac_cents: good, bad_cac_cents: bad } as const;
+		assert.deepEqual(ratesBps(d), { false_fail_bps: falseFail, false_pass_bps: falsePass }, JSON.stringify(d));
 	}
 });
 
@@ -89,6 +107,28 @@ test("a memo whose rates are not power.ts's, whose metric has no power function,
 	assert.deepEqual(parseMemo(md.replace("```research-memo", "```json")), { ok: false, reason: "no_memo_block", field: null });
 });
 
+// The memo with its test changed, and its typed rates as the port computes them.
+function retested(md: string, test: Record<string, number>, model: Record<string, number> = {}): string {
+	const m = memoOf(md);
+	Object.assign(m.test, test);
+	Object.assign(m.model, model);
+	const r = POWER.paid_acquisition({ metric: "paid_acquisition", spend_cents: m.test.spend_ceiling_cents, pass_at_least: m.test.pass_at_least, good_cac_cents: m.model.good_cac_cents, bad_cac_cents: m.model.bad_cac_cents });
+	[m.test.false_fail, m.test.false_pass] = [percent(r.falseFail), percent(r.falsePass)];
+	return withMemo(md, m);
+}
+
+test("a memo whose test needs more than 10,000 sales, or expects more than 10,000, is refused before any rate is computed", () => {
+	const md = fixture("data-digest.md");
+	assert.equal(parseMemo(retested(md, { pass_at_least: 10_000, spend_ceiling_cents: 1_000_000 }, { good_cac_cents: 100, bad_cac_cents: 200 })).ok, true);
+	const k = memoOf(md);
+	k.test.pass_at_least = 10_001;
+	assert.deepEqual(parseMemo(withMemo(md, k)), { ok: false, reason: "design_out_of_range", field: "test.pass_at_least" });
+	const sales = memoOf(md);
+	sales.test.spend_ceiling_cents = 1_000_100;
+	sales.model.good_cac_cents = 100;
+	assert.deepEqual(parseMemo(withMemo(md, sales)), { ok: false, reason: "design_out_of_range", field: "test.spend_ceiling_cents" });
+});
+
 const registration = { experiment: "exp_01JF0000000000000000000000", idea: "idea_01JF0000000000000000000000", hypothesis: "h", metric: "paid_acquisition", pass_at_least: 6, spend_ceiling_cents: 28_000, window_days: 30, refund_policy: "r" };
 
 test("a registration that types a rate or names a business is refused, and so is one with a field missing or a metric with no power function", () => {
@@ -101,6 +141,11 @@ test("a registration that types a rate or names a business is refused, and so is
 	const { hypothesis: _, ...missing } = registration;
 	assert.deepEqual(parseRegistration(missing), { ok: false, reason: "missing_field", field: "hypothesis" });
 	assert.deepEqual(parseRegistration({ ...registration, metric: "conversion_rate" }), { ok: false, reason: "no_power_function", field: "metric" });
+});
+
+test("a registration whose pass rule needs more than 10,000 sales is refused before control reads the idea", () => {
+	assert.equal(parseRegistration({ ...registration, pass_at_least: 10_000 }).ok, true);
+	for (const k of [10_001, Number.MAX_SAFE_INTEGER]) assert.deepEqual(parseRegistration({ ...registration, pass_at_least: k }), { ok: false, reason: "design_out_of_range", field: "pass_at_least" });
 });
 
 const option = (subject: string, commitment: number, low: number, base: number, high: number): Option => ({

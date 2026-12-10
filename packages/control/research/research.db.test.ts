@@ -11,6 +11,8 @@ import { derive } from "../../core/treasury/treasury.ts";
 import { test } from "../../db/db-test.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, world } from "../treasury/fixture.ts";
 import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";
+import { designOf, type Memo } from "./memo.ts";
+import { percent, POWER } from "./power.ts";
 import { type Ctx, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
 
 const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -25,6 +27,13 @@ function variant(change: (m: Record<string, any>) => void): string {
 	change(m);
 	return DIGEST.replace(BLOCK, () => `\`\`\`research-memo\n${JSON.stringify(m, null, "\t")}\n\`\`\``);
 }
+// The digest memo with other good and bad acquisition costs, and its test's typed rates as control computes them.
+const remodeled = (model: { good_cac_cents: number; bad_cac_cents: number }) =>
+	variant((m) => {
+		Object.assign(m.model, model);
+		const r = POWER.paid_acquisition(designOf(m as Memo));
+		[m.test.false_fail, m.test.false_pass] = [percent(r.falseFail), percent(r.falsePass)];
+	});
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string; field: string | null }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason} ${r.field}`));
 
 let s: Scratch;
@@ -54,10 +63,44 @@ const events = (type: string) => count("event where entity = $1 and type = $2", 
 const researchBusinesses = async () => (await s.admin.query("select id, name, state from business where entity = $1 and research", [w.entity])).rows;
 let n = 0;
 // Import a memo under a new path and move it to Model.
-async function modeled(markdown = DIGEST): Promise<IdeaId> {
-	const { idea } = ok(await importMemo(s.control, lead, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }));
-	ok(await moveIdea(s.control, lead, operating, { idea, to: "model" }));
+async function modeled(markdown = DIGEST, by = lead): Promise<IdeaId> {
+	const { idea } = ok(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }));
+	ok(await moveIdea(s.control, by, operating, { idea, to: "model" }));
 	return idea;
+}
+// Another entity, whose ideas and experiments meet only its own work-in-progress limits, with the same roles.
+async function company() {
+	const c = await world(s);
+	const base = { entity: c.entity, policyVersion: c.policyId as PolicyVersionId };
+	return { w: c, lead: { ...base, role: lead.role }, ceo: { ...base, role: ceo.role } };
+}
+// office_control sessions that give up on a lock after 10 s, for the tests that hold the chain heads against control's
+// own calls. The caller closes the pool.
+function lockingPool(): pg.Pool {
+	const u = new URL(s.url);
+	u.username = "office_control";
+	return new pg.Pool({ connectionString: u.toString(), max: 8, options: "-c lock_timeout=10s" });
+}
+// Hold the chain heads on one session, as another control transaction does, until release().
+async function holdChainHeads(pool: pg.Pool) {
+	const c = await pool.connect();
+	await c.query("begin");
+	await c.query("select lock_chain_heads()");
+	return {
+		c,
+		async release() {
+			await c.query("commit");
+			c.release();
+		},
+	};
+}
+// Wait until n office_control sessions wait on a lock in this database.
+async function waiting(n: number): Promise<void> {
+	for (const until = Date.now() + 10_000; Date.now() < until; await new Promise((r) => setTimeout(r, 20))) {
+		const r = await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'");
+		if (r.rows[0].n >= n) return;
+	}
+	assert.fail(`fewer than ${n} control sessions waited on a lock`);
 }
 const registration = (idea: IdeaId, change: Record<string, unknown> = {}) => ({
 	experiment: newId("experiment"),
@@ -139,6 +182,41 @@ test("an agent-supplied rate is refused, and the computed rate decides", async (
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { metric: "conversion_rate" }), T1), { ok: false, reason: "no_power_function", field: "metric" });
 });
 
+test("a large mean is computed in log space, never as a 0% false-fail rate, and a design past 10,000 sales is refused", async () => {
+	const { lead: l } = await company();
+	const idea = await modeled(remodeled({ good_cac_cents: 100, bad_cac_cents: 300 }), l);
+	// 1,000 sales expected of a good offer that must make 2,000: exp(-1000) is 0 in a double, which read as a 0% false-fail
+	// rate. The exact rate is 100%.
+	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(idea, { spend_ceiling_cents: 100_000, pass_at_least: 2_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "10000" });
+	// 746 expected, 800 needed: 97.39% exactly, so 9,740 basis points rounded up, as the unit test's exact sum gives.
+	const any = { ...operating, experiments: { max_false_fail_bps: 10_000, max_false_pass_bps: 10_000 } };
+	const r = registration(idea, { spend_ceiling_cents: 74_600, pass_at_least: 800 });
+	const reg = ok(await registerExperiment(s.control, l, any, r, T1));
+	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [9_740, 0]);
+	assert.equal((await s.admin.query("select false_fail_bps from experiment where id = $1", [r.experiment])).rows[0].false_fail_bps, 9_740);
+	// Past the largest design: more than 10,000 sales expected at the good acquisition cost, or needed to pass.
+	assert.deepEqual(await registerExperiment(s.control, l, any, registration(idea, { spend_ceiling_cents: 1_000_100 }), T1), { ok: false, reason: "design_out_of_range", field: "spend_ceiling_cents" });
+	assert.deepEqual(await registerExperiment(s.control, l, any, registration(idea, { pass_at_least: 10_001 }), T1), { ok: false, reason: "design_out_of_range", field: "pass_at_least" });
+});
+
+test("control computes the rates before it takes the chain heads, and refuses a registration whose idea changed meanwhile", async () => {
+	const { lead: l } = await company();
+	const idea = await modeled(DIGEST, l);
+	const pool = lockingPool();
+	try {
+		const held = await holdChainHeads(pool);
+		const pending = registerExperiment(pool, l, operating, registration(idea), T1);
+		await waiting(1);
+		// The table's owner edits the model while the registration, its rates computed, waits for the chain heads.
+		await s.admin.query("update idea set facts = jsonb_set(facts, '{model,good_cac_cents}', '2900') where id = $1", [idea]);
+		await held.release();
+		assert.deepEqual(await pending, { ok: false, reason: "memo_changed", field: idea });
+		assert.equal(await count("experiment where idea = $1", [idea]), 0);
+	} finally {
+		await close(pool);
+	}
+});
+
 test("Unit: research cannot edit an archived forecast", async () => {
 	const source = "research/archived.md";
 	const memo = ok(await importMemo(s.control, lead, operating, { source, markdown: DIGEST, at: T0 }));
@@ -212,9 +290,9 @@ test("stage guards: the operability test, the owner's minutes, work-in-progress 
 	assert.deepEqual(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "model" }), { ok: false, reason: "owner_minutes_over_limit", field: "owner_minutes_per_month" });
 	const fresh = ok(await importMemo(s.control, lead, operating, { source: "research/fresh.md", markdown: DIGEST, at: T0 }));
 	assert.deepEqual(await moveIdea(s.control, gm, operating, { idea: fresh.idea, to: "model" }), { ok: false, reason: "not_permitted", field: gm.role });
-	const full = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, model: await count("idea where stage = 'model'") } } };
+	const full = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, model: await count("idea where entity = $1 and stage = 'model'", [w.entity]) } } };
 	assert.deepEqual(await moveIdea(s.control, lead, full, { idea: fresh.idea, to: "model" }), { ok: false, reason: "stage_full", field: "model" });
-	const screenFull = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, screen: await count("idea where stage = 'screen'") } } };
+	const screenFull = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, screen: await count("idea where entity = $1 and stage = 'screen'", [w.entity]) } } };
 	assert.deepEqual(await importMemo(s.control, lead, screenFull, { source: "research/one-more.md", markdown: DIGEST, at: T0 }), { ok: false, reason: "stage_full", field: "screen" });
 	assert.deepEqual(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "archived" }), { ok: false, reason: "reason_required", field: "reason" });
 	ok(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "archived", reason: "needs 90 owner minutes a month" }));
