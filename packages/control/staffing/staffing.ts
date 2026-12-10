@@ -26,6 +26,7 @@ import {
 	type Layers,
 	managerTitle,
 	needOf,
+	nextWorkerState,
 	type Policy,
 	parseInput,
 	poolOf,
@@ -35,6 +36,7 @@ import {
 	type StaffingFacts,
 	type StaffingTerms,
 	type Target,
+	type WorkerState,
 	tierOf,
 } from "../../core/staffing/staffing.ts";
 import { checkHire, type Registry, type Tier } from "../../core/tasks/registry.ts";
@@ -103,9 +105,9 @@ async function event(c: pg.ClientBase, entity: LegalEntityId, type: string, busi
 
 // Every non-retired worker with what decides whether it is idle: it has an open task, or the time of its last task or,
 // with none, of its hire.
-async function workRows(c: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<{ role: RoleId; business: string | null; allowance_bps: number; open_tasks: number; last_task: number }[]> {
-	const rows = (await c.query(`select w.role, w.business, w.allowance_bps, w.hired_at, ${WORK} from worker w where w.entity = $1 and w.state <> 'retired' order by w.role collate "C"`, [entity])).rows;
-	return rows.map((r) => ({ role: r.role, business: r.business, allowance_bps: r.allowance_bps, open_tasks: r.open_tasks, last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0) }));
+async function workRows(c: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<{ role: RoleId; business: string | null; state: WorkerState; allowance_bps: number; open_tasks: number; last_task: number }[]> {
+	const rows = (await c.query(`select w.role, w.business, w.state, w.allowance_bps, w.hired_at, ${WORK} from worker w where w.entity = $1 and w.state <> 'retired' order by w.role collate "C"`, [entity])).rows;
+	return rows.map((r) => ({ role: r.role, business: r.business, state: r.state, allowance_bps: r.allowance_bps, open_tasks: r.open_tasks, last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0) }));
 }
 
 // Automatic retirement: each non-retired worker with no open task and no task for `days` days of elapsed time on
@@ -116,7 +118,9 @@ export async function retireIdle(c: pg.ClientBase, entity: LegalEntityId, at: In
 	const out: RoleId[] = [];
 	for (const w of await workRows(c, entity)) {
 		if ((only && !only.includes(w.role)) || !isIdle(w, Date.parse(at), days)) continue;
-		await c.query("update worker set state = 'retired', retired_at = $2, retired_reason = 'idle' where role = $1 and state <> 'retired'", [w.role, at]);
+		const to = nextWorkerState(w.state, "idle");
+		if (!to) continue;
+		await c.query("update worker set state = $3, retired_at = $2, retired_reason = 'idle' where role = $1 and state = $4", [w.role, at, to, w.state]);
 		await event(c, entity, "worker.retired", w.business, { worker: w.role, reason: "idle", returned_bps: w.allowance_bps, last_task: iso(w.last_task) }, null);
 		out.push(w.role);
 	}
@@ -233,8 +237,8 @@ export function staffing(cfg: Config) {
 		await c.query("insert into role (id, business, name) values ($1, $2, 'worker')", [role, k.business]);
 		await c.query(
 			`insert into worker (role, entity, business, department, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10, $11, $12)`,
-			[role, entity, k.business, k.department, x.skill, x.task_types, x.tier, x.route, x.allowance_bps, x.manager, x.request, x.at],
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $13, $10, $11, $12)`,
+			[role, entity, k.business, k.department, x.skill, x.task_types, x.tier, x.route, x.allowance_bps, x.manager, x.request, x.at, nextWorkerState("none", "hired")],
 		);
 		await event(c, entity, "worker.hired", k.business, { worker: role, staffing_request: x.request, holder: holderKey(x.holder), skill: x.skill, task_types: x.task_types, tier: x.tier, route: x.route, allowance_bps: x.allowance_bps }, x.by);
 		return role;
@@ -301,7 +305,8 @@ export function staffing(cfg: Config) {
 			const why = hireRefusal({ holder, tier: w.tier, allowance_bps: x.allowance_bps, replaces_bps: w.allowance_bps, workers: 0, layers: await layersOf(c, w.route), policy: policy.staffing });
 			if (why) refuse(why);
 			// A paused worker whose allowance rises is active again (docs/spec/03-domain-model.md#worker-lifecycle).
-			await c.query("update worker set allowance_bps = $2, state = case when state = 'paused' and $2 > allowance_bps then 'active' else state end where role = $1", [x.worker, x.allowance_bps]);
+			const state = (x.allowance_bps > w.allowance_bps && nextWorkerState(w.state, "allowance_raised")) || w.state;
+			await c.query("update worker set allowance_bps = $2, state = $3 where role = $1", [x.worker, x.allowance_bps, state]);
 			const id = newId("staffing_request") as StaffingRequestId;
 			await file(c, id, { act: "resize", requester: x.by, holder, worker: x.worker, allowance_bps: x.allowance_bps, route: w.route, at: x.at });
 			await decided(c, w.business, { staffing_request: id, act: "resize", decider: "self", by: x.by, worker: x.worker }, x.by);
@@ -314,7 +319,8 @@ export function staffing(cfg: Config) {
 	async function retire(x: { by: RoleId; worker: RoleId; at: Instant }): Promise<Outcome<StaffingRequestId>> {
 		return tx(async (c) => {
 			const { w, holder } = await own(c, x.by, x.worker);
-			await c.query("update worker set state = 'retired', retired_at = $2, retired_reason = 'manager' where role = $1", [x.worker, x.at]);
+			const to = nextWorkerState(w.state, "retired_by_manager") ?? refuse("wrong_state");
+			await c.query("update worker set state = $3, retired_at = $2, retired_reason = 'manager' where role = $1", [x.worker, x.at, to]);
 			const id = newId("staffing_request") as StaffingRequestId;
 			await file(c, id, { act: "retire", requester: x.by, holder, worker: x.worker, route: w.route, at: x.at });
 			await decided(c, w.business, { staffing_request: id, act: "retire", decider: "self", by: x.by, worker: x.worker }, x.by);

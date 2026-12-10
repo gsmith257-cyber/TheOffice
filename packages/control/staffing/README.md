@@ -34,7 +34,7 @@ Every allowance is basis points of one route's weekly limit, as the runner's `pl
 | Only the CEO puts a venture in a director's pool, and the venture keeps it | `assignRefusal` (`not_allocator`, `pool_fixed`) | `assign` | `staffing_fits`, and `office_control` holds no update on `pool` |
 | A CEO or owner decision cites the Controller's input | | authority's `decide` (`controller_input_missing`) | `decision_staffing_input` on `decision` |
 | The input copies the snapshot, and only the Controller gives it | `parseInput` | `facts_mismatch`, `not_controller` | `staffing_input_matches` |
-| `retired` is terminal, and `active` comes only from `paused` | the lifecycle table | | `worker_lifecycle` |
+| A worker starts `active`, every move is a row of the worker lifecycle, and `retired` is terminal (G-39) | `workerLifecycle`, whose test compares its rows with 03's table | every move through `nextWorkerState` | `worker_lifecycle`: an insert only as `active`, and no change to a retired row |
 | A draft an agent submits alone files nothing | | authority's `resolve` (`not_filed`) | |
 
 ## Commands

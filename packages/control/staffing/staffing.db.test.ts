@@ -258,6 +258,16 @@ test("Unit: a worker with no task for 14 days is retired, and its allowance retu
 	assert.deepEqual([retired.worker, retired.reason, retired.returned_bps], [idle.worker, "idle", 300]);
 	// Its 300 bps are the venture's again.
 	ok(await w.hire({ allowance_bps: 300 }));
+	// A hire starts active, whatever path writes it (G-39).
+	const stf = (await s.admin.query("select request from worker where role = $1", [idle.worker])).rows[0].request;
+	for (const state of ["paused", "retired"]) {
+		const r = newId("role");
+		await s.admin.query("insert into role values ($1, $2, 'worker')", [r, w.business]);
+		await assert.rejects(
+			s.control.query("insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at, retired_at, retired_reason) values ($1, $2, $3, 'support', '{support.reply}', 'fast', $4, 1, $5, $6, $7, now(), $8, $9)", [r, w.entity, w.business, w.route, state, w.role.gm, stf, state === "retired" ? T0 : null, state === "retired" ? "idle" : null]),
+			new RegExp(`a hire starts active, not ${state}`),
+		);
+	}
 	// Retired is terminal.
 	await assert.rejects(s.control.query("update worker set state = 'active', retired_at = null, retired_reason = null where role = $1", [idle.worker]), /retired is terminal/);
 });

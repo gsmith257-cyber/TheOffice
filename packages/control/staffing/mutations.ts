@@ -73,6 +73,9 @@ const all: Mutation[] = [
 	{ name: "the database records another director's staffing decision", file: DB, from: "if title = 'director' and (select director from staffing_request where id = stf) is distinct from new.approver then", to: "if false then" },
 	{ name: "a request names no pool director", file: CONTROL, from: 'const director = x.holder.kind === "venture" ? poolOf(layers, x.holder.business) : null;', to: "const director = null;" },
 	{ name: "the pools move as the decider filed, not as the one who decided", file: CONTROL, from: "const raise = raiseFor({ decider, terms: t, layers });", to: "const raise = raiseFor({ decider: t.decider, terms: t, layers });" },
+	// G-39: a worker starts active, and control moves it through the lifecycle's rows.
+	{ name: "the database inserts a worker paused or retired", file: DB, from: "if new.state <> 'active' then", to: "if false then" },
+	{ name: "a raised allowance leaves a paused worker paused", file: CONTROL, from: 'const state = (x.allowance_bps > w.allowance_bps && nextWorkerState(w.state, "allowance_raised")) || w.state;', to: "const state = w.state;" },
 	// The PR-12c verifier's plants (v1), kept. V3 targets the CEO's named pool, since a director no longer places one.
 	{ name: "V1 the database takes an input from any role", file: DB, from: "if (select name from role where id = new.controller) is distinct from 'controller' then", to: "if false then" },
 	{ name: "V2 control takes an input on a decided request", file: CONTROL, from: 'if (r.state !== "pending_approval") refuse("wrong_state");', to: "" },

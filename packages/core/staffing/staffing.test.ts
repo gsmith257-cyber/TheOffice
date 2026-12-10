@@ -119,6 +119,13 @@ test("allocations: the CEO sets pools and allowances inside its unassigned pool,
 
 test("the worker lifecycle is the transition table of 03, and retired is terminal", () => {
 	assert.deepEqual(checkLifecycle(workerLifecycle), []);
+	// Each row of 03's table, with its From states and its triggers split out, is one row here.
+	const doc = readFileSync(new URL("../../../docs/spec/03-domain-model.md", import.meta.url), "utf8");
+	const section = doc.slice(doc.indexOf("## Worker lifecycle"), doc.indexOf("## Task lifecycle"));
+	const table = [...section.matchAll(/^\| (none|`[^|]+) \| ([^|]+) \| `(\w+)` \|/gm)].flatMap(([, from, trigger, to]) =>
+		from!.split(", ").flatMap((f) => trigger!.split(/, or |, /).map((g) => `${f.replaceAll("`", "")} | ${g} | ${to}`)),
+	);
+	assert.deepEqual(workerLifecycle.rows.map((r) => `${r.from} | ${r.guard} | ${r.to}`).sort(), table.sort());
 	assert.equal(nextWorkerState("active", "idle"), "retired");
 	assert.equal(nextWorkerState("paused", "allowance_raised"), "active");
 	assert.equal(nextWorkerState("retired", "hired"), null);

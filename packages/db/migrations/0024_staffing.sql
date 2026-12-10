@@ -77,16 +77,20 @@ create table worker (
 create index worker_holder on worker (entity, route, coalesce(business, department)) where state <> 'retired';
 create index task_owner_role on task (owner_role);
 
--- The worker lifecycle's moves: active and paused trade places, either retires, and retired is terminal. With three
--- states, refusing every change to a retired row is the whole check.
+-- The worker lifecycle's moves (G-39): a worker starts active, active and paused trade places, either retires, and
+-- retired is terminal. With three states, an active insert and no change to a retired row are the whole check.
 create function worker_lifecycle() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
-	if old.state = 'retired' then
+	if tg_op = 'INSERT' then
+		if new.state <> 'active' then
+			raise exception 'worker %: a hire starts active, not %', new.role, new.state using errcode = '55000';
+		end if;
+	elsif old.state = 'retired' then
 		raise exception 'worker %: retired is terminal', old.role using errcode = '55000';
 	end if;
 	return new;
 end $$;
-create trigger worker_lifecycle before update on worker for each row execute function worker_lifecycle();
+create trigger worker_lifecycle before insert or update on worker for each row execute function worker_lifecycle();
 
 -- An assigned allowance never exceeds the part of the layer above it that is unassigned: a holder's non-retired workers
 -- never sum past its allowance on the route, and a director's ventures never sum past its pool. Each check locks the

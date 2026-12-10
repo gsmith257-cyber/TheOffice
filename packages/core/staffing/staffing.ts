@@ -156,7 +156,8 @@ export function assignRefusal(x: { by: RoleTitle; role: string; target: Target; 
 	return null;
 }
 
-// The worker lifecycle (docs/spec/03-domain-model.md#worker-lifecycle).
+// The worker lifecycle (docs/spec/03-domain-model.md#worker-lifecycle). Each guard is a trigger of 03's table, word for
+// word, which core's test checks. control makes every move through nextWorkerState.
 export type WorkerState = "active" | "paused" | "retired";
 export type WorkerEvent = "hired" | "allowance_spent" | "hold_placed" | "allowance_raised" | "cycle_reset" | "hold_released" | "retired_by_manager" | "idle";
 export const workerLifecycle: Lifecycle<WorkerState, WorkerEvent> = {
@@ -165,18 +166,18 @@ export const workerLifecycle: Lifecycle<WorkerState, WorkerEvent> = {
 	events: ["hired", "allowance_spent", "hold_placed", "allowance_raised", "cycle_reset", "hold_released", "retired_by_manager", "idle"],
 	rows: [
 		{ from: "none", event: "hired", to: "active", actor: "the decider in who decides a hire", guard: "a staffing request is approved" },
-		{ from: "active", event: "allowance_spent", to: "paused", actor: "control", guard: "its weekly allowance is spent" },
+		{ from: "active", event: "allowance_spent", to: "paused", actor: "control", guard: "its allowance is spent" },
 		{ from: "active", event: "hold_placed", to: "paused", actor: "control", guard: "a hold covers it" },
-		{ from: "paused", event: "allowance_raised", to: "active", actor: "control", guard: "its manager raised the allowance" },
-		{ from: "paused", event: "cycle_reset", to: "active", actor: "control", guard: "the route's week reset" },
+		{ from: "paused", event: "allowance_raised", to: "active", actor: "control", guard: "the allowance is raised" },
+		{ from: "paused", event: "cycle_reset", to: "active", actor: "control", guard: "the cycle resets" },
 		{ from: "paused", event: "hold_released", to: "active", actor: "control", guard: "the hold is released" },
-		{ from: "active", event: "retired_by_manager", to: "retired", actor: "the GM or department lead who hired it", guard: "its manager retires it" },
-		{ from: "paused", event: "retired_by_manager", to: "retired", actor: "the GM or department lead who hired it", guard: "its manager retires it" },
+		{ from: "active", event: "retired_by_manager", to: "retired", actor: "the GM or department lead who hired it", guard: "its hiring manager retires it" },
+		{ from: "paused", event: "retired_by_manager", to: "retired", actor: "the GM or department lead who hired it", guard: "its hiring manager retires it" },
 		{ from: "active", event: "idle", to: "retired", actor: "control", guard: "14 days pass with no task" },
 		{ from: "paused", event: "idle", to: "retired", actor: "control", guard: "14 days pass with no task" },
 	],
 };
-export const nextWorkerState = (from: WorkerState, e: WorkerEvent): WorkerState | null => workerLifecycle.rows.find((r) => r.from === from && r.event === e)?.to ?? null;
+export const nextWorkerState = (from: WorkerState | "none", e: WorkerEvent): WorkerState | null => workerLifecycle.rows.find((r) => r.from === from && r.event === e)?.to ?? null;
 
 export const DAY_MS = 86_400_000;
 // A worker with no open task whose last task, or its hire, is `days` whole days of elapsed time before `now`. Times are
