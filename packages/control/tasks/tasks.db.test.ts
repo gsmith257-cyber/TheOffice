@@ -908,20 +908,37 @@ test("N-a: two moves at once never close a loop, a move and a child insert at on
 			await end(t1, t2);
 		}
 	}
-	// Two crossing moves held at the fan_out_limit read until both have started: without one lock for every move, each
+	// Two crossing moves held at the fan_out_limit read until both wait on a lock: without one lock for every move, each
 	// holds its new parent's lock and waits for the other's subtree, a deadlock. With it, one runs, and the other then
 	// waits for its commit and finds the loop (plant Na1).
-	const [m, n] = [await open(), await open()];
+	const [m, n, w1, w2] = [await open(), await open(), await open(), await open()];
 	const gate = await s.admin.connect();
-	[t1, t2] = [await begin(s.admin), await begin(s.admin)];
+	[t1, t2] = [await s.admin.connect(), await s.admin.connect()];
 	try {
+		const pids: number[] = [];
+		for (const t of [t1, t2]) {
+			// A session compiles the trigger on its first move, which waits on the table the gate holds before the
+			// move takes any lock of its own. One move rolled back first makes the gate stop each move past its first lock.
+			await t.query("begin");
+			await move(t, w1, w2);
+			await t.query("rollback");
+			await t.query("begin");
+			await t.query("set local lock_timeout = '10s'");
+			await t.query("set local deadlock_timeout = '200ms'");
+			pids.push((await t.query("select pg_backend_pid() as pid")).rows[0].pid);
+		}
 		await gate.query("begin");
 		await gate.query("lock table fan_out_limit in access exclusive mode");
 		const moves = [move(t1, m, n), move(t2, n, m)];
-		assert.deepEqual([await waits(moves[0]!), await waits(moves[1]!)], ["waiting", "waiting"]);
+		const blocked = async () => (await gate.query("select count(distinct pid)::int as n from pg_locks where not granted and pid = any($1)", [pids])).rows[0].n;
+		for (let i = 0; (await blocked()) < 2; i++) {
+			assert.ok(i < 100, "both moves wait on a lock");
+			await new Promise((r) => setTimeout(r, 100));
+		}
 		await gate.query("commit");
-		// Past the deadlock timeout, so a deadlock would have ended one of them by now.
-		const state = [await waits(moves[0]!, 1500), await waits(moves[1]!, 1500)];
+		// Well past the deadlock timeout, so a deadlock would have ended one of them by now.
+		await new Promise((r) => setTimeout(r, 1500));
+		const state = [await waits(moves[0]!, 50), await waits(moves[1]!, 50)];
 		assert.deepEqual([...state].sort(), ["settled", "waiting"]);
 		const won = state.indexOf("settled");
 		await moves[won];
