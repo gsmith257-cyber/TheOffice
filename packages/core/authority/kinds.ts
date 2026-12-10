@@ -74,6 +74,11 @@ export const ACTION_KINDS = {
 	// owner.resume opens it for each billing pause a stop left: it restarts charges, so the owner approves it, and a
 	// stop still in force blocks it (docs/spec/07-security.md#the-owner-stop).
 	"billing.resume": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, runbook: true }),
+	// G-55: an approved change plan's cost. Its spend approver is routed by the amount treasury reserves and decides
+	// under its `spend` delegation, as a purchase's does (decision D3). The review board's votes and the infra grant
+	// are `infra`, a separate approval control checks before it reserves
+	// (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
+	"infra.change": kind({ permission: "spend" }),
 } as const satisfies Record<string, KindRule>;
 
 export type ActionKind = keyof typeof ACTION_KINDS;

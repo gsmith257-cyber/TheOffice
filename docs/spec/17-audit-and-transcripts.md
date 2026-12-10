@@ -56,7 +56,7 @@ Every `audit.reconcile_interval_hours`, 24 at launch, each live connector reads 
 - the processor's charges, refunds and payouts
 - the business mailbox's sent items, and the email service's send log where the provider offers one
 - each venture repository's merged pull requests and deployments
-- the Azure Activity Log export, matched against `change.applied`
+- the Azure Activity Log export, matched against the executor receipts that `change.applied` and `change.failed` record
 
 The executor fetches each feed and stores what it returns. The audit job, which is independent of `control`, matches each provider effect to a `provider.called` row and its receipt. An effect with no match records `effect.unexplained`. `control` then opens a P0 task for the Controller, places a treasury hold on the entity's new commitments, and alerts the owner. The Controller releases the hold once the cause is found and recorded, or the owner does. A change the owner made in the Azure portal is not unexplained, but it is listed in the owner's weekly batch, so the owner confirms each one. A connector without an effects feed records why in its manifest, and the review that takes it live sees that.
 

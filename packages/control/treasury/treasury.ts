@@ -22,7 +22,8 @@ export const termMonths = (t: Terms, horizon: number) => (t.period === "once" ? 
 export const commitmentCents = (t: Terms, horizon: number) => t.fees_cents + monthlyCents(t) * termMonths(t, horizon);
 
 // G-12: a request's links decide which ceilings it must name.
-export type Links = { business: BusinessId; vendor: VendorKey; experiment?: ExperimentId };
+// A null business is company hosting, which names only the entity (docs/spec/05-treasury.md#approval-limits).
+export type Links = { business: BusinessId | null; vendor: VendorKey; experiment?: ExperimentId };
 export type CeilingLinks = { business: BusinessId } & ({ kind: "tranche" } | { kind: "experiment_loss"; experiment: ExperimentId } | { kind: "vendor"; vendor: VendorKey });
 
 type Request = Links & { key: string; actionRequest: ActionRequestId; category: Category; ceilings: readonly CeilingId[]; approver: Approver; at: Instant };
@@ -54,7 +55,7 @@ class Refused extends Error {
 }
 class Duplicate extends Error {}
 // Why a release leaves a reservation open.
-export type Kept = "capability_claimed" | "subscription_month" | "not_flagged";
+export type Kept = "capability_claimed" | "change_attempted" | "subscription_month" | "not_flagged";
 class KeptOpen extends Error {
 	readonly reason: Kept;
 	constructor(reason: Kept) {
@@ -190,7 +191,7 @@ const requested = (r: Pick<Request, "category" | "ceilings" | "approver" | "busi
 	ceilings: r.ceilings.map((c) => key<CeilingKey>(c)),
 	amount,
 	approver: r.approver,
-	business: key(r.business),
+	business: r.business as Reservation["business"],
 	vendor: r.vendor,
 	at: r.at,
 });
@@ -246,11 +247,11 @@ async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trig
 	const { policy } = await loadPolicy(c, entity);
 	// Each short subscription with its latest month, which the missing months copy.
 	const short = await c.query(
-		`select l.*, s.monthly_cents, m.through from subscription s join business b on b.id = s.business
+		`select l.*, s.monthly_cents, m.through from subscription s left join business b on b.id = s.business
 		cross join lateral (select greatest(coalesce(max(r.month) filter (where r.state = 'settled'), 0) + $2, s.min_term_months) as through
 			from reservation r where r.subscription = s.id) m
 		cross join lateral (select * from reservation r where r.subscription = s.id order by r.month desc limit 1) l
-		where b.entity = $1 and l.state <> 'released' and l.month < m.through order by s.id collate "C"`,
+		where coalesce(s.entity, b.entity) = $1 and l.state <> 'released' and l.month < m.through order by s.id collate "C"`,
 		[entity, policy.forecast_horizon_months],
 	);
 	for (const latest of short.rows) {
@@ -290,8 +291,8 @@ async function loadState(c: pg.ClientBase, entity: string, p: Policy, at: Instan
 		) latest where type = 'suspense.opened'`,
 	);
 	const reservations = await q(
-		`select r.* from reservation r join business b on b.id = r.business
-		where b.entity = $1 and (r.state = 'open' or (r.state = 'settled' and r.requested_at >= $2::timestamptz - make_interval(hours => $3)))`,
+		`select r.* from reservation r left join business b on b.id = r.business
+		where coalesce(r.entity, b.entity) = $1 and (r.state = 'open' or (r.state = 'settled' and r.requested_at >= $2::timestamptz - make_interval(hours => $3)))`,
 		[entity, at, hours],
 	);
 	const envelope = (col: string) => Object.fromEntries(CATEGORIES.map((k) => [k, n(env.find((r) => r.category === k)?.[col] ?? 0)])) as State["envelopes"];
@@ -368,9 +369,9 @@ export async function persist(c: pg.ClientBase, entity: LegalEntityId, b: State,
 		if (e.type === "reservation.requested") {
 			const m = meta as Meta;
 			await c.query(
-				`insert into reservation (id, action_request, amount_cents, business, vendor, category, approver, ceilings, requested_at, subscription, month)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-				[e.reservation, m.actionRequest, e.amount, e.business, e.vendor, e.category, e.approver, e.ceilings, e.at, m.subscription ?? null, m.month ?? null],
+				`insert into reservation (id, action_request, amount_cents, business, entity, vendor, category, approver, ceilings, requested_at, subscription, month)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				[e.reservation, m.actionRequest, e.amount, e.business, e.business === null ? entity : null, e.vendor, e.category, e.approver, e.ceilings, e.at, m.subscription ?? null, m.month ?? null],
 			);
 		} else if (e.type === "reservation.settled" || e.type === "reservation.released") {
 			const settled = e.type === "reservation.settled";
@@ -447,7 +448,8 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 	// ceiling it must (G-12).
 	async function precheck(tx: Tx, r: Request): Promise<Outcome | null> {
 		const q = await tx.c.query(
-			`select exists (select from action_request q join task t on t.id = q.task join business b on b.id = t.business where q.id = $1 and b.id = $2 and b.entity = $3) as owned,
+			`select exists (select from action_request q join task t on t.id = q.task left join business b on b.id = t.business
+				where q.id = $1 and t.business is not distinct from $2 and coalesce(b.entity, $3) = $3) as owned,
 			exists (select from reservation where action_request = $1) as reserved`,
 			[r.actionRequest, r.business, entity],
 		);
@@ -487,7 +489,7 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 					const mo = tx.step(m);
 					if (mo.kind !== "applied") throw new Error(`subscription ${r.subscription} month ${m.meta.month} was ${JSON.stringify(mo)} after its whole commitment passed`);
 				}
-				await tx.c.query("insert into subscription (id, business, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5)", [r.subscription, r.business, r.owner, monthly, r.terms.min_term_months]);
+				await tx.c.query("insert into subscription (id, business, entity, owner_role, monthly_cents, min_term_months) values ($1, $2, $3, $4, $5, $6)", [r.subscription, r.business, r.business === null ? entity : null, r.owner, monthly, r.terms.min_term_months]);
 				for (const m of months) tx.then.push([m.event, r.business, { action_request: r.actionRequest, subscription: r.subscription, month: m.meta.month }]);
 				return { kind: "applied" };
 			},
@@ -522,10 +524,17 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		});
 	}
 
-	// A capability an executor claimed keeps its reservation, since that provider call may still land (G-16). The
-	// executor's claim takes the chain heads first too.
-	const claimedIn = async (tx: Tx, reservation: string): Promise<Kept | null> =>
-		(await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [reservation])).rowCount ? "capability_claimed" : null;
+	// A capability an executor claimed keeps its reservation, since that provider call may still land (G-16). So does an
+	// infra change's once its plan has a change attempt: that call may still land, or its resource changed. The
+	// executor's claim and infra's attempt take the chain heads first too.
+	async function claimedIn(tx: Tx, reservation: string): Promise<Kept | null> {
+		if ((await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [reservation])).rowCount) return "capability_claimed";
+		const attempted = await tx.c.query(
+			"select from reservation r join action_request q on q.id = r.action_request join change_attempt a on a.plan = q.action ->> 'plan' where r.id = $1 and q.action ->> 'kind' = 'infra.change'",
+			[reservation],
+		);
+		return attempted.rowCount ? "change_attempted" : null;
+	}
 
 	// The owner's release by hand (docs/spec/05-treasury.md#recheck-before-execution): an open one-off reservation that
 	// the policy in force would not approve, flagged again here. A subscription's month stays reserved: the plan's
@@ -580,12 +589,15 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		// to finish it. Settle it when the bank shows the charge, keyed by the bank transaction, and otherwise release
 		// it. A claimed capability belongs to the executor, which waits out the provider's landing bound (G-16).
 		// The read takes no lock, so an executor can claim a capability after it, and the release checks again.
+		// An infra change takes no capability: its change plan holds its reservation, and frees it when the plan fails
+		// or expires (packages/control/infra), so a restart leaves it alone.
 		async recover(at: Instant): Promise<{ reservation: string; as: "settled" | "released"; outcome: Outcome }[]> {
 			const orphans = await pool.query(
 				`select r.id, t.id as txn, abs(t.amount_cents) as amount from reservation r
-				join business b on b.id = r.business
-				left join external_transaction t on t.entity = b.entity and t.provider_ref = r.id
-				where b.entity = $1 and r.state = 'open' and r.subscription is null
+				left join business b on b.id = r.business
+				left join external_transaction t on t.entity = $1 and t.provider_ref = r.id
+				join action_request q on q.id = r.action_request
+				where coalesce(r.entity, b.entity) = $1 and r.state = 'open' and r.subscription is null and q.action ->> 'kind' is distinct from 'infra.change'
 				and not exists (select from capability k where k.action_request = r.action_request and k.claimed_at is not null)`,
 				[entity],
 			);

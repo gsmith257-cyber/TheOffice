@@ -204,6 +204,7 @@ type Flagged = { rows: Unapproved[]; kept: ReadonlyMap<string, KeptOpen>; busine
 const KEPT: Record<KeptOpen, string> = {
 	subscription_month: "Cancel the subscription to end it",
 	capability_claimed: "An executor claimed it, so it stays reserved until that call finishes",
+	change_attempted: "Its change plan called the provider, so it stays with the plan",
 };
 function flaggedTable(f: Flagged, csrf: string | null): Html {
 	const name = (id: string) => f.businesses.find((b) => b.id === id)?.name ?? id;
@@ -213,7 +214,7 @@ function flaggedTable(f: Flagged, csrf: string | null): Html {
 			? KEPT[kept]
 			: csrf && h`<form method="post" action="/reservations/release">${csrfField(csrf)}<input type="hidden" name="reservation" value="${u.reservation}"><button class="danger">Release</button></form>`;
 	};
-	return h`<table class="num"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th><th scope="col"><span class="visually-hidden">Ends by</span></th></tr></thead><tbody>${f.rows.map((u) => h`<tr data-reservation="${u.reservation}"><td>${name(u.business)}</td><td>${u.vendor}</td><td class="n">${money(u.amount)}</td><td>${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td>${u.needs ? TITLE[u.needs] : "nobody's limit"}</td><td>${end(u)}</td></tr>`)}</tbody></table>`;
+	return h`<table class="num"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th><th scope="col"><span class="visually-hidden">Ends by</span></th></tr></thead><tbody>${f.rows.map((u) => h`<tr data-reservation="${u.reservation}"><td>${u.business === null ? "Company hosting" : name(u.business)}</td><td>${u.vendor}</td><td class="n">${money(u.amount)}</td><td>${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td>${u.needs ? TITLE[u.needs] : "nobody's limit"}</td><td>${end(u)}</td></tr>`)}</tbody></table>`;
 }
 
 export function policyPage(document: unknown, version: number, csrf: string, errors: string[] | null, draft: string | null, inForce: Flagged | null = null): Html {

@@ -44,8 +44,10 @@ const mutations: Mutation[] = [
 	[
 		"a reservation's entity comes from its task's business",
 		`${LEDGER}/ledger.ts`,
-		["\t\tjoin business b on b.id = r.business", "\t\tjoin task t on t.id = q.task\n\t\tjoin business b on b.id = t.business"],
+		["\t\tjoin business b on b.id = r.business\n\t\tleft join lateral", "\t\tjoin task t on t.id = q.task\n\t\tjoin business b on b.id = t.business\n\t\tleft join lateral"],
 	],
+	// PR-09b B4: a company hosting line goes to suspense, and the Controller's clearing names the reservation it covers.
+	["a clearing never settles a company reservation", `${LEDGER}/ledger.ts`, ['where r.id = $1 and coalesce(r.entity, b.entity) = $2",', 'where r.id = $1 and b.entity = $2",']],
 	["recordFinancing takes a reference too short to identify a deposit", `${LEDGER}/ledger.ts`, ["if (!identifies(reference)) throw", "if (false) throw"]],
 	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],
 	["the import holds a settled reservation before the chain heads", `${LEDGER}/ledger.ts`, ['} else await db.query("select lock_chain_heads()");', "}"]],
@@ -85,7 +87,7 @@ const mutations: Mutation[] = [
 	["a renewal reserves a month for a subscription whose months were released", `${TREASURY}/treasury.ts`, [" and l.state <> 'released'", ""]],
 	["a renewal reads before the chain heads", `${TREASURY}/treasury.ts`, ['\tawait c.query("select lock_chain_heads()");\n\tconst { policy } = await loadPolicy(c, entity);', "\tconst { policy } = await loadPolicy(c, entity);"]],
 	["an older export moves the feed time back", `${LEDGER}/ledger.ts`, ["(feed_as_of is null or feed_as_of < $2)", "true"]],
-	["a clearing settles another entity's reservation", `${LEDGER}/ledger.ts`, ['where r.id = $1 and b.entity = $2",', 'where r.id = $1 and $2::text is not null",']],
+	["a clearing settles another entity's reservation", `${LEDGER}/ledger.ts`, ['where r.id = $1 and coalesce(r.entity, b.entity) = $2",', 'where r.id = $1 and $2::text is not null",']],
 	["a clearing names a reservation for a credit", `${LEDGER}/ledger.ts`, ["if (reservation && line.amount > 0) throw", "if (false) throw"]],
 	["a line clears to cash or suspense", `${LEDGER}/ledger.ts`, ["if (account === CASH || account === SUSPENSE) throw", "if (false) throw"]],
 	["deferred revenue is no liability", `${LEDGER}/chart.ts`, ['"2200", "2300"]', '"2200"]']],

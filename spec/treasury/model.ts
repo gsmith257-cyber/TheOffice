@@ -31,7 +31,8 @@ export interface Reservation {
 	ceilings: string[];
 	amount: number;
 	approver: Approver;
-	business: string;
+	// Null for company hosting, which belongs to no venture: the reservation names only its entity, whose state this is.
+	business: string | null;
 	vendor: string;
 	at: string;
 }
@@ -52,7 +53,7 @@ export interface State {
 	cuts: Record<Category, number>;
 	// Caps on top of envelopes: a venture tranche, an experiment loss cap, a vendor cap. Rebalancing never touches them.
 	ceilings: Record<string, { limit: number; used: number }>;
-	recentSpend: { reservation: string; business: string; vendor: string; approver: Approver; amount: number; at: string }[];
+	recentSpend: { reservation: string; business: string | null; vendor: string; approver: Approver; amount: number; at: string }[];
 	seen: string[];
 }
 
@@ -95,7 +96,7 @@ export type Event =
 			ceilings: string[];
 			amount: number;
 			approver: Approver;
-			business: string;
+			business: string | null;
 			vendor: string;
 			at: string;
 	  }
@@ -202,8 +203,9 @@ export function derive(s: State, p: Policy): Derived {
 
 const within = (p: { at: string }, at: string, hours: number) => hoursBetween(p.at, at) <= hours;
 
-// Related spend: same business and vendor inside the window, counted against the approver limit.
-function relatedSpend(s: State, p: Policy, business: string, vendor: string, at: string): number {
+// Related spend: same business and vendor inside the window, counted against the approver limit. A company reservation
+// (business null) relates to the entity's other company reservations of the same vendor, never to a venture's.
+function relatedSpend(s: State, p: Policy, business: string | null, vendor: string, at: string): number {
 	return sum(
 		s.recentSpend
 			.filter((x) => x.business === business && x.vendor === vendor && within(x, at, p.related_spend_window_hours))
@@ -225,7 +227,7 @@ function feedIsFresh(s: State, p: Policy, at: string): boolean {
 export function routeApprover(
 	s: State,
 	p: Policy,
-	req: { amount: number; business: string; vendor: string; at: string; requester?: Approver; active?: readonly Approver[] },
+	req: { amount: number; business: string | null; vendor: string; at: string; requester?: Approver; active?: readonly Approver[] },
 ): Approver | null {
 	const aggregate = req.amount + relatedSpend(s, p, req.business, req.vendor, req.at);
 	const limits = roleLimits(s, p);

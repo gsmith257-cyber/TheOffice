@@ -1,0 +1,135 @@
+// Plant one G-55 defect at a time in a copy of packages/core, packages/db and packages/control, and check that this
+// package's database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+// The file is a path under packages/control. `also` is a second edit in the same file, for a break that moves code.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
+
+const all: Mutation[] = [
+	{ name: "treasury reserves before the board approves", file: "authority/authority.ts", from: 'if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = \'approved\'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };', to: "" },
+	{ name: "company hosting routes to a GM or a director", file: "authority/authority.ts", from: '(action.business !== null || (a !== "gm" && a !== "director"))', to: "true" },
+	{ name: "a plan's reservation records the owner, outside the velocity cap", file: "authority/authority.ts", from: "ceilings: a.ceilings, approver, at: r.at", to: 'ceilings: a.ceilings, approver: a.kind === "infra.change" ? ("owner" as const) : approver, at: r.at' },
+	{ name: "the board's approval leaves the plan submitted", file: "infra/infra.ts", from: 'await step(c, p, "approve");\n\t\t\t\tawait append(c, "change.approved", p.body.business, { plan: p.id, digest: p.digest, via: "board"', to: 'await append(c, "change.approved", p.body.business, { plan: p.id, digest: p.digest, via: "board"' },
+	{ name: "the S1 review is due in UTC whatever the time zone", file: "infra/infra.ts", from: "r.at, cfg.tz);", to: 'r.at, "UTC");' },
+	{ name: "a closed ticket stays open", file: "infra/infra.ts", from: "open: !closed }", to: "open: true }" },
+	{ name: "the issuer needs no infra delegation", file: "infra/infra.ts", from: 'if (!d || d.revoked) return refuse("no_delegation");', to: "" },
+	{ name: "a worker of no business takes a venture's grant", file: "infra/infra.ts", from: 'if (worker.business !== p.body.business) return refuse("not_a_worker");', to: "" },
+	{ name: "an applied plan's grant stays live", file: "infra/infra.ts", from: " and p.state = 'delegated'\", [r.worker, entity]", to: '", [r.worker, entity]' },
+	{ name: "a failed apply leaves the plan delegated", file: "infra/infra.ts", from: 'p.state === "delegated" && done.applied.outcome === "failed"', to: "false" },
+	{ name: "the record leaves out the executor's result", file: "infra/infra.ts", from: "from change_result where plan = $1 order by resource", to: "from change_result where false and plan = $1 order by resource" },
+	{ name: "a hold or an owner stop leaves the change to the applier", file: "infra/infra.ts", from: 'if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };', to: "" },
+	{ name: "apply checks nothing before the applier", file: "infra/infra.ts", from: 'const stopped = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);\n\t\tif (!stopped.ok) return stopped;\n\t\tif (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };', to: "" },
+	{ name: "authority issues a capability for an infra change", file: "authority/authority.ts", from: 'if (q.action.kind === "infra.change") return refuse("no_capability");', to: "" },
+	{ name: "control's restart releases a live plan's reservation", file: "treasury/treasury.ts", from: " and q.action ->> 'kind' is distinct from 'infra.change'", to: "" },
+	{ name: "a board seat votes without its infra delegation", file: "infra/infra.ts", from: "await infraDelegated(c, who.role);\n\t\t\tawait c.query(\"insert into change_vote", to: 'await c.query("insert into change_vote' },
+	{ name: "the CEO approves an S1 plan without its infra delegation", file: "infra/infra.ts", from: "await infraDelegated(c, who.role);\n\t\t\tconst review", to: "const review" },
+	{ name: "a failed plan keeps its cost", file: "infra/infra.ts", from: 'if (!out.ok || out.value.state !== "failed") return out;', to: "return out;" },
+	{ name: "a plan with a changed resource frees its cost", file: "infra/infra.ts", from: "and not exists (select from change_result x where x.plan = $1 and x.outcome = 'succeeded')", to: "" },
+	{ name: "the daily run misses a plan past its expiry", file: "infra/infra.ts", from: "(body ->> 'expires_at')::timestamptz <= $2", to: "(body ->> 'expires_at')::timestamptz > $2" },
+	{ name: "the daily run frees no expired plan's cost", file: "infra/infra.ts", from: "p.state in ('failed', 'expired') and r.state = 'open'", to: "p.state = 'failed' and r.state = 'open'" },
+	{ name: "a refused request leaves its plan stored", file: "authority/authority.ts", from: "const parsed = parseDraft(r.draft);", to: "if (plan) await run((c) => storePlan(c, plan, r.requester, r.at));\n\t\tconst parsed = parseDraft(r.draft);" },
+	{ name: "the daily run expires a plan while a change is in flight", file: "infra/infra.ts", from: "\t\t\t\tif ((await one(c, `select ${IN_FLIGHT} as busy`, [p.id]))?.busy) return false;\n", to: "" },
+	{ name: "a failed plan frees its cost while another change is in flight", file: "infra/infra.ts", from: " and not ${IN_FLIGHT} order by", to: " order by" },
+	{
+		name: "a change is in flight only once its result is recorded",
+		file: "infra/infra.ts",
+		from: 'if (checked === "ok") await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [p.id, r.target.resource, r.at]);',
+		to: "",
+		also: { from: 'await c.query("insert into change_result', to: 'await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [p.id, r.target.resource, r.at]);\n\t\t\tawait c.query("insert into change_result' },
+	},
+	{ name: "a change starts on a plan that is no longer delegated", file: "infra/infra.ts", from: 'if (p.state !== "delegated") return refuse("no_delegation");', to: "" },
+	{ name: "apply's check judges no spend approval", file: "authority/authority.ts", from: "approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })) };", to: "approvals: [] };" },
+	{ name: "apply's check skips the issuer's infra delegation", file: "authority/authority.ts", from: 'return issuer?.revoked === false ? out : [...out, { blocker: "delegation_revoked" as const, role: x.issuer }];', to: "return out;" },
+	{ name: "apply's check judges the issuer under its spend delegation", file: "authority/authority.ts", from: "kind = 'infra' order by version desc limit 1\", [x.issuer]", to: "kind = 'spend' order by version desc limit 1\", [x.issuer]" },
+	{ name: "authority stores a plan under the caller's digest", file: "authority/authority.ts", from: 'if (plan.digest !== digest || planDigest(plan.body) !== digest) return refuse("digest_mismatch");', to: "" },
+	{ name: "authority stores a body that is not its parsed form", file: "authority/authority.ts", from: " || planDigest(plan.body) !== digest)", to: ")" },
+	{ name: "an infra.change draft opens a request without its new plan", file: "authority/authority.ts", from: 'if (!plan) return refuse("plan_required");', to: "" },
+	{ name: "authority stores a new plan the draft does not name", file: "authority/authority.ts", from: "plan.id !== d.plan || ", to: "" },
+	{ name: "a stored plan is requested again", file: "authority/authority.ts", from: 'if (await one(c, "select from change_plan where id = $1", [plan.id])) return refuse("plan_exists");', to: "" },
+	{
+		name: "plan_exists is judged before the chain heads",
+		file: "authority/authority.ts",
+		from: '\t\t\t\tif (await one(c, "select from change_plan where id = $1", [plan.id])) return refuse("plan_exists");\n',
+		to: "",
+		also: { from: "\t\treturn run(async (c) => {\n\t\t\t// Judged under", to: '\t\tif (d.kind === "infra.change" && plan && (await one(pool, "select from change_plan where id = $1", [plan.id]))) return { ok: false, reason: "plan_exists" };\n\t\treturn run(async (c) => {\n\t\t\t// Judged under' },
+	},
+	{ name: "apply skips treasury's recheck", file: "infra/infra.ts", from: "const checked = await recheckAll(c, q.id, r.at);", to: 'const checked: RecheckResult = "ok";' },
+	{ name: "a reservation no longer open only defers the change", file: "infra/infra.ts", from: 'if (checked === "unknown_reservation") {', to: "if (false) {" },
+	{ name: "a stale feed fails the plan for good", file: "infra/infra.ts", from: 'if (checked === "unknown_reservation") {', to: 'if (checked !== "ok") {' },
+	{ name: "treasury's recheck judges only the open reservations", file: "infra/infra.ts", from: '"select id from reservation where action_request = $1"', to: "\"select id from reservation where action_request = $1 and state = 'open'\"" },
+	{ name: "a plan with a cost and no reservation passes the recheck", file: "infra/infra.ts", from: '> 0 ? "unknown_reservation" : "ok"', to: '> 0 ? "ok" : "ok"' },
+	{ name: "apply calls again while a change is in flight", file: "infra/infra.ts", from: 'return refuse("in_flight");', to: "void 0;" },
+	{ name: "the owner releases by hand a plan's reservation after its change was attempted", file: "treasury/treasury.ts", from: 'return attempted.rowCount ? "change_attempted" : null;', to: "return null;" },
+	{ name: "a plan that costs nothing goes to treasury", file: "authority/authority.ts", from: "a.amount_cents > 0)) {", to: "a.amount_cents >= 0)) {" },
+	{ name: "a new plan of another entity or business is accepted", file: "authority/authority.ts", from: " || parsed.value.entity !== entity || parsed.value.business !== d.business", to: "" },
+	{ name: "a failed plan frees its earliest month first", file: "infra/infra.ts", from: "order by r.month desc nulls last", to: "order by r.month asc nulls last" },
+	{ name: "a retry frees each month under a fresh key", file: "infra/infra.ts", from: "key: `${plan}/free/${id}`", to: "key: `${plan}/free/${id}/${Date.now()}`" },
+	{ name: "a vote or the S1 approval takes a spend delegation for an infra one", file: "infra/infra.ts", from: "kind = 'infra' order by version desc limit 1\", [role]", to: "kind in ('infra', 'spend') order by version desc limit 1\", [role]" },
+];
+
+// The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-infra-mutant-"));
+	for (const p of ["core", "db", "control"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	for (const p of ["db", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<string | null> {
+	const cwd = join(dir, "packages/control/infra");
+	try {
+		await run(process.execPath, ["--test", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		const out = String((err as { stdout?: string }).stdout ?? err);
+		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
+		return failed.length ? failed.join("; ") : "the suite failed";
+	}
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	let source = readFileSync(join(repo, "packages/control", m.file), "utf8");
+	for (const e of m.also ? [m, m.also] : [m]) {
+		const count = source.split(e.from).length - 1;
+		if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+		source = source.replace(e.from, () => e.to);
+	}
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, "packages/control", m.file), source);
+		const failed = await suite(dir);
+		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+const baseline = copy();
+const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
+const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

@@ -76,7 +76,12 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `objective` | `control` | nobody |
 | `key_result` | `control` | nobody. Its target is registered. |
 | `ticket` | `control` | nobody |
-| `change_plan` | `control` | nobody |
+| `change_plan` | `control` | `control`, only `state`, as the board decides, treasury reserves, the plan is delegated and the executor's result comes back |
+| `change_vote` | `control` | nobody. A seat votes once per digest. |
+| `change_review` | `control` | nobody |
+| `infra_grant` | `control` | nobody. A plan is delegated once. |
+| `change_attempt` | `control`, committed before it calls the executor's applier for a resource | nobody |
+| `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
 | `followup` | `control` | nobody |
 | `library_item` | `control` | nobody |
 | `provisioning_plan` | `control` | nobody |

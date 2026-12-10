@@ -67,7 +67,10 @@ const all: Mutation[] = [
 	{ name: "a suspense item needs no owner or deadline", file: "treasury.ts", by: "tsc", edits: [['| (Of<"suspense.opened"> & { owner: RoleId; deadline: Instant });', '| Of<"suspense.opened">;']] },
 	{ name: "lock_chain_heads() takes the general head first", file: `${db}migrations/0006_treasury.sql`, edits: [['order by chain collate "C" for update', 'order by chain collate "C" desc for update']] },
 	{ name: "the scratch database is dropped before its connections close", file: "fixture.ts", edits: [["await Promise.all([close(admin), close(control)]);", "await Promise.all([admin.end(), control.end()]);"]] },
-	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["where b.entity = $1 and r.state = 'open' and r.subscription is null", "where b.entity = $1 and r.state = 'released' and r.subscription is null"]] },
+	{ name: "a restart recovers nothing", file: "treasury.ts", edits: [["= $1 and r.state = 'open' and r.subscription is null", "= $1 and r.state = 'released' and r.subscription is null"]] },
+	// PR-09b decision D2: a company reservation names only its entity.
+	{ name: "company reservations are left out of the entity's state", file: "treasury.ts", edits: [["where coalesce(r.entity, b.entity) = $1 and (r.state = 'open'", "where b.entity = $1 and (r.state = 'open'"]] },
+	{ name: "a company reservation is stored with no entity", file: "treasury.ts", edits: [["e.business === null ? entity : null, e.vendor", "null, e.vendor"]] },
 	{ name: "a restart releases a subscription's months", file: "treasury.ts", edits: [[" and r.subscription is null", ""]] },
 	{ name: "a restart releases a reservation the bank charged", file: "treasury.ts", edits: [["if (o.txn) {", "if (false) {"]] },
 ];

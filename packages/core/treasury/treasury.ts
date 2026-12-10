@@ -78,7 +78,7 @@ export type Event =
 			ceilings: readonly CeilingKey[];
 			amount: number;
 			approver: Approver;
-			business: BusinessKey;
+			business: BusinessKey | null;
 			vendor: VendorKey;
 			at: Instant;
 	  }
@@ -92,7 +92,7 @@ export interface Reservation {
 	ceilings: readonly CeilingKey[];
 	amount: Cents;
 	approver: Approver;
-	business: BusinessKey;
+	business: BusinessKey | null;
 	vendor: VendorKey;
 	at: Instant;
 }
@@ -104,7 +104,7 @@ export interface Ceiling {
 
 interface Spend {
 	reservation: ReservationKey;
-	business: BusinessKey;
+	business: BusinessKey | null;
 	vendor: VendorKey;
 	approver: Approver;
 	amount: Cents;
@@ -141,7 +141,7 @@ export interface Derived {
 
 export interface RouteRequest {
 	amount: Cents;
-	business: BusinessKey;
+	business: BusinessKey | null;
 	vendor: VendorKey;
 	at: Instant;
 	requester?: Approver;
@@ -219,7 +219,8 @@ export function derive(s: State, p: Policy): Derived {
 
 const within = (x: { at: Instant }, at: Instant, hours: number) => hoursBetween(x.at, at) <= hours;
 
-function relatedSpend(s: State, p: Policy, business: BusinessKey, vendor: VendorKey, at: Instant): number {
+// Same business and vendor in the window. A company reservation relates only to the entity's other company reservations.
+function relatedSpend(s: State, p: Policy, business: BusinessKey | null, vendor: VendorKey, at: Instant): number {
 	return sum(
 		s.recentSpend
 			.filter((x) => x.business === business && x.vendor === vendor && within(x, at, p.related_spend_window_hours))
@@ -416,6 +417,8 @@ const key: Parser<string> = parseKey;
 const category = oneOf(CATEGORIES);
 const approver = oneOf(APPROVERS);
 const base = { id: key, at: parseInstant };
+// A business key, or null for company hosting, which names only the entity (docs/spec/05-treasury.md#approval-limits).
+const company: Parser<string | null> = (raw, path) => (raw === null ? { ok: true, value: null } : key(raw, path));
 
 const EVENT_FIELDS = {
 	"feed.synced": base,
@@ -429,7 +432,7 @@ const EVENT_FIELDS = {
 	"suspense.opened": { ...base, item: key, amount: claimed },
 	"suspense.cleared": { ...base, item: key },
 	"envelope.moved": { ...base, from: category, to: category, amount: claimed, approver },
-	"reservation.requested": { ...base, reservation: key, category, ceilings: listOf(key), amount: claimed, approver, business: key, vendor: key },
+	"reservation.requested": { ...base, reservation: key, category, ceilings: listOf(key), amount: claimed, approver, business: company, vendor: key },
 	"reservation.settled": { ...base, reservation: key, amount: claimed },
 	"reservation.released": { ...base, reservation: key },
 } satisfies Record<EventType, Record<string, Parser<unknown>>>;
@@ -458,7 +461,7 @@ export function parseEvent(raw: unknown): Parsed<Event> {
 export function parseRouteRequest(raw: unknown): Parsed<RouteRequest> {
 	return parseFields(
 		raw,
-		{ amount: parseCents, business: key, vendor: key, at: parseInstant },
+		{ amount: parseCents, business: company, vendor: key, at: parseInstant },
 		{ requester: approver, active: listOf(approver) },
 	) as Parsed<RouteRequest>;
 }

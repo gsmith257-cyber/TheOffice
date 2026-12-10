@@ -505,6 +505,31 @@ test("a settled reservation whose task names no business matches its own entity'
 	assert.deepEqual(await openSuspense(db, b.entity), []);
 });
 
+test("PR-09b B4: a company hosting bank line goes to suspense, and the Controller clears it by naming the reservation it covers, which only its own entity's Controller can", async () => {
+	const [b, c] = [await books(), await books()];
+	const db = await connect();
+	await funded(b);
+	const company = newId("task");
+	await su.query("insert into task (id, business, task_type, owner_role, deadline) select $1, null, task_type, owner_role, deadline from task where id = $2", [company, b.task]);
+	// An infra change takes no capability and the executor writes no receipt for it: Azure bills per subscription
+	// invoice, not per plan, and no invoice import exists yet.
+	const actionRequest = newId("action_request") as ActionRequestId;
+	await su.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'ready')", [actionRequest, company, b.gm, randomBytes(32).toString("hex"), { kind: "infra.change", account: "5400", merchant: "Microsoft Azure" }]);
+	const reservation = newId("reservation") as ReservationId;
+	const o = await treasury(control, b.entity).reserve({ ...ordered, key: `${b.entity}/${reservation}`, reservation, actionRequest, business: null, vendor: "azure" as VendorKey, terms: { ...terms(1300), period: "once" } });
+	assert.deepEqual(o, { kind: "applied" });
+	assert.deepEqual((await su.query("select business, entity from reservation where id = $1", [reservation])).rows, [{ business: null, entity: b.entity }]);
+	const [line] = statement("2026-11-05,MICROSOFT AZURE,-13.00,Posted\n");
+	assert.ok(line);
+	assert.deepEqual(await importStatement(db, c.ctx, [line], AS_OF, c.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await importStatement(db, b.ctx, [line], AS_OF, b.owner), { matched: 0, suspense: 1, duplicates: 0 });
+	const item = line.key as string as SuspenseKey;
+	await assert.rejects(clearSuspense(db, c.ctx, item, "5400", "2026-11-06" as IsoDate, reservation), { message: /has no reservation/ });
+	await clearSuspense(db, b.ctx, item, "5400", "2026-11-06" as IsoDate, reservation);
+	assert.deepEqual(await settlements(b.entity), [{ id: item, reservation, amount: 1300 }]);
+	assert.equal(await count("select count(*) as n from receipt where action_request = $1", actionRequest), 0);
+});
+
 // The settlement-shaped transaction PR-05's settle will run: append_event, then the reservation
 // row, then its journal entry. The import takes the same rows the other way round: it posts the
 // line's journal entry, then holds the reservation it matched.
