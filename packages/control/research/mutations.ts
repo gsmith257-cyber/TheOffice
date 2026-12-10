@@ -125,6 +125,10 @@ const all: Mutation[] = [
 	{ name: "a capital option may be a venture that is not current", file: C, from: '\t\tif (k.state !== null && !CURRENT.includes(k.state)) throw new Refusal<CapitalReason>("not_current", o.subject);\n', to: "" },
 	{ name: "a winding-down venture counts as current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch", "turnaround", "winding_down"];' },
 	{ name: "a turnaround venture is not current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch"];' },
+	{ name: "a memo block inside an HTML comment is read", file: M, from: '\t\t\tif (/^ {0,3}<!--/.test(line)) {\n\t\t\t\tcomment = !line.includes("-->");\n\t\t\t\tcontinue;\n\t\t\t}\n', to: "" },
+	{ name: "an HTML comment's first line never closes it", file: M, from: '\t\t\t\tcomment = !line.includes("-->");', to: "\t\t\t\tcomment = true;" },
+	{ name: "an HTML comment never closes", file: M, from: 'if (comment) {\n\t\t\tcomment = !line.includes("-->");', to: "if (comment) {\n\t\t\tcomment = true;" },
+	{ name: "an HTML comment opens inside a fence", file: M, from: "\t\tconst close = /^", to: '\t\tif (/^ {0,3}<!--/.test(line)) {\n\t\t\tcomment = !line.includes("-->");\n\t\t\tcontinue;\n\t\t}\n\t\tconst close = /^' },
 	// The re-verification's plants, R1 to R14.
 	{ name: "R1 a fence closes on the other fence character", file: M, from: "close[0] === open.fence[0] && close.length", to: "close.length" },
 	{ name: "R2 a fence closes on a shorter fence", file: M, from: "&& close.length >= open.fence.length) {", to: "&& close.length >= 3) {" },

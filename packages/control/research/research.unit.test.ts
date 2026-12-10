@@ -136,6 +136,23 @@ test("the memo is the one top-level research-memo block, of at most 64 kB, in a 
 	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
 });
 
+test("a memo block inside a top-level HTML comment is not read, since it does not render", () => {
+	const md = fixture("data-digest.md");
+	const buyer = (r: ReturnType<typeof parseMemo>) => (r.ok ? r.value.buyer : r.reason);
+	const other = memoOf(md);
+	other.buyer = "a buyer in a hidden draft";
+	const hidden = `<!-- an older draft\n${withMemo(md, other).match(BLOCK)![0]}\nends here -->\n`;
+	// Alone it is no memo, and beside the visible memo, on either side, it is not a second one.
+	assert.deepEqual(parseMemo(`Notes.\n\n${hidden}`), { ok: false, reason: "no_memo_block", field: null });
+	for (const doc of [`${md}\n${hidden}`, `${hidden}\n${md}`]) assert.equal(buyer(parseMemo(doc)), memoOf(md).buyer);
+	// A comment ends on the first line that holds -->, its own first line included.
+	for (const note of ["<!-- a note -->", "   <!--", "<!-->"]) assert.equal(buyer(parseMemo(`${note}${note.endsWith(">") ? "" : "\n-->"}\n${md}`)), memoOf(md).buyer, note);
+	// One that never closes runs to the end of the file, as CommonMark reads it.
+	assert.deepEqual(parseMemo(`<!-- a draft\n\n${md}`), { ok: false, reason: "no_memo_block", field: null });
+	// Inside a fence, <!-- is code, not a comment.
+	assert.equal(buyer(parseMemo(`~~~\n<!--\n~~~\n\n${md}`)), memoOf(md).buyer);
+});
+
 test("a backtick fence's info string holds no backtick, as in CommonMark, and a tilde fence's may", () => {
 	const md = fixture("data-digest.md");
 	const buyer = (r: ReturnType<typeof parseMemo>) => (r.ok ? r.value.buyer : r.reason);
