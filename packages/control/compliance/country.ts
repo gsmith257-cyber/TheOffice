@@ -2,10 +2,9 @@
 // playbook (playbooks/cases.json, case.billing_country). Compliance submits the refund itself, for what the charge has
 // left, through the ordinary approval path: the routed approver decides it as any refund, so no person files it and
 // no one skips approval. A refund the authority refuses, or a charge the processor has not reported, leaves the case
-// open for the next run. The authority checks
-// what is left again when it records the refund, so two runs at once submit one refund, and a case another run
-// decided meanwhile is left as that run decided it. A refund another run's refund made too large is no refusal: the
-// decision names the refund that covers the charge.
+// open for the next run. The authority checks what is left again when it records the refund, so two runs at once
+// submit one refund, and a case another run decided meanwhile is left as that run decided it. A refund another run's
+// refund made too large is no refusal: the decision names the refund that covers the charge.
 import type pg from "pg";
 import { type Authority, refundLeft } from "../authority/authority.ts";
 import type { ActionRequestId, BusinessId, TaskId } from "../../core/ids.ts";
@@ -51,8 +50,8 @@ export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, 
 				run.submitted.push({ case: k.id, ...refund });
 			} else {
 				// Unless another run's refund, recorded since, covers the charge, the case waits open for the next run.
-				const now = r.reason === "refund_above_charge" ? await left(k) : null;
-				if (now === null || now > 0) {
+				const leftNow = r.reason === "refund_above_charge" ? await left(k) : null;
+				if (leftNow === null || leftNow > 0) {
 					run.refused.push({ case: k.id, reason: r.reason });
 					continue;
 				}

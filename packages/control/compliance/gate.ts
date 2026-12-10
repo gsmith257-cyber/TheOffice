@@ -9,7 +9,6 @@
 // no sender does yet (spec 11, "What is not wired").
 import type pg from "pg";
 import { openCheckout as stripeCheckout, type Receiver } from "../../connectors/processor/receive.ts";
-import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CHECKS } from "./checks.ts";
 import { append, caseState, type Ctx, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
@@ -25,7 +24,7 @@ export const LAUNCH_REVIEW_DAYS = 30;
 // The digest's launch case, with its latest decision: the first opened for it on the business's own entity, so a case
 // that another entity's chain holds for the business is none of its.
 type Pass = { case: string; state: string; outcome: string | null; launch: unknown };
-async function launchCase(c: pg.Pool | pg.PoolClient, business: BusinessId, digest: string): Promise<Pass | null> {
+async function launchCase(c: pg.Pool | pg.PoolClient, o: Offer, digest: string): Promise<Pass | null> {
 	const r = (
 		await c.query(
 			`select c.id, c.state, d.payload ->> 'outcome' as outcome, d.payload -> 'launch' as launch
@@ -33,7 +32,7 @@ async function launchCase(c: pg.Pool | pg.PoolClient, business: BusinessId, dige
 			left join lateral (select x.payload from event x where x.type = 'case.decided' and x.payload ->> 'case' = c.id order by x.seq desc limit 1) d on true
 			where e.type = 'case.opened' and e.business = $1 and e.payload ->> 'reason' = $2 and e.payload ->> 'offer_digest' = $3
 			order by e.seq limit 1`,
-			[business, LAUNCH, digest],
+			[o.business, LAUNCH, digest],
 		)
 	).rows[0];
 	return r ? { case: String(r.id), state: String(r.state), outcome: r.outcome ?? null, launch: r.launch } : null;
@@ -45,7 +44,6 @@ export type LaunchRun = { case: string; digest: string; passed: boolean; failure
 // digest opens on the first run and reopens for each later one, so every run is its own decision.
 export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Venture, rehearsal: string, at: Instant): Promise<LaunchRun> {
 	if (r.environment !== "development") throw new Error(`not_rehearsal: a gate run passes only in the rehearsal environment, not ${r.environment}`);
-	const { business } = v.offer;
 	const digest = offerDigest(LIB, v.offer);
 	const { applied, failures } = evaluate(v, LIB, IN_FORCE);
 	const cites = [...new Set(applied.flatMap((a) => IN_FORCE.launch.find((p) => p.id === a.playbook)?.cites ?? []))].sort();
@@ -53,12 +51,12 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 	return tx(pool, async (c) => {
 		// openCase refuses a business of another entity and caseState a case of one, so another entity's run neither
 		// opens, reopens nor decides this offer's case.
-		const id = (await launchCase(c, business, digest))?.case ?? (await openCase(c, ctx, business, { reason: LAUNCH, activity: "launch", product: v.offer.name, kind: v.offer.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on }, at)).case;
+		const id = (await launchCase(c, v.offer, digest))?.case ?? (await openCase(c, ctx, v.offer.business, { reason: LAUNCH, activity: "launch", product: v.offer.name, kind: v.offer.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on }, at)).case;
 		if ((await caseState(c, ctx.entity, id)) === "decided") await reopenCase(c, ctx, id, "gate_run", at);
 		// The decision is written here and nowhere else: decideCase and referCase refuse a launch case.
 		const passed = failures.length === 0;
 		await c.query("update compliance_case set state = 'decided', review_on = $2 where id = $1", [id, review_on]);
-		await append(c, ctx, "case.decided", business, { case: id, outcome: passed ? "allow" : "block", conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } });
+		await append(c, ctx, "case.decided", v.offer.business, { case: id, outcome: passed ? "allow" : "block", conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } });
 		return { case: id, digest, passed, failures };
 	});
 }
@@ -66,7 +64,7 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 // Why checkout and campaigns for this offer are refused now under the playbooks in force; empty when they may run.
 export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
 	const digest = offerDigest(LIB, o);
-	const pass = await launchCase(pool, o.business, digest);
+	const pass = await launchCase(pool, o, digest);
 	const ran = pass?.state === "decided" && pass.outcome === "allow" ? passedUnder(pass.launch, digest) : [];
 	const due = pbs.launch.filter((p) => CHECKS[p.check].applies(o));
 	const out = due.filter((p) => !ran.includes(ref(p))).map((p) => `no_pass:${p.check}`);
