@@ -28,6 +28,8 @@
 - Planned tasks citing the key result they serve (G-53's third rule): tasks carry no key result yet.
 - `control/infra` reads a ticket as closed from a `ticket.transitioned` event. It should read `ticket.state`, so that a reopened ticket counts as open again.
 - `packages/core/authority/sod.ts` still marks SOD-11 pending on PR-12d. The test named for it is in `delivery.db.test.ts`.
+- The fix loop of `developer.fix_s1_ticket` is PR-12e's. Its playbook tells the developer to claim the ticket and open its review, but no agent tool reaches `claim` or `openReview` yet, and an accepted `ticket.fix` result does not move the ticket.
+- Before triage the P0 task is held by the GM, so its run request names the GM's role with the `worker` identity and the `developer` skill. PR-12b's scheduler should not start a `developer.fix_s1_ticket` run before triage names a developer.
 
 ## Run and test
 

@@ -31,7 +31,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
 | `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | nobody. A task type's level is per business, in `task_type_state`. |
-| `task` | `control` | `control`, only `state`, through the task lifecycle |
+| `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |

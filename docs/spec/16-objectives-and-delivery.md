@@ -115,6 +115,8 @@ The ticket rules are gate G-54:
 - Each move changes only what its row of the table names. Only triage sets the severity, what an S1 breaks and the owner, who is a role of the ticket's venture. Only triage and reopening restart the due time. A claimant is a role of the ticket's venture or an entity-wide role.
 - The watchdog alerts the GM at a ticket's due time, and the CEO when an S1 passes its due time.
 
+Migration 0025's triggers apply these rules to every update, from any role. At insert they check two rules only for `office_control`'s rows: that the owner is a role of the ticket's venture, and that an S1 comes with its P0 task. Rows the owner role or a superuser inserts, as migrations and fixtures do, skip both. Every insert is still filed `new`, unclaimed and unverified, and a P0 task it names is the ticket's own.
+
 ## Infrastructure changes
 
 The company runs and pays for its own hosting, from the company's account. Agents create, resize and remove hosting resources only through approved change plans:
