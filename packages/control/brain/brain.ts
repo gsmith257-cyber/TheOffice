@@ -235,25 +235,27 @@ export function brain(cfg: Config) {
 		return index.byId;
 	}
 
-	// The README.md of each directory from `dir` up to the root, from the tree with `changed` written.
-	async function readmes(s: Snapshot, changed: Record<string, string>, at: Instant): Promise<Record<string, string>> {
+	// Directory `d`'s README.md, from the tree with `changed` written, listing the claims current at `at`.
+	async function readmeOf(s: Snapshot, d: string, changed: Record<string, string>, at: Instant): Promise<string> {
 		const paths = [...new Set([...s.files.keys(), ...Object.keys(changed)])];
+		const inDir = paths.filter((p) => parentOf(p) === d && isClaimFile(p));
+		const stored = await parsed(s, inDir.filter((p) => !(p in changed)));
+		const claims = inDir.map((p) => {
+			const c = p in changed ? parseClaim(changed[p] ?? "") : null;
+			return { file: under(d, p), claim: c ? (c.ok ? c.value : refuse("invalid_claim", c.errors)) : (stored.get(p) as ClaimFile) };
+		});
+		const subdirs = new Set(paths.filter((p) => parentOf(p) !== d && (d === "" || p.startsWith(`${d}/`))).map((p) => under(d, p).split("/")[0] ?? ""));
+		return readme(d, claims, [...subdirs], at);
+	}
+	// The README.md of each directory from a changed file's up to the root.
+	async function readmes(s: Snapshot, changed: Record<string, string>, at: Instant): Promise<Record<string, string>> {
 		const dirs = new Set<string>();
 		for (const p of Object.keys(changed)) for (let d = parentOf(p); ; d = parentOf(d)) {
 			dirs.add(d);
 			if (!d) break;
 		}
 		const out: Record<string, string> = {};
-		for (const d of dirs) {
-			const inDir = paths.filter((p) => parentOf(p) === d && isClaimFile(p));
-			const stored = await parsed(s, inDir.filter((p) => !(p in changed)));
-			const claims = inDir.map((p) => {
-				const c = p in changed ? parseClaim(changed[p] ?? "") : null;
-				return { file: under(d, p), claim: c ? (c.ok ? c.value : refuse("invalid_claim", c.errors)) : (stored.get(p) as ClaimFile) };
-			});
-			const subdirs = new Set(paths.filter((p) => parentOf(p) !== d && (d === "" || p.startsWith(`${d}/`))).map((p) => under(d, p).split("/")[0] ?? ""));
-			out[readmePath(d)] = readme(d, claims, [...subdirs], at);
-		}
+		for (const d of dirs) out[readmePath(d)] = await readmeOf(s, d, changed, at);
 		return out;
 	}
 
@@ -388,14 +390,15 @@ export function brain(cfg: Config) {
 		// Returns the event ids it appended and the malformed commits it raised an alert for.
 		replay: () => serial(replayIn),
 
-		// A directory's README.md, for a caller who may read its scope.
-		browse: (c: { role: RoleId; dir: string }) =>
+		// A directory's README.md, for a caller who may read its scope. It is rendered at read time, so it lists the claims
+		// current at `at` even before the daily expire job moves a stale one; the stored copy is for a reader of the repository.
+		browse: (c: { role: RoleId; dir: string; at: Instant }) =>
 			run(async () => {
 				const scope = scopeOfDir(c.dir) ?? refuse("unknown_dir");
 				if (!mayRead(await readerOf(c.role), scope)) refuse("forbidden_scope");
 				const s = await snapshot();
-				const blob = s.files.get(readmePath(c.dir)) ?? refuse("unknown_dir");
-				return (await git.blobs([blob])).get(blob) as string;
+				if (!s.files.has(readmePath(c.dir))) refuse("unknown_dir");
+				return readmeOf(s, c.dir, {}, c.at);
 			}),
 		// One claim by path. Current mode refuses a claim that is not current; historical mode reads every state. A
 		// proposed claim shows only to its author and the scope's verifiers. cited_by comes from decision_citation.

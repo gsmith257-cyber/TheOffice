@@ -113,9 +113,9 @@ test("Result: a GM browses its venture's README.md, and a search returns a verif
 	await publish(b, role.gmA, role.directorA, draft(`${A}/offer/refund-window.md`, A, "Refund requests cluster in the first 48 hours", "Nine of eleven refund requests arrived within 48 hours of the first charge."));
 	await publish(b, role.ceo, role.reviewer, draft("portfolio/refunds-arrive-early.md", "portfolio", "Refunds arrive in the first two days", "Across ventures, most refund requests arrive within two days of the first charge."));
 
-	const venture = value(await b.browse({ role: role.gmA, dir: A }));
+	const venture = value(await b.browse({ role: role.gmA, dir: A, at: T0 }));
 	assert.match(venture, /\[offer\/\]\(offer\/README\.md\)/, "the venture's README lists its offer directory");
-	const offer = value(await b.browse({ role: role.gmA, dir: `${A}/offer` }));
+	const offer = value(await b.browse({ role: role.gmA, dir: `${A}/offer`, at: T0 }));
 	assert.match(offer, /- \[Refund requests cluster in the first 48 hours\]\(refund-window\.md\): Refund requests cluster in the first 48 hours\./);
 
 	// The GM reads its venture, not portfolio/ (09, scopes): a search that names portfolio/ comes back refused for it.
@@ -170,7 +170,7 @@ test("Unit: business B's GM cannot retrieve business A's claims, even with an ex
 	assert.deepEqual(both.refused, [A]);
 	assert.deepEqual(asked, [[B]], "the worker was asked for B's scope only, and never for A's");
 	assert.equal(reason(await b.read({ role: role.gmB, path: `${A}/vendors/lisbon-warehouse.md`, mode: "historical", at: T0 })), "forbidden_scope");
-	assert.equal(reason(await b.browse({ role: role.gmB, dir: `${A}/vendors` })), "forbidden_scope");
+	assert.equal(reason(await b.browse({ role: role.gmB, dir: `${A}/vendors`, at: T0 })), "forbidden_scope");
 	// The same exact text, searched by A's GM in A's scope, is found: the refusal is the scope, not the text.
 	const own = value(await b.search({ role: role.gmA, scopes: [A], query: text, limit: 1, mode: "current", at: T0 }));
 	assert.deepEqual(own.hits.map((h) => h.path), [`${A}/vendors/lisbon-warehouse.md`]);
@@ -306,9 +306,14 @@ test("G-45: a claim one day past review_by is absent from search, its README and
 	await publish(b, role.gmA, role.directorA, draft(path, A, "Holiday order cutoff", "Holiday orders close on the fifteenth.", { review_by: "2026-12-20" }));
 	const next = dayAfter(T0, 11);
 	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "current", at: dayAfter(T0, 10) })), "ok", "current through its review_by day");
+	assert.match(value(await b.browse({ role: role.gmA, dir: `${A}/offer`, at: dayAfter(T0, 10) })), /Holiday order cutoff/);
+	// Before the daily job runs, the claim is already gone from each current view.
+	assert.doesNotMatch(value(await b.browse({ role: role.gmA, dir: `${A}/offer`, at: next })), /Holiday order cutoff/, "browse lists only claims current at read time");
+	assert.deepEqual(value(await b.search({ role: role.gmA, scopes: [A], query: "holiday orders close", limit: 5, mode: "current", at: next })).hits, []);
+	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "current", at: next })), "not_current");
 	assert.deepEqual((await b.expire(next)).map((m) => m.path), [path]);
 	assert.deepEqual((await b.expire(next)).length, 0, "a second run moves nothing");
-	assert.doesNotMatch(value(await b.browse({ role: role.gmA, dir: `${A}/offer` })), /Holiday order cutoff/);
+	assert.doesNotMatch(value(await b.browse({ role: role.gmA, dir: `${A}/offer`, at: next })), /Holiday order cutoff/);
 	assert.deepEqual(value(await b.search({ role: role.gmA, scopes: [A], query: "holiday orders close", limit: 5, mode: "current", at: next })).hits, []);
 	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "current", at: next })), "not_current");
 	assert.equal(value(await b.read({ role: role.gmA, path, mode: "historical", at: next })).claim.status, "expired");

@@ -31,7 +31,7 @@ brain/
 		task_<id>/        scratch notes, deleted 7 days after the task closes
 ```
 
-Each directory has a `README.md` that `control` generates. It lists each claim in the directory with its title and one-line description. An agent starts from the `README.md` files and opens the claims that bear on its task. It searches when browsing is not enough.
+Each directory has a `README.md` that `control` generates. It lists each current claim in the directory with its title and one-line description. `control` renders it again when an agent browses, so a claim past its `review_by` day drops out before the daily job marks it expired. An agent starts from the `README.md` files and opens the claims that bear on its task. It searches when browsing is not enough.
 
 ## Scopes
 
