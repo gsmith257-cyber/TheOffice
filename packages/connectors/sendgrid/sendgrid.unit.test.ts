@@ -120,11 +120,15 @@ test("the check refuses each top-level key the adapter does not set, on a messag
 		["custom_args", { a: "b" }],
 		["attachments", [{ content: "eA==", filename: "x" }]],
 	];
-	// rv1's three that passed below the top level.
+	// Below the top level: rv1's three that passed, and rv2's four the code refused with no test to pin it.
 	const nested: [string, (b: Record<string, any>) => void, RegExp][] = [
 		["a key in from", (b) => (b.from.reply_to = "x@elsewhere.example.net"), /not from the business's sender/],
 		["a key in the content part", (b) => (b.content[0].disposition = "inline"), /one text\/plain part/],
 		["a subject that is no string", (b) => (b.subject = { x: 1 }), /subject/],
+		["a bcc in mail_settings", (b) => (b.mail_settings.bcc = { enable: true, email: "x@elsewhere.example.net" }), /mail settings/],
+		["a key in tracking_settings", (b) => (b.tracking_settings.extra = { enable: true }), /tracking on/],
+		["a custom arg beyond the key", (b) => (b.personalizations[0].custom_args.other = "v"), /goes to/],
+		["one text/html part", (b) => (b.content[0].type = "text/html"), /one text\/plain part/],
 	];
 	for (const a of [action(), action({ body_sha256: sha256(confirmationBody("new@customer.example.net", REF)) })]) {
 		const r = await built(a);
