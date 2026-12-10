@@ -638,13 +638,17 @@ test("PR-09b NS4: an infra.change draft is accepted only with the new plan it na
 	const submit = (draft: unknown, plan?: ReturnType<typeof newPlan>) => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft, at: T1 }, plan);
 	// request_action, or any caller that brings no plan, opens no request, even for a stored plan.
 	assert.equal(reason(await submit(draftOf(w, { id: stored.plan, body: { business: null } }))), "plan_required");
+	// The tools server's request_action calls prepare with the submission alone, and gets the same refusal before it
+	// records anything, for a stored plan or a new one.
+	const fresh = newPlan(w, { rollback: "fresh" });
+	for (const p of [{ id: stored.plan, body: { business: null } }, fresh]) assert.equal(reason(await w.a.prepare({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, p), at: T1 })), "plan_required");
 	// A new plan that is not the one the draft names is refused, and stored nowhere.
 	const other = newPlan(w, { rollback: "other" });
 	assert.equal(reason(await submit({ ...draftOf(w, other), plan: stored.plan }, other)), "unknown_plan");
 	// A new plan that reuses a stored plan's id is refused.
 	const reused = { ...newPlan(w, { rollback: "reused" }), id: stored.plan };
 	assert.equal(reason(await submit(draftOf(w, reused), reused)), "plan_exists");
-	assert.deepEqual([await requestsOf(stored.plan), await plansOf(w)], [1, 1]);
+	assert.deepEqual([await requestsOf(stored.plan), await requestsOf(fresh.id), await plansOf(w)], [1, 0, 1]);
 });
 
 test("PR-09b N4: a new plan of another entity, or of a business other than its draft's, is refused and stored nowhere", async () => {
