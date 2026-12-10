@@ -388,6 +388,7 @@ test("G-23: recordContact answers the latest contact as control routes mail, at 
 	const early = await recordContact(s.control, { business: w.business, customer: "cus_1", address: "b@customer.example.net", at: hoursAfter(T0, -1) });
 	await routes(early, "out of order");
 	assert.deepEqual((await actionOf((await w.approved()).request)).recipients, [NEW]);
+	assert.deepEqual(await contacts(w.business), [["b@customer.example.net", "pending"], [OLD, "confirmed"], [NEW, "confirmed"]], "B is kept, as history");
 });
 
 test("G-23: two first contacts given at once: one is the contact on file, and the other waits for its link", async () => {
