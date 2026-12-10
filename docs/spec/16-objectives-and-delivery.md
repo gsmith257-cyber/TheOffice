@@ -26,7 +26,9 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 | `active` | at the deadline, the metric misses the target | `missed` |
 | `active` | dropped by a decision with a reason | `dropped` |
 
-`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand. An objective that falls behind its pace line before the deadline opens a follow-up, as [accountability](14-operating-loop.md#accountability) describes. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
+`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand.
+
+A key result's target lies above or below its baseline, and that side is its direction: a target above the baseline is met at or above it. At the objective's deadline `control` reads each key result's latest reading at or before the key result's own deadline. The objective is `achieved` when every key result meets its target and `missed` when one does not. While a key result has no reading within `accountability.kr_data_max_age_days` of its deadline, `control` decides nothing, and [accountability](14-operating-loop.md#accountability)'s `objective_no_data` covers it. A database trigger recomputes the verdict from the readings and refuses any other change to `achieved` or `missed`, and any change before the deadline. Until PR-15b's metric registry lands, the registered metrics are the rows of the `metric` table that `control` fills, and PR-15b fills it from the data dictionary instead. An objective that falls behind its pace line before the deadline opens a follow-up, as [accountability](14-operating-loop.md#accountability) describes. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
 
 ## Development
 
@@ -90,7 +92,9 @@ A ticket (`tkt_`) records the venture, its kind (bug, feature or chore), its sev
 | S3 | a minor function is broken | 2 weeks | |
 | S4 | cosmetic | the next planned release | |
 
-The due times are the `tickets` section of `spec/policy/operating.launch.json`.
+The due times are the `tickets` section of `spec/policy/operating.launch.json`. They count from filing, and from reopening for a reopened ticket. Until triage, a ticket's owner is the venture's GM.
+
+An S1's P0 task is an adhoc developer task for the ticket's owner, due when the ticket is. `control` opens it in the transaction that files the S1, or that triages or reopens a ticket as an S1 whose last P0 task has ended. Checkout is held while an S1 that breaks checkout or customer data is `new`, `triaged`, `in_progress` or `in_review`. The database refuses the executor's `provider.called` record of a `checkout` call for that venture, so no checkout session opens. The hold ends when the fix ships, at `verifying`, and returns when the ticket is reopened.
 
 | From | Trigger | To |
 |---|---|---|
@@ -106,7 +110,7 @@ The due times are the `tickets` section of `spec/policy/operating.launch.json`.
 
 The ticket rules are gate G-54:
 
-- The QA worker verifies a fix. The developer who wrote the fix never does.
+- The QA worker verifies a fix. The developer who wrote the fix never does: every role that claimed the ticket is one of its fixers, and no fixer verifies it.
 - A bug closes only when the check or report that found it passes on the released code.
 - The watchdog alerts the GM at a ticket's due time, and the CEO when an S1 passes its due time.
 

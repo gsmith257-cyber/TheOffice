@@ -18,6 +18,7 @@ import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopP
 import { unapproved } from "../control/treasury/treasury.ts";
 import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
+import { boardPage, portfolioPage } from "./board/board.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -49,6 +50,7 @@ const STATIC: Record<string, [string, string]> = {
 	"/static/console.js": ["text/javascript; charset=utf-8", "console.js"],
 	"/static/passkey.js": ["text/javascript; charset=utf-8", "passkey.js"],
 	"/static/timer.js": ["text/javascript; charset=utf-8", "timer.js"],
+	"/static/board.js": ["text/javascript; charset=utf-8", "board.js"],
 };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 const STOPPABLE = Object.keys(ACTION_KINDS).filter((k) => !ACTION_KINDS[k as ActionKind].stopRunbook) as ActionKind[];
@@ -180,7 +182,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
+				case "/ventures":
+					return show("Ventures", portfolioPage(await cfg.reads.ventures(at)));
 			}
+			// A venture's board, only for a business of the signed-in entity.
+			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
+			const board = venture ? await cfg.reads.board(venture, at) : null;
+			if (board) return show(board.name, boardPage(board, url.searchParams.get("view") === "table" ? "table" : "board"));
 			return send(404, "text/plain", "not found");
 		}
 

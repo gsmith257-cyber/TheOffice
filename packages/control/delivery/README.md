@@ -1,0 +1,36 @@
+# Objectives and tickets in control
+
+`@theoffice/control-delivery` is `control`'s side of [objectives and delivery](../../../docs/spec/16-objectives-and-delivery.md), build plan [PR-12d](../../../docs/spec/13-build-plan.md#pr-12d-objectives-and-tickets). It runs as `office_control`, and each change commits with its `objective.transitioned` or `ticket.transitioned` event in one transaction (G-70). The event names the objective or ticket in its payload. The rules are pure, in [`packages/core/objectives`](../../core/objectives/objectives.ts) and [`packages/core/tickets`](../../core/tickets/tickets.ts). Migration [`0025_delivery.sql`](../../db/migrations/0025_delivery.sql) refuses the same changes when a caller skips this package.
+
+| Rule | core | control | database |
+|---|---|---|---|
+| G-53: a key result names a registered metric, a numeric target other than its baseline and a deadline no later than its objective's, one to three per objective | `checkObjective` | `propose` | foreign key to `metric`, `not null`, `key_result_rules()` |
+| G-53: an objective's deadline is no later than its parent's | `checkObjective` | `propose` | `objective_rules()` |
+| G-53: nobody marks an objective `achieved` or `missed` by hand | the lifecycle's `meet` and `miss` rows name `control` only, and `verdict` | `decide` is the only way, and takes no outcome | `objective_rules()` recomputes `objective_verdict()` and refuses a disagreeing state or one before the deadline |
+| SOD-11 and G-54: the developer who wrote the fix never verifies it | `may("verify")` refuses a fixer | `verify` | `fixers`, which only `ticket_rules()` writes, and the check `verified_by <> all (fixers)` |
+| G-54: a bug closes only when its check passes on the released code, by QA | `may("verify")` | `verify` | `ticket_rules()` needs a `qa` role and `verified_on = released_in` |
+| G-54: an S1 opens a P0 task and holds checkout | `needsP0`, `holdsCheckout` | `file`, `triage` and `reopen` open the P0 task through PR-12a's `openAdhoc` in the ticket's transaction | an S1 from triage to review needs `p0_task`. `hold_checkout()` refuses a `provider.called` row for `checkout` while `checkout_held()` |
+
+## Decisions where the spec is silent
+
+- The metric registry is PR-15b's. Until it lands, `registerMetric` fills the `metric` table by name and `recordReading` appends `metric_reading` rows. PR-15b replaces both with its data dictionary and sources.
+- The verdict reads each key result's latest reading at or before its own deadline. A reading older than `accountability.kr_data_max_age_days` decides nothing (`no_data`).
+- A ticket's owner is the venture's GM until triage. Due times count from filing, and from reopening for a reopened ticket.
+- `fixers` holds every role that ever claimed the ticket. A reopened ticket keeps them.
+- The P0 task is an adhoc `developer` task run as `worker`, owned by the ticket's owner, due when the ticket is, with `priority: "P0"` in `task.created`. A live P0 task is kept. A new one opens only when the last one ended.
+- The checkout hold is derived from the tickets and has no `hold` row, because the `hold` table has no scope for one operation of one venture. The executor's checkout record is refused, so the executor sends nothing. The refusal is a database error: mapping it to the executor's `blocked` answer is left to PR-08's executor and PR-10's checkout path.
+- A support worker files tickets from support cases. Other workers do not file tickets.
+
+## Left to later pull requests
+
+- The watchdog's alerts at a ticket's due time and for an S1 past it (G-54): the watchdog has no ticket check yet. The GM's S1 alert is recorded in `ticket.transitioned` as `alert`.
+- Planned tasks citing the key result they serve (G-53's third rule): tasks carry no key result yet.
+- `control/infra` reads a ticket as closed from a `ticket.transitioned` event. It should read `ticket.state`, so that a reopened ticket counts as open again.
+- `packages/core/authority/sod.ts` still marks SOD-11 pending on PR-12d. The test named for it is in `delivery.db.test.ts`.
+
+## Run and test
+
+| Command | Does |
+|---|---|
+| `pnpm --filter @theoffice/control-delivery test` | `tsc` |
+| `DATABASE_URL=... pnpm --filter @theoffice/control-delivery test:db` | `delivery.db.test.ts`: G-53's key-result rules, an objective nobody marks achieved by hand, SOD-11, G-54's verification and lifecycle, and the S1's P0 task and checkout hold, each through control and directly against the database |

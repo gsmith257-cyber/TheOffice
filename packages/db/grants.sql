@@ -181,8 +181,14 @@ grant select, insert, update (expires_at) on table mail_subscription to office_e
 grant select on table mail_suppression to office_console;
 grant select, insert on table mail_suppression to office_control;
 grant select on table mail_suppression to office_executor;
+grant select on table metric to office_console;
+grant select, insert on table metric to office_control;
+grant select on table metric to office_runner;
+grant select on table metric_reading to office_console;
+grant select, insert on table metric_reading to office_control;
+grant select on table metric_reading to office_runner;
 grant select on table objective to office_console;
-grant select, insert on table objective to office_control;
+grant select, insert, update (state, approved_by, reason, started_at, decided_at) on table objective to office_control;
 grant select on table objective to office_runner;
 grant select on table obligation to office_console;
 grant select, insert, update (closed_at) on table obligation to office_control;
@@ -255,7 +261,7 @@ grant select on table task_type_state to office_console;
 grant select, insert, update (level, level_runs, level_accepted, incident, runs, accepted, usage_bps, changed_at) on table task_type_state to office_control;
 grant select on table task_type_state to office_runner;
 grant select on table ticket to office_console;
-grant select, insert on table ticket to office_control;
+grant select, insert, update (state, severity, breaks, owner_role, due_at, claimed_by, pull_request, released_in, verified_by, verified_on, duplicate_of, reason, p0_task) on table ticket to office_control;
 grant select on table ticket to office_runner;
 grant select on table treasury to office_console;
 grant select, insert, update (cleared_cents, reserve_share_cents, limit_basis_cents, feed_as_of) on table treasury to office_control;
@@ -277,6 +283,8 @@ grant execute on function append_event to office_audit, office_control, office_e
 grant execute on function restore_events to office_audit;
 grant execute on function lock_chain_heads to office_control, office_executor;
 grant execute on function append_events to office_control;
+grant execute on function objective_verdict to office_control;
+grant execute on function checkout_held to office_console, office_control;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),

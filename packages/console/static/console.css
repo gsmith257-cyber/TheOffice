@@ -177,3 +177,74 @@ table.tasktypes .label { display: none; }
 .passkeys li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .passkeys code { overflow-wrap: anywhere; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Ventures (build plan PR-12d): the portfolio table and each venture's board. Severity uses the stop, warn and reserve
+   tints the console already speaks in; S4 stays neutral. A ticket's whole border takes its severity, never one side. */
+.panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
+.panel-head h2 { margin: 0; }
+.views { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.views a { padding: 0.25rem 0.8rem; font-size: 0.88rem; font-weight: 600; color: var(--ink-2); text-decoration: none; }
+.views a + a { border-left: 1px solid var(--line); }
+.views a[aria-current] { background: var(--ok-tint); color: var(--ink); }
+.views a:hover { color: var(--ink); }
+.late { color: var(--stop); font-weight: 600; }
+.id { color: var(--ink-2); font-size: 0.8rem; overflow-wrap: anywhere; }
+main:has(.tickets-panel), main:has(table.portfolio) { min-width: 0; }
+.table-wrap { overflow-x: auto; scrollbar-color: var(--line) transparent; }
+tbody th { font-size: 0.93rem; font-weight: 600; color: var(--ink); border-bottom: 1px solid var(--line); padding: 0.55rem 0.6rem; vertical-align: middle; }
+.objectives, .krs, .holds-list, .columns ol { list-style: none; margin: 0; padding: 0; }
+.objective + .objective { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+.objective-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.objective-head h3 { margin: 0; font-size: 1rem; text-wrap: balance; }
+.objective > .sub { margin: 0.1rem 0 0.5rem; }
+.kr { margin-top: 0.6rem; max-width: 46rem; }
+.kr p { margin: 0.2rem 0 0; }
+.kr-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; }
+.kr .metric { font-weight: 600; }
+.bar { position: relative; height: 0.5rem; margin-top: 0.3rem; border-radius: 99px; background: oklch(92.5% 0.012 165); }
+.bar .done { position: absolute; inset: 0 auto 0 0; width: var(--w); border-radius: 99px; background: var(--free); transition: width 240ms cubic-bezier(0.16, 1, 0.3, 1); }
+.kr.at-risk .bar .done { background: var(--committed); }
+.bar .pace { position: absolute; top: -0.2rem; bottom: -0.2rem; left: var(--at); width: 2px; margin-left: -1px; background: var(--ink-2); border-radius: 1px; }
+.columns { display: grid; grid-template-columns: repeat(5, minmax(11.5rem, 1fr)); gap: 0.75rem; overflow-x: auto; padding-bottom: 0.25rem; scrollbar-color: var(--line) transparent; }
+.column { background: var(--paper); border-radius: var(--radius); padding: 0.6rem; min-width: 0; }
+.column h3 { margin: 0 0 0.5rem; font-size: 0.88rem; }
+.column ol { display: grid; gap: 0.5rem; max-height: 42rem; overflow-y: auto; padding: 2px; scrollbar-color: var(--line) transparent; }
+.column .empty { font-size: 0.85rem; margin: 0; }
+.ticket { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.5rem 0.65rem; }
+.ticket:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ticket p { margin: 0.2rem 0 0; }
+.ticket .summary { font-weight: 600; font-size: 0.9rem; line-height: 1.35; overflow-wrap: anywhere; }
+.ticket .sub { font-size: 0.8rem; }
+.ticket-head { display: flex; align-items: center; gap: 0.4rem; }
+.ticket.sev-s1 { border-color: oklch(78% 0.09 28); background: oklch(98.6% 0.01 28); }
+.ticket.sev-s2 { border-color: oklch(82% 0.07 75); }
+.holds { color: var(--stop); font-size: 0.8rem; font-weight: 600; }
+.pill.sev-s1 { background: var(--stop-tint); color: var(--stop); }
+.pill.sev-s2 { background: oklch(95% 0.04 80); color: oklch(42% 0.1 65); }
+.pill.sev-s3 { background: oklch(93% 0.03 240); color: oklch(38% 0.07 240); }
+.holds-list { display: grid; gap: 0.35rem; }
+table.portfolio .label, table.inflight .label, table.tickets .label { display: none; }
+time { white-space: nowrap; }
+.tickets-panel > .sub, .kr .sub { text-wrap: pretty; }
+table.tickets th[scope="row"] { font-weight: 400; min-width: 14rem; }
+table.tickets .summary { font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+	.columns { grid-template-columns: 1fr; overflow-x: visible; }
+	.column ol { max-height: none; }
+	table.portfolio thead { display: none; }
+	table.portfolio tr { display: grid; grid-template-columns: 1fr auto; gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
+	table.portfolio th, table.portfolio td { border: 0; padding: 0; text-align: left; }
+	table.portfolio td:nth-child(3) { grid-column: 1 / -1; }
+	table.portfolio .label, table.inflight .label, table.tickets .label { display: inline; }
+	table.tickets thead { display: none; }
+	table.tickets, table.tickets tbody { display: block; }
+	table.tickets tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.7rem; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
+	table.tickets th, table.tickets td { border: 0; padding: 0; }
+	table.tickets th[scope="row"] { flex-basis: 100%; min-width: 0; }
+	table.inflight thead { display: none; }
+	table.inflight, table.inflight tbody { display: block; }
+	table.inflight tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.55rem 0; }
+	table.inflight th, table.inflight td { border: 0; padding: 0; overflow-wrap: anywhere; }
+	table.inflight td:nth-child(odd) { text-align: right; }
+	table.inflight th { grid-column: 1 / -1; }
+}

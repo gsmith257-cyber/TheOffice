@@ -76,9 +76,9 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `cycle_run` | `control` | nobody |
 | `improvement_item` | `control` | nobody |
 | `staffing_request` | `control` | nobody |
-| `objective` | `control` | nobody |
-| `key_result` | `control` | nobody. Its target is registered. |
-| `ticket` | `control` | nobody |
+| `objective` | `control` | `control`, only `state`, `approved_by`, `reason`, `started_at` and `decided_at`, through the objective lifecycle. A trigger refuses `achieved` or `missed` unless the metric at the deadline says so. |
+| `key_result` | `control`, while its objective is a draft | nobody. Its metric is registered. |
+| `ticket` | `control` | `control`, only `state`, `severity`, `breaks`, `owner_role`, `due_at`, `claimed_by`, `pull_request`, `released_in`, `verified_by`, `verified_on`, `duplicate_of`, `reason` and `p0_task`, through the ticket lifecycle. A trigger keeps `fixers`, so a fixer cannot verify the fix. |
 | `change_plan` | `control` | `control`, only `state`, as the board decides, treasury reserves, the plan is delegated and the executor's result comes back |
 | `change_vote` | `control` | nobody. A seat votes once per digest. |
 | `change_review` | `control` | nobody |
@@ -104,6 +104,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `event_type` | the migration runner, from `grants.json` | the migration runner |
 | `action_kind` | the migrations | the migrations |
 | `schema_migration` | the migration runner | nobody |
+| `metric` | `control`, until PR-15b's metric registry fills it | nobody |
+| `metric_reading` | `control` | nobody. A correction is a later reading. |
 
 ## Untrusted input
 

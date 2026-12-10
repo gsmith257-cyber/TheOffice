@@ -37,7 +37,7 @@ export const TITLE: Record<string, string> = {
 	owner_batch: "Owner's weekly batch",
 };
 // A role title, a cycle owner or an alert's recipient as the owner reads it: research_lead is "Research lead".
-const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
+export const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
 const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
 export type Notice = { kind: "done" | "refused"; text: string };
@@ -54,12 +54,13 @@ const NAV = [
 	["/policy", "Policy"],
 	["/decisions", "Owner decisions"],
 	["/passkey", "Passkey"],
+	["/ventures", "Ventures"],
 ] as const;
 
 export function layout(s: Shell, body: Html): string {
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(s.title)} · TheOffice console</title><link rel="stylesheet" href="/static/console.css"><script type="module" src="/static/console.js"></script></head>
-<body><div class="shell"><nav class="rail" aria-label="Console"><div class="brand">TheOffice</div><ul>${NAV.map(([href, label]) => `<li><a href="${href}"${s.path === href ? ' aria-current="page"' : ""}>${label}</a></li>`).join("")}</ul>
+<body><div class="shell"><nav class="rail" aria-label="Console"><div class="brand">TheOffice</div><ul>${NAV.map(([href, label]) => `<li><a href="${href}"${s.path === href || (href !== "/" && s.path.startsWith(`${href}/`)) ? ' aria-current="page"' : ""}>${label}</a></li>`).join("")}</ul>
 <div class="who"><span>${esc(s.owner)}</span><form method="post" action="/signout">${csrfField(s.csrf).html}<button class="link">Sign out</button></form></div></nav>
 <main>${s.stops ? `<p class="banner stop" role="status">${s.stops === 1 ? "An owner stop is" : `${s.stops} owner stops are`} in force. <a href="/">Review stops</a></p>` : ""}
 ${s.notice ? `<p class="banner ${s.notice.kind}" role="status">${esc(s.notice.text)}</p>` : ""}<h1>${esc(s.title)}</h1>${body.html}</main></div></body></html>`;
