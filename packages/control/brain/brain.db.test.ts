@@ -286,6 +286,31 @@ test("Unit: a write commit with damaged trailers is skipped with one alert, and 
 	assert.deepEqual(await b.replay(), { events: [], malformed: [] }, "a second replay appends nothing, and raises no alert again");
 });
 
+test("Unit: another instance's replay that appends a write's event first leaves the writer's call ok, with one event", async () => {
+	const { dir } = await setup();
+	const other = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) });
+	const b = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir), afterCommit: async () => void (await other.replay()) });
+	const path = `${A}/offer/replayed-first.md`;
+	const r = await b.propose({ role: role.gmA, draft: draft(path, A, "Replayed first", "Candle note three."), at: T0 }).then(reason, (e: Error) => `threw: ${e.message}`);
+	assert.equal(r, "ok");
+	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'claim.proposed' and payload ->> 'path' = $1", [path])).rows[0].count), 1);
+});
+
+test("Unit: two instances replaying at once append a missing event once and raise one alert for a malformed commit", async () => {
+	const { dir } = await setup();
+	const git = repo(dir);
+	const w: Write = { event: newId("event"), type: "claim.proposed", actor: role.gmA, claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/x.md`, scope: A, business: biz.a, act: "propose", from: null, to: "proposed" };
+	const missing = (await git.write(await git.head(), { "junk.txt": "x" }, messageOf(w), T0)) as string;
+	const bad = (await git.write(missing, { "junk.txt": "y" }, messageOf(w).replace(/^Type: .*\n/m, ""), T0)) as string;
+	const one = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) });
+	const two = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) });
+	const both = await Promise.all([one.replay(), two.replay()]);
+	assert.deepEqual([both.flatMap((r) => r.events), both.flatMap((r) => r.malformed)], [[w.event], [bad]], "each is appended by one replay");
+	const count = async (sql: string, v: string) => Number((await s.admin.query(sql, [v])).rows[0].count);
+	assert.equal(await count("select count(*) from event where id = $1", w.event), 1);
+	assert.equal(await count("select count(*) from event where type = 'brain.commit_malformed' and payload ->> 'commit' = $1", bad), 1);
+});
+
 test("Unit: a write on a head that moved lands nothing and says so, and the branch stays where the other writer put it", async () => {
 	const { dir } = await setup();
 	const git = repo(dir);

@@ -5,9 +5,10 @@
 //
 // Reads check the caller's scopes here: a search passes the worker only the scopes the caller may read, and every
 // result's file is read again at the head and checked again, with core's isCurrentClaim for current retrieval.
+import { createHash } from "node:crypto";
 import type pg from "pg";
 import { CLAIM_STATUSES, type Claim, type ClaimStatus } from "../../core/authority/citation.ts";
-import { type BusinessId, type LegalEntityId, type MemoryClaimId, newId, parseId, type RoleId } from "../../core/ids.ts";
+import { type BusinessId, type LegalEntityId, type MemoryClaimId, newId, parseId, type RoleId, ulid } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import {
 	ACTS,
@@ -269,10 +270,26 @@ export function brain(cfg: Config) {
 		return out;
 	}
 
-	async function appendEvent(id: string, type: string, business: BusinessId | null, payload: object, actor: RoleId | null): Promise<void> {
-		await pool.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [id, type, entity, business, payload, actor]);
+	// Whether this call appended the event. Each event is appended once: another control instance's replay may append a
+	// write's event between its commit and the writer's append, or two replays the same one at once, and then the id is
+	// taken and the work is done.
+	async function appendEvent(id: string, type: string, business: BusinessId | null, payload: object, actor: RoleId | null): Promise<boolean> {
+		try {
+			await pool.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [id, type, entity, business, payload, actor]);
+			return true;
+		} catch (e) {
+			const { code, constraint } = e as { code?: string; constraint?: string };
+			if (code === "23505" && constraint === "event_pkey") return false;
+			throw e;
+		}
 	}
 	const append = (w: Write, commit: string) => appendEvent(w.event, w.type, w.business, payloadOf(w, commit), w.actor);
+	// A malformed commit's alert id is a function of the entity and the commit, so it is appended once however many
+	// replays find the commit.
+	const alertId = (commit: string) => {
+		const h = createHash("sha256").update(`${entity}\0${commit}`).digest();
+		return `evt_${ulid(h.readUIntBE(0, 6), h.subarray(6, 16))}`;
+	};
 
 	// Scan the file name, the commit message and every file written, commit, then the event. Nothing is written when the
 	// scan refuses.
@@ -357,7 +374,7 @@ export function brain(cfg: Config) {
 	}
 
 	// Appends the event of each write commit that lacks one, in commit order. A commit that is neither the layout nor a
-	// well-formed write is skipped, and its first replay appends one brain.commit_malformed alert naming it.
+	// well-formed write is skipped, with one brain.commit_malformed alert naming it, however many replays find it.
 	async function replayIn(): Promise<{ events: string[]; malformed: string[] }> {
 		const writes: { w: Write; commit: string }[] = [];
 		const bad: { commit: string; errors: string[] }[] = [];
@@ -367,13 +384,12 @@ export function brain(cfg: Config) {
 			if (r.ok) writes.push({ w: r.value, commit: c.id });
 			else bad.push({ commit: c.id, errors: r.errors });
 		}
-		const have = new Set((await pool.query("select id from event where id = any($1)", [writes.map((x) => x.w.event)])).rows.map((r) => r.id));
-		const missing = writes.filter((x) => !have.has(x.w.event));
-		for (const x of missing) await append(x.w, x.commit);
-		const flagged = new Set((await pool.query("select payload ->> 'commit' as commit from event where entity = $1 and type = 'brain.commit_malformed'", [entity])).rows.map((r) => r.commit));
-		const fresh = bad.filter((x) => !flagged.has(x.commit));
-		for (const x of fresh) await appendEvent(newId("event"), "brain.commit_malformed", null, x, null);
-		return { events: missing.map((x) => x.w.event), malformed: fresh.map((x) => x.commit) };
+		const have = new Set((await pool.query("select id from event where id = any($1)", [[...writes.map((x) => x.w.event), ...bad.map((x) => alertId(x.commit))]])).rows.map((r) => r.id));
+		const events: string[] = [];
+		const malformed: string[] = [];
+		for (const x of writes) if (!have.has(x.w.event) && (await append(x.w, x.commit))) events.push(x.w.event);
+		for (const x of bad) if (!have.has(alertId(x.commit)) && (await appendEvent(alertId(x.commit), "brain.commit_malformed", null, x, null))) malformed.push(x.commit);
+		return { events, malformed };
 	}
 
 	return {
