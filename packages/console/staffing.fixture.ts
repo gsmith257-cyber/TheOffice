@@ -32,9 +32,8 @@ export async function staffingFixture(w: Harness) {
 	const at = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3_600_000).toISOString() as Instant;
 	const week = new Date(Date.now() + 7 * 86_400_000).toISOString() as Instant;
 	const [ledgerline, quiet] = w.businesses as [BusinessId, BusinessId];
-	// The policy in force carries the operating policy's staffing rules and split.
-	const v = (await w.s.admin.query("select document, version from policy_version where entity = $1 order by version desc limit 1", [w.entity])).rows[0];
-	await w.s.admin.query("insert into policy_version values ($1, $2, $3, $4, 'fixture')", [newId("policy_version"), w.entity, v.version + 1, { ...v.document, staffing: operating.staffing, inference_split_bps: operating.inference_split_bps, plan_usage: operating.plan_usage }]);
+	// The policy in force stays the treasury policy alone, as publishPolicy keeps it: the staffing rules and the split reach
+	// control and the console through their config, from the operating policy file.
 	for (const [id, tool, order] of [["claude-a", "claude-code", 1], ["codex-a", "codex", 2]] as const) await w.s.admin.query("insert into plan_account (id, tool, route_order) values ($1, $2, $3)", [id, tool, order]);
 	// The second venture's GM, and a task the first venture's GM owns, for its request.
 	const gm2 = newId("role") as RoleId;

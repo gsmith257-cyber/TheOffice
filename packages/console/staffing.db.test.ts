@@ -31,6 +31,10 @@ test("the Staffing route shows each route's allowances from the Workers share do
 	const { status, html } = await c.get("/staffing");
 	assert.equal(status, 200);
 	assert.match(html, /<a href="\/staffing" aria-current="page">Staffing<\/a>/);
+	// policy_version holds treasury keys only (publishPolicy refuses any other), so the share and the limits below come
+	// from the operating policy the console was started with, never from the policy in force.
+	const inForce = (await w.s.admin.query("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity])).rows[0].document;
+	assert.deepEqual([inForce.staffing, inForce.inference_split_bps, inForce.plan_usage], [undefined, undefined, undefined]);
 	assert.match(html, /Workers may use 17\.50% of each route\. A GM hires at most 5 workers per venture and a department lead 8, at strong tier or below/);
 	assert.match(html, /A worker with no task for 14 days retires, and its allowance returns\./);
 	// claude-a: the CEO pool is the 1,750 bps share less Ledgerline's 400 (raised by nothing yet) and finance's 600.

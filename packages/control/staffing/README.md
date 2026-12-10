@@ -11,7 +11,7 @@
 
 ## Records
 
-Every allowance is basis points of one route's weekly limit, as the runner's `plan_usage` is. A route is a `plan_account`. The route's `Workers` share is the policy's `inference_split_bps.workers` of what the builder reserve leaves: 1,750 at launch.
+Every allowance is basis points of one route's weekly limit, as the runner's `plan_usage` is. A route is a `plan_account`. The route's `Workers` share is the policy's `inference_split_bps.workers` of what the builder reserve leaves: 1,750 at launch. Both numbers and the `staffing` limits come from the operating policy in `Config.policy` (`parsePolicy` of `spec/policy/operating.launch.json`), never from `policy_version`, which holds treasury keys only. The snapshot's cash cost is the one staffing number read from the policy in force, the treasury key `paid_inference_overage_cents_per_month`.
 
 | Table | Holds |
 |---|---|

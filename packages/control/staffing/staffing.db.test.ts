@@ -100,6 +100,9 @@ const directDecision = (w: W, approver: RoleId, request: string) =>
 
 test("Result: a GM hires a worker for a task type within its allowance. A request beyond it reaches the CEO with the Controller's input attached", async () => {
 	const w = await world();
+	// The policy in force holds treasury keys only, as publishPolicy keeps it, so every staffing number here comes from
+	// the operating policy in staffing's config.
+	assert.equal((await s.admin.query("select document from policy_version where entity = $1", [w.entity])).rows[0].document.staffing, undefined);
 	const hired = ok(await w.hire());
 	assert.deepEqual((await w.workers()).map((r) => [r.role, r.state, r.allowance_bps]), [[hired.worker, "active", 100]]);
 	const decided = await w.events("staffing.decided");

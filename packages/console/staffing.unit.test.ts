@@ -1,5 +1,5 @@
-// The Staffing page's rendering without a database: its empty states, and a policy in force that carries no staffing
-// section, so no rule or share is stated that the policy does not hold.
+// The Staffing page's rendering without a database: its empty states, and an operating policy that does not parse, so no
+// rule or share is stated that no policy holds.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { staffingPage } from "./staffing.ts";
