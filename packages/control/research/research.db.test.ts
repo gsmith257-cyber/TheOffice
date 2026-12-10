@@ -51,6 +51,7 @@ after(async () => {
 
 const count = async (sql: string, args: unknown[] = []) => Number((await s.admin.query(`select count(*) as n from ${sql}`, args)).rows[0].n);
 const events = (type: string) => count("event where entity = $1 and type = $2", [w.entity, type]);
+const researchBusinesses = async () => (await s.admin.query("select id, name, state from business where entity = $1 and research", [w.entity])).rows;
 let n = 0;
 // Import a memo under a new path and move it to Model.
 async function modeled(markdown = DIGEST): Promise<IdeaId> {
@@ -58,10 +59,9 @@ async function modeled(markdown = DIGEST): Promise<IdeaId> {
 	ok(await moveIdea(s.control, lead, operating, { idea, to: "model" }));
 	return idea;
 }
-const registration = (idea: IdeaId, business: string, change: Record<string, unknown> = {}) => ({
+const registration = (idea: IdeaId, change: Record<string, unknown> = {}) => ({
 	experiment: newId("experiment"),
 	idea,
-	business,
 	hypothesis: "Shop owners from the newsletter buy the digest at an acquisition cost near $30, not $90.",
 	metric: "paid_acquisition",
 	pass_at_least: 6,
@@ -82,18 +82,21 @@ test("Result: the research lead registers the example experiment, and the CEO re
 	await fund(w, 30_000, T0);
 	const idea = await modeled();
 	const biz = await w.business();
-	const r = registration(idea, biz);
+	const r = registration(idea);
 	const reg = ok(await registerExperiment(s.control, lead, operating, r, T1));
 	// The $280 test of six sales, $30 against $90: 9.7% and 9.6% in the research spec's table.
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [969, 956]);
 	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "test");
+	// The idea has no business yet, so control opened the entity's research business for the experiment.
+	assert.deepEqual(await researchBusinesses(), [{ id: reg.business, name: "Research", state: "incubating" }]);
+	assert.equal(await events("research.business_opened"), 1);
 	const x = (await s.admin.query("select idea, business, false_fail_bps, false_pass_bps, registered_by from experiment where id = $1", [r.experiment])).rows[0];
-	assert.deepEqual(x, { idea, business: biz, false_fail_bps: 969, false_pass_bps: 956, registered_by: lead.role });
+	assert.deepEqual(x, { idea, business: reg.business, false_fail_bps: 969, false_pass_bps: 956, registered_by: lead.role });
 	const f = (await s.admin.query("select kind, made_by, prediction from forecast where subject = $1", [r.experiment])).rows;
 	assert.deepEqual(f.map((row) => [row.kind, row.made_by, row.prediction.false_pass_bps]), [["experiment", lead.role, 956]]);
 	// G-12: the loss cap is a treasury ceiling of the spend ceiling, set in the same transaction.
 	const cel = (await s.admin.query("select id, business, kind, limit_cents, used_cents from ceiling where experiment = $1", [r.experiment])).rows;
-	assert.deepEqual(cel, [{ id: reg.ceiling, business: biz, kind: "experiment_loss", limit_cents: "28000", used_cents: "0" }]);
+	assert.deepEqual(cel, [{ id: reg.ceiling, business: reg.business, kind: "experiment_loss", limit_cents: "28000", used_cents: "0" }]);
 	assert.equal(await events("experiment.registered"), 1);
 
 	// The CEO's memo: a pitch for the digest, and expanding the business at a loss. The digest expects
@@ -106,6 +109,9 @@ test("Result: the research lead registers the example experiment, and the CEO re
 	const t = await w.t.snapshot(T1);
 	assert.equal(memo.treasury.free_cash_cents, derive(t.state, t.policy).freeCash);
 	assert.equal(memo.treasury.limit_basis_cents, t.state.limitBasis);
+	// The research business is not a venture: the memo neither lists it nor counts it as a live pilot.
+	assert.equal(memo.ventures.some((v) => v.business === reg.business), false);
+	assert.equal(memo.live_pilots.incubating, await count("business where entity = $1 and state = 'incubating' and not research", [w.entity]));
 	const filed = ok(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: memo.ranking.map((o) => o.subject), review }, T1));
 	const payload = (await s.admin.query("select type, payload from event where id = $1", [filed.event])).rows[0];
 	assert.equal(payload.type, "capital.memo");
@@ -115,33 +121,33 @@ test("Result: the research lead registers the example experiment, and the CEO re
 
 test("Unit: an experiment with a false-pass or false-fail rate above 20% is refused, at the limit the policy sets", async () => {
 	const idea = await modeled();
-	const biz = await w.business();
 	const before = [await count("experiment"), await count("forecast"), await count("ceiling")];
 	// Five sales on $280 at $30 against $90: false pass 20.4%. Nine sales on $340: false fail 20.4%.
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, biz, { pass_at_least: 5 }), T1), { ok: false, reason: "false_pass_above_limit", field: "2038" });
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, biz, { pass_at_least: 9, spend_ceiling_cents: 34_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "2038" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 5 }), T1), { ok: false, reason: "false_pass_above_limit", field: "2038" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 9, spend_ceiling_cents: 34_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "2038" });
 	assert.deepEqual([await count("experiment"), await count("forecast"), await count("ceiling")], before);
 	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "model");
 	// The limits are the policy's: under 25% each, the same test registers.
 	const looser = { ...operating, experiments: { max_false_fail_bps: 2_500, max_false_pass_bps: 2_500 } };
-	assert.equal((await registerExperiment(s.control, lead, looser, registration(idea, biz, { pass_at_least: 5 }), T1)).ok, true);
+	assert.equal((await registerExperiment(s.control, lead, looser, registration(idea, { pass_at_least: 5 }), T1)).ok, true);
 });
 
 test("an agent-supplied rate is refused, and the computed rate decides", async () => {
 	const idea = await modeled();
-	const biz = await w.business();
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...registration(idea, biz, { pass_at_least: 4 }), false_pass_bps: 0, false_fail_bps: 0 }, T1), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, biz, { pass_at_least: 4 }), T1), { ok: false, reason: "false_pass_above_limit", field: "3777" });
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, biz, { metric: "conversion_rate" }), T1), { ok: false, reason: "no_power_function", field: "metric" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...registration(idea, { pass_at_least: 4 }), false_pass_bps: 0, false_fail_bps: 0 }, T1), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 4 }), T1), { ok: false, reason: "false_pass_above_limit", field: "3777" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { metric: "conversion_rate" }), T1), { ok: false, reason: "no_power_function", field: "metric" });
 });
 
 test("Unit: research cannot edit an archived forecast", async () => {
 	const source = "research/archived.md";
 	const memo = ok(await importMemo(s.control, lead, operating, { source, markdown: DIGEST, at: T0 }));
 	ok(await moveIdea(s.control, lead, operating, { idea: memo.idea, to: "model" }));
-	const biz = await w.business();
-	const r = registration(memo.idea, biz);
+	const r = registration(memo.idea);
 	const reg = ok(await registerExperiment(s.control, lead, operating, r, T1));
+	// A later registration finds the research business the first one opened.
+	assert.deepEqual((await researchBusinesses()).map((b) => b.id), [reg.business]);
+	assert.equal(await events("research.business_opened"), 1);
 	const archived = async () => (await s.admin.query("select subject, kind, prediction, made_by, made_at from forecast where id = any($1) order by kind", [[memo.forecast, reg.forecast]])).rows;
 	const was = await archived();
 	assert.equal(was.length, 2);
@@ -178,6 +184,13 @@ test("G-41: no registered experiment exists without its forecast, checked at com
 	await assert.rejects(s.admin.query("insert into experiment (id, business, hypothesis, idea) values ($1, $2, 'h', $3)", [newId("experiment"), biz, idea]), { code: "23514" });
 });
 
+test("the database holds one research business per entity and keeps it out of the venture lifecycle", async () => {
+	const [research] = await researchBusinesses();
+	assert.ok(research, "an earlier test's registration opened the research business");
+	await assert.rejects(s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true)", [newId("business"), w.entity]), { code: "23505" });
+	await assert.rejects(s.admin.query("update business set state = 'operating' where id = $1", [research.id]), { code: "23514" });
+});
+
 test("the importer: each fixture memo imports to the same records twice, and a memo missing a field is refused with it named", async () => {
 	const tables = async () => [await count("idea"), await count("forecast"), await count("event where entity = $1", [w.entity])];
 	const first = [];
@@ -207,7 +220,7 @@ test("stage guards: the operability test, the owner's minutes, work-in-progress 
 	ok(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "archived", reason: "needs 90 owner minutes a month" }));
 	assert.deepEqual(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "model" }), { ok: false, reason: "wrong_stage", field: "archived" });
 	// An idea in Screen cannot register: Test is entered from Model.
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(fresh.idea, await w.business()), T1), { ok: false, reason: "wrong_stage", field: "screen" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(fresh.idea), T1), { ok: false, reason: "wrong_stage", field: "screen" });
 });
 
 test("the capital memo is filed only by the CEO, in the computed order, with holding cash and the latest treasury review", async () => {
@@ -224,5 +237,8 @@ test("the capital memo is filed only by the CEO, in the computed order, with hol
 	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: order, review: null }, T1), { ok: false, reason: "stale_review", field: "review" });
 	assert.deepEqual(await fileCapitalMemo(s.control, lead, operating, { options, ranking: order, review }, T1), { ok: false, reason: "not_permitted", field: lead.role });
 	assert.deepEqual(await draftCapitalMemo(s.control, w.entity, operating, [pitch("idea_01JF0000000000000000000000", 1_000, 0, 0, 0)], T1), { ok: false, reason: "unknown_subject", field: "idea_01JF0000000000000000000000" });
+	// The research business takes no tranche: it is not an option.
+	const [research] = await researchBusinesses();
+	assert.deepEqual(await draftCapitalMemo(s.control, w.entity, operating, [pitch(research.id, 1_000, 0, 0, 0)], T1), { ok: false, reason: "unknown_subject", field: research.id });
 	assert.equal(await memos(), was);
 });

@@ -366,6 +366,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('provisioning.step_failed', 'office_control', false, false),
 	('release.deployed', 'office_executor', false, false),
 	('release.rolled_back', 'office_executor', false, false),
+	('research.business_opened', 'office_control', false, false),
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),
 	('reservation.settled', 'office_control', true, false),

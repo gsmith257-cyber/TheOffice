@@ -89,13 +89,15 @@ test("a memo whose rates are not power.ts's, whose metric has no power function,
 	assert.deepEqual(parseMemo(md.replace("```research-memo", "```json")), { ok: false, reason: "no_memo_block", field: null });
 });
 
-const registration = { experiment: "exp_01JF0000000000000000000000", idea: "idea_01JF0000000000000000000000", business: "biz_01JF0000000000000000000000", hypothesis: "h", metric: "paid_acquisition", pass_at_least: 6, spend_ceiling_cents: 28_000, window_days: 30, refund_policy: "r" };
+const registration = { experiment: "exp_01JF0000000000000000000000", idea: "idea_01JF0000000000000000000000", hypothesis: "h", metric: "paid_acquisition", pass_at_least: 6, spend_ceiling_cents: 28_000, window_days: 30, refund_policy: "r" };
 
-test("a registration that types a rate is refused, and so is one with a field missing or a metric with no power function", () => {
+test("a registration that types a rate or names a business is refused, and so is one with a field missing or a metric with no power function", () => {
 	assert.equal(parseRegistration(registration).ok, true);
 	assert.deepEqual(parseRegistration({ ...registration, false_pass_bps: 0 }), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
 	assert.deepEqual(parseRegistration({ ...registration, rates: {} }), { ok: false, reason: "rate_supplied", field: "rates" });
 	assert.deepEqual(parseRegistration({ ...registration, good_cac_cents: 1 }), { ok: false, reason: "unknown_field", field: "good_cac_cents" });
+	// control picks the research business, so a registration cannot route an experiment's loss to a venture's books.
+	assert.deepEqual(parseRegistration({ ...registration, business: "biz_01JF0000000000000000000000" }), { ok: false, reason: "unknown_field", field: "business" });
 	const { hypothesis: _, ...missing } = registration;
 	assert.deepEqual(parseRegistration(missing), { ok: false, reason: "missing_field", field: "hypothesis" });
 	assert.deepEqual(parseRegistration({ ...registration, metric: "conversion_rate" }), { ok: false, reason: "no_power_function", field: "metric" });

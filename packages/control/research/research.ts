@@ -32,7 +32,6 @@ export type Reason =
 	| "reason_required"
 	| "unknown_field"
 	| "rate_supplied"
-	| "unknown_business"
 	| "already_registered"
 	| "false_fail_above_limit"
 	| "false_pass_above_limit"
@@ -164,13 +163,24 @@ export async function moveIdea(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, 
 	});
 }
 
+// An idea has no business until Incubate creates the venture's, so its experiment runs under its entity's research
+// business. control opens it at the entity's first registration, and no role names or creates it. It holds no money of
+// its own: the research and pilot envelopes pay for tests, and each experiment's loss cap is its own ceiling.
+async function researchBusiness(c: Db, ctx: Ctx): Promise<BusinessId> {
+	const r = await c.query("select id from business where entity = $1 and research", [ctx.entity]);
+	if (r.rows[0]) return r.rows[0].id;
+	const id = newId("business");
+	await c.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true)", [id, ctx.entity]);
+	await append(c, ctx, "research.business_opened", id, { business: id });
+	return id;
+}
+
 // What the Research lead submits to register an experiment (docs/spec/10-research-and-ventures.md#registering-an-experiment).
 // The metric's good and bad values come from the idea's model stage, and control computes both error rates, so
-// neither is a field here.
+// neither is a field here. Nor is the business: control picks the research business.
 export type Registration = {
 	experiment: ExperimentId;
 	idea: IdeaId;
-	business: BusinessId;
 	hypothesis: string;
 	metric: Metric;
 	pass_at_least: number;
@@ -182,7 +192,6 @@ const positive = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0;
 const REGISTRATION: { readonly [K in keyof Registration]: (v: unknown) => boolean } = {
 	experiment: (v) => parseId("experiment", v).ok,
 	idea: (v) => parseId("idea", v).ok,
-	business: (v) => parseId("business", v).ok,
 	hypothesis: text,
 	metric: (v) => typeof v === "string" && hasPower(v),
 	pass_at_least: positive,
@@ -206,12 +215,12 @@ export function parseRegistration(raw: unknown): Result<Registration> {
 	return { ok: true, value: r as Registration };
 }
 
-export type Registered = { experiment: ExperimentId; forecast: ForecastId; ceiling: string; false_fail_bps: number; false_pass_bps: number; created: boolean };
+export type Registered = { experiment: ExperimentId; business: BusinessId; forecast: ForecastId; ceiling: string; false_fail_bps: number; false_pass_bps: number; created: boolean };
 
 // G-41 and G-12: register an experiment for an idea in Model or Test. In one transaction, control computes the rates
-// and refuses either one above its policy limit, moves the idea into Test, inserts the experiment, archives its
-// forecast and sets its loss cap, a treasury ceiling of the spend ceiling. The same registration again returns the same
-// records; a different one under the same experiment id is refused.
+// and refuses either one above its policy limit, moves the idea into Test, inserts the experiment under the research
+// business, archives its forecast and sets its loss cap, a treasury ceiling of the spend ceiling. The same registration
+// again returns the same records; a different one under the same experiment id is refused.
 export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Registered>> {
 	const parsed = parseRegistration(raw);
 	if (!parsed.ok) return parsed;
@@ -221,28 +230,28 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 		const idea = await lockIdea(c, ctx.entity, g.idea);
 		const was = (
 			await c.query(
-				`select x.registration = $2::jsonb as same, x.false_fail_bps, x.false_pass_bps, f.id as forecast, l.id as ceiling from experiment x
+				`select x.registration = $2::jsonb as same, x.business, x.false_fail_bps, x.false_pass_bps, f.id as forecast, l.id as ceiling from experiment x
 				join forecast f on f.subject = x.id and f.kind = 'experiment' left join ceiling l on l.experiment = x.id where x.id = $1`,
 				[g.experiment, g],
 			)
 		).rows[0];
 		if (was) {
 			if (!was.same) throw new Refusal("already_registered", g.experiment);
-			return { experiment: g.experiment, forecast: was.forecast, ceiling: was.ceiling, false_fail_bps: was.false_fail_bps, false_pass_bps: was.false_pass_bps, created: false };
+			return { experiment: g.experiment, business: was.business, forecast: was.forecast, ceiling: was.ceiling, false_fail_bps: was.false_fail_bps, false_pass_bps: was.false_pass_bps, created: false };
 		}
 		if (idea.stage !== "model" && idea.stage !== "test") throw new Refusal("wrong_stage", idea.stage);
-		if (!(await c.query("select from business where id = $1 and entity = $2", [g.business, ctx.entity])).rowCount) throw new Refusal("unknown_business", g.business);
 		const design = { metric: g.metric, spend_cents: g.spend_ceiling_cents, pass_at_least: g.pass_at_least, good_cac_cents: idea.facts.model.good_cac_cents, bad_cac_cents: idea.facts.model.bad_cac_cents };
 		const rates = ratesBps(design);
 		if (rates.false_fail_bps > policy.experiments.max_false_fail_bps) throw new Refusal("false_fail_above_limit", String(rates.false_fail_bps));
 		if (rates.false_pass_bps > policy.experiments.max_false_pass_bps) throw new Refusal("false_pass_above_limit", String(rates.false_pass_bps));
 		if (idea.stage === "model") await move(c, ctx, policy, idea, "test", null);
+		const business = await researchBusiness(c, ctx);
 		await c.query(
 			"insert into experiment (id, business, hypothesis, idea, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-			[g.experiment, g.business, g.hypothesis, g.idea, g, rates.false_fail_bps, rates.false_pass_bps, ctx.role, at],
+			[g.experiment, business, g.hypothesis, g.idea, g, rates.false_fail_bps, rates.false_pass_bps, ctx.role, at],
 		);
 		const forecast = await archive(c, ctx, g.experiment, "experiment", { design, ...rates, pass_rule: `at least ${g.pass_at_least} paid orders`, window_days: g.window_days }, at);
-		await append(c, ctx, "experiment.registered", g.business, { experiment: g.experiment, idea: g.idea, design, ...rates, forecast });
+		await append(c, ctx, "experiment.registered", business, { experiment: g.experiment, idea: g.idea, design, ...rates, forecast });
 		const ceiling = newId("ceiling");
 		const set = await within(c, ctx.entity, ctx.role).post({
 			type: "ceiling.set",
@@ -250,9 +259,9 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 			ceiling: ceiling as unknown as CeilingKey,
 			limit: g.spend_ceiling_cents,
 			at,
-			links: { business: g.business, kind: "experiment_loss", experiment: g.experiment },
+			links: { business, kind: "experiment_loss", experiment: g.experiment },
 		});
 		if (set.outcome.kind !== "applied") throw new Refusal("ceiling_refused", set.outcome.kind === "rejected" ? set.outcome.reason : set.outcome.kind);
-		return { experiment: g.experiment, forecast, ceiling, ...rates, created: true };
+		return { experiment: g.experiment, business, forecast, ceiling, ...rates, created: true };
 	});
 }

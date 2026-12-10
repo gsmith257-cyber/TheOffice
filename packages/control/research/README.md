@@ -52,9 +52,25 @@ again changes nothing and returns the same records, and a changed file at an imp
 | A rate above `experiments.max_false_fail_bps` or `max_false_pass_bps` is refused | `registerExperiment`, with the limits from the operating policy it is given |
 | Every registered experiment has its forecast (G-41) | `registerExperiment` inserts both in one transaction, and a deferred constraint trigger refuses the commit otherwise |
 | The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
+| An idea's experiment runs under its entity's one research business | `registerExperiment` finds or opens it, and the database allows one per entity and keeps its state at `incubating`. See [the research business](#the-research-business). |
 | Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), and so is a changed memo. |
 | Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment. Each stage holds at most its `loop.wip` limit. |
 | The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again and refuses a ranking without holding cash, one out of the computed order, and one that cites any treasury review but the latest |
+
+## The research business
+
+An experiment's row and its loss-cap ceiling each need a business, and an idea has none until Incubate creates the
+venture's. So an experiment registered for an idea runs under its entity's research business: one `business` row per
+entity, with `research` set.
+
+- **Found or created.** `registerExperiment` looks it up by entity. At the entity's first registration it opens it in
+  the same transaction, named `Research`, and appends `research.business_opened`. A unique index allows one per entity.
+- **Who creates it.** Only `control`, inside a registration. No role names a business in a registration or creates
+  the research business: a registration with a `business` field is refused (`unknown_field`).
+- **Not a venture.** A check keeps its state at `incubating`, and no lifecycle moves it. The capital memo leaves it out
+  of the ventures, the live-pilot count and the options.
+- **No treasury rule changes.** The research and pilot envelopes still pay for tests, and each experiment's loss cap is
+  its own `experiment_loss` ceiling on this business, set through the treasury's `within` like any other ceiling.
 
 ## The capital memo
 

@@ -52,6 +52,12 @@ const all: Mutation[] = [
 	{ name: "the owner's minutes are not checked", file: R, from: "if (m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month)", to: "if (false)" },
 	{ name: "any role may act", file: R, from: "if (!titles.includes(r.rows[0]?.name))", to: "if (false)" },
 	{ name: "the port's Poisson tail starts at one sale", file: "control/research/power.ts", from: "for (let i = 0; i < k; i++) {", to: "for (let i = 1; i < k; i++) {" },
+	{ name: "a registration may name its business", file: R, from: '\tidea: (v) => parseId("idea", v).ok,\n', to: '\tidea: (v) => parseId("idea", v).ok,\n\tbusiness: (v) => parseId("business", v).ok,\n' },
+	{ name: "each registration opens another research business", file: R, from: "if (r.rows[0]) return r.rows[0].id;", to: "" },
+	{ name: "an entity may hold two research businesses", file: SQL, from: "create unique index business_one_research on business (entity) where research;", to: "" },
+	{ name: "the research business may leave incubating", file: SQL, from: "alter table business add constraint business_research_not_venture check (not research or state = 'incubating');", to: "" },
+	{ name: "the capital memo lists the research business as a venture", file: C, from: "where b.entity = $1 and not b.research group by", to: "where b.entity = $1 group by" },
+	{ name: "the research business may be a capital option", file: C, from: "where entity = $1 and not research and id = any", to: "where entity = $1 and id = any" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

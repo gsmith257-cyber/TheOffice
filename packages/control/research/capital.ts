@@ -85,6 +85,7 @@ export type CapitalMemo = {
 	review: { event: string; at: Instant; age_hours: number } | null;
 	treasury: { cleared_cents: number; reserve_cents: number; committed_cents: number; free_cash_cents: number; limit_basis_cents: number; envelopes: Record<string, number> };
 	// Each venture's contribution to date from the ledger: revenue less refunds and direct costs, accounts 4000 to 5400.
+	// The research business is not a venture: it is not listed, not counted as a live pilot, and not an option.
 	ventures: { business: BusinessId; state: string; contribution_cents: number }[];
 	live_pilots: { limit: number; incubating: number };
 	options: Option[];
@@ -102,7 +103,7 @@ export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, pol
 	}
 	const known = await pool.query(
 		`select id from idea where entity = $1 and stage <> 'archived' and id = any($2::text[])
-		union select id from business where entity = $1 and id = any($2::text[])`,
+		union select id from business where entity = $1 and not research and id = any($2::text[])`,
 		[entity, options.map((o) => o.subject)],
 	);
 	const missing = options.find((o) => !known.rows.some((k) => k.id === o.subject));
@@ -112,7 +113,7 @@ export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, pol
 		treasury(pool, entity).snapshot(at),
 		pool.query(
 			`select b.id as business, b.state, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0)::bigint as contribution
-			from business b left join posting p on p.business = b.id where b.entity = $1 group by b.id, b.state order by b.id`,
+			from business b left join posting p on p.business = b.id where b.entity = $1 and not b.research group by b.id, b.state order by b.id`,
 			[entity],
 		),
 	]);

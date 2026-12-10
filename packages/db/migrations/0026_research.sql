@@ -19,6 +19,13 @@ create table idea (
 	check ((stage = 'archived') = (archived_reason is not null))
 );
 
+-- The research business: an idea has no business until Incubate creates the venture's, so its experiment and its
+-- loss-cap ceiling hang off one business per entity that control opens at the entity's first registration. It is not
+-- a venture: its state stays at the default, and no lifecycle moves it.
+alter table business add column research boolean not null default false;
+alter table business add constraint business_research_not_venture check (not research or state = 'incubating');
+create unique index business_one_research on business (entity) where research;
+
 -- G-41: a registered experiment keeps the fields it was registered with and the error rates control computed. A row
 -- with none of them is a bare experiment, as the treasury's fixtures insert; a registration sets them all.
 alter table experiment add column idea text references idea;
