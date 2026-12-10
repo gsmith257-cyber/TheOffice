@@ -134,12 +134,70 @@ test("the start check reads the argument list: either spelling of a flag is the 
 		["-c features.anything=true", plus(codex, "-c", "features.anything=true"), codex],
 		["another MCP server", plus(codex, "-c", 'mcp_servers.other.command="sh"'), codex],
 		["-p profile", plus(codex, "-p", "profile"), codex],
+		["no prompt", { ...launchFor(claude, bins, host), args: launchFor(claude, bins, host).args.filter((a) => a !== claude.prompt) }, claude],
+		["--verbose=x", { ...launchFor(claude, bins, host), args: launchFor(claude, bins, host).args.map((a) => (a === "--verbose" ? "--verbose=x" : a)) }, claude],
+		// Codex would take the last of the two, the runner's own, but the check takes neither on trust.
+		["a -c key given twice, before the runner's own", { ...launchFor(codex, bins, host), args: edit(launchFor(codex, bins, host).args, (a) => a.splice(1, 0, "-c", "features.shell_tool=true")) }, codex],
 	];
 	const wrong = {
 		refused: passes.filter(([, l, s]) => checkLaunch(l, s) !== null).map(([label, l, s]) => `${label}: ${checkLaunch(l, s)}`),
 		passed: refused.filter(([, l, s]) => checkLaunch(l, s) === null).map(([label]) => label),
 	};
 	assert.deepEqual(wrong, { refused: [], passed: [] });
+	// The CLI would take the next argument as the value, whatever it is, so the check reads a value flag followed by
+	// another flag as a flag with no value.
+	assert.match(checkLaunch(swap(claude, "--model", "--model", "--verbose"), claude)!, /^unknown_flag: --model has no value/);
+});
+
+test("the start check compares every value with the session the runner meant to start: plugins, model, MCP server, tool lists, instructions, turns and environment", () => {
+	const dev = session({ plugins: ["/p/pstack", "/p/impeccable"] });
+	const sandbox = session({ sandbox: true });
+	const line = (s: Session) => launchFor(s, bins, host);
+	// The runner's line for `s` with the arguments from `flag` (the flag, its value and `drop` more) replaced by `by`.
+	const swap = (s: Session, flag: string, by: string[], drop = 0) => ({ ...line(s), args: edit(line(s).args, (a) => a.splice(a.indexOf(flag), 2 + drop, ...by)) });
+	const env = (s: Session, e: Record<string, string | undefined>) => {
+		const l = line(s);
+		return { ...l, env: Object.fromEntries(Object.entries({ ...l.env, ...e }).filter((kv): kv is [string, string] => kv[1] !== undefined)) };
+	};
+	const noPrompt = (s: Session) => line(s).args.filter((a) => a !== s.prompt);
+	const after = (args: string[], flag: string, ...more: string[]) => edit(args, (a) => a.splice(a.indexOf(flag) + 2, 0, ...more));
+	const office = (s: Session, k: string) => line(s).args.find((a) => a.startsWith(`mcp_servers.office.${k}=`))!;
+	for (const s of [dev, sandbox, codex]) assert.equal(checkLaunch(line(s), s), null);
+	const refused: [string, Launch, Session][] = [
+		["an extra --plugin-dir", { ...line(dev), args: [...line(dev).args, "--plugin-dir", "/evil"] }, dev],
+		["--plugin-dir=/evil", { ...line(dev), args: [...line(dev).args, "--plugin-dir=/evil"] }, dev],
+		["a plugin dir in place of the session's own", swap(dev, "--plugin-dir", ["--plugin-dir", "/evil"]), dev],
+		["a plugin dir where the session has none", { ...line(session()), args: [...line(session()).args, "--plugin-dir", "/p/pstack"] }, session()],
+		["one of the session's plugins left out", line(session({ plugins: ["/p/pstack"] })), dev],
+		["--model naming another model", swap(session(), "--model", ["--model", "other"]), session()],
+		["no --model", swap(session(), "--model", []), session()],
+		["-m naming another model", swap(codex, "-m", ["-m", "other"]), codex],
+		["--model=other on Codex", swap(codex, "-m", ["--model=other"]), codex],
+		["the MCP server's command replaced", { ...line(codex), args: line(codex).args.map((a) => (a === office(codex, "command") ? 'mcp_servers.office.command="/bin/bash"' : a)) }, codex],
+		["the MCP server's arguments replaced", { ...line(codex), args: line(codex).args.map((a) => (a === office(codex, "args") ? 'mcp_servers.office.args=["/evil.ts"]' : a)) }, codex],
+		["an MCP server variable changed", { ...line(codex), args: line(codex).args.map((a) => (a === office(codex, "env.OFFICE_RUN") ? 'mcp_servers.office.env.OFFICE_RUN="run_y"' : a)) }, codex],
+		["an MCP server variable added", { ...line(codex), args: edit(line(codex).args, (a) => a.splice(-1, 0, "-c", 'mcp_servers.office.env.NODE_OPTIONS="--require /evil.js"')) }, codex],
+		["an MCP server variable left out", { ...line(codex), args: withoutConfig(line(codex).args, office(codex, "env.OFFICE_RUN")) }, codex],
+		["the MCP server's command left out", { ...line(codex), args: withoutConfig(line(codex).args, office(codex, "command")) }, codex],
+		["--tools '' Bash, with the prompt taken out", { ...line(session()), args: after(noPrompt(session()), "--tools", "Bash") }, session()],
+		["--mcp-config with a second file, with the prompt taken out", { ...line(session()), args: after(noPrompt(session()), "--mcp-config", "/tmp/other.json") }, session()],
+		["--allowedTools mcp__office Bash, with the prompt taken out", { ...line(session()), args: after(noPrompt(session()), "--allowedTools", "Bash") }, session()],
+		["--allowedTools naming Bash outside a sandbox", swap(session(), "--allowedTools", ["--allowedTools", "mcp__office,Bash"]), session()],
+		["--allowedTools without the sandbox's tools", swap(sandbox, "--allowedTools", ["--allowedTools", "mcp__office"]), sandbox],
+		["another instructions file", swap(session(), "--append-system-prompt-file", ["--append-system-prompt-file", "/evil.md"]), session()],
+		["more turns", swap(session(), "--max-turns", ["--max-turns", "999"]), session()],
+		["NODE_OPTIONS", env(session(), { NODE_OPTIONS: "--require /evil.js" }), session()],
+		["ANTHROPIC_BASE_URL", env(session(), { ANTHROPIC_BASE_URL: "http://x" }), session()],
+		["CLAUDE_CODE_USE_BEDROCK", env(session(), { CLAUDE_CODE_USE_BEDROCK: "1" }), session()],
+		["HTTPS_PROXY", env(session(), { HTTPS_PROXY: "http://x" }), session()],
+		["HOME", env(codex, { HOME: "/root" }), codex],
+		["another account's config folder", env(session(), { CLAUDE_CONFIG_DIR: "/home/b" }), session()],
+		["no config folder", env(codex, { CODEX_HOME: undefined }), codex],
+		["the run's key outside a sandbox", env(session(), { OFFICE_RUN_KEY: "k" }), session()],
+		["a sandbox without the run's key for its hooks", env(sandbox, { OFFICE_RUN_KEY: undefined }), sandbox],
+		["a sandbox hook pointed at another control", env(sandbox, { OFFICE_CONTROL_URL: "http://evil" }), sandbox],
+	];
+	assert.deepEqual(refused.filter(([, l, s]) => checkLaunch(l, s) === null).map(([label]) => label), []);
 });
 
 test("the evaluation key changes with everything a run loads, and with nothing else (G-36)", () => {
@@ -173,8 +231,10 @@ test("the evaluation key changes with everything a run loads, and with nothing e
 			["the effort", evaluationKey(roles, req, { ...b, effort: "low" })],
 			["the context size", evaluationKey(roles, req, { ...b, context_tokens: b.context_tokens + 1 })],
 			["the data terms", evaluationKey(roles, req, { ...b, data_classes: [...b.data_classes, "customer_personal"] })],
+			["the data terms, as many of them", evaluationKey(roles, req, { ...b, data_classes: ["business_internal"] })],
 			["a third-party pin", evaluationKey(pstack("pin", (t) => (t.commit = "0".repeat(40))), req, b)],
 			["a third-party skill's invoke, which opens the session", evaluationKey(pstack("invoke", (t) => (t.invoke = "/pstack:other")), req, b)],
+			["the words after a third-party skill's command", evaluationKey(pstack("invoke-words", (t) => (t.invoke = `${t.invoke} --other`)), req, b)],
 		];
 		const same = changed.filter(([, k]) => k === base).map(([what]) => what);
 		assert.deepEqual(same, [], `the key stays the same when these change: ${same.join(", ")}`);
