@@ -878,7 +878,7 @@ test("N-a: two moves at once never close a loop, a move and a child insert at on
 		}
 	};
 	const move = (c: pg.ClientBase, task: string, parent: string) => c.query("update task set parent = $1 where id = $2", [parent, task]);
-	const insert = (c: pg.ClientBase, parent: string) => c.query("insert into task (id, business, task_type, owner_role, deadline, priority, parent) select $1, business, task_type, owner_role, deadline, 'P2', $2 from task where id = $2", [newId("task"), parent]);
+	const insert = (c: pg.ClientBase, parent: string, id = newId("task")) => c.query("insert into task (id, business, task_type, owner_role, deadline, priority, parent) select $1, business, task_type, owner_role, deadline, 'P2', $2 from task where id = $2", [id, parent]);
 	// RV1-b: A under B and B under A at once. The second move waits for the first, then finds the loop.
 	const [a, b] = [await open(), await open()];
 	let [t1, t2] = [await begin(s.admin), await begin(s.admin)];
@@ -907,6 +907,51 @@ test("N-a: two moves at once never close a loop, a move and a child insert at on
 		} finally {
 			await end(t1, t2);
 		}
+	}
+	// Two crossing moves held at the fan_out_limit read until both have started: without one lock for every move, each
+	// holds its new parent's lock and waits for the other's subtree, a deadlock. With it, one runs, and the other then
+	// waits for its commit and finds the loop (plant Na1).
+	const [m, n] = [await open(), await open()];
+	const gate = await s.admin.connect();
+	[t1, t2] = [await begin(s.admin), await begin(s.admin)];
+	try {
+		await gate.query("begin");
+		await gate.query("lock table fan_out_limit in access exclusive mode");
+		const moves = [move(t1, m, n), move(t2, n, m)];
+		assert.deepEqual([await waits(moves[0]!), await waits(moves[1]!)], ["waiting", "waiting"]);
+		await gate.query("commit");
+		// Past the deadlock timeout, so a deadlock would have ended one of them by now.
+		const state = [await waits(moves[0]!, 1500), await waits(moves[1]!, 1500)];
+		assert.deepEqual([...state].sort(), ["settled", "waiting"]);
+		const won = state.indexOf("settled");
+		await moves[won];
+		await [t1, t2][won]!.query("commit");
+		await assert.rejects(moves[1 - won]!, /fan_out_cap cycle/);
+	} finally {
+		await gate.query("rollback").catch(() => {});
+		gate.release();
+		await end(t1, t2);
+	}
+	// A child C committed under the moved root while the move waits for the root's lock is not in the snapshot the move's
+	// first walk began with. The walk repeats until it finds no task it has not locked, so it holds C's lock too: a
+	// grandchild under C, which the move puts at level 4, waits for the move and is then refused (plant Na3).
+	const [q, r] = [await open(), await open()];
+	const c3 = newId("task");
+	let t3: pg.PoolClient | undefined;
+	[t1, t2] = [await begin(s.admin), await begin(s.control)];
+	try {
+		await insert(t2, r, c3);
+		const mv = move(t1, r, q);
+		assert.equal(await waits(mv), "waiting");
+		await t2.query("commit");
+		await mv;
+		t3 = await begin(s.control);
+		const grandchild = insert(t3, c3);
+		assert.equal(await waits(grandchild), "waiting");
+		await t1.query("commit");
+		await assert.rejects(grandchild, /fan_out_cap tree_depth/);
+	} finally {
+		await end(t1, t2, ...(t3 ? [t3] : []));
 	}
 	// A loop written while the trigger was off: an insert under it is refused, not walked until a timeout.
 	const [d, e] = [await open(), await open()];
