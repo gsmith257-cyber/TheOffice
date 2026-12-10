@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import pg from "pg";
-import { type IdeaId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
+import { type BusinessId, type IdeaId, type LegalEntityId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { EventKey, Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { test } from "../../db/db-test.ts";
@@ -77,6 +77,12 @@ async function pitched(idea: IdeaId): Promise<IdeaId> {
 	await s.admin.query("update idea set stage = 'pitch' where id = $1", [idea]);
 	return idea;
 }
+// A venture in a lifecycle state, operating unless named. A capital option may expand only an operating venture.
+async function venture(entity: LegalEntityId, state = "operating"): Promise<BusinessId> {
+	const id = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, $3, $3)", [id, entity, state]);
+	return id;
+}
 // Another entity, whose ideas and experiments meet only its own work-in-progress limits, with the same roles.
 async function company() {
 	const c = await world(s);
@@ -138,7 +144,7 @@ const pitch = (subject: string, commitment: number, low: number, base: number, h
 test("Result: the research lead registers the example experiment, and the CEO receives a ranked memo that includes holding cash", async () => {
 	await fund(w, 30_000, T0);
 	const idea = await modeled();
-	const biz = await w.business();
+	const biz = await venture(w.entity);
 	const r = registration(idea);
 	const reg = ok(await registerExperiment(s.control, lead, operating, r, T1));
 	// The $280 test of six sales, $30 against $90: 9.7% and 9.6% in the research spec's table.
@@ -157,7 +163,7 @@ test("Result: the research lead registers the example experiment, and the CEO re
 	assert.equal(await events("experiment.registered"), 1);
 
 	await pitched(idea);
-	// The CEO's memo: a pitch for the digest, and expanding the business at a loss. The digest expects
+	// The CEO's memo: a pitch for the digest, and expanding the operating venture at a loss. The digest expects
 	// 0.3 x -$100 + 0.5 x $150 + 0.2 x $400 = $125 on $100 committed; the expansion -$62 on $50.
 	const options = [pitch(biz, 5_000, -20_000, -2_000, 4_000), pitch(idea, 10_000, -10_000, 15_000, 40_000)];
 	const memo = ok(await draftCapitalMemo(s.control, w.entity, operating, options, T1));
@@ -206,26 +212,18 @@ test("a capital option for an idea needs the idea in Pitch: options come from Pi
 	assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(idea, 1_000, 0, 0, 0)], T1)).options.map((o) => o.subject), [idea]);
 });
 
-test("a capital option for a venture needs it current: incubating, operating, watch or turnaround", async () => {
+test("a capital option for a venture needs it operating: expansion is a tranche release on an operating venture", async () => {
 	const { w: c, ceo: boss } = await company();
-	const venture = async (state: string) => {
-		const id = newId("business");
-		await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, $3, $3)", [id, c.entity, state]);
-		return id;
-	};
-	for (const state of ["incubating", "operating", "watch", "turnaround"]) {
-		const biz = await venture(state);
-		assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(biz, 1_000, 0, 2_000, 0)], T1)).options.map((o) => o.subject), [biz], state);
-	}
-	for (const state of ["winding_down", "commercially_closed", "financially_closed"]) {
-		const biz = await venture(state);
-		assert.deepEqual(await draftCapitalMemo(s.control, c.entity, operating, [pitch(biz, 1_000, 0, 2_000, 0)], T1), { ok: false, reason: "not_current", field: biz }, state);
-	}
-	// The filing drafts again, so a venture that starts winding down after the draft is refused there too.
-	const biz = await venture("operating");
+	const biz = await venture(c.entity);
 	const options = [pitch(biz, 1_000, 0, 2_000, 0)];
 	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, options, T1));
-	await s.admin.query("update business set state = 'winding_down' where id = $1", [biz]);
+	assert.deepEqual(memo.options.map((o) => o.subject), [biz]);
+	for (const state of ["incubating", "watch", "turnaround", "winding_down", "commercially_closed", "financially_closed"]) {
+		const other = await venture(c.entity, state);
+		assert.deepEqual(await draftCapitalMemo(s.control, c.entity, operating, [pitch(other, 1_000, 0, 2_000, 0)], T1), { ok: false, reason: "not_current", field: other }, state);
+	}
+	// The filing drafts again, so a venture that moves to watch after the draft is refused there too.
+	await s.admin.query("update business set state = 'watch' where id = $1", [biz]);
 	const filing = { options, ranking: memo.ranking.map((o) => o.subject), review: memo.review?.event ?? null };
 	assert.deepEqual(await fileCapitalMemo(s.control, boss, operating, filing, T1), { ok: false, reason: "not_current", field: biz });
 });
@@ -233,7 +231,7 @@ test("a capital option for a venture needs it current: incubating, operating, wa
 test("the CEO's memo is drafted inside the filing transaction, so a review committed meanwhile makes it stale", async () => {
 	const { w: c, ceo: boss } = await company();
 	await fund(c, 30_000, T0);
-	const options = [pitch(await c.business(), 1_000, 0, 2_000, 0)];
+	const options = [pitch(await venture(c.entity), 1_000, 0, 2_000, 0)];
 	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, options, T1));
 	await whileHeld(async (pool, held) => {
 		const filing = fileCapitalMemo(pool, boss, operating, { options, ranking: memo.ranking.map((o) => o.subject), review: memo.review!.event }, T1);
@@ -318,7 +316,7 @@ test("the draft reads in one snapshot, so a posting committed while it reads is 
 test("V5: only incubating ventures count against the live-pilot limit", async () => {
 	const { w: c, lead: l } = await company();
 	await fund(c, 30_000, T0);
-	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Operating', 'operating')", [newId("business"), c.entity]);
+	await venture(c.entity);
 	const idea = await pitched(await modeled(DIGEST, l));
 	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(idea, 1_000, 0, 2_000, 0)], T1));
 	assert.deepEqual(memo.live_pilots, { limit: operating.loop.wip.live_pilots, incubating: 0 });
@@ -548,7 +546,7 @@ test("Test is entered only by registering an experiment: a move names Model or a
 
 test("the capital memo is filed only by the CEO, in the computed order, with holding cash and the latest treasury review", async () => {
 	const idea = await pitched(await modeled());
-	const biz = await w.business();
+	const biz = await venture(w.entity);
 	const options = [pitch(idea, 10_000, -10_000, 15_000, 40_000), pitch(biz, 5_000, -20_000, -2_000, 4_000)];
 	const memo = ok(await draftCapitalMemo(s.control, w.entity, operating, options, T1));
 	const order = memo.ranking.map((o) => o.subject);

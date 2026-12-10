@@ -12,7 +12,7 @@ import { actingAs, append, archive, type Ctx, type Db, Refusal, type ResearchPol
 
 // One case of an option: the incremental operating cash over the forecast window, and its probability.
 export type Case = { cash_cents: number; probability_bps: number };
-// A proposed tranche, from a pitch (an idea) or for expanding a current venture (a business).
+// A proposed tranche, from a pitch (an idea) or for expanding an operating venture (a business).
 export type Option = {
 	subject: string;
 	commitment_cents: number;
@@ -110,12 +110,9 @@ export type CapitalMemo = {
 	ranking: Ranked[];
 };
 
-// A current venture: one in the lifecycle's live states (docs/spec/03-domain-model.md#venture-lifecycle), not winding
-// down or closed.
-const CURRENT = ["incubating", "operating", "watch", "turnaround"];
-
 // The memo the CEO receives, read on c. Every number is read: the treasury's state, the latest treasury.reviewed event,
-// and the ledger's postings. An option names an idea in Pitch or a current venture to expand.
+// and the ledger's postings. An option names an idea in Pitch or an operating venture to expand: expansion is a tranche
+// release on an `operating` venture (docs/spec/03-domain-model.md#venture-lifecycle).
 async function draftOn(c: Db, entity: LegalEntityId, policy: ResearchPolicy, options: Option[], at: Instant): Promise<CapitalMemo> {
 	const known = await c.query(
 		`select id, stage, null as state from idea where entity = $1 and id = any($2::text[])
@@ -126,7 +123,7 @@ async function draftOn(c: Db, entity: LegalEntityId, policy: ResearchPolicy, opt
 		const k = known.rows.find((r) => r.id === o.subject);
 		if (!k) throw new Refusal<CapitalReason>("unknown_subject", o.subject);
 		if (k.stage !== null && k.stage !== "pitch") throw new Refusal<CapitalReason>("not_in_pitch", o.subject);
-		if (k.state !== null && !CURRENT.includes(k.state)) throw new Refusal<CapitalReason>("not_current", o.subject);
+		if (k.state !== null && k.state !== "operating") throw new Refusal<CapitalReason>("not_current", o.subject);
 	}
 	const review = (await c.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity])).rows[0];
 	const { state, policy: money } = await stateOn(c, entity, at);
