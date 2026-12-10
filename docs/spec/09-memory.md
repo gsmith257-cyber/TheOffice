@@ -40,7 +40,7 @@ A scope is a directory. Access follows the directory.
 | Directory | Published by | Read by |
 |---|---|---|
 | `tasks/task_<id>/` | the assigned role | that role and its supervisor |
-| `roles/<role>/` | members of the role, verified by their supervisors | members of the role |
+| `roles/<role>/` | members of the role, verified by their supervisors | members of the role and their supervisors. A GM supervises only its own business's workers, so it reads a `roles/worker/` claim, by its path, only when one of them wrote it. |
 | `ventures/biz_<id>/` | the GM and the business's other roles, verified by its director or the CEO | roles of that business and their supervisors |
 | `departments/<department>/` | the department's lead and its staff, verified by the lead or the CEO | department members and authorized case participants |
 | `library/<kind>/` | the item's author, approved by a reviewer of its kind, as the [company library](19-company-library.md) says | every role |
