@@ -1437,3 +1437,22 @@ test("SF-1: open refuses a child under a parent of another business, so a busine
 	const wide = [await opened(await note(x, gmX, gmX, rootCeo)), await opened(await note(y, gmY, ceo, rootCeo))];
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[rootY, rootCeo, ...kids, ...wide]]);
 });
+
+// PR-12b fix round 5 (rv3 SF-2, probe RV3-5, plant Q2): the daily cap counts a role's tasks in the control plane's local
+// day. A task.created event's time is the database's clock, not the injected one, so the zone comes from the real UTC
+// hour: UTC+14 from 10:00 UTC, whose day is already the next UTC day, else UTC-12, whose day is still the last one.
+test("SF-2: the daily cap counts the tasks a role created in the control plane's local day where that is not the UTC day", async () => {
+	const tz = new Date().getUTCHours() >= 10 ? "Etc/GMT-14" : "Etc/GMT+12";
+	const today = dayOf(Date.now(), tz);
+	assert.notEqual(today, new Date().toISOString().slice(0, 10), tz);
+	const x = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Far Shop', 'operating')", [x, w.entity]);
+	const [gm, w1] = [await role(x, "gm"), await role(x, "worker")];
+	const far = taskControl({ ...tcConfig(), tz, caps: { tasks_per_role_per_day: 2, open_tasks_per_role: 100 } });
+	const seen: (string | undefined)[] = [];
+	for (let i = 0; i < 3; i++) seen.push(refusal(await far.open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() })));
+	assert.deepEqual(seen, ["ok", "ok", "fan_out_cap"]);
+	const last = (await events("task.capped")).at(-1);
+	assert.deepEqual([last.cap, last.role, last.day], ["tasks_per_role_per_day", gm, today]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
+});
