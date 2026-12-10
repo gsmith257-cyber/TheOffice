@@ -94,7 +94,7 @@ alter table ticket add check ((state = 'closed') = (verified_by is not null) and
 -- SOD-11 and G-54: the developer who wrote the fix never verifies it. `fixers` is every role that claimed the ticket,
 -- kept by ticket_rules(); office_control cannot write it.
 alter table ticket add check (verified_by is null or verified_by <> all (fixers));
--- An S1 is a P0 task's work from triage until its fix ships. Control opens the task when it files the S1.
+-- An S1 is a P0 task's work from triage until QA closes it. Control opens the task when it files the S1.
 alter table ticket add check (severity <> 'S1' or state not in ('triaged', 'in_progress', 'in_review') or p0_task is not null);
 create index ticket_board on ticket (business, state);
 -- The board marks a task P0 when a ticket links it as its P0 task.
