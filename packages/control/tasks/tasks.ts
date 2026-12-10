@@ -52,15 +52,16 @@ async function scoped(q: pg.Pool, entity: string, on: { business: string | null 
 }
 
 // The roles a task names, its owner and its creator, exist and are of the task's entity. A role over a business is its
-// business's entity's. A role over no business has no entity of record, so it passes: the briefing loader and the
-// watchdog scope its work by the entity that opened each task.
-async function rolesIn(q: pg.Pool, entity: string, roles: readonly (string | null)[]): Promise<Refusal | null> {
+// business's entity's, and owns or creates only that business's tasks. A role over no business has no entity of
+// record, so it passes: the briefing loader and the watchdog scope its work by the entity that opened each task.
+async function rolesIn(q: pg.Pool, x: { entity: string; business: string | null }, roles: readonly (string | null)[]): Promise<Refusal | null> {
 	const ids = roles.filter((r): r is string => r !== null);
-	const found = new Map((await q.query("select r.id, b.entity from role r left join business b on b.id = r.business where r.id = any($1)", [ids])).rows.map((r) => [r.id as string, r.entity as string | null]));
+	const found = new Map((await q.query("select r.id, r.business, b.entity from role r left join business b on b.id = r.business where r.id = any($1)", [ids])).rows.map((r) => [r.id as string, r]));
 	for (const id of ids) {
-		if (!found.has(id)) return refuse("unknown_role", `no role ${id}`);
-		const of = found.get(id);
-		if (of && of !== entity) return refuse("entity_mismatch", `role ${id} belongs to ${of}, not ${entity}`);
+		const r = found.get(id);
+		if (!r) return refuse("unknown_role", `no role ${id}`);
+		if (r.entity && r.entity !== x.entity) return refuse("entity_mismatch", `role ${id} belongs to ${r.entity}, not ${x.entity}`);
+		if (r.business && r.business !== x.business) return refuse("business_mismatch", `role ${id} is over ${r.business}, so it owns and creates no task ${x.business ? `of ${x.business}` : "outside any business"}`);
 	}
 	return null;
 }
@@ -198,7 +199,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null) ?? (await rolesIn(pool, x.entity, [x.owner, x.creator])) ?? (await missedReview(x));
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null) ?? (await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
 		if (wrong) return wrong;
 		const task = newId("task");
 		let hits: Hit[];
@@ -236,7 +237,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
 		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (await rolesIn(pool, x.entity, [x.owner, x.creator])) ?? (await missedReview(x));
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
 		if (wrong) return wrong;
 		const task = newId("task");
 		const at = { ...x, type: "adhoc" };
