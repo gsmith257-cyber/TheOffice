@@ -93,6 +93,8 @@ test("Unit: a cycle past its deadline records cycle.missed and alerts the cycle 
 	// The next day's run completes on time, and the alert clears.
 	const next = at(zoned("2026-12-10", "00:00", TZ));
 	assert.deepEqual((await w.l.complete("reconcile.daily", null, next, { matched: 3, suspense: [] }, at(zoned("2026-12-10", "06:00", TZ)))).ok, true);
+	// A run recorded completed takes no later output.
+	assert.deepEqual(await w.l.complete("reconcile.daily", null, next, { matched: 4, suspense: [] }, at(zoned("2026-12-10", "07:30", TZ))), { ok: false, reason: "already_recorded" });
 	const later = await w.l.watch(at(zoned("2026-12-10", "08:00", TZ)));
 	assert.equal(later.cleared.length, 1);
 	assert.deepEqual((await loopStatus(consolePool, w.entity)).alerts, []);
