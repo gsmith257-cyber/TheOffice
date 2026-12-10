@@ -5,7 +5,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { dayAfter } from "./cases.ts";
 import { CHECK_IDS, CHECKS } from "./checks.ts";
 import { loadLibrary, placeholders, render, sha256, sourceConfirmed, TemplateError, templateConfirmed } from "./library.ts";
-import { decides, evaluate, LAUNCH, lint, loadPlaybooks, mergePatch, ref, runCheck } from "./playbook.ts";
+import { decides, evaluate, LAUNCH, lint, loadPlaybooks, mergePatch, passedUnder, ref, runCheck } from "./playbook.ts";
 import { offerDigest, type Venture } from "./venture.ts";
 
 const lib = loadLibrary();
@@ -81,7 +81,7 @@ test("Live: a source or template is confirmed exactly while counsel's record has
 	}
 });
 
-test("A decision names reviewed playbooks at their versions in force, with the outcome they give: a case playbook's own, and for a launch case its gate run's record of the case's digest", () => {
+test("A case decision names reviewed case playbooks at their versions in force, with the outcome the playbook states, and no case playbook decides a launch case", () => {
 	const billing = { reason: "billing_country_outside_checkout_countries" };
 	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: ["case.billing_country@1"] }), true);
 	assert.equal(decides(pbs, billing, { outcome: "allow", playbooks: ["case.billing_country@1"] }), false, "its playbook states block");
@@ -90,19 +90,20 @@ test("A decision names reviewed playbooks at their versions in force, with the o
 	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: [] }), false, "no playbook named");
 	assert.equal(decides(pbs, { reason: "refund_policy_question" }, { outcome: "block", playbooks: ["case.billing_country@1"] }), false, "another trigger");
 
-	const launch = { reason: LAUNCH, offer_digest: "d1" };
-	const refs = pbs.launch.map(ref);
-	const passed = { offer_digest: "d1", rehearsal: "rehearsal_1", failures: [] };
-	const failed = { ...passed, failures: [{ check: "refund_policy", reason: "processor_differs" }] };
-	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs, launch: passed }), true);
-	assert.equal(decides(pbs, launch, { outcome: "block", playbooks: refs, launch: failed }), true);
-	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs, launch: failed }), false, "its run failed");
-	assert.equal(decides(pbs, launch, { outcome: "block", playbooks: refs, launch: passed }), false, "its run passed");
-	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs }), false, "no gate run's record");
-	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: refs, launch: { ...passed, offer_digest: "d2" } }), false, "a record of another digest");
-	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: ["case.billing_country@1"], launch: passed }), false, "a case playbook");
-	assert.equal(decides(pbs, launch, { outcome: "allow", playbooks: pbs.launch.map((p) => `${p.id}@${p.version + 1}`), launch: passed }), false, "versions not in force");
-	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: refs, launch: failed }), false, "launch playbooks decide only a launch case");
+	assert.equal(decides(pbs, billing, { outcome: "block", playbooks: pbs.launch.map(ref) }), false, "launch playbooks decide no case");
+	for (const outcome of ["allow", "block"]) assert.equal(decides(pbs, { reason: LAUNCH }, { outcome, playbooks: pbs.launch.map(ref) }), false, "a launch case");
+});
+
+test("G-49: a gate run's record of the digest passes every playbook its checks ran under, at the version they name, and nothing when a check failed or the record is of another digest", () => {
+	const { applied } = evaluate(base("digital"), lib, pbs);
+	const record = { offer_digest: "d1", rehearsal: "rehearsal_1", checks: applied, failures: [] };
+	assert.deepEqual(passedUnder(record, "d1"), applied.map((a) => ref({ id: a.playbook, version: a.version })));
+	assert.deepEqual(passedUnder({ ...record, checks: applied.map((a) => ({ ...a, version: a.version + 1 })) }, "d1"), applied.map((a) => ref({ id: a.playbook, version: a.version + 1 })), "the versions it ran under, not today's");
+	assert.deepEqual(passedUnder(record, "d2"), [], "a record of another digest");
+	assert.deepEqual(passedUnder({ ...record, failures: [{ check: "refund_policy", reason: "processor_differs" }] }, "d1"), [], "a check failed");
+	for (const failures of [null, "", "[]", { length: 0 }, undefined]) assert.deepEqual(passedUnder({ ...record, failures }, "d1"), [], `failures ${JSON.stringify(failures)} is no list`);
+	for (const checks of [null, "all", undefined, [null, 1]]) assert.deepEqual(passedUnder({ ...record, checks }, "d1").filter((r) => pbs.launch.some((p) => ref(p) === r)), [], `checks ${JSON.stringify(checks)}`);
+	assert.deepEqual(passedUnder(null, "d1"), []);
 });
 
 test("A review date is the UTC day the given number of days after the instant", () => {

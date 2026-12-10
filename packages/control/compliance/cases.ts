@@ -1,17 +1,19 @@
 // Compliance cases on Postgres, as office_control (docs/spec/03-domain-model.md#compliance-case-lifecycle, G-48).
 // A case's facts are its case.opened payload. Opening a case that names an affected action kind holds that action
 // class for the business in the same transaction; the hold.placed payload names the case. Every call acts only on a
-// case of its own entity. An open case is decided only under reviewed playbooks that match it, with the outcome they
-// give, and a referred case only by the human decision the owner records. Allow and allow with conditions release the
-// case's holds and record the conditions on the release; block and a referral keep them. A decided case reopens at its
-// review date and when a source it cites changes, and holds its action again.
+// case of its own entity, and opens one only on a business of it. An open case is decided only under reviewed
+// playbooks that match it, with the outcome they give, and a referred case only by the human decision the owner
+// records. A launch case is neither: only a gate run decides one (gate.ts), so these calls refuse to decide or refer
+// it. Allow and allow with conditions release the case's holds and record the conditions on the release; block and a
+// referral keep them. A decided case reopens at its review date and when a source it cites changes, and holds its
+// action again.
 //
 // Lock order: every transaction calls lock_chain_heads() first (docs/spec/17-audit-and-transcripts.md).
 import type pg from "pg";
 import type { ActionKind } from "../../core/authority/kinds.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { decides, IN_FORCE } from "./playbook.ts";
+import { decides, IN_FORCE, LAUNCH } from "./playbook.ts";
 
 export type Db = pg.PoolClient;
 // Who acts: policy's automatic case work runs as the compliance role, which may place and release compliance holds.
@@ -21,8 +23,11 @@ export type Outcome = "allow" | "allow_with_conditions" | "block";
 // What a case records (docs/spec/11-legal-compliance.md#one-role-several-playbooks). `reason` is its trigger, which a
 // case playbook matches; `authorities` are the sources it cites, by id in playbooks/sources.json.
 export type Facts = { reason: string; activity: string; authorities: readonly string[]; affected: ActionKind | null; review_on: string } & Record<string, unknown>;
+// Who a referral goes to, and so who makes the human decision on it.
+const REFEREES = ["counsel", "accountant", "owner"] as const;
+export type Referee = (typeof REFEREES)[number];
 // The human decision on a referred case: who decided it, by name, and the day. The owner records it.
-export type HumanDecision = { by: "counsel" | "accountant" | "owner"; name: string; decided_on: string };
+export type HumanDecision = { by: Referee; name: string; decided_on: string };
 // An open case's decision names the reviewed playbooks it applied, as `id@version`; a referred case's, the human one.
 export type Decision = { outcome: Outcome; conditions: readonly string[]; review_on: string } & ({ playbooks: readonly string[] } | { human: HumanDecision }) & Record<string, unknown>;
 
@@ -30,39 +35,46 @@ export type Decision = { outcome: Outcome; conditions: readonly string[]; review
 export const dayAfter = (at: Instant, days: number): string => new Date(Date.parse(at) + days * 86_400_000).toISOString().slice(0, 10);
 
 export class CaseRefused extends Error {
-	readonly reason: "unknown_case" | "wrong_state" | "no_matching_playbook" | "no_human_decision";
+	readonly reason: "unknown_case" | "unknown_business" | "wrong_state" | "launch_case" | "wrong_referral" | "no_matching_playbook" | "no_human_decision";
 	constructor(reason: CaseRefused["reason"], id: string) {
-		super(`${reason}: case ${id}`);
+		super(`${reason}: ${id}`);
 		this.reason = reason;
 	}
 }
 
-// A human decision on a case referred to `to`, recorded at `at`: by that person, with a name, on a real calendar day no
-// later than the day `at` falls on anywhere on Earth (UTC+14), since an entity has no time zone yet.
-const isHuman = (h: unknown, to: unknown, at: Instant): h is HumanDecision => {
+// The calendar day an instant falls on `hours` east of UTC.
+const dayAt = (t: number, hours: number): string => new Date(t + hours * 3_600_000).toISOString().slice(0, 10);
+
+// A human decision on a case referred to `referral.to` at `referral.at`, recorded at `at`: by that person, with a name,
+// on a real calendar day from the day of the referral to the day of the record, each as days anywhere on Earth
+// (UTC-12 and UTC+14), since an entity has no time zone yet.
+const isHuman = (h: unknown, referral: { to: unknown; at: unknown } | undefined, at: Instant): h is HumanDecision => {
 	const x = h as Record<keyof HumanDecision, unknown> | null | undefined;
 	const on = x?.decided_on;
 	const day = Date.parse(`${on}T00:00:00.000Z`);
 	return (
 		!!x &&
-		["counsel", "accountant", "owner"].includes(x.by as string) &&
-		x.by === to &&
+		!!referral &&
+		REFEREES.includes(x.by as Referee) &&
+		x.by === referral.to &&
 		typeof x.name === "string" &&
 		x.name.trim() !== "" &&
 		!Number.isNaN(day) &&
 		new Date(day).toISOString().slice(0, 10) === on &&
-		day <= Date.parse(at) + 14 * 3_600_000
+		on >= dayAt(Date.parse(String(referral.at)), -12) &&
+		on <= dayAt(Date.parse(at), 14)
 	);
 };
 
 // Why the acting role may not make this decision on a case in this state, or null when it may. The owner is the role
 // named owner, as the authority's hold release reads it: roles carry no entity, and load() checked the case's.
 async function refusal(c: Db, ctx: Ctx, id: string, k: Row, d: Decision, at: Instant): Promise<CaseRefused["reason"] | null> {
+	if (k.facts.reason === LAUNCH) return "launch_case";
 	if (k.state === "decided") return "wrong_state";
 	if (k.state === "open") return decides(IN_FORCE, k.facts, d) ? null : "no_matching_playbook";
 	const owner = (await c.query("select from role where id = $1 and name = 'owner'", [ctx.role])).rowCount === 1;
-	const to = (await c.query("select payload ->> 'to' as to from event where type = 'case.referred' and payload ->> 'case' = $1 order by seq desc limit 1", [id])).rows[0]?.to;
-	return owner && isHuman(d.human, to, at) ? null : "no_human_decision";
+	const referral = (await c.query("select payload ->> 'to' as to, payload ->> 'at' as at from event where type = 'case.referred' and payload ->> 'case' = $1 order by seq desc limit 1", [id])).rows[0];
+	return owner && isHuman(d.human, referral, at) ? null : "no_human_decision";
 }
 
 export async function tx<T>(pool: pg.Pool, body: (c: Db) => Promise<T>): Promise<T> {
@@ -81,7 +93,7 @@ export async function tx<T>(pool: pg.Pool, body: (c: Db) => Promise<T>): Promise
 	}
 }
 
-async function append(c: Db, ctx: Ctx, type: string, business: BusinessId | null, payload: object): Promise<void> {
+export async function append(c: Db, ctx: Ctx, type: string, business: BusinessId | null, payload: object): Promise<void> {
 	await c.query("select append_event($1, $2, $3, $4, $5, $6::jsonb, $7)", [newId("event"), type, ctx.entity, business, ctx.policyVersion, JSON.stringify(payload), ctx.role]);
 }
 
@@ -109,6 +121,7 @@ async function load(c: Db | pg.Pool, entity: LegalEntityId, id: string, lock: bo
 export const caseState = async (c: Db | pg.Pool, entity: LegalEntityId, id: string): Promise<CaseState> => (await load(c, entity, id, false)).state;
 
 export async function openCase(c: Db, ctx: Ctx, business: BusinessId, facts: Facts, at: Instant): Promise<{ case: string; hold: string | null }> {
+	if ((await c.query("select from business where id = $1 and entity = $2", [business, ctx.entity])).rowCount !== 1) throw new CaseRefused("unknown_business", business);
 	const id = newId("compliance_case");
 	await c.query("insert into compliance_case (id, business, review_on) values ($1, $2, $3)", [id, business, facts.review_on]);
 	await append(c, ctx, "case.opened", business, { case: id, ...facts });
@@ -131,12 +144,15 @@ export async function decideCase(c: Db, ctx: Ctx, id: string, d: Decision, at: I
 	}
 }
 
-// A referral goes to counsel or the owner as an owner exception; the action stays held until the human decision.
-export async function referCase(c: Db, ctx: Ctx, id: string, r: { to: "counsel" | "accountant" | "owner"; reason: string }, at: Instant): Promise<void> {
+// A referral goes to counsel, the accountant or the owner as an owner exception; the action stays held until the human
+// decision. It records when it was made, the earliest day that decision may carry.
+export async function referCase(c: Db, ctx: Ctx, id: string, r: { to: Referee; reason: string }, at: Instant): Promise<void> {
 	const k = await load(c, ctx.entity, id, true);
+	if (k.facts.reason === LAUNCH) throw new CaseRefused("launch_case", id);
+	if (!REFEREES.includes(r.to)) throw new CaseRefused("wrong_referral", id);
 	if (k.state !== "open") throw new CaseRefused("wrong_state", id);
 	await c.query("update compliance_case set state = 'referred' where id = $1", [id]);
-	await append(c, ctx, "case.referred", k.business, { case: id, ...r });
+	await append(c, ctx, "case.referred", k.business, { case: id, to: r.to, reason: r.reason, at });
 	const ox = newId("owner_exception");
 	const act = `decide compliance case ${id} with ${r.to}: ${r.reason}`;
 	await c.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3, $4)", [ox, k.business, new Date(Date.parse(at) + 7 * 86_400_000).toISOString(), act]);

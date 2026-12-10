@@ -1,7 +1,8 @@
 // G-51: a sale billed outside the checkout countries is refunded, and the case PR-10 opened for it is decided by its
 // playbook (playbooks/cases.json, case.billing_country). Compliance submits the refund itself, for what the charge has
 // left, through the ordinary approval path: the routed approver decides it as any refund, so no person files it and
-// no one skips approval. A refund the authority refuses leaves the case open for the next run. The authority checks
+// no one skips approval. A refund the authority refuses, or a charge the processor has not reported, leaves the case
+// open for the next run. The authority checks
 // what is left again when it records the refund, so two runs at once submit one refund, and a case another run
 // decided meanwhile is left as that run decided it. A refund another run's refund made too large is no refusal: the
 // decision names the refund that covers the charge.
@@ -34,20 +35,28 @@ export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, 
 		[ctx.entity, pb.trigger],
 	);
 	const review_on = dayAfter(o.at, pb.review_days);
-	const left = async (k: { business: BusinessId; charge: string }) => (await refundLeft(pool, ctx.entity, k.business, k.charge)) ?? 0;
+	const left = (k: { business: BusinessId; charge: string }) => refundLeft(pool, ctx.entity, k.business, k.charge);
 	for (const k of open.rows) {
 		let refund: { request: ActionRequestId; amount_cents: number } | null = null;
 		const amount = await left(k);
+		// A charge the processor has not reported has nothing known to refund, so its case waits open for it.
+		if (amount === null) {
+			run.refused.push({ case: k.id, reason: "unknown_charge" });
+			continue;
+		}
 		if (amount > 0) {
 			const r = await a.submit({ requester: ctx.role, task: o.task(k.business), draft: { kind: "refund", entity: ctx.entity, business: k.business, charge: k.charge, amount_cents: amount, expires_at: o.expires_at }, at: o.at });
 			if (r.ok) {
 				refund = { request: r.value.request, amount_cents: amount };
 				run.submitted.push({ case: k.id, ...refund });
-			} else if (r.reason !== "refund_above_charge" || (await left(k)) > 0) {
-				run.refused.push({ case: k.id, reason: r.reason });
-				continue;
+			} else {
+				// Unless another run's refund, recorded since, covers the charge, the case waits open for the next run.
+				const now = r.reason === "refund_above_charge" ? await left(k) : null;
+				if (now === null || now > 0) {
+					run.refused.push({ case: k.id, reason: r.reason });
+					continue;
+				}
 			}
-			// Otherwise another run's refund, recorded since, covers the charge.
 		}
 		const covering = refund ? [] : (await pool.query<{ id: string }>(COVERING, [k.business, k.charge])).rows.map((r) => r.id);
 		const conditions = [refund ? `refund ${refund.request} returns ${refund.amount_cents} cents to ${k.charge}` : `${k.charge} has nothing left to refund${covering.length ? `: ${covering.join(", ")} covers it` : ""}`];

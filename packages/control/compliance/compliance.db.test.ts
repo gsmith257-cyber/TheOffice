@@ -591,6 +591,8 @@ test("G-51: a case whose charge the processor never reported stays open with the
 	await w.deliver(w.fake.refundedDelivery(sale.charge));
 	await postProcessorEvents(w.db, w.ctx, offerOf);
 	assert.equal(ok(await w.ex.execute(request.cap)).state, "failed");
+	ok(await w.a.claimed({ request: request.request }));
+	assert.deepEqual(ok(await w.a.finish({ request: request.request, at: T1 })), { state: "failed" });
 	const run = await refundCountryCases(s.control, w.cx, w.a, o);
 	assert.deepEqual([run.submitted, run.decided, run.refused.map((r) => r.case)], [[], [id], [unreported.case]]);
 	assert.deepEqual((await events(w, "case.decided", id)).map((d) => d.conditions), [[`${sale.charge} has nothing left to refund`]], "the failed request is not named as covering it");

@@ -1,19 +1,20 @@
-// The launch gate (docs/spec/11-legal-compliance.md#launch-gate, G-49). Each offer digest has one launch case. A gate
-// run in rehearsal evaluates every check that applies to the offer under its playbook and decides the case: allow
-// when every check passes, block otherwise, recording the digest, the rehearsal run and each playbook at its version.
-// That decision is the pass, and only a gate run makes one: a decision without the run's record of the digest, or
-// whose record shows a failure, is none. control opens a checkout only while the launch case of the offer's current
-// digest stands decided allow with a pass under every playbook that applies, at its current version; in production,
-// counsel must also have confirmed every source and template the passing playbooks rest on. The environment is the
-// processor connector's own. Campaigns are meant to ask launchBlockers too; no sender does yet (spec 11, "What is not
-// wired").
+// The launch gate (docs/spec/11-legal-compliance.md#launch-gate, G-49). Each offer digest has one launch case, on the
+// business's own entity. A gate run in rehearsal evaluates every check that applies to the offer under its playbook
+// and decides the case: allow when every check passes, block otherwise, recording the digest, the rehearsal run and
+// each check with its playbook and version. That decision is the pass, and only a gate run writes one: decideCase and
+// referCase refuse a launch case. control opens a checkout only while the launch case of the offer's current digest
+// stands decided allow, with a record of that digest that shows no failure and names every playbook that applies at
+// its current version; in production, counsel must also have confirmed every source and template the passing
+// playbooks rest on. The environment is the processor connector's own. Campaigns are meant to ask launchBlockers too;
+// no sender does yet (spec 11, "What is not wired").
 import type pg from "pg";
 import { openCheckout as stripeCheckout, type Receiver } from "../../connectors/processor/receive.ts";
+import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CHECKS } from "./checks.ts";
-import { type Ctx, dayAfter, decideCase, openCase, reopenCase, tx } from "./cases.ts";
+import { append, caseState, type Ctx, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
-import { evaluate, type Failure, gateOutcome, IN_FORCE, LAUNCH, type Playbooks, ref } from "./playbook.ts";
+import { evaluate, type Failure, IN_FORCE, LAUNCH, type Playbooks, passedUnder, ref } from "./playbook.ts";
 import { type Offer, offerDigest, type Venture } from "./venture.ts";
 
 const LIB = loadLibrary();
@@ -21,18 +22,21 @@ const LIB = loadLibrary();
 // again well inside it.
 export const LAUNCH_REVIEW_DAYS = 30;
 
-type Pass = { case: string; state: string; outcome: string | null; playbooks: string[]; launch: unknown };
-async function launchCase(c: pg.Pool | pg.PoolClient, o: Offer, digest: string): Promise<Pass | null> {
+// The digest's launch case, with its latest decision: the first opened for it on the business's own entity, so a case
+// that another entity's chain holds for the business is none of its.
+type Pass = { case: string; state: string; outcome: string | null; launch: unknown };
+async function launchCase(c: pg.Pool | pg.PoolClient, business: BusinessId, digest: string): Promise<Pass | null> {
 	const r = (
 		await c.query(
-			`select c.id, c.state, d.payload ->> 'outcome' as outcome, coalesce(d.payload -> 'playbooks', '[]') as playbooks, d.payload -> 'launch' as launch
-			from event e join compliance_case c on c.id = e.payload ->> 'case'
+			`select c.id, c.state, d.payload ->> 'outcome' as outcome, d.payload -> 'launch' as launch
+			from event e join business b on b.id = e.business and b.entity = e.entity join compliance_case c on c.id = e.payload ->> 'case'
 			left join lateral (select x.payload from event x where x.type = 'case.decided' and x.payload ->> 'case' = c.id order by x.seq desc limit 1) d on true
-			where e.type = 'case.opened' and e.business = $1 and e.payload ->> 'reason' = $2 and e.payload ->> 'offer_digest' = $3`,
-			[o.business, LAUNCH, digest],
+			where e.type = 'case.opened' and e.business = $1 and e.payload ->> 'reason' = $2 and e.payload ->> 'offer_digest' = $3
+			order by e.seq limit 1`,
+			[business, LAUNCH, digest],
 		)
 	).rows[0];
-	return r ? { case: String(r.id), state: String(r.state), outcome: r.outcome ?? null, playbooks: r.playbooks as string[], launch: r.launch } : null;
+	return r ? { case: String(r.id), state: String(r.state), outcome: r.outcome ?? null, launch: r.launch } : null;
 }
 
 export type LaunchRun = { case: string; digest: string; passed: boolean; failures: Failure[] };
@@ -41,17 +45,20 @@ export type LaunchRun = { case: string; digest: string; passed: boolean; failure
 // digest opens on the first run and reopens for each later one, so every run is its own decision.
 export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Venture, rehearsal: string, at: Instant): Promise<LaunchRun> {
 	if (r.environment !== "development") throw new Error(`not_rehearsal: a gate run passes only in the rehearsal environment, not ${r.environment}`);
+	const { business } = v.offer;
 	const digest = offerDigest(LIB, v.offer);
 	const { applied, failures } = evaluate(v, LIB, IN_FORCE);
 	const cites = [...new Set(applied.flatMap((a) => IN_FORCE.launch.find((p) => p.id === a.playbook)?.cites ?? []))].sort();
 	const review_on = dayAfter(at, LAUNCH_REVIEW_DAYS);
 	return tx(pool, async (c) => {
-		const found = await launchCase(c, v.offer, digest);
-		const id = found?.case ?? (await openCase(c, ctx, v.offer.business, { reason: LAUNCH, activity: "launch", product: v.offer.name, kind: v.offer.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on }, at)).case;
-		if (found?.state === "decided") await reopenCase(c, ctx, id, "gate_run", at);
+		// openCase refuses a business of another entity and caseState a case of one, so another entity's run neither
+		// opens, reopens nor decides this offer's case.
+		const id = (await launchCase(c, business, digest))?.case ?? (await openCase(c, ctx, business, { reason: LAUNCH, activity: "launch", product: v.offer.name, kind: v.offer.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on }, at)).case;
+		if ((await caseState(c, ctx.entity, id)) === "decided") await reopenCase(c, ctx, id, "gate_run", at);
+		// The decision is written here and nowhere else: decideCase and referCase refuse a launch case.
 		const passed = failures.length === 0;
-		const playbooks = applied.map((a) => ref({ id: a.playbook, version: a.version }));
-		await decideCase(c, ctx, id, { outcome: passed ? "allow" : "block", playbooks, conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } }, at);
+		await c.query("update compliance_case set state = 'decided', review_on = $2 where id = $1", [id, review_on]);
+		await append(c, ctx, "case.decided", business, { case: id, outcome: passed ? "allow" : "block", conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } });
 		return { case: id, digest, passed, failures };
 	});
 }
@@ -59,10 +66,10 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 // Why checkout and campaigns for this offer are refused now under the playbooks in force; empty when they may run.
 export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
 	const digest = offerDigest(LIB, o);
-	const pass = await launchCase(pool, o, digest);
-	const allowed = pass?.state === "decided" && pass.outcome === "allow" && gateOutcome(pass.launch, digest) === "allow";
+	const pass = await launchCase(pool, o.business, digest);
+	const ran = pass?.state === "decided" && pass.outcome === "allow" ? passedUnder(pass.launch, digest) : [];
 	const due = pbs.launch.filter((p) => CHECKS[p.check].applies(o));
-	const out = due.filter((p) => !allowed || !pass.playbooks.includes(ref(p))).map((p) => `no_pass:${p.check}`);
+	const out = due.filter((p) => !ran.includes(ref(p))).map((p) => `no_pass:${p.check}`);
 	if (environment === "production") {
 		for (const id of [...new Set(due.flatMap((p) => p.cites))].sort()) if (!sourceConfirmed(LIB.sources.get(id)!)) out.push(`unconfirmed_source:${id}`);
 		for (const id of [...new Set(Object.values(o.documents).map((d) => d.template))].sort()) if (!templateConfirmed(LIB.templates.get(id)!)) out.push(`unconfirmed_template:${id}`);
