@@ -51,6 +51,6 @@ A builder holds no SendGrid key, so the sandbox send is an operator step. Builde
 
 ## Left open
 
-- The launch gate. `launchBlockers` takes an offer, and no registry maps a business to its offer yet. So control asks `Config.launch` for every new message but a confirmation link, and refuses with `launch_gate` when nothing wires it.
+- The launch gate. `launchBlockers` takes an offer, and no registry maps a business to its offer yet. So control asks `Config.launch` for every new message but a confirmation link, and refuses with `launch_gate` when nothing wires it. Until something wires `Config.launch` from the venture's declared offer, production sends only confirmation links. The recommended follow-up entry, in [PR-11a's section](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-message-sender) of the build plan, adds a `purpose`, `transactional` or `campaign`, to `mail.send` under the digest, so a transactional message that names an order or charge of the customer skips the gate.
 - Sandbox mode cannot show that DKIM signs the two unsubscribe headers, or how long Email Activity takes to list a send. The first real send shows both. Raise `retry.max_landing_seconds` if the lookup misses it.
 - The price page, `sendgrid.com/en-us/pricing`, was refused by this builder's network on 10 December 2026, so `price` is unread.
