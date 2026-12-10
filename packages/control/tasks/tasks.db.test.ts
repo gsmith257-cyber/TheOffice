@@ -296,6 +296,17 @@ test("a claimant accepting its own result is refused, and a task is done only on
 	await s.control.query("update task set state = 'done' where id = $1", [a.task]);
 });
 
+test("G-34: a task whose only judgment rejected its result is not done, and no task is inserted as done", async () => {
+	const task = await noteTask(w.a);
+	assert.deepEqual((await judged(await ran(task, w.worker, "note.result", { summary: 42 }))).verdict, { via: "schema", accepted: false, reason: "$.summary is not a string" });
+	assert.deepEqual((await s.admin.query("select accepted from task_acceptance where task = $1", [task])).rows, [{ accepted: false }]);
+	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [task]), /done needs an accepted result/);
+	await assert.rejects(
+		s.control.query("insert into task (id, business, task_type, owner_role, deadline, state) select $1, business, task_type, owner_role, deadline, 'done' from task where id = $2", [newId("task"), task]),
+		/done needs an accepted result/,
+	);
+});
+
 test("registry load at control: task-types/ loads, and a developer task type without /pstack:poteto-mode does not", () => {
 	assert.deepEqual([...loadTaskTypes().types.keys()], ["gm.daily_review"]);
 	const dir = join(tmp, "bad-types");

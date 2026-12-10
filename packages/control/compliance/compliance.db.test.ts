@@ -599,6 +599,34 @@ for (const [tz, hm, sixth, seventh] of [
 		assert.deepEqual(runs.map((r) => r.output), [{ reopened: [] }, { reopened: [dated.case] }]);
 	});
 
+const caseReviews = async (w: W) => (await s.admin.query("select state, reason, output from cycle_run where entity = $1 and loop = 'compliance.case_review' order by planned_at", [w.entity])).rows;
+
+test("G-48: a case review whose reopen throws records no run, and the watchdog records it missed at 08:00", async () => {
+	const w = await world();
+	const planned = "2027-01-07T00:00:00.000Z" as Instant;
+	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: { "compliance.case_review": planned }, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
+	const down = async (): Promise<string[]> => Promise.reject(new Error("compliance unreachable"));
+	await assert.rejects(l.reviewCases(planned, "2027-01-07T00:05:00.000Z" as Instant, down), /compliance unreachable/);
+	assert.deepEqual(await caseReviews(w), []);
+	await l.watch("2027-01-07T07:59:00.000Z" as Instant);
+	assert.deepEqual(await caseReviews(w), [], "before its deadline");
+	await l.watch("2027-01-07T08:00:00.000Z" as Instant);
+	assert.deepEqual(await caseReviews(w), [{ state: "missed", reason: "deadline passed", output: null }]);
+});
+
+test("G-48: a case review run after its 08:00 deadline still reopens the case, and its run is missed with the output kept as late", async () => {
+	const w = await world();
+	const dated = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "terms_change", activity: "campaign", authorities: [], affected: "mail.send" as const, review_on: "2027-01-07" }, T1));
+	await decideByCounsel(w, dated.case, "allow", [], "2027-01-07");
+	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
+	const r = await l.reviewCases("2027-01-07T00:00:00.000Z" as Instant, "2027-01-07T08:01:00.000Z" as Instant, (at, day) => reopenDue(s.control, w.cx, at, day, []));
+	assert.equal(r.ok && r.state, "missed");
+	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
+	assert.deepEqual(await caseReviews(w), [{ state: "missed", reason: "output after its deadline 2027-01-07 08:00 UTC", output: null }]);
+	const missed = (await s.admin.query("select payload from event where entity = $1 and type = 'cycle.missed'", [w.entity])).rows.map((x) => [x.payload.reason, x.payload.output]);
+	assert.deepEqual(missed, [["output_late", { reopened: [dated.case] }]]);
+});
+
 // The sale PR-10's processor posting opens a G-51 case for, and that case.
 const caSale = async (w: W) => {
 	const sale = w.fake.pay(4900, "CA");

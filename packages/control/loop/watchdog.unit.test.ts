@@ -151,6 +151,22 @@ test("G-33: the registry plans each cycle's runs with deadlines in the entity's 
 	assert.ok(lines.includes("0 0 1-5 * * close.monthly"), "a monthly run picks its business day itself");
 });
 
+test("G-33: the case review and plan expiry run daily at 00:00 local, are due at 08:00 and are owned by control, as 14's cycle table says", () => {
+	for (const name of ["compliance.case_review", "infra.plan_expiry"]) {
+		const c = cycleNamed(name);
+		assert.ok(c, name);
+		assert.deepEqual([c.scope, c.owner], ["entity", "control"], name);
+		// Denver is UTC-7 in December: 00:00 there is 07:00 UTC, and 08:00 is 15:00 UTC.
+		const runs = plan(c, TZ, Date.parse("2026-12-07T07:00:00.000Z"), Date.parse("2026-12-09T07:00:00.000Z"));
+		assert.deepEqual(
+			runs.map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
+			[["2026-12-07T07:00:00.000Z", "2026-12-07T15:00:00.000Z"], ["2026-12-08T07:00:00.000Z", "2026-12-08T15:00:00.000Z"]],
+			name,
+		);
+		assert.ok(cron(CYCLES, TZ).includes(`0 0 * * * ${name}`), name);
+	}
+});
+
 test("G-33: an output parses only with every field of its schema, and a daily report that does not parse is refused", () => {
 	const c = cycleNamed("venture.daily_review");
 	assert.ok(c);
