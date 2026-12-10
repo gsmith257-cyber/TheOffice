@@ -115,7 +115,11 @@ const all: Mutation[] = [
 	m("the board marks a downgraded ticket P0", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "k.state in ${LIVE} as p0", "board"),
 	m("the board marks a closed or downgraded ticket's task P0", BRD, "x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0", "x.p0_task = k.id) as p0", "board"),
 	// The re-verifier rv2's plants, kept for good.
-	m("rv2 G1 an insert may name any P0 task", MIG, "\tif new.p0_task is distinct from old.p0_task and new.p0_task is not null and not exists (", "\tif tg_op = 'UPDATE' and new.p0_task is distinct from old.p0_task and new.p0_task is not null and not exists (", "delivery"),
+	m("rv2 G1 an insert may name any P0 task", MIG, "\tif new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "\tif tg_op = 'UPDATE' and new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "delivery"),
+	// f3: a reopened S1 names a live P0 task in the database too (rv2's N1).
+	m("the database lets a reopened S1 keep its ended P0 task", MIG, "\n\t\tor new.severity = 'S1' and new.state = 'triaged' and old.state in ('verifying', 'closed')) and not exists (", ") and not exists (", "delivery"),
+	m("a reopened ticket of any severity needs a live P0 task", MIG, "or new.severity = 'S1' and new.state = 'triaged' and old.state", "or new.state = 'triaged' and old.state", "delivery"),
+	m("only a reopening from closed is checked", MIG, "and old.state in ('verifying', 'closed')) and not exists (", "and old.state = 'closed') and not exists (", "delivery"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

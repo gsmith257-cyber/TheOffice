@@ -178,13 +178,15 @@ create trigger key_result_rules before insert on key_result for each row execute
 -- the ticket's venture or an entity-wide role, joins `fixers`, a reopening clears the claim, the fix and the verification, only a QA role closes a ticket, on the released
 -- code, and a duplicate links a ticket of its own venture. A ticket control files is owned by a role of its venture,
 -- and an S1 comes with its P0 task. Rows the owner role writes, as migrations and fixtures do, keep the defaults. A
--- P0 task a ticket names, from any writer, is its own: a live developer.fix_s1_ticket task of its venture for it.
+-- P0 task a ticket names, from any writer, is its own: a live developer.fix_s1_ticket task of its venture for it. That
+-- is checked when the ticket names a new one, and when an S1 is reopened, since its task may have ended meanwhile.
 create function ticket_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	changed text[];
 	allowed text[];
 begin
-	if new.p0_task is distinct from old.p0_task and new.p0_task is not null and not exists (
+	if new.p0_task is not null and (new.p0_task is distinct from old.p0_task
+		or new.severity = 'S1' and new.state = 'triaged' and old.state in ('verifying', 'closed')) and not exists (
 		select from public.task k join public.task_type tt on tt.id = k.task_type
 		where k.id = new.p0_task and k.business = new.business and tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id
 			and k.state in ('open', 'claimed', 'waiting')

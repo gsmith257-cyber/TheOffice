@@ -321,6 +321,8 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	assert.equal(await checkout(w.a, w.con), "ok");
 	// The check fails again after the P0 task ended: checkout is held again, and a new P0 task opens.
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [t.p0_task]);
+	// rv2's N1: by direct SQL, the reopened S1 cannot keep naming its ended task.
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now() where id = $1", [t.ticket]), "23514");
 	ok(await d.reopen({ entity: w.entity, ticket: t.ticket, by: null, evidence: { status: 500 }, at: "2026-12-07T16:00:00.000Z" }));
 	assert.equal(await checkout(w.a, w.con), "23514");
 	const again = (await s.admin.query("select p0_task, due_at from ticket where id = $1", [t.ticket])).rows[0];
@@ -430,6 +432,19 @@ test("G-54: a move that leaves the ticket no longer an open S1 cancels its live 
 	assert.deepEqual(await p0Of(fixed.p0_task!), { state: "open", events: ["task.created"] });
 	ok(await d.verify({ entity: w.entity, ticket: fixed.ticket, by: w.qa, check: { passed: true, on: "rel_70" }, at }));
 	assert.deepEqual(await p0Of(fixed.p0_task!), cancelled(fixed));
+	// rv2's N1: reopened by direct SQL, the closed S1 cannot keep naming its cancelled task. Control's reopen names a
+	// new live one in the same update.
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now() where id = $1", [fixed.ticket]), "23514");
+	ok(await d.reopen({ entity: w.entity, ticket: fixed.ticket, by: null, evidence: { status: 200 }, at }));
+	const again = (await s.admin.query("select k.id, k.state from ticket t join task k on k.id = t.p0_task where t.id = $1", [fixed.ticket])).rows[0];
+	assert.deepEqual([again.id === fixed.p0_task, again.state], [false, "open"]);
+	// A ticket triaged down from S1 keeps naming its cancelled task, and is reopened without a live one.
+	ok(await d.claim({ entity: w.entity, ticket: down.ticket, by: w.dev, at }));
+	ok(await d.openReview({ entity: w.entity, ticket: down.ticket, by: w.dev, pull_request: "PR 71", at }));
+	ok(await d.ship({ entity: w.entity, ticket: down.ticket, release: "rel_71", at }));
+	ok(await d.verify({ entity: w.entity, ticket: down.ticket, by: w.qa, check: { passed: true, on: "rel_71" }, at }));
+	assert.deepEqual(ok(await d.reopen({ entity: w.entity, ticket: down.ticket, by: null, evidence: { status: 200 }, at })), { ok: true, state: "triaged", checkout_held: false });
+	assert.deepEqual(await p0Of(down.p0_task!), cancelled(down));
 	// A task that already ended is left as it is, with no second event.
 	const ended = await s1();
 	await s.admin.query("update task set state = 'failed' where id = $1", [ended.p0_task]);
