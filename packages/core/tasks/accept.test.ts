@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { judge, type Reviewer, SelfReview } from "./accept.ts";
+import { CHECKS, judge, type Reviewer, SelfReview } from "./accept.ts";
 import type { LadderPolicy } from "./ladder.ts";
 import { loadRegistry } from "./registry.ts";
 import { parseSchema, validate } from "./schema.ts";
@@ -80,4 +80,15 @@ test("an output key named like an Object.prototype member is rejected on its sch
 	// A required key is the value's own: an inherited toString does not satisfy it.
 	const own = parseSchema(object({ toString: text() }));
 	assert.deepEqual(validate(own, {}), ["$.toString is missing"]);
+});
+
+test("each committed task type with a deterministic check agrees with every case of its evaluation set", () => {
+	const root = new URL("../../../task-types/", import.meta.url);
+	for (const name of ["developer/fix_s1_ticket"]) {
+		const type = JSON.parse(readFileSync(new URL(`${name}.json`, root), "utf8"));
+		const set = JSON.parse(readFileSync(new URL(`${name}.eval.json`, root), "utf8")) as { cases: { name: string; input: unknown; output: unknown; accepted: boolean }[] };
+		const check = CHECKS[type.acceptance.check];
+		assert.ok(check, `${name} names no check`);
+		for (const c of set.cases) assert.equal(check(c.input, c.output) === null, c.accepted, `${name}: ${c.name}`);
+	}
 });
