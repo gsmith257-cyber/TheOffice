@@ -102,6 +102,20 @@ test("the check refuses every other change to the send: recipients, sender, head
 	assert.equal(adapter().check?.({ ...r, method: "GET", path: "/v3/messages", body: null }, null), undefined, "a lookup carries no send");
 });
 
+test("the check judges what the wire carries: a value that serializes to more than its keys show hides no bypass and no recipient", async () => {
+	// A faulty or hostile adapter's body, as the executor's requestFor receives it.
+	const s = adapter();
+	const hiding = async (edit: (b: Record<string, any>) => void): Promise<Request> => {
+		const call = await s.write(action(), "key_1");
+		const body = structuredClone(call.body) as Record<string, any>;
+		edit(body);
+		return requestFor(s.parsed, { ...call, body }, CREDENTIAL);
+	};
+	const toJSON = (o: object, value: () => unknown) => Object.defineProperty(o, "toJSON", { enumerable: false, value });
+	refusedFor(await hiding((b) => toJSON(b.mail_settings, () => ({ sandbox_mode: { enable: false }, footer: { enable: false }, bypass_list_management: { enable: true } }))), /suppression bypass bypass_list_management/);
+	refusedFor(await hiding((b) => toJSON(b.personalizations[0], () => ({ to: [{ email: TO }], custom_args: { [KEY_ARG]: "key_1" }, bcc: [{ email: "list@elsewhere.example.net" }] }))), /goes to/);
+});
+
 test("only a new message to a customer, with a subject line, goes through this connector", async () => {
 	await assert.rejects(built(action({ to: { lead: "msg_1" } })), /only a new message to a customer/);
 	await assert.rejects(built(action({ thread: { connector: newId("connector"), mailbox: "a@x.example.com", message: "m" } })), /only a new message to a customer/);

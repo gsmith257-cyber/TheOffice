@@ -92,7 +92,8 @@ export class Disallowed extends Error {}
 // The one way a request is built. It refuses an operation the manifest does not list, a missing placeholder, a query
 // key the operation does not declare or fixes, a value that is not well-formed Unicode, a host outside its endpoints,
 // and any money-movement route, whatever the manifest says, all before provider.called commits. It adds every fixed
-// query key with its value.
+// query key with its value, and fixes the body as the JSON a transport sends, so the adapter's check, the digest
+// provider.called records and the wire read one value, whatever toJSON or getter the adapter's object had.
 export function requestFor(m: Manifest, c: Call, credential: string): Request {
 	const op = m.operations[c.operation];
 	if (!op) throw new Disallowed(`${m.provider}: ${c.operation} is not an operation of the manifest`);
@@ -108,7 +109,25 @@ export function requestFor(m: Manifest, c: Call, credential: string): Request {
 		if (op.query[k] !== null) throw new Disallowed(`${m.provider}: ${c.operation} does not let a call set the query key ${k}`);
 		query[k] = v;
 	}
-	return guard(m, { method: op.method, host: op.host, path, query, body: c.body, key: c.key, credential });
+	return guard(m, { method: op.method, host: op.host, path, query, body: c.body === null ? null : asSent(m, c.body), key: c.key, credential });
+}
+
+// The body parsed back from its JSON text, deep-frozen. It refuses a body that does not serialize to one JSON object.
+function asSent(m: Manifest, body: NonNullable<Call["body"]>): NonNullable<Request["body"]> {
+	let v: unknown;
+	try {
+		v = JSON.parse(JSON.stringify(body));
+	} catch {
+		v = undefined;
+	}
+	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Disallowed(`${m.provider}: the body does not serialize to one JSON object`);
+	const freeze = (x: unknown): void => {
+		if (typeof x !== "object" || x === null) return;
+		for (const y of Object.values(x)) freeze(y);
+		Object.freeze(x);
+	};
+	freeze(v);
+	return v as Record<string, unknown>;
 }
 
 // The allowlist every request passes. Every part well-formed Unicode, so urlOf can encode it, and the query an object
