@@ -91,6 +91,13 @@ async function answer(w: W, stf: StaffingRequestId, over: Partial<StaffingFacts>
 	return w.x.input({ by: w.role.controller, request: stf, input: { facts: { ...(await w.facts(stf)), ...over }, recommendation: "approve", reason: "the route has room this week" }, at: T0 });
 }
 
+// A decision written straight to the table, past control, by the approver given.
+const directDecision = (w: W, approver: RoleId, request: string) =>
+	s.control.query(
+		"insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, policy_version) select $1, q.id, q.requester, q.digest, $2, 'approved', now(), now() + interval '1 day', (select id from policy_version where entity = $3) from action_request q where q.id = $4",
+		[newId("decision"), approver, w.entity, request],
+	);
+
 test("Result: a GM hires a worker for a task type within its allowance. A request beyond it reaches the CEO with the Controller's input attached", async () => {
 	const w = await world();
 	const hired = ok(await w.hire());
@@ -166,15 +173,7 @@ test("Unit: a CEO staffing decision without the Controller's input is refused, b
 	const filed = ok(await w.request());
 	assert.equal(reason(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 })), "controller_input_missing");
 	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "controller_input_missing");
-	await assert.rejects(
-		s.control.query("insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, policy_version) select $1, q.id, q.requester, q.digest, $2, 'approved', now(), now() + interval '1 day', (select id from policy_version where entity = $3) from action_request q where q.id = $4", [
-			newId("decision"),
-			w.role.ceo,
-			w.entity,
-			filed.action_request,
-		]),
-		/cites the Controller's input/,
-	);
+	await assert.rejects(directDecision(w, w.role.ceo, filed.action_request), /cites the Controller's input/);
 	assert.deepEqual(await w.workers(), []);
 	// G-38: an input stating a route balance different from the ledger is refused, by control and by the trigger.
 	const f = await w.facts(filed.request);
@@ -207,6 +206,19 @@ test("Unit: a sixth worker in one venture is refused, and so is a GM's frontier-
 	assert.equal(await v.allowance(), 400);
 	// A hire names one skill, and each task type names it.
 	assert.equal(reason(await v.hire({ task_types: ["finance.match"] })), "skill_mismatch");
+});
+
+test("Unit: a paused worker keeps its place under the worker cap, so no resume ever makes a sixth active worker", async () => {
+	const w = await world();
+	const hired = [];
+	for (let i = 0; i < 5; i++) hired.push(ok(await w.hire({ allowance_bps: 10 })));
+	// control pauses a worker whose allowance is spent or that a hold covers (03). It keeps its allowance and its place.
+	await s.admin.query("update worker set state = 'paused' where role = $1", [hired[0]!.worker]);
+	assert.equal(reason(await w.hire({ allowance_bps: 10 })), "worker_cap");
+	assert.equal(reason(await w.request()), "worker_cap");
+	// A raised allowance resumes it with no cap to pass, since it never left the count.
+	ok(await w.x.resize({ by: w.role.gm, worker: hired[0]!.worker, allowance_bps: 20, at: T0 }));
+	assert.deepEqual((await w.workers()).map((r) => r.state), ["active", "active", "active", "active", "active"]);
 });
 
 test("Unit: a worker with no task for 14 days is retired, and its allowance returns to the venture", async () => {
@@ -252,8 +264,12 @@ test("Unit: a request for more credit than the route holds routes to the owner a
 	const filed = ok(await w.request({ act: "allowance", skill: undefined, task_types: undefined, allowance_bps: 1750 - 400 + 1 }));
 	assert.equal(filed.decider, "owner");
 	assert.deepEqual(await w.hop(filed.request), ["owner"]);
+	// The owner's policy change cites the Controller's input too, which states its cash cost (06), and a decision written
+	// past control is refused the same way.
 	assert.equal(reason(await w.x.decide({ request: filed.request, approver: w.role.owner, outcome: approve, at: T0 })), "controller_input_missing");
+	await assert.rejects(directDecision(w, w.role.owner, filed.action_request), /cites the Controller's input/);
 	ok(await answer(w, filed.request));
+	assert.equal((await w.facts(filed.request)).cash_cost_cents, 0);
 	const done = ok(await w.x.decide({ request: filed.request, approver: w.role.owner, outcome: approve, at: T0 }));
 	// The owner's approval is the policy change's answer: nothing in the route moves until a policy turns the API-key
 	// route on.

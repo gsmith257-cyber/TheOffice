@@ -45,6 +45,7 @@ const all: Mutation[] = [
 	{ name: "a GM hires at frontier", file: CORE, from: 'if (tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: "" },
 	{ name: "a hire's tier is its lowest task type's", file: CORE, from: "(a === null || tierAbove(t, a) ? t : a)", to: "(a === null || tierAbove(a, t) ? t : a)" },
 	{ name: "a request lifts the worker cap", file: CORE, from: 'if (x.hire && x.workers + 1 > capOf(x.holder, x.policy)) return { ok: false, reason: "worker_cap" };', to: "" },
+	{ name: "the worker cap counts active workers only", file: CONTROL, from: "select count(*)::integer as n from worker where entity = $1 and state <> 'retired'", to: "select count(*)::integer as n from worker where entity = $1 and state = 'active'" },
 	// Unit: a worker with no task for 14 days is retired, and its allowance returns to the venture.
 	{ name: "a worker retires only after more than 14 days", file: CORE, from: "now - w.last_task >= days * DAY_MS", to: "now - w.last_task > days * DAY_MS" },
 	{ name: "a worker with an open task retires", file: CORE, from: "w.open_tasks === 0 && now", to: "now" },
@@ -56,6 +57,7 @@ const all: Mutation[] = [
 	{ name: "more than the route holds goes to the CEO", file: CORE, from: 'if (amountOf(x.layers, x.holder) + x.need_bps > x.layers.share_bps) return { ok: true, decider: "owner" };', to: "" },
 	{ name: "the owner's approval raises the allowance", file: CORE, from: 'if (x.decider === "owner") return { ok: false, reason: "policy_change" };', to: "" },
 	{ name: "the owner's staffing decision needs no Controller input in control", file: "control/authority/authority.ts", from: '(title === "ceo" || title === "owner") &&', to: 'title === "ceo" &&' },
+	{ name: "the database records the owner's staffing decision without the input", file: DB, from: "in ('ceo', 'owner') and not exists", to: "in ('ceo') and not exists" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

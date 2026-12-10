@@ -171,7 +171,7 @@ declare
 begin
 	select action ->> 'staffing' into stf from action_request where id = new.action_request and action ->> 'kind' = 'staffing.request';
 	if stf is not null and (select name from role where id = new.approver) in ('ceo', 'owner') and not exists (select from staffing_input where staffing_request = stf) then
-		raise exception 'decision on %: a CEO staffing decision cites the Controller''s input', new.action_request using errcode = '23514';
+		raise exception 'decision on %: a CEO or owner staffing decision cites the Controller''s input', new.action_request using errcode = '23514';
 	end if;
 	return new;
 end $$;

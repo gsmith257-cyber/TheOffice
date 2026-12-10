@@ -1,0 +1,65 @@
+# Staffing in control
+
+`@theoffice/control-staffing` runs [hiring workers](../../../docs/spec/06-agents-and-models.md#hiring-workers) on Postgres as `office_control`, build plan [PR-12c](../../../docs/spec/13-build-plan.md#pr-12c-staffing) and gate G-38. The rules are pure, in [`packages/core/staffing`](../../core/staffing/staffing.ts). A request beyond a hiring manager's own allowance is an authority action request of kind `staffing.request`, routed, decided and escalated by [`packages/control/authority`](../authority/README.md) like any other.
+
+| File | Holds |
+|---|---|
+| `staffing.ts` | `staffing(config)`: `assign`, `hire`, `resize`, `retire`, `request`, `input`, `decide` and `retireIdle`; and `retireIdle` and `watchStaffing` for the loop's watchdog |
+| `staffing.db.test.ts` | the build plan's Result and Unit tests, G-38, and two races for the last of an allowance |
+| `mutations.ts` | one planted defect at a time in core, control, authority, the loop and migration 0024; each must fail `staffing.db.test.ts` |
+| [`../../core/staffing/staffing.ts`](../../core/staffing/staffing.ts) | the layers and their sums, `hireRefusal`, `routeRequest`, `raiseFor`, `assignRefusal`, the worker lifecycle table, `isIdle`, `StaffingFacts` and `parseInput` |
+
+## Records
+
+Every allowance is basis points of one route's weekly limit, as the runner's `plan_usage` is. A route is a `plan_account`. The route's `Workers` share is the policy's `inference_split_bps.workers` of what the builder reserve leaves: 1,750 at launch.
+
+| Table | Holds |
+|---|---|
+| `staffing_allowance` | one row per entity, route and holder: a director pool, a venture's allowance (with `pool`, its director, or null for the CEO pool) or a department's. The CEO pool is the share less the directors, the ventures with no director and the departments. |
+| `staffing_request` (`stf_`) | each staffing act: `assign`, `hire`, `resize` and `retire` decided by their maker (`decider` `self`), or a `hire` or `allowance` request beyond it, with its `decider`, `need_bps`, the `StaffingFacts` snapshot in `facts`, and its `action_request` |
+| `worker` | the hire: its own `worker` role, the venture or department it draws on, skill, task types, tier, route, `allowance_bps`, `state` (`active`, `paused`, `retired`), its manager, and when and why it retired (`manager` or `idle`) |
+| `staffing_input` | the Controller's input on one request: the snapshot's numbers, a recommendation (`approve` or `reject`) and a reason |
+
+## Where each rule is enforced
+
+| Rule | core | control | database |
+|---|---|---|---|
+| Workers never sum past their venture's or department's allowance, and ventures never past their director's pool | `hireRefusal`, `assignRefusal` | under the chain heads | `staffing_fits`, which locks the allowance row it sums against, so two writes take turns |
+| An allowance never drops below what the layer under it holds | `assignRefusal` (`below_assigned`) | yes | `staffing_fits` |
+| The CEO pool never passes the route's `Workers` share | `assignRefusal`, `raiseFor` | yes | no: the share is a policy number |
+| 5 workers per venture, 8 per department, counting paused ones | `hireRefusal`, `routeRequest` | `workersOf`, and again when an approval hires | no: a policy number |
+| A GM or lead hires at most `strong`; a hire's tier is its task types' highest | `hireRefusal`, `tierOf` | yes | no |
+| Only the venture's GM or the department's lead hires, resizes and retires its workers | `managerTitle` | `managerOf`, which checks the GM's business too | no |
+| Who decides a request | `routeRequest` | stored on the request and in the action's digest | authority routes permission `staff` to that title |
+| A CEO or owner decision cites the Controller's input | | authority's `decide` (`controller_input_missing`) | `decision_staffing_input` on `decision` |
+| The input copies the snapshot, and only the Controller gives it | `parseInput` | `facts_mismatch`, `not_controller` | `staffing_input_matches` |
+| `retired` is terminal, and `active` comes only from `paused` | the lifecycle table | | `worker_lifecycle` |
+| A draft an agent submits alone files nothing | | authority's `resolve` (`not_filed`) | |
+
+## Commands
+
+- `assign`: the CEO sets a director pool, a department's allowance, or a venture's from the CEO pool; a director sets a venture's from its own pool. A venture keeps the pool it was first assigned from. Refusals: `not_allocator`, `over_pool`, `below_assigned`, `unknown_route`, `wrong_entity`.
+- `hire`, `resize`, `retire`: the hiring manager alone, inside the unassigned allowance and the caps. The decision record names the manager (`staffing.decided` with `decider` `self`), then `worker.hired`, `worker.resized` or `worker.retired`. A resize that raises a paused worker's allowance makes it active. Refusals: `not_manager`, `over_allowance`, `worker_cap`, `tier_cap`, `skill_mismatch`, `unknown_task_type`, `no_task_types`, `unknown_worker`, `wrong_state`.
+- `request`: a hire or more allowance beyond the manager's own. Under the chain heads, control routes it (`routeRequest`), computes its `StaffingFacts` from the usage ledger and the staffing tables, and files the `stf_` row and its `staffing.request` action in one transaction, with `staffing.requested`. Refusals: `within_authority` (the manager can decide it), `nothing_asked`, `worker_cap` (no decider lifts the cap).
+- `input`: the Controller's answer, recorded with `specialist.consulted`. Refusals: `not_controller`, `facts_mismatch`, `already_answered`, `wrong_state`, `invalid_input`.
+- `decide`: authority's `decide`, then, on approval, the allowance moves and the hire in the same transaction, with `staffing.decided`. An approval the pools no longer hold is refused `pool_short` and records nothing. The owner's approval is `policy_change` and moves nothing.
+- `retireIdle`: every worker with no open task whose last task was created, or whose hire was, at least `staffing.idle_days_before_retirement` times 24 hours before the instant given, on control's clock, retires with `worker.retired` and reason `idle`. Its allowance returns, since retired workers leave every sum.
+
+The loop's watchdog reads `watchStaffing` in its snapshot: each worker's last task (now, for one with an open task), and each request waiting on the CEO or the owner with whether the Controller answered. Its `retire` act calls `retireIdle` for the workers it named, inside the pass's own transaction.
+
+## Run and test
+
+```sh
+pnpm --filter @theoffice/control-staffing test                                   # tsc
+DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-staffing test:db
+DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/staffing/mutations.ts [name ...]
+node --test packages/core/staffing/staffing.test.ts
+```
+
+## Left to later pull requests
+
+- G-37's hire check, and "when a worker's allowance is spent, its tasks wait": the runner does not yet build a worker's run from its hire, refuse a task type outside it, place the run only on the hire's route, or hold the run when the worker's usage this week plus the run's estimate passes its allowance. Each needs the runner's locked start (`start` in [`packages/runner/ledger.ts`](../../runner/ledger.ts), PR-12) to read the worker's hire and usage, and PR-12b changes that start for its scheduler. It is PR-12c's remaining part of G-37, built once PR-12b has joined, at the batch 2 combine or in a PR-12c follow-up.
+- The worker lifecycle's `paused` moves (allowance spent, a hold, the route's weekly reset, the hold's release) come with that check: until then only a resize moves a worker from `paused`, and nothing pauses one.
+- The flag after `staffing.flag_after_tasks` tasks for a worker `staffing.flag_below_average_points` below its task types' average, in its manager's daily review, and narrowing a worker's task types. No build-plan entry names them yet.
+- Authority routes by title, so with several directors any director may decide a `director` request, and a director may take a venture with no allowance yet into its own pool. No director exists at launch.
+- The owner's policy change records the answer only; turning the API-key route on is a policy version the owner signs. The snapshot's `cash_cost_cents` is the treasury policy's `paid_inference_overage_cents_per_month`, not a cost computed for the request.

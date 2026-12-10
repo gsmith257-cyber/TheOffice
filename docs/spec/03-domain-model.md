@@ -55,6 +55,9 @@ legal entity 1 ── n policy version
 business 1 ── n role, task, connector, experiment, ceiling
 task 1 ── n action request 1 ── n decision
 action request 1 ── 0..1 reservation, or 1..n for a subscription, one per month; 0..1 capability, 0..n receipt
+legal entity 1 ── n staffing allowance, one per route and holder: a director pool, a venture or a department
+staffing allowance of a venture or department 1 ── n worker, each a role with its hire and its lifecycle state
+staffing request 1 ── 0..1 action request, when it goes beyond the manager's allowance; 0..1 Controller's input
 ```
 
 ## Worker lifecycle
