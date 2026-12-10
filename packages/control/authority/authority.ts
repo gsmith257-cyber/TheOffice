@@ -15,7 +15,6 @@ import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
-import { LATEST_FIRST } from "../../connectors/sendgrid/contact.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
@@ -382,12 +381,15 @@ export function authority(cfg: Config) {
 			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
 			return { ...d, recipients: [String(m.from_address)], in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) } };
 		}
+		// Latest first, as contact.ts orders them (migration 0028). Written out, not imported, so authority.ts loads without
+		// a connector package, as infra's mutation copy of core, db and control needs.
+		const first = "order by recorded_at desc, seq desc";
 		const latest = "select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2";
-		const c = await one(pool, `${latest} ${LATEST_FIRST} limit 1`, [d.business, d.to.customer]);
+		const c = await one(pool, `${latest} ${first} limit 1`, [d.business, d.to.customer]);
 		if (!c) return refuse("unknown_customer");
 		if (!d.data.every((x) => x === "customer_personal" || open.includes(x))) return refuse("data_flow");
 		const confirmation = c.state !== "confirmed";
-		const to = confirmation ? await one(pool, `${latest} and state = 'confirmed' ${LATEST_FIRST} limit 1`, [d.business, d.to.customer]) : c;
+		const to = confirmation ? await one(pool, `${latest} and state = 'confirmed' ${first} limit 1`, [d.business, d.to.customer]) : c;
 		if (confirmation && (d.body_sha256 !== c.confirmation_sha256 || !to)) return refuse("contact_pending");
 		if (!(await one(pool, "select from connector where business = $1 and provider = $2 and state = 'live'", [d.business, NEW_MESSAGE_PROVIDER]))) return refuse("no_sender");
 		if (!confirmation && (!cfg.launch || (await cfg.launch(d.business)).length)) return refuse("launch_gate");

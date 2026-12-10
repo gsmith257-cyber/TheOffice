@@ -45,7 +45,8 @@ export function verifyConfirm(key: Buffer, token: string): Confirm | null {
 export type Recorded = { state: "confirmed" | "pending"; confirmation_sha256: string | null };
 
 // A customer's contacts, latest first: by recorded_at, then by the order they were recorded (migration 0028).
-export const LATEST_FIRST = "order by recorded_at desc, seq desc";
+// Authority's latest-contact reads write the same order out.
+const LATEST_FIRST = "order by recorded_at desc, seq desc";
 
 // A contact a customer gave, as office_control. The first is the contact on file. Any other address is a contact
 // change, an address on file before included: pending, with its confirmation body stored in mail_body. The latest
