@@ -136,7 +136,11 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	if (beyond.length) return { kind: "refused", reason: "data_terms", message: `the ${req.tier} binding's data terms do not allow ${beyond.join(", ")}` };
 	const keys = (req.borrowed ?? [req]).filter((b) => !noTaskTypeHash(b)).map((b) => evaluationKey(d.rolesDir, { ...req, ...b }, binding));
 	let key: string | null = null;
-	for (const k of keys) if (!key && (await d.passedEvaluation(k))) key = k;
+	for (const k of keys)
+		if (await d.passedEvaluation(k)) {
+			key = k;
+			break;
+		}
 	if (!key) return { kind: "refused", reason: "no_evaluation", message: `no passing replay, shadow and canary records for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
 
 	const run = newId("agent_run");

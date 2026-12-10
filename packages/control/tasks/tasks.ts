@@ -148,7 +148,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			await c.query(
 				`select (select count(*) from task where owner_role = $1 and state in ('open', 'claimed', 'waiting'))::int as open,
 				(select count(*) from event where entity = $2 and type = 'task.created' and payload ->> 'by' = $3 and at >= $4 and at < $5)::int as created`,
-				[x.owner, x.entity, x.creator, new Date(zoned(day, "00:00", cfg.tz)).toISOString(), new Date(zoned(addDays(day, 1), "00:00", cfg.tz)).toISOString()],
+				[x.owner, x.entity, x.creator, ...[day, addDays(day, 1)].map((d) => new Date(zoned(d, "00:00", cfg.tz)).toISOString())],
 			)
 		).rows[0];
 		const hits: Hit[] = [];
