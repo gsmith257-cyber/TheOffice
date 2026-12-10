@@ -82,12 +82,15 @@ export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "t
 
 // A placement can lose a race to another run's start, which then places the run again (ledger.ts).
 const PLACEMENTS = 3;
-// A task type's content hash as the registry computes it. Any other value, missing or empty included, would key every
-// version of the task type alike, so the runner and the evaluation runner refuse it before they write anything.
-export const TASK_TYPE_HASH = /^[0-9a-f]{64}$/;
+// Why a request's task_type_sha256 is not the content hash the registry computes, or null when it is. Any other value,
+// missing or empty included, would key every version of the task type alike, so the runner and the evaluation runner
+// refuse it, as no_task_type_hash, before they write anything.
+export const noTaskTypeHash = (r: Pick<RunRequest, "task_type" | "task_type_sha256">): string | null =>
+	/^[0-9a-f]{64}$/.test(r.task_type_sha256) ? null : `task_type_sha256 ${JSON.stringify(r.task_type_sha256)} is not the content hash of ${r.task_type}'s files`;
 
 export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
-	if (!TASK_TYPE_HASH.test(req.task_type_sha256)) return { kind: "refused", reason: "no_task_type_hash", message: `task_type_sha256 ${JSON.stringify(req.task_type_sha256)} is not the content hash of ${req.task_type}'s files` };
+	const unhashed = noTaskTypeHash(req);
+	if (unhashed) return { kind: "refused", reason: "no_task_type_hash", message: unhashed };
 	for (let i = 0; i < PLACEMENTS; i++) {
 		const o = await attempt(req, d);
 		if (o) return o;
