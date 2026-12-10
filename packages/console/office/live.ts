@@ -117,6 +117,28 @@ try {
 	await wide.screenshot({ path: join(shots, "05-desk-1280.png"), fullPage: false });
 	// The rendered page, with a desk open, for the design detector.
 	writeFileSync(join(shots, "office-1280.html"), await wide.evaluate<string>("document.documentElement.outerHTML"));
+	// Polls keep the open desk: the panel does not fall back to the empty one.
+	const open = await wide.evaluate<string>(`document.getElementById("desk-title").textContent`);
+	await wide.waitForTimeout(1200);
+	assert.equal(await wide.evaluate<string>(`document.getElementById("desk-title").textContent`), open, "the panel keeps its desk across polls");
+
+	// A hostile task type is handed over: the baton and the announcement carry it as text, never as markup.
+	const HOSTILE = `<img src=x onerror="window.__xss=1">.hostile`;
+	await wide.evaluate(`(() => {
+		window.batons = [];
+		new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains("baton")) window.batons.push({ text: n.textContent, elements: n.childElementCount }); }).observe(document.body, { childList: true });
+		return true;
+	})()`);
+	const hostile = await task(HOSTILE, r.gm, ledger);
+	await append("task.claimed", hostile, r.gm, ledger);
+	await append("task.claimed", hostile, r.worker, ledger);
+	const hostileHandoff = (await w.s.admin.query("select id from event where type = 'task.claimed' and correlation = $1 order by seq desc limit 1", [hostile])).rows[0].id;
+	await until(wide, animatedHas(hostileHandoff), 5000);
+	assert.deepEqual(await wide.evaluate("window.batons"), [{ text: HOSTILE, elements: 0 }], "the baton carries the handed task's type as text");
+	const announced = await wide.evaluate(`(() => { const a = document.getElementById("office-announce"); return { text: a.textContent, elements: a.childElementCount }; })()`);
+	assert.deepEqual(announced, { text: `${HOSTILE} handed from GM to Worker`, elements: 0 }, "the announcement is text");
+	assert.equal(await wide.evaluate("window.__xss ?? 0"), 0);
+	step("a hostile task type handed over: the baton and the announcement show it as text");
 
 	// Phone width, and reduced motion: the handoff marks the desk and is announced, and no baton travels.
 	const phone = await officePage(browser, w.base, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, reducedMotion: "reduce", isMobile: true, hasTouch: true });

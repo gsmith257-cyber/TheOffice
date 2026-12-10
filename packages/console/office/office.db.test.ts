@@ -178,6 +178,9 @@ test("A stop holds the desks it covers, and the desk panel links to the console'
 	const panel = page.slice(page.indexOf('id="desk-panel"'), page.indexOf("</aside>"));
 	assert.match(panel, /<h2 id="desk-title" tabindex="-1">GM, Ledgerline Templates<\/h2>/);
 	assert.match(panel, /href="\/">Stop or resume on Cash/);
+	// A poll from that page keeps the desk it shows.
+	const polled = await c.raw(`/office/live?${new URLSearchParams({ since: cursorOf(page), desk })}`);
+	assert.match(((await polled.json()) as { regions: { panel: { html: string } } }).regions.panel.html, /<h2 id="desk-title" tabindex="-1">GM, Ledgerline Templates<\/h2>/);
 	if (stop.ok) assert.ok((await w.a.releaseHold({ hold: stop.value, by: w.role.owner, at: new Date().toISOString() as Instant })).ok);
 	assert.match((await c.get("/office")).html, /<a href="\/office" aria-current="page">Office<\/a>/);
 });

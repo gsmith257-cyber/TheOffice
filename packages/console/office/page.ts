@@ -77,8 +77,9 @@ export function timeline(o: Office, selected: string | null): Html {
 ${o.tasks.map((t) => h`<tr data-task="${t.id}" class="s-${t.state}${selected === t.desk ? " selected" : ""}"><td>${time(t.since)}</td><td>${room(t)}</td><td>${name(t)}</td><td><a href="${deskHref(t.desk)}" data-desk="${t.desk}" id="${`row-${t.id}`}">${t.type}</a></td><td><span class="pill s-${t.state}">${STATE[t.state]}</span></td><td>${lastText(t)}</td></tr>`)}</tbody></table>`;
 }
 
-// A handoff as the live endpoint sends it: the desks the baton travels between, and the words the page announces.
-export const liveHandoff = (x: HandoffView) => ({ event: x.event, from: deskId(x.fromDesk), to: deskId(x.toDesk), text: `${x.taskType} handed from ${title(x.fromName)} to ${title(x.toName)}` });
+// A handoff as the live endpoint sends it: the desks the baton travels between, the task type it carries, and the words
+// the page announces. The page sets each as text.
+export const liveHandoff = (x: HandoffView) => ({ event: x.event, from: deskId(x.fromDesk), to: deskId(x.toDesk), type: x.taskType, text: `${x.taskType} handed from ${title(x.fromName)} to ${title(x.toName)}` });
 
 export function handoffList(hs: readonly HandoffView[]): Html {
 	if (!hs.length) return h`<p class="empty">No handoffs yet. One appears when a task is claimed by a role other than its last claimant.</p>`;

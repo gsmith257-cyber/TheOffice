@@ -174,6 +174,53 @@ test("Each avatar state comes from its event and looks different", () => {
 	assert.match(html, /class="desk s-held"/);
 });
 
+test("A portfolio stop, its resume and a venture's next cycle each show on the desks", () => {
+	seq = 800;
+	const t = { w: newId("task") as TaskId, off: newId("task") as TaskId };
+	const f: Facts = { ...facts, tasks: new Map([[t.w, fact(role.gm, "type.w")], [t.off, fact(role.worker, "type.off")]]) };
+	const s = replay(
+		parse([
+			ev("task.created", { task: t.w, role: role.gm }),
+			ev("task.claimed", { task: t.w, role: role.gm }),
+			ev("agent_run.started", { task: t.w, role: role.gm }),
+			ev("task.created", { task: t.off, role: role.worker, business: B2 }),
+			ev("cycle.missed", { business: B2 }),
+		]),
+	);
+	const by = () => Object.fromEntries(view(s, f).tasks.map((x) => [x.id, x.state]));
+	assert.deepEqual(by(), { [t.w]: "working", [t.off]: "offline" });
+	const stop = newId("hold");
+	replay(parse([ev("owner.stop", { business: null, payload: { hold: stop, scope: { scope: "portfolio" } } })]), s);
+	assert.deepEqual(by(), { [t.w]: "held", [t.off]: "held" }, "a portfolio stop holds every desk");
+	replay(parse([ev("owner.resume", { business: null, payload: { hold: stop } })]), s);
+	assert.deepEqual(by(), { [t.w]: "working", [t.off]: "offline" }, "the resume returns each desk to its own state");
+	replay(parse([ev("cycle.started", { business: B2 })]), s);
+	assert.deepEqual(by(), { [t.w]: "working", [t.off]: "idle" }, "the venture's next cycle brings its desks back online");
+});
+
+test("A desk shows its strongest task's state, and the timeline lists the latest change first", () => {
+	seq = 900;
+	const t = { old: newId("task") as TaskId, mid: newId("task") as TaskId, late: newId("task") as TaskId };
+	const f: Facts = { ...facts, tasks: new Map(Object.entries(t).map(([k, id]) => [id, fact(role.worker, `type.${k}`)])) };
+	const o = view(
+		replay(
+			parse([
+				ev("task.created", { task: t.old, role: role.worker }),
+				ev("task.claimed", { task: t.old, role: role.worker }),
+				ev("agent_run.started", { task: t.old, role: role.worker }),
+				ev("task.created", { task: t.mid, role: role.worker }),
+				ev("task.created", { task: t.late, role: role.worker }),
+			]),
+		),
+		f,
+	);
+	const desk = o.rooms.flatMap((r) => r.desks).find((d) => d.tasks.length === 3);
+	assert.deepEqual(desk?.tasks.map((x) => x.state), ["idle", "idle", "working"]);
+	assert.equal(desk?.state, "working", "one working task makes the desk working, whatever its place");
+	const rows = [...region(pageOf(o), "office-timeline", "</table>").matchAll(/<tr data-task="([^"]+)"/g)].map((m) => m[1]);
+	assert.deepEqual(rows, [t.late, t.mid, t.old], "the table's rows, latest change first");
+});
+
 // Each chain commits in seq order, but the two chains record no order between them within one second. Every
 // interleaving of two chains' events that keeps each chain's own order.
 const merges = (a: EventRow[], b: EventRow[]): EventRow[][] =>

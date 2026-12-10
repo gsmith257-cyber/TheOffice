@@ -60,7 +60,7 @@ export function office() {
 				to.classList.add("received");
 				setTimeout(() => to.classList.remove("received"), 1600);
 				const from = before.get(x.event);
-				if (from && !still.matches) travel(from, to, to.querySelector(".chip")?.textContent ?? "");
+				if (from && !still.matches) travel(from, to, x.type);
 			}
 			cursor = live.cursor;
 			root.dataset.cursor = cursor;
