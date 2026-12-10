@@ -301,14 +301,41 @@ test("G-26: letter case, a second app with an allowed name, a linked template an
 	assert.deepEqual(lint({ [B]: open }), [`${B}: the brain's storage account is open to every network`]);
 });
 
-test("the lint reads each infra/<dir>/main.json, and skips a plain file and a directory with no template", () => {
+test("G-26: the lint reads a template's keys in any letter case, and a key written twice in two cases fails", () => {
+	const R = "infra/runner/main.json";
+	const vol = { template: { volumes: [{ name: "v", storageType: "AzureFile", storageName: "brain-rw" }] } };
+	const lint = (template: object) => brainLint({ [R]: template });
+	assert.deepEqual(lint({ resources: [{ type: "Microsoft.App/containerApps", name: "runner", Properties: vol }] }), [`${R}: runner mounts brain-rw`]);
+	assert.deepEqual(lint({ resources: [{ Type: "Microsoft.App/containerApps", name: "runner", properties: vol }] }), [`${R}: runner mounts brain-rw`]);
+	assert.deepEqual(lint({ Resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: vol }] }), [`${R}: runner mounts brain-rw`]);
+	assert.deepEqual(lint({ resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "v", StorageName: "brain-rw" }] } } }] }), [`${R}: runner mounts brain-rw`]);
+	assert.deepEqual(lint({ resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: {}, Properties: vol }] }), [
+		`${R}: the key Properties repeats another in a different letter case, which the lint cannot read`,
+		`${R}: runner mounts brain-rw`,
+	]);
+});
+
+test("the lint reads each infra/<dir>/main.json, names every other template file under infra/ as a problem, and skips the rest", () => {
 	const root = mkdtempSync(join(tmpdir(), "infra-"));
+	const put = (rel: string, text: string) => {
+		mkdirSync(join(root, rel, ".."), { recursive: true });
+		writeFileSync(join(root, rel), text);
+	};
 	try {
-		mkdirSync(join(root, "brain"));
-		writeFileSync(join(root, "brain", "main.json"), '{ "resources": [] }');
+		put("brain/main.json", '{ "resources": [] }');
+		put("README.md", "# infra\n");
 		mkdirSync(join(root, "notes"));
-		writeFileSync(join(root, "README.md"), "# infra\n");
-		assert.deepEqual(templates(pathToFileURL(`${root}/`)), { "infra/brain/main.json": { resources: [] } });
+		// rv3's four files that mount brain-rw into a runner app beside the templates the lint read.
+		const runner = JSON.stringify({ resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "v", storageName: "brain-rw" }] } } }] });
+		put("runner/app.json", runner);
+		put("runner2/nested/main.json", runner);
+		put("brain/extra.json", runner);
+		put("runner3/main.bicep", "resource r 'Microsoft.App/containerApps@2025-01-01' = { name: 'runner' }\n");
+		put("runner3/main.bicepparam", "using 'main.bicep'\n");
+		const all = templates(pathToFileURL(`${root}/`));
+		const unread = ["infra/brain/extra.json", "infra/runner/app.json", "infra/runner2/nested/main.json", "infra/runner3/main.bicep", "infra/runner3/main.bicepparam"];
+		assert.deepEqual(all, { "infra/brain/main.json": { resources: [] }, ...Object.fromEntries(unread.map((f) => [f, null])) });
+		assert.deepEqual(brainLint(all), unread.map((f) => `${f}: the lint reads only infra/<dir>/main.json, so it cannot read this file`));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
