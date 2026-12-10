@@ -597,6 +597,22 @@ test("Unit: the routes alert fires once every live plan account passed its thres
 	}
 });
 
+// PR-12b fix round 2 (plant M6): a report whose week has ended is no current report, so the account has no known week
+// and its old report no longer counts, as the runner counts it.
+test("Unit: a report from a week that has ended gives the account no week, and only what the ledger holds counts (PR-12b)", async () => {
+	const w = await world();
+	try {
+		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, removed, reported_at) values ('wd-stale', 'claude-code', 904, 9900, $1, null, $2)", [at(NOW - H), at(NOW - 8 * 24 * H)]);
+		const snap = await w.l.snapshot(at(NOW), s.control);
+		assert.deepEqual(
+			snap.accounts.filter((a) => a.id === "wd-stale"),
+			[{ id: "wd-stale", used_bps: 0, week_start: null, warning: false, suspended: false }],
+		);
+	} finally {
+		await s.admin.query("delete from plan_account where id = 'wd-stale'");
+	}
+});
+
 // PR-12b fix round 1 (S4): the mail connector opens its tasks with no class, as packages/connectors/m365-mail/store.ts
 // does. Customer mail is a customer obligation, so the database classes mail.inbound P0, and the P0 check sees it; a
 // left draft is the mailbox's daily upkeep, P1.

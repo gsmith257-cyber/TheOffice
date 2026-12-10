@@ -827,6 +827,8 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 	const note = (owner: string, creator: string | null, priority: "P0" | "P2" = "P2", t = tc3) => t.open({ type: "support.note", entity: w.entity, business: x, owner, creator, input: { business: x }, deadline: deadline(), priority });
 	const before = (await events("task.capped")).length;
 	const capped = async () => (await events("task.capped")).slice(before);
+	// The director creates two tasks first: the daily cap counts each creator's own, so the GM still creates three.
+	for (let i = 0; i < 2; i++) assert.ok((await note(gm, director)).ok);
 	assert.ok((await note(w1, gm)).ok);
 	assert.ok((await note(w1, gm)).ok);
 	// The worker holds 2 open tasks: a third from the GM is refused, and the worker's supervisor, its GM, is told.
