@@ -41,7 +41,7 @@ function parseCase(c: unknown, at: string): Case | string {
 // An option holds its known fields and nothing else: an unknown key at any level is refused by its path. The option is
 // rebuilt from the checked fields, so the memo and the forecast archive hold only what control checked.
 export function parseOption(raw: unknown, i: number): Result<Option, CapitalReason> {
-	const bad = (field: string): Result<Option, CapitalReason> => ({ ok: false, reason: "invalid_option", field: `options[${i}].${field}` });
+	const bad = (field: string): Result<Option, CapitalReason> => ({ ok: false, reason: "invalid_option", field: `options[${i}]${field && `.${field}`}` });
 	if (!isObject(raw)) return bad("");
 	const extra = stray(raw, ["subject", "commitment_cents", "cases", "max_cash_at_risk_cents", "next_evidence_days", "research"]);
 	if (extra !== undefined) return bad(extra);

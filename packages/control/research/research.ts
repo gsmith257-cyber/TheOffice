@@ -8,7 +8,7 @@ import type pg from "pg";
 import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
-import { archiveReason, clean, cut, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
+import { archiveReason, cut, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
 import { expectedSales, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
 export type Db = pg.PoolClient;
@@ -174,8 +174,9 @@ export async function importMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy
 export async function moveIdea(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, r: { idea: IdeaId; to: "model" | "archived"; reason?: string }): Promise<Result<Stage>> {
 	// The type is not enough for a caller that parses JSON: Test is entered only by a registration.
 	if (r.to !== "model" && r.to !== "archived") return { ok: false, reason: "invalid_field", field: "to" };
-	// A null reason is absent. A given one is text Postgres stores as given.
-	if (r.reason != null && (typeof r.reason !== "string" || !r.reason.trim() || !clean(r.reason))) return { ok: false, reason: "invalid_field", field: "reason" };
+	// A null reason is absent. A given one is memo text: at most 2,000 characters, checked before it is read, that
+	// Postgres stores as given.
+	if (r.reason != null && !text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };
 	const reason = r.reason == null ? null : cut(r.reason.trim(), 500);
 	if (r.to === "archived" && !reason) return { ok: false, reason: "reason_required", field: "reason" };
 	return tx(pool, async (c) => {

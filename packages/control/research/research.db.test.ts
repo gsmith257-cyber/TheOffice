@@ -580,6 +580,8 @@ test("an archive needs a reason, and a blank or non-text reason is refused as in
 	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason: null } as never), { ok: false, reason: "reason_required", field: "reason" });
 	// A reason is stored as given, so a lone surrogate or a NUL is refused with the blank and non-text ones.
 	for (const reason of [" \t ", 5, {}, "a \ud83d reason", "a \u0000 reason"]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason } as never), { ok: false, reason: "invalid_field", field: "reason" }, JSON.stringify(reason));
+	// A reason past 2,000 characters is refused before it is read, as memo text is.
+	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason: "x".repeat(2_001) }), { ok: false, reason: "invalid_field", field: "reason" });
 	assert.equal(await stageOf(idea), "screen");
 	// A move that needs no reason takes a null one.
 	ok(await moveIdea(s.control, l, operating, { idea, to: "model", reason: null } as never));

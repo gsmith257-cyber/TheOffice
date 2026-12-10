@@ -188,6 +188,8 @@ test("a memo file with raw HTML outside the memo block is refused as raw_html, s
 	// the memo after it when the file renders.
 	for (const line of ["<script>let draft = 1;", "<!-- an older draft", "<?x draft", "<!DOCTYPE draft", "<![CDATA[ draft", '<div class="draft">a draft', "<span hidden>"])
 		assert.deepEqual(parseMemo(`${line}\n${block}\n`), raw, line);
+	// A type 1 or type 6 tag name alone at the end of its line starts a block too.
+	for (const line of ["<script", "<div"]) assert.deepEqual(parseMemo(`${line}\n${block}\n`), raw, line);
 	// Anywhere outside the memo block, whatever the context: after the memo, indented up to three spaces, after a
 	// paragraph line, where type 7 starts no block, and inside an example fence. A fence in a list item ends with the
 	// item, so in the last case CommonMark reads <script> at the top level, and it hides the memo.
@@ -195,8 +197,9 @@ test("a memo file with raw HTML outside the memo block is refused as raw_html, s
 		assert.deepEqual(parseMemo(doc), raw, doc.slice(0, 40));
 	// A CR alone ends a line, as in CommonMark, so it cannot hide an HTML line in the prose before it.
 	assert.deepEqual(parseMemo(`Notes.\r<script>\n${block}\n</script>\n`), raw);
-	// Not raw HTML: a line indented four spaces is code, and an autolink or a tag after text is inline.
-	for (const doc of [`    <div>\n\n${md}`, `<https://example.com/report>\n\n${md}`, `<owner@example.com>\n\n${md}`, `A <b>bold</b> claim.\n\n${md}`])
+	// Not raw HTML: a line indented four spaces is code, and an autolink, a tag after text, or a complete tag with text
+	// after it on its line is inline, since type 7 needs the tag alone.
+	for (const doc of [`    <div>\n\n${md}`, `<https://example.com/report>\n\n${md}`, `<owner@example.com>\n\n${md}`, `A <b>bold</b> claim.\n\n${md}`, `<b>Note</b> the CAC is a guess.\n\n${md}`])
 		assert.equal(buyer(parseMemo(doc)), memoOf(md).buyer, doc.slice(0, 30));
 });
 
@@ -244,12 +247,13 @@ test("memo text is at most 2,000 characters that Postgres stores as given: well-
 		return parseMemo(withMemo(md, m));
 	};
 	assert.equal(buyer(withBuyer("x".repeat(2_000))), "x".repeat(2_000));
+	assert.deepEqual(withBuyer("   "), { ok: false, reason: "invalid_field", field: "buyer" });
 	assert.equal(buyer(withBuyer("a buyer 😀")), "a buyer 😀");
 	// JSON.stringify writes a lone surrogate and NUL as \u escapes, as a memo file would hold them.
 	for (const bad of ["x".repeat(2_001), "\ud83d a buyer", "a buyer \ude00", "a \u0000 buyer"]) assert.deepEqual(withBuyer(bad), { ok: false, reason: "invalid_field", field: "buyer" }, JSON.stringify(bad));
 });
 
-test("a memo block nested deeper than 32 levels, or holding any string jsonb refuses, is not_json", () => {
+test("a memo block nested deeper than 32 levels, or holding any string jsonb refuses or a number past a double's range, is not_json", () => {
 	const md = fixture("data-digest.md");
 	// The memo is level 1, model level 2, and pad level 3: n arrays reach level n + 2.
 	const padded = (pad: unknown, key = "pad") => {
@@ -257,10 +261,14 @@ test("a memo block nested deeper than 32 levels, or holding any string jsonb ref
 		m.model[key] = pad;
 		return parseMemo(withMemo(md, m));
 	};
-	// n nested arrays as the file holds them: JSON.stringify overflows the stack on the deepest.
-	const nested = (n: number) => parseMemo(withMemo(md, { ...memoOf(md), model: { ...memoOf(md).model, pad: "PAD" } }).replace('"PAD"', `${"[".repeat(n)}${"]".repeat(n)}`));
+	// The pad as the file holds it: JSON.stringify overflows the stack on the deepest arrays, and writes Infinity as null.
+	const literal = (json: string) => parseMemo(withMemo(md, { ...memoOf(md), model: { ...memoOf(md).model, pad: "PAD" } }).replace('"PAD"', json));
+	const nested = (n: number) => literal(`${"[".repeat(n)}${"]".repeat(n)}`);
 	assert.equal(nested(30).ok, true);
 	for (const n of [31, 30_000]) assert.deepEqual(nested(n), { ok: false, reason: "not_json", field: null }, String(n));
+	// JSON.parse reads a number past a double's range as Infinity, which jsonb would store as null.
+	assert.equal(literal("1e308").ok, true);
+	for (const big of ["1e400", "-1e400", "[1e400]"]) assert.deepEqual(literal(big), { ok: false, reason: "not_json", field: null }, big);
 	for (const [pad, key] of [["\ud83d", "pad"], [["a", "\u0000"], "pad"], [1, "\u0000"]] as const) assert.deepEqual(padded(pad, key), { ok: false, reason: "not_json", field: null }, JSON.stringify([pad, key]));
 });
 
@@ -363,6 +371,7 @@ test("a capital memo takes an array of at most 100 options, each subject once, a
 	assert.deepEqual(parseOptions(options.slice(0, 100)), { ok: true, value: options.slice(0, 100) });
 	assert.deepEqual(parseOptions(options), { ok: false, reason: "invalid_option", field: "options" });
 	for (const raw of [null, undefined, {}, { 0: options[0] }, "options", 5]) assert.deepEqual(parseOptions(raw), { ok: false, reason: "invalid_option", field: "options" }, JSON.stringify(raw));
+	for (const raw of [5, [], null]) assert.deepEqual(parseOptions([raw]), { ok: false, reason: "invalid_option", field: "options[0]" }, JSON.stringify(raw));
 	assert.deepEqual(parseOptions([options[0], options[1], options[0]]), { ok: false, reason: "invalid_option", field: "options[2].subject" });
 });
 
@@ -374,6 +383,9 @@ test("an option holds only its known fields: an unknown key at any level is refu
 	assert.deepEqual(parseOptions([{ ...o, cases: { ...o.cases, worst: o.cases.low } }]), refused("cases.worst"));
 	assert.deepEqual(parseOptions([{ ...o, cases: { ...o.cases, low: { ...o.cases.low, note: "" } } }]), refused("cases.low.note"));
 	assert.deepEqual(parseOptions([{ ...o, research: { ...o.research, note: "" } }]), refused("research.note"));
+	// A case's probability is a share of 10,000 basis points: none is negative, and the three sum to 10,000.
+	assert.deepEqual(parseOptions([{ ...o, cases: { ...o.cases, low: { ...o.cases.low, probability_bps: -2_500 }, base: { ...o.cases.base, probability_bps: 10_000 } } }]), refused("cases.low"));
+	assert.deepEqual(parseOptions([{ ...o, cases: { ...o.cases, low: { ...o.cases.low, probability_bps: 2_000 } } }]), refused("cases"));
 	// 20,000 nested arrays overflowed the stack when the filing serialized the option. Now the key is refused first.
 	const deep = JSON.parse(`${"[".repeat(20_000)}${"]".repeat(20_000)}`);
 	assert.deepEqual(parseOptions([{ ...o, junk: deep }]), refused("junk"));
