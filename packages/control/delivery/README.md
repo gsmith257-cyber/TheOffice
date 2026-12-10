@@ -16,7 +16,7 @@
 - The metric registry is PR-15b's. Until it lands, `registerMetric` fills the `metric` table by name and `recordReading` appends `metric_reading` rows. PR-15b replaces both with its data dictionary and sources.
 - The verdict reads each key result's latest reading at or before its own deadline. A reading older than `accountability.kr_data_max_age_days` decides nothing (`no_data`).
 - A ticket's owner is the venture's GM until triage. Due times count from filing, and from reopening for a reopened ticket.
-- `fixers` holds every role that ever claimed the ticket. A reopened ticket keeps them.
+- `fixers` holds every role that ever held the ticket's claim, whichever update set it. A reopened ticket keeps them.
 - The P0 task is an adhoc `developer` task run as `worker`, owned by the ticket's owner, due when the ticket is, with `priority: "P0"` in `task.created`. A live P0 task is kept. A new one opens only when the last one ended.
 - The checkout hold is derived from the tickets and has no `hold` row, because the `hold` table has no scope for one operation of one venture. The executor's checkout record is refused, so the executor sends nothing. The refusal is a database error: mapping it to the executor's `blocked` answer is left to PR-08's executor and PR-10's checkout path.
 - A support worker files tickets from support cases. Other workers do not file tickets.

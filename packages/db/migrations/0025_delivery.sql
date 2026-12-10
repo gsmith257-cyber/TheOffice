@@ -168,7 +168,7 @@ begin
 end $$;
 create trigger key_result_rules before insert on key_result for each row execute function key_result_rules();
 
--- G-54: a ticket is filed new and moves only along the ticket lifecycle. A claim adds the claimant to `fixers`, a
+-- G-54: a ticket is filed new and moves only along the ticket lifecycle. A claimant joins `fixers`, a
 -- reopening clears the claim, the fix and the verification, only a QA role closes a ticket, on the released code, and a
 -- duplicate links a ticket of its own venture.
 create function ticket_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
@@ -185,7 +185,8 @@ begin
 	) then
 		raise exception 'ticket %: no transition from % to % (docs/spec/16-objectives-and-delivery.md#qa-and-tickets)', new.id, old.state, new.state using errcode = '23514';
 	end if;
-	new.fixers := case when new.state = 'in_progress' and not (new.claimed_by = any (old.fixers)) then old.fixers || new.claimed_by else old.fixers end;
+	-- SOD-11: every role that ever holds the claim is a fixer, whichever move hands it the claim.
+	new.fixers := case when new.claimed_by is not null and not (new.claimed_by = any (old.fixers)) then old.fixers || new.claimed_by else old.fixers end;
 	if new.state = 'triaged' and old.state in ('verifying', 'closed') then
 		new.claimed_by := null;
 		new.pull_request := null;

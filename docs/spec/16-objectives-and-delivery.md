@@ -110,7 +110,7 @@ An S1's P0 task is an adhoc developer task for the ticket's owner, due when the 
 
 The ticket rules are gate G-54:
 
-- The QA worker verifies a fix. The developer who wrote the fix never does: every role that claimed the ticket is one of its fixers, and no fixer verifies it.
+- The QA worker verifies a fix. The developer who wrote the fix never does: every role that ever holds the ticket's claim is one of its fixers, and no fixer verifies it.
 - A bug closes only when the check or report that found it passes on the released code.
 - The watchdog alerts the GM at a ticket's due time, and the CEO when an S1 passes its due time.
 

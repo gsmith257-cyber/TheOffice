@@ -153,6 +153,16 @@ test("SOD-11: a developer's verification of its own fix is refused, by control a
 	assert.equal(await sql(s.control, "update ticket set state = 'closed', verified_by = $2, verified_on = 'rel_1' where id = $1", [t, w.dev]), "23514");
 	assert.deepEqual(ok(await d.verify({ entity: w.entity, ticket: q, by: w.qa, check: { passed: true, on: "rel_2" }, at: "2026-12-07T12:00:00.000Z" })), { ok: true, state: "closed", checkout_held: false });
 	assert.deepEqual((await s.admin.query("select fixers, verified_by from ticket where id = $1", [q])).rows[0], { fixers: [w.qa2], verified_by: w.qa });
+	// A claim handed to QA after in_progress, by direct SQL, still makes QA a fixer, so QA cannot verify it (v1's probe A).
+	const at = "2026-12-07T10:00:00.000Z";
+	const swap = ok(await d.file({ entity: w.entity, business: w.a, by: w.qa, kind: "bug", severity: "S3", breaks: [], summary: "Search box clears itself", source: "release_check", found_by: "release check: search", evidence: { url: "/search" }, key_result: null, at }));
+	ok(await d.triage({ entity: w.entity, ticket: swap.ticket, by: w.qa, severity: "S3", breaks: [], owner: w.dev, at }));
+	ok(await d.claim({ entity: w.entity, ticket: swap.ticket, by: w.dev, at }));
+	assert.equal(await sql(s.control, "update ticket set state = 'in_review', pull_request = 'PR 43', claimed_by = $2 where id = $1", [swap.ticket, w.qa]), "ok");
+	ok(await d.ship({ entity: w.entity, ticket: swap.ticket, release: "rel_s", at }));
+	assert.deepEqual((await s.admin.query("select fixers from ticket where id = $1", [swap.ticket])).rows[0].fixers, [w.dev, w.qa]);
+	assert.equal(reason(await d.verify({ entity: w.entity, ticket: swap.ticket, by: w.qa, check: { passed: true, on: "rel_s" }, at })), "self_verification");
+	assert.equal(await sql(s.control, "update ticket set state = 'closed', verified_by = $2, verified_on = 'rel_s' where id = $1", [swap.ticket, w.qa]), "23514");
 });
 
 test("G-54: a ticket closes only when the check that found it passes on the released code, and moves only along its lifecycle", async () => {
