@@ -6,7 +6,7 @@
 |---|---|
 | `staffing.ts` | `staffing(config)`: `assign`, `hire`, `resize`, `retire`, `request`, `input` and `retireIdle`, and the apply it registers with authority's `onDecision` for `staffing.request`; and `retireIdle` and `watchStaffing` for the loop's watchdog |
 | `staffing.db.test.ts` | the build plan's Result and Unit tests, G-38, two races for the last of an allowance, and the same race for an allowance and a director pool under each isolation level |
-| `mutations.ts` | one planted defect at a time in core, control, authority, the loop and migration 0024; each must fail `staffing.db.test.ts` |
+| `mutations.ts` | one planted defect at a time in core, control, authority, the loop and migration 0024; each must fail `staffing.db.test.ts`, or the console's staffing tests, unless it names why it is equivalent |
 | [`../../core/staffing/staffing.ts`](../../core/staffing/staffing.ts) | the layers and their sums, `hireRefusal`, `routeRequest`, `raiseFor`, `assignRefusal`, the worker lifecycle table, `isIdle`, `StaffingFacts` and `parseInput` |
 
 ## Records

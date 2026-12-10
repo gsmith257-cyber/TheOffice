@@ -13,8 +13,9 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path under packages/. `also` is a second edit in the same file.
-// `console` runs the console's staffing tests instead of this package's.
-type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; console?: true };
+// `console` runs the console's staffing tests instead of this package's. `equivalent` says why no test can catch the
+// plant, which the run reports instead of failing.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; console?: true; equivalent?: string };
 
 const CORE = "core/staffing/staffing.ts";
 const CONTROL = "control/staffing/staffing.ts";
@@ -102,12 +103,23 @@ const all: Mutation[] = [
 	// SF2: the CEO moves a venture between pools, a venture has one supervisor, and a request filed before a move is
 	// refused when approved.
 	{ name: "F5 an approval of a request filed under the venture's old pool draws on its new one", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director) return { ok: false, reason: "pool_moved" };', to: "" },
-	{ name: "F6 a move leaves the venture in its old pool", file: CONTROL, from: "do update set pool = excluded.pool, amount_bps", to: "do update set amount_bps" },
 	{ name: "F7 core puts a venture in a second director's pool on another route", file: CORE, from: 'if (t.kind === "venture" && t.pool !== null && x.supervisors.some((d) => d !== t.pool)) return "two_supervisors";', to: "" },
 	{ name: "F8 control reads no other route's supervisor", file: CONTROL, from: "and route <> $3 and pool is not null", to: "and route = $3 and pool is not null" },
 	{ name: "F9 the database puts a venture in a second director's pool on another route", file: DB, from: "a.route <> new.route and a.pool is not null and a.pool <> new.pool) then", to: "a.route <> new.route and false) then" },
 	{ name: "F10 two direct writes that put a venture in two pools do not take turns", file: DB, from: "\t\t\tperform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));\n", to: "" },
 	{ name: "F11 a venture that moves pools keeps its allowance counted against the pool it joins", file: CORE, from: "x.amount_bps - (moves ? 0 : amountOf(x.layers, t))", to: "x.amount_bps - amountOf(x.layers, t)" },
+	// The PR-12c re-verifier's plants (rv1), kept, each against the code as it stands. R2's upsert is F6's slot: the move
+	// the CEO now makes into a director's pool is lost if the upsert does not set it.
+	{ name: "R1 the owner deciding an escalated request moves nothing, as if it were its own policy change", file: CONTROL, from: 'd.title === "owner" && t.decider === "owner" ? "owner" : "ceo"', to: 'd.title === "owner" ? "owner" : "ceo"' },
+	{ name: "R2 a move leaves the venture in its old pool: the upsert drops it", file: CONTROL, from: "do update set pool = excluded.pool, amount_bps", to: "do update set amount_bps" },
+	{ name: "R3 a request that lands exactly on the route's Workers share goes to the owner", file: CORE, from: 'if (amountOf(x.layers, x.holder) + x.need_bps > x.layers.share_bps) return { ok: true, decider: "owner" };', to: 'if (amountOf(x.layers, x.holder) + x.need_bps >= x.layers.share_bps) return { ok: true, decider: "owner" };' },
+	{ name: "R4 the worker sum counts the row being updated, so a resize double-counts itself", file: DB, from: "w.state <> 'retired' and w.role <> new.role", to: "w.state <> 'retired'" },
+	{ name: "R5 the decision trigger lets an owner staffing decision through without the Controller's input", file: DB, from: "if title in ('ceo', 'owner') and not exists", to: "if title in ('ceo') and not exists" },
+	{ name: "R6 authority lets the owner decide a staffing request without the Controller's input", file: AUTHORITY, from: '(title === "ceo" || title === "owner") && !(await one(c, "select from staffing_input', to: '(title === "ceo") && !(await one(c, "select from staffing_input' },
+	{ name: "R7 the worker sum pools every department on a route together", file: DB, from: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business and w.department is not distinct from new.department;", to: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business;" },
+	{ name: "R8 the triggers accept SERIALIZABLE too, as the contract worded it", file: DB, from: "if current_setting('transaction_isolation') <> 'read committed' then", to: "if current_setting('transaction_isolation') not in ('read committed', 'serializable') then" },
+	{ name: "R9 a staffing approval records no staffing.decided event", file: CONTROL, from: "if (done.ok) await decided(c, d.action.business", to: "if (false) await decided(c, d.action.business" },
+	{ name: "R10 a director request whose director is not active stays routed to a director", file: "core/authority/decision.ts", from: 'titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff]', to: "titles: [r.staff]", equivalent: "a request routes to a director only when its venture's pool names a director's role row, and authority's active titles count every role row, so a director is always active for it" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
@@ -145,7 +157,7 @@ async function mutant(m: Mutation): Promise<string> {
 	try {
 		writeFileSync(join(dir, "packages", m.file), source);
 		const failed = await suite(dir, m.console);
-		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+		return failed ? `ok   ${m.name}: fails ${failed}` : m.equivalent ? `eq   ${m.name}: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -168,5 +180,6 @@ if (broken) {
 const lines: string[] = [];
 for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
 const survived = lines.filter((l) => l.startsWith("FAIL")).length;
-console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+const equivalent = lines.filter((l) => l.startsWith("eq")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length - equivalent} mutations caught${equivalent ? `, and ${equivalent} equivalent` : ""}`);
 process.exit(survived ? 1 : 0);

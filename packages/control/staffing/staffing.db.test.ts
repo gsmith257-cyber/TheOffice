@@ -540,6 +540,31 @@ test("a department lead hires within its allowance, a manager retires and resize
 	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "department", department: "research" }, route: w.route, amount_bps: 1750 - 400 + 1, at: T0 })), "over_pool");
 });
 
+test("Unit: each department's workers sum against its own allowance, on a route two departments share", async () => {
+	const w = await world();
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "department", department: "finance" }, route: w.route, amount_bps: 200, at: T0 }));
+	const dept = (department: "research" | "finance", by: RoleId, allowance_bps: number) => w.x.hire({ by, holder: { kind: "department", department }, skill: "support", task_types: ["support.reply"], route: w.route, allowance_bps, at: T0 });
+	ok(await dept("research", w.role.research_lead, 500));
+	const finance = ok(await dept("finance", w.role.controller, 200));
+	assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [500, 200]);
+	// Past control, the trigger sums finance's workers alone: the research worker's 500 is not finance's.
+	await s.control.query("update worker set allowance_bps = 150 where role = $1", [finance.worker]);
+	await assert.rejects(s.control.query("update worker set allowance_bps = 201 where role = $1", [finance.worker]), /workers would hold 201 of an allowance of 200 bps/);
+});
+
+test("Unit: the owner deciding a request the CEO escalated to it acts as the CEO: the CEO pool covers the hire", async () => {
+	const w = await world();
+	// 400 of room, so a 700 hire needs 300 from the CEO pool, inside the route's Workers share: not a policy change.
+	const filed = ok(await w.request({ allowance_bps: 700 }));
+	assert.equal(filed.decider, "ceo");
+	ok(await answer(w, filed.request));
+	ok(await w.a.escalate({ request: filed.action_request, by: w.role.ceo, at: T0 }));
+	assert.deepEqual(await w.hop(filed.request), ["owner"]);
+	assert.equal(ok(await w.a.decide({ request: filed.action_request, approver: w.role.owner, outcome: approve, at: T0 })).applied?.applied, "hired");
+	assert.deepEqual([await w.allowance(), (await w.workers()).map((r) => r.allowance_bps)], [700, [700]]);
+	assert.deepEqual((await decidedOf(w, filed.action_request)).map((e) => [e.by, e.outcome, e.applied]), [[w.role.owner, "approved", "hired"]]);
+});
+
 test("concurrency: two hires racing for the last of an allowance; only one succeeds", async () => {
 	const w = await world();
 	ok(await w.hire({ allowance_bps: 300 }));
