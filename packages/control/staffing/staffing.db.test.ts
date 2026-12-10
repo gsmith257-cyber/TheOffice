@@ -512,6 +512,39 @@ test("director routing: a move is one act over the venture: held on two routes, 
 	assert.deepEqual(await rowsOf(u.b, w.route, r2), [[0, dB, 100], [1, dB, 100]]);
 });
 
+test("director routing: a move covers all three routes a venture holds, from the CEO pool to one director's, to another's and back, and only route 3 short refuses it whole", async () => {
+	const w = await world();
+	const [dA, dB] = [await director(w), await director(w)];
+	for (const d of [dA, dB]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route: w.route, amount_bps: 300, at: T0 }));
+	// Launch has three plan accounts (docs/spec/01-charter.md). dB has no pool on route 3 yet.
+	const [r2, r3] = [await route2(w, "t2", [dA, dB]), await route2(w, "t3", [dA])];
+	const v = await venture(w, "ThreeRoutes");
+	for (const [route, amount_bps] of [[w.route, 100], [r2, 60], [r3, 40]] as const) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: null }, route, amount_bps, at: T0 }));
+	const move = (pool: RoleId | null, route: string, amount_bps: number) => w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool }, route, amount_bps, at: T0 });
+	const rows = () => rowsOf(v.b, w.route, r2, r3);
+	const carried = async () => (await w.events("staffing.decided")).at(-1).carried.map((m: { route: string; amount_bps: number }) => [[w.route, r2, r3].indexOf(m.route), m.amount_bps]);
+	// Named on route 2, the CEO pool to dA moves all three rows, and the event carries routes 1 and 3.
+	ok(await move(dA, r2, 70));
+	assert.deepEqual(await rows(), [[0, dA, 100], [1, dA, 70], [2, dA, 40]]);
+	assert.deepEqual(await carried(), [[0, 100], [2, 40]]);
+	// Named on route 1, dA to dB fits routes 1 and 2, and route 3, the last one checked, has no dB pool: nothing moves.
+	assert.equal(reason(await move(dB, w.route, 100)), "over_pool");
+	assert.deepEqual(await rows(), [[0, dA, 100], [1, dA, 70], [2, dA, 40]]);
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dB }, route: r3, amount_bps: 40, at: T0 }));
+	ok(await move(dB, w.route, 100));
+	assert.deepEqual(await rows(), [[0, dB, 100], [1, dB, 70], [2, dB, 40]]);
+	assert.deepEqual(await carried(), [[1, 70], [2, 40]]);
+	// Back to the CEO pool with the CEO pool full on route 3 only: refused, and nothing moves. With 40 freed there, it fits.
+	const left = await ceoLeft(w, r3);
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "department", department: "finance" }, route: r3, amount_bps: left, at: T0 }));
+	assert.equal(reason(await move(null, w.route, 100)), "over_pool");
+	assert.deepEqual(await rows(), [[0, dB, 100], [1, dB, 70], [2, dB, 40]]);
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "department", department: "finance" }, route: r3, amount_bps: left - 40, at: T0 }));
+	ok(await move(null, w.route, 100));
+	assert.deepEqual(await rows(), [[0, null, 100], [1, null, 70], [2, null, 40]]);
+	assert.deepEqual(await carried(), [[1, 70], [2, 40]]);
+});
+
 test("director routing: a supervised venture's request on a route where it holds nothing goes to its director, and the approval puts it in that director's pool", async () => {
 	const w = await world();
 	const dA = await director(w);

@@ -134,6 +134,12 @@ test("allocations: the CEO sets pools and allowances inside its unassigned pool,
 	assert.equal(join("ceo", "biz_A", "role_E", pools(400), [second(299)]), "over_pool");
 	// Back to the CEO pool, which the second route's 300 has to fit too: a CEO pool of 300 there is all its directors'.
 	assert.equal(join("ceo", "biz_A", null, directed, [second(0, "role_D", 300)]), "over_pool");
+	// On a third route the venture's 300 must fit as well, though the second route fits: role_E's pool there, then the CEO's.
+	const third = (...a: Parameters<typeof second>) => ({ ...second(...a), route: "claude-c" });
+	assert.equal(join("ceo", "biz_A", "role_E", pools(400), [second(300), third(300)]), null);
+	assert.equal(join("ceo", "biz_A", "role_E", pools(400), [second(300), third(299)]), "over_pool");
+	assert.equal(join("ceo", "biz_A", null, directed, [second(0), third(0, "role_D", 600)]), null);
+	assert.equal(join("ceo", "biz_A", null, directed, [second(0), third(0, "role_D", 599)]), "over_pool");
 	// A route already in the pool it joins moves nothing there, and a route in another pool is a move, even when the one
 	// named is not, so only the CEO makes it. (A venture sits in a director's pool and the CEO pool only by a direct write.)
 	assert.equal(join("ceo", "biz_A", null, directed, [second(0, null, 300)]), null);

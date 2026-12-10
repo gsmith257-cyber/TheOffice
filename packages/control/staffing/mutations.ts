@@ -156,6 +156,11 @@ const all: Mutation[] = [
 	// f4's rules from rv2's nits: one apply per kind, and a pool belongs to a role titled director.
 	{ name: "G6 a second staffing on one authority replaces the first one's apply", file: AUTHORITY, from: "if (applies.has(kind)) throw new Error(`authority: ${kind} already has an apply registered`);", to: "" },
 	{ name: "G7 the database takes a pool on a role of any title", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name from role where id = coalesce(new.director, new.pool)) is distinct from 'director' then", to: "if false then" },
+	// The PR-12c re-verifier's plants (rv3), kept: a move covers every route a venture holds, at launch three.
+	{ name: "RV3-1 a move carries only the first other route", file: CONTROL, from: "for (const m of carried) await setAllowance(", to: "for (const m of carried.slice(0, 1)) await setAllowance(" },
+	{ name: "RV3-2 staffing.decided lists only the first carried route", file: CONTROL, from: "{ pool: target.pool, carried }", to: "{ pool: target.pool, carried: carried.slice(0, 1) }" },
+	{ name: "RV3-3 core checks over_pool on the first other route only", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))" },
+	{ name: "RV3-3c core checks over_pool on the first other route only (core suite)", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", core: true },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
