@@ -94,6 +94,8 @@ alter table ticket add check (verified_by is null or verified_by <> all (fixers)
 -- An S1 is a P0 task's work from triage until its fix ships. Control opens the task when it files the S1.
 alter table ticket add check (severity <> 'S1' or state not in ('triaged', 'in_progress', 'in_review') or p0_task is not null);
 create index ticket_board on ticket (business, state);
+-- The board marks a task P0 when a ticket links it as its P0 task.
+create index ticket_p0_task on ticket (p0_task);
 
 -- G-53: an objective starts as a draft with a deadline no later than its parent's, is approved with one to three key
 -- results, and reaches achieved or missed only at its deadline, by the verdict objective_verdict() reads from the

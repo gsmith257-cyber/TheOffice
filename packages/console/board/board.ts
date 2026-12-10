@@ -16,8 +16,9 @@ export type VentureRow = { id: string; name: string; stage: string; objectives: 
 
 const iso = (d: Date | string) => new Date(d).toISOString();
 const OPEN = "('new', 'triaged', 'in_progress', 'in_review', 'verifying')";
-// A task is a P0 task when its task.created event says so (packages/control/delivery opens one for each S1).
-const P0 = "exists (select from event e where e.type = 'task.created' and e.correlation = k.id and e.payload ->> 'priority' = 'P0')";
+// A task in flight. The P0 marks come from the ticket's link to its P0 task, never from the event log: a ticket is
+// marked while its P0 task is in flight, and a task while it is a ticket's P0 task.
+const LIVE = "('open', 'claimed', 'waiting')";
 
 // The pace tolerance of the policy in force, or null when its document has none: then nothing is marked at risk.
 async function tolerance(pool: pg.Pool, entity: string): Promise<number | null> {
@@ -77,16 +78,16 @@ export async function boardOf(pool: pg.Pool, entity: string, business: string, a
 	const [objs, tickets, done, tasks, holds] = await Promise.all([
 		objectives(pool, entity, business, at),
 		pool.query(
-			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, k.state in ('open', 'claimed', 'waiting') and ${P0} as p0
+			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, k.state in ${LIVE} as p0
 			from ticket t join role r on r.id = t.owner_role left join task k on k.id = t.p0_task
 			where t.business = $1 and t.state in ${OPEN} order by t.severity, t.due_at nulls last, t.filed_at, t.id`,
 			[business],
 		),
 		pool.query("select state, count(*)::int as n from ticket where business = $1 and state in ('closed', 'duplicate', 'wont_fix') and changed_at > $2::timestamptz - interval '7 days' group by state", [business, at]),
 		pool.query(
-			`select k.id, tt.name as type, k.state, r.name as holder, k.deadline, ${P0} as p0
+			`select k.id, tt.name as type, k.state, r.name as holder, k.deadline, exists (select from ticket x where x.p0_task = k.id) as p0
 			from task k join task_type tt on tt.id = k.task_type join role r on r.id = k.owner_role
-			where k.business = $1 and k.state in ('open', 'claimed', 'waiting') order by p0 desc, k.deadline, k.id`,
+			where k.business = $1 and k.state in ${LIVE} order by p0 desc, k.deadline, k.id`,
 			[business],
 		),
 		pool.query("select id, coalesce(kind, class) as kind, placed_at from hold where released_at is null and scope = 'business' and scope_ref = $1 order by placed_at, id", [business]),
