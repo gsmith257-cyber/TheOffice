@@ -116,11 +116,13 @@ const all: Mutation[] = [
 	m("the board marks a closed or downgraded ticket's task P0", BRD, "x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0", "x.p0_task = k.id) as p0", "board"),
 	// The re-verifier rv2's plants, kept for good.
 	m("rv2 G1 an insert may name any P0 task", MIG, "\tif new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "\tif tg_op = 'UPDATE' and new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "delivery"),
+	m("rv2 G4 the grace counts from the proposal", BRD, "coalesce(o.started_at, o.proposed_at) as start", "o.proposed_at as start", "board"),
+	m("rv2 G6 checkout_held reads the event log", MIG, "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t)", "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t) or exists (select from public.event e where e.business = p_business and e.type = 'rv2.never')", "board"),
+	m("rv2 G19 the P0 check trims the input", MIG, "tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id\n", "tt.name = 'developer.fix_s1_ticket' and trim(k.input ->> 'ticket') = new.id\n", "delivery"),
 	// f3: a reopened S1 names a live P0 task in the database too (rv2's N1).
 	m("the database lets a reopened S1 keep its ended P0 task", MIG, "\n\t\tor new.severity = 'S1' and new.state = 'triaged' and old.state in ('verifying', 'closed')) and not exists (", ") and not exists (", "delivery"),
 	m("a reopened ticket of any severity needs a live P0 task", MIG, "or new.severity = 'S1' and new.state = 'triaged' and old.state", "or new.state = 'triaged' and old.state", "delivery"),
 	m("only a reopening from closed is checked", MIG, "and old.state in ('verifying', 'closed')) and not exists (", "and old.state = 'closed') and not exists (", "delivery"),
-	m("rv2 G6 checkout_held reads the event log", MIG, "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t)", "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t) or exists (select from public.event e where e.business = p_business and e.type = 'rv2.never')", "board"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

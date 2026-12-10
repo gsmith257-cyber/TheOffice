@@ -348,13 +348,15 @@ async function taskRow(business: string, type: string, input: unknown, owner: st
 }
 const ownerOf = async (task: string) => (await s.admin.query("select owner_role from task where id = $1", [task])).rows[0].owner_role as string;
 // The tasks a ticket of venture a must not name as its P0 task, each wrong in one way: another venture's fix for it,
-// another entity's task (`far`), a fix for another ticket, a task of another type for it, and its own fix once ended.
+// another entity's task (`far`), a fix for another ticket, a task of another type for it, its own fix once ended, and
+// a fix whose input pads its id with spaces.
 const wrongFor = async (ticket: string, far: string) => [
 	await taskRow(w.b, P0_TASK_TYPE, { ticket, business: w.b }, w.gmB),
 	far,
 	await taskRow(w.a, P0_TASK_TYPE, { ticket: newId("ticket"), business: w.a }, w.gm),
 	await taskRow(w.a, "gm.daily_review", { ticket, business: w.a }, w.gm),
 	await taskRow(w.a, P0_TASK_TYPE, { ticket, business: w.a }, w.gm, "cancelled"),
+	await taskRow(w.a, P0_TASK_TYPE, { ticket: ` ${ticket} `, business: w.a }, w.gm),
 ];
 
 test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and only that task follows the owner triage names (rv1's P7 and P7b)", async () => {

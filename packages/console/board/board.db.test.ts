@@ -158,6 +158,15 @@ test("Board: the at-risk grace counts on the objective's time, so a key result d
 	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">refund rate bps<\/span>[\s\S]*?0% of the way, pace 75%<\/p>/);
 });
 
+test("Board: the pace line and the grace count from the objective's approval, not its proposal (rv2's N4)", async () => {
+	// Proposed 20 days ago and approved 2 days ago, due in 8: 20% of its time has passed, inside the quarter's grace.
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Sign 20 playlist curators", deadline: daysAgo(-8), at: daysAgo(20), key_results: [{ metric: "paying_customers", baseline: 0, target: 20, deadline: daysAgo(-8) }] });
+	assert.ok(o.ok);
+	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: daysAgo(2) })).ok);
+	const html = (await c.get(`/ventures/${f.other}`)).html.split("Sign 20 playlist curators")[1]!;
+	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">paying customers<\/span>[\s\S]*?0% of the way, pace 20%<\/p>/);
+});
+
 test("Board: none of the board's or the portfolio's reads, nor any function they call, reads the event log (SF1, rv1's R22, rv2's N3)", async () => {
 	const reads: { text: string; values: unknown[] | undefined }[] = [];
 	const spy = { query: (text: string, values?: unknown[]) => (reads.push({ text, values }), w.s.admin.query(text, values)) } as unknown as pg.Pool;
