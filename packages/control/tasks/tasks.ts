@@ -13,7 +13,7 @@ import { validate } from "../../core/tasks/schema.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import type { Priority } from "../../runner/usage.ts";
 import { compose, type Section } from "../briefings/briefing.ts";
-import { type Owner, supervisor } from "../loop/cycles.ts";
+import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 
 export type Scope = { task_type: string; entity: string; business: string | null };
 export type Refusal = { ok: false; reason: string; message: string };
@@ -65,9 +65,15 @@ function recorded(x: { via: string; accepted: boolean; reason: string | null; re
 
 const PRIORITIES: readonly string[] = ["P0", "P1", "P2", "P3"];
 
-export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: LadderPolicy; briefingCap: number; review: Reviewer; draw?: () => number }) {
+// The per-role caps, from the operating policy's loop.fan_out.tasks_per_role_per_day and loop.wip.open_tasks_per_role.
+export type RoleCaps = { tasks_per_role_per_day: number; open_tasks_per_role: number };
+type Hit = { cap: keyof RoleCaps; role: string; day: string };
+
+// tz: the control plane's time zone, an IANA name, whose day the daily cap counts. now: the clock, for tests.
+export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: LadderPolicy; briefingCap: number; review: Reviewer; tz: string; caps: RoleCaps; draw?: () => number; now?: () => number }) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
+	const now = cfg.now ?? Date.now;
 	const typeOf = (name: string, adhoc: { role: string; skill: string } | null): TaskType | null => (name === "adhoc" && adhoc ? registry.adhoc.type(adhoc) : (registry.types.get(name) ?? null));
 
 	// The task-type row of each registered type and of adhoc, by name. A task names its type by this row.
@@ -118,16 +124,55 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	// A child task past a fan-out cap: the database refused it, and the work goes to the supervisor of the parent's owner
 	// as task.capped. The caps watchdog check reads the event and alerts the Platform lead.
 	async function capped(x: { entity: string; type: string; owner: string; parent: string }, message: string): Promise<Refusal> {
-		const p = (await pool.query("select t.business, r.name, exists (select from role d where d.business = t.business and d.name = 'director') as directed from task t join role r on r.id = t.owner_role where t.id = $1", [x.parent])).rows[0];
+		const p = (await pool.query("select business, owner_role from task where id = $1", [x.parent])).rows[0];
 		const cap = /fan_out_cap (\w+)/.exec(message)![1]!;
-		const to = { title: supervisor(p.name as Owner, p.directed), business: p.business };
-		await tx(pool, (c) => event(c, "task.capped", { entity: x.entity, business: p.business, task: x.parent, role: x.owner }, { parent: x.parent, cap, task_type: x.type, owner: x.owner, to }));
+		const to = await supervisorOf(pool, p.owner_role, p.business);
+		await tx(pool, (c) => event(c, "task.capped", { entity: x.entity, business: p.business, task: x.parent, role: x.owner }, { parent: x.parent, cap, role: p.owner_role, task_type: x.type, owner: x.owner, to }));
 		return refuse("fan_out_cap", `${message.slice(message.indexOf("fan_out_cap"))}; the work goes to the ${to.title}`);
 	}
 
+	// Where work at a cap goes: the supervisor of the role at it (cycles.ts supervisor()), in the business the work is for.
+	async function supervisorOf(c: pg.ClientBase | pg.Pool, role: string, business: string | null) {
+		const r = (await c.query("select name, exists (select from role d where d.business = $2 and d.name = 'director') as directed from role where id = $1", [role, business])).rows[0];
+		return { title: supervisor(r.name as Owner, r.directed), business };
+	}
+
+	// The per-role caps (docs/spec/14-operating-loop.md#scheduling-and-usage): a role creates at most
+	// tasks_per_role_per_day tasks in the control plane's day, counted from the task.created events that name it as `by`,
+	// and an owner holds at most open_tasks_per_role open tasks, whoever opened them. A lock per role, taken in one order,
+	// makes one role's opens take turns. The caps the new task would pass, each named with the role at it.
+	async function roleCaps(c: pg.ClientBase, x: { entity: string; owner: string; creator: string | null }): Promise<Hit[]> {
+		const day = dayOf(now(), cfg.tz);
+		for (const k of [`task.open ${x.owner}`, ...(x.creator ? [`task.by ${x.creator}`] : [])].sort()) await c.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [k]);
+		const n = (
+			await c.query(
+				`select (select count(*) from task where owner_role = $1 and state in ('open', 'claimed', 'waiting'))::int as open,
+				(select count(*) from event where entity = $2 and type = 'task.created' and payload ->> 'by' = $3 and at >= $4 and at < $5)::int as created`,
+				[x.owner, x.entity, x.creator, new Date(zoned(day, "00:00", cfg.tz)).toISOString(), new Date(zoned(addDays(day, 1), "00:00", cfg.tz)).toISOString()],
+			)
+		).rows[0];
+		const hits: Hit[] = [];
+		if (x.creator && n.created >= cfg.caps.tasks_per_role_per_day) hits.push({ cap: "tasks_per_role_per_day", role: x.creator, day });
+		if (n.open >= cfg.caps.open_tasks_per_role) hits.push({ cap: "open_tasks_per_role", role: x.owner, day });
+		return hits;
+	}
+
+	// A task at a per-role cap goes to the supervisor of the role at it as task.capped, naming the task when it opened
+	// anyway: P0 work, and work no role created, are never refused by these caps.
+	async function roleCapped(c: pg.ClientBase, x: { entity: string; business: string | null; owner: string; creator: string | null; type: string }, hits: readonly Hit[], task: string | null) {
+		for (const h of hits) {
+			const to = await supervisorOf(c, h.role, x.business);
+			await event(c, "task.capped", { entity: x.entity, business: x.business, task, role: h.role }, { cap: h.cap, role: h.role, task_type: x.type, owner: x.owner, creator: x.creator, day: h.day, to, ...(task ? { task } : {}) });
+		}
+	}
+	const exempt = (x: { priority: Priority; creator: string | null }) => x.priority === "P0" || x.creator === null;
+	const roleRefusal = (hits: readonly Hit[]): Refusal =>
+		refuse(hits[0]!.cap === "tasks_per_role_per_day" ? "fan_out_cap" : "wip_cap", hits.map((h) => `${h.role} is at its ${h.cap} cap for ${h.day}`).join("; ") + "; the work goes to its supervisor");
+
 	// A task of a registered type, whose input its type's input schema accepts, with its priority class. A child task
-	// names its parent, and the database refuses one past a fan-out cap.
-	async function open(x: { type: string; entity: string; business: string | null; owner: string; input: unknown; deadline: string; priority: Priority; parent?: string }): Promise<{ ok: true; task: string } | Refusal> {
+	// names its parent, and the database refuses one past a fan-out cap. creator is the role that creates it, or null for
+	// work no role creates, such as control's own.
+	async function open(x: { type: string; entity: string; business: string | null; owner: string; creator: string | null; input: unknown; deadline: string; priority: Priority; parent?: string }): Promise<{ ok: true; task: string } | Refusal> {
 		const t = registry.types.get(x.type);
 		if (!t) return refuse("unknown_task_type", `${x.type} is not a registered task type`);
 		if (!PRIORITIES.includes(x.priority)) return refuse("bad_priority", `${String(x.priority)} is not a priority class`);
@@ -136,22 +181,30 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null);
 		if (wrong) return wrong;
 		const task = newId("task");
+		let hits: Hit[];
 		try {
-			await tx(pool, async (c) => {
+			hits = await tx(pool, async (c) => {
+				const at = await roleCaps(c, x);
+				if (at.length && !exempt(x)) {
+					await roleCapped(c, x, at, null);
+					return at;
+				}
 				await c.query("insert into task (id, business, task_type, owner_role, deadline, input, priority, parent) select $1, $2, id, $4, $5, $6, $7, $8 from task_type where name = $3", [task, x.business, x.type, x.owner, x.deadline, x.input, x.priority, x.parent ?? null]);
-				await event(c, "task.created", { entity: x.entity, business: x.business, task, role: x.owner }, { task, task_type: x.type, priority: x.priority, ...(x.parent ? { parent: x.parent } : {}) });
+				await event(c, "task.created", { entity: x.entity, business: x.business, task, role: x.owner }, { task, task_type: x.type, priority: x.priority, ...(x.creator ? { by: x.creator } : {}), ...(x.parent ? { parent: x.parent } : {}) });
+				await roleCapped(c, x, at, task);
+				return [];
 			});
 		} catch (e) {
 			const m = (e as { message?: string }).message ?? "";
 			if (x.parent && (e as { code?: string }).code === "23514" && m.includes("fan_out_cap")) return capped({ ...x, parent: x.parent }, m);
 			throw e;
 		}
-		return { ok: true, task };
+		return hits.length ? roleRefusal(hits) : { ok: true, task };
 	}
 
 	// Work no task type fits. The third time the same work is opened in an entity, control files an improvement item
 	// proposing a task type for it, once.
-	async function openAdhoc(x: { entity: string; business: string | null; owner: string; identity: string; skill: string; description: string; deadline: string; priority: Priority }): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
+	async function openAdhoc(x: { entity: string; business: string | null; owner: string; creator: string | null; identity: string; skill: string; description: string; deadline: string; priority: Priority }): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
 		if (!PRIORITIES.includes(x.priority)) return refuse("bad_priority", `${String(x.priority)} is not a priority class`);
 		try {
 			registry.adhoc.type({ role: x.identity, skill: x.skill });
@@ -163,12 +216,19 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const wrong = await scoped(pool, x.entity, { business: x.business });
 		if (wrong) return wrong;
 		const task = newId("task");
-		return tx(pool, async (c) => {
+		const at = { ...x, type: "adhoc" };
+		const out = await tx(pool, async (c) => {
 			const w = { entity: x.entity, business: x.business, task, role: x.owner };
+			const hits = await roleCaps(c, x);
+			if (hits.length && !exempt(x)) {
+				await roleCapped(c, at, hits, null);
+				return hits;
+			}
 			await c.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`adhoc:${x.entity}:${key}`]);
 			await c.query("insert into task (id, business, task_type, owner_role, deadline, input, priority) select $1, $2, id, $3, $4, $5, $6 from task_type where name = 'adhoc'", [task, x.business, x.owner, x.deadline, { description: x.description }, x.priority]);
 			await c.query("insert into adhoc_work (task, entity, role, skill, key_sha256, description) values ($1, $2, $3, $4, $5, $6)", [task, x.entity, x.identity, x.skill, key, x.description]);
-			await event(c, "task.created", w, { task, task_type: "adhoc", skill: x.skill, adhoc_key: key, priority: x.priority });
+			await event(c, "task.created", w, { task, task_type: "adhoc", skill: x.skill, adhoc_key: key, priority: x.priority, ...(x.creator ? { by: x.creator } : {}) });
+			await roleCapped(c, at, hits, task);
 			const same = (await c.query("select task from adhoc_work where entity = $1 and key_sha256 = $2 order by recorded_at, task", [x.entity, key])).rows.map((r) => r.task as string);
 			let improvement: string | null = null;
 			if (filesImprovement(same.length)) {
@@ -185,6 +245,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			}
 			return { ok: true as const, task, nth: same.length, improvement };
 		});
+		return Array.isArray(out) ? roleRefusal(out) : out;
 	}
 
 	// The runner's request for a task, built from its registered type: skill, role, tier, tools, budget, sandbox and the

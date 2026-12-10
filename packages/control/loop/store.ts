@@ -244,8 +244,9 @@ export function loop(cfg: LoopConfig) {
 			warning: a.state.kind === "removed" && a.state.reason === "warned",
 			suspended: a.state.kind === "removed" && a.state.reason === "suspended",
 		}));
-		// Fan-out cap hits in the lookback: each alerts the Platform lead until it leaves the window.
-		const caps = (await db.query("select payload, at from event where entity = $1 and type = 'task.capped' and at >= $2 order by seq", [entity, iso(now - LOOKBACK_MS)])).rows.map((r) => ({ cap: String(r.payload.cap), subject: `task ${r.payload.parent}`, at: ms(r.at) }));
+		// Cap hits in the lookback, each by the role at its cap and the control plane's day: one alert per role, cap and day
+		// until it leaves the window.
+		const caps = (await db.query("select payload, at from event where entity = $1 and type = 'task.capped' and at >= $2 order by seq", [entity, iso(now - LOOKBACK_MS)])).rows.map((r) => ({ cap: String(r.payload.cap), role: String(r.payload.role), day: dayOf(ms(r.at), cfg.tz) }));
 		return {
 			now,
 			runs,

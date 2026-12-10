@@ -120,8 +120,16 @@ test("Unit: an owner exception older than 7 days goes to the top of the owner's 
 });
 
 test("Unit: a cap hit goes to the Platform lead", () => {
-	assert.deepEqual(to(fire("caps", { caps: [{ cap: "children_per_task", subject: "task_1", at: NOW - H }] })), ["platform_lead"]);
+	assert.deepEqual(to(fire("caps", { caps: [{ cap: "children_per_task", role: "role_1", day: "2026-12-09" }] })), ["platform_lead"]);
 	assert.deepEqual(fire("caps", { caps: [] }), []);
+	// Hits of one cap by one role on one day are one alert, so P0 work and work no role creates, which open past a cap
+	// each time, do not flood it.
+	const hit = (cap: string, role: string, day: string) => ({ cap, role, day });
+	const hits = [hit("open_tasks_per_role", "role_1", "2026-12-09"), hit("open_tasks_per_role", "role_1", "2026-12-09"), hit("open_tasks_per_role", "role_1", "2026-12-10"), hit("open_tasks_per_role", "role_2", "2026-12-09"), hit("tasks_per_role_per_day", "role_1", "2026-12-09")];
+	assert.deepEqual(
+		fire("caps", { caps: hits }).map((a) => a.key),
+		["caps/open_tasks_per_role/role_1/2026-12-09", "caps/open_tasks_per_role/role_1/2026-12-10", "caps/open_tasks_per_role/role_2/2026-12-09", "caps/tasks_per_role_per_day/role_1/2026-12-09"],
+	);
 });
 
 test("Unit: a staffing request waiting a business day, or a worker idle 14 days, goes to the CEO, and the idle worker is retired", () => {

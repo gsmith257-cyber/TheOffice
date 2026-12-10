@@ -33,7 +33,8 @@ export type Snapshot = {
 	accounts: readonly Account[];
 	feed: { as_of: number | null };
 	exceptions: readonly { id: string; opened: number }[];
-	caps: readonly { cap: string; subject: string; at: number }[];
+	// Each task.capped in the lookback: the cap, the role at it, and the control plane's day it was hit.
+	caps: readonly { cap: string; role: string; day: string }[];
 	requests: readonly { id: string; opened: number; answered: boolean }[];
 	workers: readonly { role: string; business: string | null; last_task: number }[];
 	// The latest daily money check's output.
@@ -138,8 +139,11 @@ function ownerQueue(s: Snapshot, l: Limits): Alert[] {
 		.map((x) => ({ check: "owner_queue", key: `owner_queue/${x.id}`, to: [at("owner_batch")], subject: `owner exception ${x.id} has waited since ${when(x.opened)}`, acts: [] }));
 }
 
+// One alert per role, cap and day, however often the role hits it: P0 work and work no role creates open past a
+// per-role cap each time, and each records task.capped.
 function caps(s: Snapshot): Alert[] {
-	return s.caps.map((c) => ({ check: "caps", key: `caps/${c.cap}/${c.subject}/${iso(c.at)}`, to: [at("platform_lead")], subject: `${c.subject} hit the ${c.cap} cap`, acts: [] }));
+	const keys = new Map(s.caps.map((c) => [`caps/${c.cap}/${c.role}/${c.day}`, c]));
+	return [...keys].map(([key, c]) => ({ check: "caps", key, to: [at("platform_lead")], subject: `role ${c.role} hit the ${c.cap} cap on ${c.day}`, acts: [] }));
 }
 
 // Whole business days (Monday to Friday, in UTC) that have passed since `from`.
