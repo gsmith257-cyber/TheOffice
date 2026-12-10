@@ -490,6 +490,22 @@ test("stage guards: the operability test, the owner's minutes, work-in-progress 
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(fresh.idea), T1), { ok: false, reason: "wrong_stage", field: "screen" });
 });
 
+test("an idea belongs to its entity: another entity's Research lead can neither move nor archive it", async () => {
+	const [a, b] = [await company(), await company()];
+	const { idea } = ok(await importMemo(s.control, a.lead, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }));
+	for (const to of ["model", "archived"] as const) assert.deepEqual(await moveIdea(s.control, b.lead, operating, { idea, to, reason: "not this entity's idea" }), { ok: false, reason: "unknown_idea", field: idea });
+	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "screen");
+});
+
+test("only the Research lead or the owner imports a memo", async () => {
+	const { w: c, lead: l, ceo: boss } = await company();
+	const owner = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'owner')", [owner]);
+	const markdown = fixture("phone-concierge.md");
+	for (const by of [boss, { ...l, role: c.role }]) assert.deepEqual(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }), { ok: false, reason: "not_permitted", field: by.role });
+	for (const by of [l, { ...l, role: owner }]) assert.equal(ok(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 })).created, true);
+});
+
 test("Test is entered only by registering an experiment: a move names Model or archived", async () => {
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);

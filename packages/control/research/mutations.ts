@@ -124,6 +124,9 @@ const all: Mutation[] = [
 	{ name: "a capital option may be a venture that is not current", file: C, from: '\t\tif (k.state !== null && !CURRENT.includes(k.state)) throw new Refusal<CapitalReason>("not_current", o.subject);\n', to: "" },
 	{ name: "a winding-down venture counts as current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch", "turnaround", "winding_down"];' },
 	{ name: "a turnaround venture is not current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch"];' },
+	// The re-verification's plants, R1 to R14.
+	{ name: "R6 a move may lock another entity's idea", file: R, from: '"select id, stage, facts from idea where id = $1 and entity = $2 for update", [id, entity]', to: '"select id, stage, facts from idea where id = $1 for update", [id]' },
+	{ name: "R12 the CEO may import a memo", file: R, from: 'await actingAs(c, ctx, ["research_lead", "owner"]);', to: 'await actingAs(c, ctx, ["research_lead", "owner", "ceo"]);' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
