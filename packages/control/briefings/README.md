@@ -1,18 +1,21 @@
 # Briefings
 
-`@theoffice/control-briefings` builds a run's [briefing](../../../docs/spec/14-operating-loop.md#briefings) under the operating policy's `loop.briefing_max_tokens`, build plan [PR-12b](../../../docs/spec/13-build-plan.md#pr-12b-scheduler-and-cost-levers). It is pure: control's `request()` in [`packages/control/tasks`](../tasks/README.md) calls it with the projections the caller loaded.
+`@theoffice/control-briefings` builds a run's [briefing](../../../docs/spec/14-operating-loop.md#briefings) under the operating policy's `loop.briefing_max_tokens`, build plan [PR-12b](../../../docs/spec/13-build-plan.md#pr-12b-scheduler-and-cost-levers). control's `request()` in [`packages/control/tasks`](../tasks/README.md) loads the projections for the task's owner role with `projections`, renders them with `sections`, and composes the briefing with `compose`.
 
 | File | Holds |
 |---|---|
-| `briefing.ts` | `tokens`, `compose` and `sections` |
+| `briefing.ts` | `tokens`, `compose` and `sections`, all pure |
+| `load.ts` | `projections`: sections 2 to 6 from control's rows, as office_control |
 
 - The fixed part comes first and is never dropped: the task type's playbook, the policy summary and the task. Sections 2 to 6 follow in 14's order: `work`, `metrics`, `alerts`, `claims`, `budget`.
 - Over the cap, `compose` drops whole sections, lowest priority first: `claims`, `metrics`, `work`, `alerts`, `budget`. It never cuts a section, and it ends the briefing with the names of what it left out, which counts toward the cap. A fixed part over the cap is refused `briefing_over_cap`.
 - `tokens` is one token per three UTF-8 bytes, rounded up, per section. It needs no vocabulary file and no network and gives the same answer everywhere. It estimates: PR-17's Live run records it beside each provider's reported input tokens.
 
+- `projections` reads, for the run's role: its open tasks other than this one, and the requests whose latest hop waits on its title (work); the open watchdog alerts addressed to it, and the `task.capped` events of the last 8 days that send it work refused at a cap (alerts); and the task's own budget. A role over a business sees what is addressed to its title in that business, and a role with no business, such as the CEO, sees what is addressed to its title in the whole entity. So work at a cap reaches the supervisor's briefing.
+
 ## Not yet
 
-- No loader reads the projections from the database: metrics need the metric store and claims the brain (PR-13). The policy summary is the caller's text.
+- Metrics and claims have no store: their sections say "Not available", naming the metric registry (PR-15b) and the brain (PR-13). So do the role's usage allowance (PR-12c) and the route's share by use (G-30's use-class reservation, which no entry builds yet) in the budget section. Exceptions other than watchdog alerts are not loaded. The policy summary is the caller's text.
 
 ## Commands
 

@@ -3,7 +3,7 @@
 // servers it was given, a session file on disk unless --no-session-persistence or --ephemeral, subagent text only with
 // --forward-subagent-text, a plugin from --plugin-dir, and the managed hooks in a managed-settings.json next to this
 // file, run as the hooks reference says (code.claude.com/docs/en/hooks.md, read 7 December 2026). The prompt carries the
-// steps to act out after a `FAKE:` marker, as JSON. FAKE_IGNORE_TOOLS=1 makes it load the default built-in tools
+// steps to act out after a `FAKE:` marker, as JSON on the rest of that line. FAKE_IGNORE_TOOLS=1 makes it load the default built-in tools
 // whatever --tools says, as a CLI that ignored the flag would.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,7 +31,7 @@ const val = (f: string) => (argv.indexOf(f) >= 0 ? argv[argv.indexOf(f) + 1]! : 
 const prompt = codex ? argv[argv.length - 1]! : val("-p")!;
 const steps: Step[] = (() => {
 	const at = prompt.indexOf("FAKE:");
-	return at < 0 ? [] : JSON.parse(prompt.slice(at + 5));
+	return at < 0 ? [] : JSON.parse(prompt.slice(at + 5).split("\n", 1)[0]!);
 })();
 const stream: string[] = [];
 const emit = (e: unknown) => {

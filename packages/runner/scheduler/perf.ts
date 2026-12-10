@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { compose, type Projections, sections } from "../../control/briefings/briefing.ts";
+import { MISSING } from "../../control/briefings/load.ts";
 import { CHECKS } from "../../core/tasks/accept.ts";
 
 const here = new URL(".", import.meta.url).pathname;
@@ -59,11 +60,11 @@ function week(seed: number): { day: string; state: string; p: Projections }[] {
 			day,
 			state: "operating",
 			p: {
-				work: { tasks: Array.from({ length: n(3, 110) }, (_, i) => ({ id: `tsk_${d}_${i}`, type: "support.reply", priority: `P${n(0, 3)}`, deadline: `${day}T17:00:00Z` })), capped: [] },
+				work: { tasks: Array.from({ length: n(3, 110) }, (_, i) => ({ id: `tsk_${d}_${i}`, type: "support.reply", priority: `P${n(0, 3)}`, deadline: `${day}T17:00:00Z` })), decisions: [] },
 				metrics: Array.from({ length: n(4, 80) }, (_, i) => ({ metric: `metric_${i}`, target: String(n(1, 900)), change: words(r, n(3, 12)) })),
-				alerts: Array.from({ length: n(0, 12) }, () => ({ subject: words(r, n(6, 20)), at: `${day}T06:00:00Z` })),
+				alerts: { watchdog: Array.from({ length: n(0, 12) }, (_, i) => ({ key: `tasks/tsk_${d}_${i}`, subject: words(r, n(6, 20)), at: `${day}T06:00:00Z` })), capped: [] },
 				claims: Array.from({ length: 10 }, (_, i) => ({ path: `ventures/biz_fixture/claims/c${i}.md`, text: words(r, n(30, 400)) })),
-				budget: { calls: 20, tokens: 60000, usage_bps: 20 },
+				budget: { task: { calls: 20, tokens: 60000, usage_bps: 20 }, role: MISSING.role, route: MISSING.route },
 			},
 		};
 	});

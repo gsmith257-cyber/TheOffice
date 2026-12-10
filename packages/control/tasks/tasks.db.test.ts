@@ -24,6 +24,7 @@ import { parseRegistry } from "../../runner/registry.ts";
 import { type Deps, evaluationKey, runAgent } from "../../runner/run.ts";
 import { localStore } from "../../runner/transcript.ts";
 import { authority } from "../authority/authority.ts";
+import { projections } from "../briefings/load.ts";
 import { addDays, dayOf, zoned } from "../loop/cycles.ts";
 import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
@@ -187,7 +188,7 @@ async function judged(run: string) {
 
 test("Result: the GM daily review runs as a registered task type, is judged, and its acceptance rate shows in the console", async () => {
 	const task = await gmTask(w.a, "operating");
-	const req = await tc.request(task, { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify([{ tool: "query", input: { view: "task" } }, { tool: "report", input: { kind: "venture.daily_report", body: report() } }])}` }] });
+	const req = await tc.request(task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ tool: "query", input: { view: "task" } }, { tool: "report", input: { kind: "venture.daily_report", body: report() } }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const t = registry.types.get("gm.daily_review")!;
 	assert.deepEqual([req.task_type, req.skill, req.identity, req.tier, req.tools, req.maxTurns, req.estimate_bps, req.data_classes], ["gm.daily_review", "gm", "gm", "strong", ["query", "report", "propose_improvement"], 20, 20, ["business_internal"]]);
@@ -577,7 +578,7 @@ test("G-36: an edited schema, playbook or evaluation set changes the evaluation 
 	const task = await gmTask(w.a, "operating");
 	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
 	const requestOf = async () => {
-		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(task, { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify([{ print: "x" }])}` }] });
+		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 		assert.ok(!("ok" in req), JSON.stringify(req));
 		return req;
 	};
@@ -613,7 +614,7 @@ test("request() builds a run under its task's own entity, and refuses a caller o
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), e3, operating]);
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Third Entity Shop', 'operating')", [x3, e3]);
 	const asked = async (task: string, entity: string) => {
-		const r = await tc.request(task, { entity, policy: "", sections: [{ name: "work", text: "b" }] });
+		const r = await tc.request(task, { entity, policy: "b" });
 		return "ok" in r ? r.reason : `entity ${r.entity}`;
 	};
 	// A task of another entity's business.
@@ -636,7 +637,7 @@ test("request() refuses a task with no priority class, and open() refuses a pare
 	const t = await tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
 	assert.ok(t.ok, JSON.stringify(t));
 	await s.admin.query("update task set priority = null where id = $1", [t.task]);
-	const r = await tc.request(t.task, { entity: w.entity, policy: "", sections: [{ name: "work", text: "b" }] });
+	const r = await tc.request(t.task, { entity: w.entity, policy: "b" });
 	assert.equal("ok" in r ? r.reason : "built", "no_priority");
 	const e3 = newId("legal_entity");
 	await s.admin.query("insert into entity values ($1, 'Fourth LLC')", [e3]);
@@ -645,7 +646,7 @@ test("request() refuses a task with no priority class, and open() refuses a pare
 });
 
 test("runAgent and evaluate() refuse a task-type hash that is missing or not a string of 64 lower-case hex digits, before any row is written (probes K1 to K3)", async () => {
-	const req = await tc.request(await gmTask(w.a, "operating"), { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify([{ print: "x" }])}` }] });
+	const req = await tc.request(await gmTask(w.a, "operating"), { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const deps = await runnerDeps();
 	let recorded = 0;
@@ -668,7 +669,7 @@ test("runAgent and evaluate() refuse a task-type hash that is missing or not a s
 test("adhoc has no evaluation set, so the runner refuses every adhoc run with no_evaluation (G-36, SF3)", async () => {
 	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check the adhoc evaluation path", deadline: deadline(), priority: "P1" });
 	assert.ok(a.ok, JSON.stringify(a));
-	const req = await tc.request(a.task, { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify([{ print: "x" }])}` }] });
+	const req = await tc.request(a.task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	assert.deepEqual(registry.adhoc.type({ role: "worker", skill: "support" }).eval_set.cases, []);
 	const before = await counts();
@@ -743,12 +744,12 @@ test("a task opens with its priority class, and the runner's request carries it 
 	const o = await tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P0" });
 	assert.ok(o.ok);
 	assert.equal((await s.admin.query("select priority from task where id = $1", [o.task])).rows[0].priority, "P0");
-	const req = await tc.request(o.task, { entity: w.entity, policy: "", sections: [] });
+	const req = await tc.request(o.task, { entity: w.entity, policy: "" });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	assert.equal(req.priority, "P0");
 	// A briefing whose playbook and task alone are over the cap is refused before the runner sees it.
 	const tight = taskControl({ ...tcConfig(), briefingCap: 5 });
-	assert.equal(refusal((await tight.request(o.task, { entity: w.entity, policy: "", sections: [] })) as never), "briefing_over_cap");
+	assert.equal(refusal((await tight.request(o.task, { entity: w.entity, policy: "" })) as never), "briefing_over_cap");
 });
 
 // PR-12b fix round 1: the verifier's findings S1 and S2, as tests.
@@ -854,12 +855,65 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 	assert.ok((await note(w2, gm, "P2", caps({ now: () => Date.now() + 86_400_000 }))).ok, "the next day");
 });
 
+// PR-12b fix round 2 (S6): control loads a run's briefing sections from its rows. The run's role sees its own open
+// tasks, the requests whose latest hop waits on its title in its business, the open watchdog alerts addressed to it,
+// and the work capped for it, so a task at a cap reaches the supervisor's briefing. Metrics, claims and the role's and
+// route's budget have no store yet, and their sections say which entry adds them.
+test("S6: a run's briefing holds the role's open tasks, the decisions waiting on it, its open alerts and the work capped for it", async () => {
+	const [x, gm, w1, ceo] = [newId("business"), newId("role"), newId("role"), newId("role")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Briefed Shop', 'operating')", [x, w.entity]);
+	await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'worker'), ($3, null, 'ceo')", [gm, w1, ceo, x]);
+	const tc1 = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 100, open_tasks_per_role: 1 } });
+	const note = async (owner: string, creator: string | null, priority: "P1" | "P2", business: string | null = x) => tc1.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority });
+	const opened = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
+	const g1 = await opened(await note(gm, null, "P1"));
+	const g2 = await opened(await note(gm, null, "P2"));
+	await opened(await note(w1, gm, "P2"));
+	assert.equal(refusal(await note(w1, gm, "P2")), "wip_cap");
+	// Two requests on g2: one whose latest hop waits on the GM, one escalated from the GM to the CEO.
+	const [waiting, escalated] = [newId("action_request"), newId("action_request")];
+	for (const [req, hops] of [[waiting, [["gm"]]], [escalated, [["gm"], ["ceo"]]]] as const) {
+		await s.admin.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, g2, w1, sha256(req), { kind: "purchase", entity: w.entity, business: x, expires_at: deadline() }]);
+		for (const [i, h] of hops.entries()) await s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, $2, $3, $4)", [req, i + 1, h, i ? "escalated" : "routed"]);
+	}
+	const alert = (key: string, state: "open" | "cleared", to: { title: string; business: string | null }[]) =>
+		s.control.query("select append_event($1, 'watchdog.alert', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), w.entity, to[0]?.business ?? null, { key, state, check: "tasks", to, subject: `subject of ${key}`, acts: [] }]);
+	await alert(`tasks/${x}/gm`, "open", [{ title: "gm", business: x }]);
+	await alert(`tasks/${x}/gm-cleared`, "open", [{ title: "gm", business: x }]);
+	await alert(`tasks/${x}/gm-cleared`, "cleared", []);
+	await alert(`tasks/${x}/other-gm`, "open", [{ title: "gm", business: w.a }]);
+	await alert(`p0/${x}/ceo`, "open", [{ title: "ceo", business: null }]);
+	const t = registry.types.get("support.note")!;
+	const forGm = await projections(s.control, { entity: w.entity, task: g1, role: gm, budget: t.budget, now: Date.now() });
+	const iso = (v: unknown) => new Date(v as string).toISOString();
+	const row = (await s.admin.query("select deadline, priority from task where id = $1", [g2])).rows[0];
+	assert.deepEqual(forGm.work, { tasks: [{ id: g2, type: "support.note", priority: "P2", deadline: iso(row.deadline) }], decisions: [{ request: waiting, kind: "purchase", business: x, hop: 1 }] });
+	assert.deepEqual(forGm.alerts.watchdog.map((a) => [a.key, a.subject]), [[`tasks/${x}/gm`, `subject of tasks/${x}/gm`]]);
+	assert.deepEqual(
+		forGm.alerts.capped.map(({ at, ...c }) => (assert.ok(Date.parse(at) > 0), c)),
+		[{ cap: "open_tasks_per_role", role: w1, task_type: "support.note", owner: w1, creator: gm, day: dayOf(Date.now(), "UTC") }],
+	);
+	assert.deepEqual([forGm.metrics, forGm.claims], [{ missing: "the metric registry comes with PR-15b" }, { missing: "claims come with the brain, PR-13" }]);
+	assert.deepEqual(forGm.budget.task, t.budget);
+	// The GM's run carries all of it: the capped work reaches the supervisor's briefing.
+	const req = await tc1.request(g1, { entity: w.entity, policy: "" });
+	assert.ok(!("ok" in req), JSON.stringify(req));
+	for (const part of ["## Work", g2, waiting, "## Alerts", `subject of tasks/${x}/gm`, `"cap":"open_tasks_per_role"`, `"owner":"${w1}"`, "Not available: the metric registry comes with PR-15b", "Not available: claims come with the brain, PR-13"]) assert.ok(req.prompt.includes(part), part);
+	for (const part of [escalated, "gm-cleared", "other-gm", `p0/${x}/ceo`]) assert.ok(!req.prompt.includes(part), part);
+	// The CEO, a role over the whole entity, sees the alert addressed to it and none of the GM's.
+	const c1 = await opened(await note(ceo, null, "P1", null));
+	const forCeo = await projections(s.control, { entity: w.entity, task: c1, role: ceo, budget: t.budget, now: Date.now() });
+	assert.deepEqual(forCeo.alerts.watchdog.map((a) => a.key), [`p0/${x}/ceo`]);
+	assert.deepEqual(forCeo.work.decisions.filter((d) => d.business === x), [{ request: escalated, kind: "purchase", business: x, hop: 2 }]);
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[g1, g2, c1]]);
+});
+
 // PR-12b fix round 1: adhoc's evaluation path, option B (G-36).
 test("an adhoc run borrows the passing evaluation of a registered task type of its skill, at half budget, and a reviewer judges its result", async () => {
 	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.gm, identity: "gm", skill: "gm", description: "Summarize the week's refund requests", deadline: deadline(), priority: "P2" });
 	assert.ok(a.ok, JSON.stringify(a));
 	const script = [{ tool: "report", input: { kind: "adhoc.result", body: { summary: "Three refunds, all under the limit" } } }];
-	const req = await tc.request(a.task, { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify(script)}` }] });
+	const req = await tc.request(a.task, { entity: w.entity, policy: `FAKE:${JSON.stringify(script)}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const daily = registry.types.get("gm.daily_review")!;
 	assert.deepEqual(req.borrowed, [{ task_type: "gm.daily_review", task_type_sha256: daily.sha256, tools: daily.tools }]);
@@ -883,7 +937,7 @@ test("an adhoc run borrows the passing evaluation of a registered task type of i
 	// A support adhoc has no registered support type that grants every adhoc tool, so it borrows nothing.
 	const b = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check the borrowed evaluation path", deadline: deadline(), priority: "P2" });
 	assert.ok(b.ok, JSON.stringify(b));
-	const sreq = await tc.request(b.task, { entity: w.entity, policy: "", sections: [] });
+	const sreq = await tc.request(b.task, { entity: w.entity, policy: "" });
 	assert.ok(!("ok" in sreq), JSON.stringify(sreq));
 	assert.deepEqual(sreq.borrowed, []);
 });

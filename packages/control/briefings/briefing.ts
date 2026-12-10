@@ -40,26 +40,31 @@ export function compose(x: { fixed: readonly string[]; sections: readonly Sectio
 	return { ok: true, briefing: { text, tokens: total, kept: kept.map((b) => b.name), dropped } };
 }
 
-// What sections 2 to 6 show, as control's projections hold it.
+// A projection no build-plan entry has built yet: its section says which entry adds it.
+export type Missing = { missing: string };
+
+// What sections 2 to 6 show, as control's projections hold it (load.ts reads them).
 export type Projections = {
-	work: { tasks: readonly { id: string; type: string; priority: string | null; deadline: string }[]; capped: readonly { parent: string; cap: string; task_type: string; at: string }[] };
-	metrics: readonly { metric: string; target: string; change: string }[];
-	alerts: readonly { subject: string; at: string }[];
-	claims: readonly { path: string; text: string }[];
-	budget: { calls: number; tokens: number; usage_bps: number };
+	// The role's open tasks other than this one, and the requests whose latest hop waits on its title.
+	work: { tasks: readonly { id: string; type: string; priority: string | null; deadline: string }[]; decisions: readonly { request: string; kind: string; business: string | null; hop: number }[] };
+	metrics: readonly { metric: string; target: string; change: string }[] | Missing;
+	// The open watchdog alerts addressed to the role, and the task.capped events that send it work refused at a cap.
+	alerts: { watchdog: readonly { key: string; subject: string; at: string }[]; capped: readonly ({ at: string } & Record<string, unknown>)[] };
+	claims: readonly { path: string; text: string }[] | Missing;
+	budget: { task: { calls: number; tokens: number; usage_bps: number }; role: Missing; route: Missing };
 };
 
 const lines = (xs: readonly unknown[]) => xs.map((x) => JSON.stringify(x)).join("\n");
+const listed = (x: readonly unknown[] | Missing) => ("missing" in x ? `Not available: ${x.missing}.` : lines(x));
 
 // One section per projection that holds anything, each item on its own line.
 export function sections(p: Projections): Section[] {
-	const work = [...p.work.tasks.map((t) => ({ open_task: t })), ...p.work.capped.map((c) => ({ capped: c }))];
 	const all: Section[] = [
-		{ name: "work", text: lines(work) },
-		{ name: "metrics", text: lines(p.metrics) },
-		{ name: "alerts", text: lines(p.alerts) },
-		{ name: "claims", text: lines(p.claims) },
-		{ name: "budget", text: lines([p.budget]) },
+		{ name: "work", text: lines([...p.work.tasks.map((t) => ({ open_task: t })), ...p.work.decisions.map((d) => ({ decision: d }))]) },
+		{ name: "metrics", text: listed(p.metrics) },
+		{ name: "alerts", text: lines([...p.alerts.watchdog.map((a) => ({ alert: a })), ...p.alerts.capped.map((c) => ({ capped: c }))]) },
+		{ name: "claims", text: listed(p.claims) },
+		{ name: "budget", text: lines([{ task: p.budget.task }, { role: `Not available: ${p.budget.role.missing}.` }, { route: `Not available: ${p.budget.route.missing}.` }]) },
 	];
 	return all.filter((s) => s.text !== "");
 }

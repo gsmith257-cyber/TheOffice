@@ -58,17 +58,22 @@ test("a briefing whose fixed part alone is over the cap is refused, and the cap 
 	assert.equal(r.ok, false);
 });
 
-test("each projection renders as its own section, and an empty one is left out", () => {
+test("each projection renders as its own section, an empty one is left out, and one with no store says which entry adds it", () => {
+	const budget = { task: { calls: 20, tokens: 60000, usage_bps: 20 }, role: { missing: "allowances come later" }, route: { missing: "shares come later" } };
 	const s = sections({
-		work: { tasks: [{ id: "tsk_1", type: "gm.daily_review", priority: "P1", deadline: "2026-12-08T09:00:00Z" }], capped: [] },
+		work: { tasks: [{ id: "tsk_1", type: "gm.daily_review", priority: "P1", deadline: "2026-12-08T09:00:00Z" }], decisions: [] },
 		metrics: [],
-		alerts: [{ subject: "plan account claude-1 used 81% of its week in its first 4 days", at: "2026-12-08T06:00:00Z" }],
-		claims: [],
-		budget: { calls: 20, tokens: 60000, usage_bps: 20 },
+		alerts: { watchdog: [{ key: "routes/early/claude-1", subject: "plan account claude-1 used 81% of its week in its first 4 days", at: "2026-12-08T06:00:00Z" }], capped: [{ cap: "open_tasks_per_role", role: "role_w", at: "2026-12-08T07:00:00Z" }] },
+		claims: { missing: "claims come with the brain, PR-13" },
+		budget,
 	});
 	assert.deepEqual(
 		s.map((x) => x.name),
-		["work", "alerts", "budget"],
+		["work", "alerts", "claims", "budget"],
 	);
 	assert.match(s[0]!.text, /tsk_1/);
+	// Capped work is an alert: it drops after the open work, with the other alerts.
+	assert.deepEqual(s[1]!.text.split("\n").map((l) => Object.keys(JSON.parse(l))[0]), ["alert", "capped"]);
+	assert.equal(s[2]!.text, "Not available: claims come with the brain, PR-13.");
+	assert.match(s[3]!.text, /Not available: allowances come later\./);
 });
