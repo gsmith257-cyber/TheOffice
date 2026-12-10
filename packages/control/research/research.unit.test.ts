@@ -137,6 +137,13 @@ test("the memo is the one top-level research-memo block, of at most 64 kB, in a 
 	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
 });
 
+test("a memo block left open runs to the end of the file, as in CommonMark: alone it is the memo, and after another it is a second block", () => {
+	const md = fixture("data-digest.md");
+	const open = withMemo(md, { ...memoOf(md), buyer: "another buyer" }).match(BLOCK)![0].slice(0, -"\n```".length);
+	assert.equal(buyer(parseMemo(`${open}\n`)), "another buyer");
+	assert.deepEqual(parseMemo(`${md}\n${open}\n`), { ok: false, reason: "two_memo_blocks", field: null });
+});
+
 test("a memo file with raw HTML outside the memo block is refused as raw_html, since HTML can hide the block it imports", () => {
 	const md = fixture("data-digest.md");
 	const block = md.match(BLOCK)![0];

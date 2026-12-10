@@ -96,8 +96,8 @@ const opensHtml = (line: string) => /^ {0,3}</.test(line) && HTML_START.some((st
 
 // The memo block: the one block that opens with a line of exactly ```research-memo outside any other fence. A line ends
 // at LF, CRLF or CR, as in CommonMark. A fence is three or more backticks or tildes, indented at most three spaces,
-// closed by a line of the same character at least as long with nothing after it. A block inside another fence is an
-// example.
+// closed by a line of the same character at least as long with nothing after it, or else by the end of the file. A
+// block inside another fence is an example.
 // The scan does not track list items. A fence indented one to three spaces may sit in one, and CommonMark ends the
 // item, and the fence with it, at the first non-blank line indented less than the item's text, which is at most the
 // fence's indent. So such a line inside an indented fence refuses the file. A blank line holds only spaces and tabs: a
@@ -127,6 +127,7 @@ function memoBlock(markdown: string): { json: string } | { reason: "no_memo_bloc
 			open = null;
 		} else open.lines?.push(line);
 	}
+	if (open?.lines) blocks.push(open.lines.join("\n"));
 	const [json, second] = blocks;
 	if (second !== undefined) return { reason: "two_memo_blocks" };
 	if (json === undefined) return { reason: "no_memo_block" };

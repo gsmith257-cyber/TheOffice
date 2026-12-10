@@ -216,6 +216,7 @@ const all: Mutation[] = [
 	{ name: "a line of a no-break space is blank inside an indented fence", file: M, from: "if (/[^ \\t]/.test(line) &&", to: 'if (line.trim() !== "" &&' },
 	{ name: "a blank line inside an indented fence refuses the file", file: M, from: "/[^ \\t]/.test(line) && line.search", to: "line.search" },
 	{ name: "a line indented as far as its fence refuses the file", file: M, from: "line.search(/[^ ]/) < open.indent", to: "line.search(/[^ ]/) <= open.indent" },
+	{ name: "a memo block left open at the end of the file is not counted", file: M, from: '\tif (open?.lines) blocks.push(open.lines.join("\\n"));\n', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
