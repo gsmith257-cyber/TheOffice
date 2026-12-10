@@ -82,25 +82,30 @@ async function company() {
 	const base = { entity: c.entity, policyVersion: c.policyId as PolicyVersionId };
 	return { w: c, lead: { ...base, role: lead.role }, ceo: { ...base, role: ceo.role } };
 }
-// office_control sessions that give up on a lock after 10 s, for the tests that hold the chain heads against control's
-// own calls. The caller closes the pool.
-function lockingPool(): pg.Pool {
+// Run body while one office_control session holds the chain heads, as another control transaction does. body gets a
+// pool whose sessions give up on a lock after 10 s, and the holder, which it commits with release(). A body that fails
+// still commits the holder, so the pool closes and the later tests do not wait behind it.
+type Held = { c: pg.PoolClient; release(): Promise<void> };
+async function whileHeld(body: (pool: pg.Pool, held: Held) => Promise<void>): Promise<void> {
 	const u = new URL(s.url);
 	u.username = "office_control";
-	return new pg.Pool({ connectionString: u.toString(), max: 8, options: "-c lock_timeout=10s" });
-}
-// Hold the chain heads on one session, as another control transaction does, until release().
-async function holdChainHeads(pool: pg.Pool) {
+	const pool = new pg.Pool({ connectionString: u.toString(), max: 8, options: "-c lock_timeout=10s" });
 	const c = await pool.connect();
-	await c.query("begin");
-	await c.query("select lock_chain_heads()");
-	return {
-		c,
-		async release() {
-			await c.query("commit");
-			c.release();
-		},
+	let open = true;
+	const release = async () => {
+		if (!open) return;
+		open = false;
+		await c.query("commit");
+		c.release();
 	};
+	try {
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		await body(pool, { c, release });
+	} finally {
+		await release();
+		await close(pool);
+	}
 }
 // Wait until n office_control sessions wait on a lock in this database.
 async function waiting(n: number): Promise<void> {
@@ -192,9 +197,7 @@ test("the CEO's memo is drafted inside the filing transaction, so a review commi
 	await fund(c, 30_000, T0);
 	const options = [pitch(await c.business(), 1_000, 0, 2_000, 0)];
 	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, options, T1));
-	const pool = lockingPool();
-	try {
-		const held = await holdChainHeads(pool);
+	await whileHeld(async (pool, held) => {
 		const filing = fileCapitalMemo(pool, boss, operating, { options, ranking: memo.ranking.map((o) => o.subject), review: memo.review!.event }, T1);
 		await waiting(1);
 		// Another control transaction, which holds the chain heads, reviews the treasury and commits.
@@ -202,9 +205,7 @@ test("the CEO's memo is drafted inside the filing transaction, so a review commi
 		assert.equal(review.outcome.kind, "applied");
 		await held.release();
 		assert.deepEqual(await filing, { ok: false, reason: "stale_review", field: "review" });
-	} finally {
-		await close(pool);
-	}
+	});
 	// The memo now cites the newer review, the later of the two.
 	const reviews = (await s.admin.query("select id from event where entity = $1 and type = 'treasury.reviewed' order by seq", [c.entity])).rows.map((r) => r.id);
 	assert.equal(reviews.length, 2);
@@ -224,17 +225,13 @@ test("V1: racing registrations each take the chain heads first, so the Test limi
 	ok(await registerExperiment(s.control, l, operating, registration(await modeled(DIGEST, l)), T1));
 	const ideas: IdeaId[] = [];
 	for (let i = 0; i < 4; i++) ideas.push(await modeled(DIGEST, l));
-	const pool = lockingPool();
-	try {
-		const held = await holdChainHeads(pool);
+	await whileHeld(async (pool, held) => {
 		const racing = ideas.map((idea) => registerExperiment(pool, l, operating, registration(idea), T1));
 		await waiting(ideas.length);
 		await held.release();
 		const results = await Promise.all(racing);
 		assert.deepEqual(results.map((r) => (r.ok ? "ok" : `${r.reason} ${r.field}`)).sort(), ["ok", "ok", "stage_full test", "stage_full test"]);
-	} finally {
-		await close(pool);
-	}
+	});
 	assert.equal(await count("experiment x join idea i on i.id = x.idea where i.entity = $1", [c.entity]), operating.loop.wip.test);
 });
 
@@ -348,19 +345,15 @@ test("a large mean is computed in log space, never as a 0% false-fail rate, and 
 test("control computes the rates before it takes the chain heads, and refuses a registration whose idea changed meanwhile", async () => {
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);
-	const pool = lockingPool();
-	try {
-		const held = await holdChainHeads(pool);
+	await whileHeld(async (pool, held) => {
 		const pending = registerExperiment(pool, l, operating, registration(idea), T1);
 		await waiting(1);
 		// The table's owner edits the model while the registration, its rates computed, waits for the chain heads.
 		await s.admin.query("update idea set facts = jsonb_set(facts, '{model,good_cac_cents}', '2900') where id = $1", [idea]);
 		await held.release();
 		assert.deepEqual(await pending, { ok: false, reason: "memo_changed", field: idea });
-		assert.equal(await count("experiment where idea = $1", [idea]), 0);
-	} finally {
-		await close(pool);
-	}
+	});
+	assert.equal(await count("experiment where idea = $1", [idea]), 0);
 });
 
 test("the Test limit counts experiments, not ideas, on every registration", async () => {
