@@ -14,7 +14,7 @@ import { test } from "../../db/db-test.ts";
 import { type OfferOf, postProcessorEvents } from "../ledger/processor.ts";
 import { refundLeft } from "../authority/authority.ts";
 import { close, hoursAfter, type Scratch, scratch } from "../treasury/fixture.ts";
-import { CaseRefused, caseState, decideCase, openCase, referCase, reopenCase, reopenDue, tx } from "./cases.ts";
+import { append, CaseRefused, caseState, decideCase, openCase, referCase, reopenCase, reopenDue, tx } from "./cases.ts";
 import { CHECKS } from "./checks.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { type CountryRun, refundCountryCases } from "./country.ts";
@@ -273,6 +273,30 @@ test("Lifecycle: a human decision's day falls between the referral's day in UTC-
 	assert.deepEqual((await events(w, "case.decided", twice)).map((d) => d.human.by), ["counsel", "accountant"]);
 });
 
+test("Lifecycle: a referral with no instant, or a decision at no valid instant, takes no human decision: the call is refused, not thrown", async () => {
+	const w = await world();
+	const open = async () => (await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "refund_policy_question", activity: "refund", authorities: [], affected: null, review_on: "2027-01-07" }, T1))).case;
+	const decide = (id: string, at: string) => tx(s.control, (c) => decideCase(c, w.ox, id, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, at as Instant));
+
+	// A referral recorded with no `at`, as referCase wrote one before it recorded the instant, and one with `at` null.
+	for (const at of [undefined, null]) {
+		const id = await open();
+		await tx(s.control, async (c) => {
+			await c.query("update compliance_case set state = 'referred' where id = $1", [id]);
+			await append(c, w.cx, "case.referred", w.business, { case: id, to: "counsel", reason: "a person decides it", ...(at === undefined ? {} : { at }) });
+		});
+		await assert.rejects(decide(id, T1), refusedFor("no_human_decision"), `referral at ${at}`);
+		assert.equal(await caseState(s.control, w.entity, id), "referred");
+	}
+
+	// A decision recorded at no instant, or at the last instant a Date holds, whose day in UTC+14 is none.
+	const id = await open();
+	await tx(s.control, (c) => referCase(c, w.cx, id, { to: "counsel", reason: "a person decides it" }, T1));
+	for (const at of ["not an instant", "+275760-09-13T00:00:00.000Z"]) await assert.rejects(decide(id, at), refusedFor("no_human_decision"), at);
+	await decide(id, T1);
+	assert.equal(await caseState(s.control, w.entity, id), "decided");
+});
+
 test("Lifecycle: no caller decides, refers or reopens a case of another entity, that entity's compliance role and owner included", async () => {
 	const a = await world();
 	const b = await world();
@@ -419,6 +443,69 @@ test("G-49: a second launch case opened by hand for a digest changes nothing, be
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), []);
 	assert.equal((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_2", T1)).case, run.case);
 	assert.equal(await caseState(s.control, w.entity, hand.case), "open");
+});
+
+test("G-49: a `case` key in a case call's facts or decision names no other case, so it neither passes an offer nor revokes a pass", async () => {
+	const w = await world();
+	const failing = onceOf(w, { offer: { refund_window_days: 3 } });
+	const blocked = await runLaunchGate(s.control, w.cx, w.receiver, failing, "rehearsal_1", T1);
+	const once = onceOf(w);
+	const passing = await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_2", T1);
+	assert.deepEqual([blocked.passed, passing.passed], [false, true]);
+	const [passed] = await events(w, "case.decided", passing.case);
+	const blockers = await launchBlockers(s.control, failing.offer, "development");
+	assert.notDeepEqual(blockers, []);
+	const plain = async () => (await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "refund_policy_question", activity: "refund", authorities: [], affected: null, review_on: "2027-01-07" }, T1))).case;
+
+	// The owner records counsel's allow on an ordinary referred case, with a decision whose `case` names the failing
+	// offer's launch case and whose record is the passing one's under the failing digest (rv3 probe B1).
+	const y = await plain();
+	await tx(s.control, (c) => referCase(c, w.cx, y, { to: "counsel", reason: "a person decides it" }, T1));
+	await tx(s.control, (c) => decideCase(c, w.ox, y, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07", case: blocked.case, launch: { ...passed.launch, offer_digest: blocked.digest } }, T1));
+	assert.deepEqual((await events(w, "case.decided", y)).map((d) => d.outcome), ["allow"]);
+	assert.deepEqual((await events(w, "case.decided", blocked.case)).map((d) => d.outcome), ["block"]);
+	assert.deepEqual(await launchBlockers(s.control, failing.offer, "development"), blockers);
+	assert.equal((await openCheckout(s.control, w.receiver, failing.offer, order("ord_1"))).ok, false);
+
+	// Compliance decides a G-51 case block under its playbook, with a decision whose `case` names the passing launch case.
+	const k = (await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "billing_country_outside_checkout_countries", activity: "sale", authorities: [], affected: null, review_on: "2027-01-07", charge: "ch_fixture" }, T1))).case;
+	await tx(s.control, (c) => decideCase(c, w.cx, k, { outcome: "block", playbooks: ["case.billing_country@1"], conditions: [], review_on: "2027-01-07", case: passing.case }, T1));
+	assert.deepEqual((await events(w, "case.decided", passing.case)).map((d) => d.outcome), ["allow"]);
+	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), []);
+
+	// A launch case opened by hand whose facts' `case` names a decided case holding a pass record for a digest never
+	// gated (rv3 probe B2).
+	const z = await plain();
+	await tx(s.control, (c) => referCase(c, w.cx, z, { to: "counsel", reason: "a person decides it" }, T1));
+	const fresh = onceOf(w, { offer: { refund_window_days: 1 } });
+	const digest = offerDigest(LIB, fresh.offer);
+	await tx(s.control, (c) => decideCase(c, w.ox, z, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07", launch: { ...passed.launch, offer_digest: digest } }, T1));
+	const hand = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: LAUNCH, activity: "launch", offer_digest: digest, authorities: [], affected: null, review_on: "2027-01-07", case: z }, T1));
+	assert.notEqual(hand.case, z);
+	assert.deepEqual((await events(w, "case.opened", z)).map((f) => f.reason), ["refund_policy_question"]);
+	assert.deepEqual(
+		await launchBlockers(s.control, fresh.offer, "development"),
+		PLAYBOOKS.launch.filter((p) => CHECKS[p.check].applies(fresh.offer)).map((p) => `no_pass:${p.check}`),
+	);
+	assert.equal(checkouts(w), 0);
+});
+
+test("Lifecycle: a case another entity opens with a `case` key naming this entity's case is a case of its own, and still reaches nothing of this entity's", async () => {
+	const a = await world();
+	const b = await world();
+	const facts = { reason: "refund_policy_question", activity: "refund", authorities: [], affected: "refund" as const, review_on: "2027-01-07" };
+	const ka = (await tx(s.control, (c) => openCase(c, a.cx, a.business, facts, T1))).case;
+	// rv3 probe C7.
+	const kb = (await tx(s.control, (c) => openCase(c, b.cx, b.business, { ...facts, affected: null, case: ka }, T1))).case;
+	assert.notEqual(kb, ka);
+	assert.equal(await caseState(s.control, b.entity, kb), "open");
+	await assert.rejects(caseState(s.control, b.entity, ka), refusedFor("unknown_case"));
+	await assert.rejects(tx(s.control, (c) => referCase(c, b.cx, ka, { to: "counsel", reason: "a person decides it" }, T1)), refusedFor("unknown_case"));
+	await assert.rejects(tx(s.control, (c) => decideCase(c, b.ox, ka, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07" }, T1)), refusedFor("unknown_case"));
+	assert.equal(await caseState(s.control, a.entity, ka), "open");
+	assert.deepEqual((await activeHolds(ka)).map((h) => h.kind), ["refund"]);
+	const crossed = await s.admin.query("select from event e join business z on z.id = e.business where e.payload ->> 'case' = any($1) and z.entity <> e.entity", [[ka, kb]]);
+	assert.equal(crossed.rowCount, 0, "no case event on a chain other than its business's entity");
 });
 
 test("G-48: opening a case holds its action class in the same transaction, a capability for it is refused while the case is referred, and allow releases the hold with its conditions", async () => {

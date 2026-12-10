@@ -42,16 +42,22 @@ export class CaseRefused extends Error {
 	}
 }
 
-// The calendar day an instant falls on `hours` east of UTC.
-const dayAt = (t: number, hours: number): string => new Date(t + hours * 3_600_000).toISOString().slice(0, 10);
+// The calendar day an instant falls on `hours` east of UTC, or null when that is no instant a Date holds.
+const dayAt = (t: number, hours: number): string | null => {
+	const d = new Date(t + hours * 3_600_000);
+	return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+};
 
 // A human decision on a case referred to `referral.to` at `referral.at`, recorded at `at`: by that person, whom
 // referCase took only from REFEREES, with a name, on a real calendar day from the day of the referral to the day of the
-// record, each as days anywhere on Earth (UTC-12 and UTC+14), since an entity has no time zone yet.
+// record, each as days anywhere on Earth (UTC-12 and UTC+14), since an entity has no time zone yet. A referral with no
+// instant, or a record at none, bounds no day, so it takes no decision.
 const isHuman = (h: unknown, referral: { to: unknown; at: unknown } | undefined, at: Instant): h is HumanDecision => {
 	const x = h as Record<keyof HumanDecision, unknown> | null | undefined;
 	const on = x?.decided_on;
 	const day = Date.parse(`${on}T00:00:00.000Z`);
+	const from = dayAt(Date.parse(String(referral?.at)), -12);
+	const until = dayAt(Date.parse(at), 14);
 	return (
 		!!x &&
 		!!referral &&
@@ -60,8 +66,10 @@ const isHuman = (h: unknown, referral: { to: unknown; at: unknown } | undefined,
 		x.name.trim() !== "" &&
 		!Number.isNaN(day) &&
 		new Date(day).toISOString().slice(0, 10) === on &&
-		on >= dayAt(Date.parse(String(referral.at)), -12) &&
-		on <= dayAt(Date.parse(at), 14)
+		from !== null &&
+		until !== null &&
+		on >= from &&
+		on <= until
 	);
 };
 
@@ -123,7 +131,7 @@ export async function openCase(c: Db, ctx: Ctx, business: BusinessId, facts: Fac
 	if ((await c.query("select from business where id = $1 and entity = $2", [business, ctx.entity])).rowCount !== 1) throw new CaseRefused("unknown_business", business);
 	const id = newId("compliance_case");
 	await c.query("insert into compliance_case (id, business, review_on) values ($1, $2, $3)", [id, business, facts.review_on]);
-	await append(c, ctx, "case.opened", business, { case: id, ...facts });
+	await append(c, ctx, "case.opened", business, { ...facts, case: id });
 	return { case: id, hold: facts.affected ? await hold(c, ctx, id, business, facts.affected, at) : null };
 }
 
@@ -135,7 +143,7 @@ export async function decideCase(c: Db, ctx: Ctx, id: string, d: Decision, at: I
 	const refused = await refusal(c, ctx, id, k, d, at);
 	if (refused) throw new CaseRefused(refused, id);
 	await c.query("update compliance_case set state = 'decided', review_on = $2 where id = $1", [id, d.review_on]);
-	await append(c, ctx, "case.decided", k.business, { case: id, ...d });
+	await append(c, ctx, "case.decided", k.business, { ...d, case: id });
 	if (d.outcome === "block") return;
 	for (const h of await activeHolds(c, id)) {
 		await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [h, at, ctx.role]);
