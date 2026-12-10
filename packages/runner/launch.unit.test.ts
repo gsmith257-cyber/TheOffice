@@ -103,6 +103,19 @@ test("a Codex session loads no user config, runs read-only, and turns off every 
 	assert.match(checkLaunch({ ...c, args: edit(c.args, (a) => (a[a.indexOf("--sandbox") + 1] = "workspace-write")) }, codex)!, /^sandbox/);
 });
 
+test("a Codex prompt that is the name of a codex exec subcommand is refused, since Codex would run that subcommand", () => {
+	for (const word of ["resume", "fork", "review"]) {
+		const s = session({ tool: "codex", binding: registry.bindings[1]!, prompt: word });
+		assert.match(checkLaunch(launchFor(s, bins, host), s) ?? "passed", /^prompt: /, word);
+		// Claude Code takes the same word as its prompt.
+		const c = session({ prompt: word });
+		assert.equal(checkLaunch(launchFor(c, bins, host), c), null, word);
+	}
+	// Such a word among others is a prompt.
+	const s = session({ tool: "codex", binding: registry.bindings[1]!, prompt: "review the open tickets" });
+	assert.equal(checkLaunch(launchFor(s, bins, host), s), null);
+});
+
 test("the start check reads the argument list: either spelling of a flag is the same flag, a flag given twice is refused, and so is any flag the runner does not pass", () => {
 	const claude = session();
 	const plus = (s: Session, ...extra: string[]) => ({ ...launchFor(s, bins, host), args: [...launchFor(s, bins, host).args, ...extra] });

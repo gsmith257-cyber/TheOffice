@@ -152,6 +152,10 @@ const FLAGS: Record<Tool, Readonly<Record<string, Flag>>> = {
 	},
 };
 const ALIASES: Record<Tool, Readonly<Record<string, string>>> = { "claude-code": { "--print": "-p" }, codex: { "-s": "--sandbox", "--model": "-m", "--config": "-c" } };
+// codex exec's subcommands. Its cli.rs (read 10 December 2026) has an optional PROMPT beside the Resume, Fork and
+// Review subcommands and sets no args_conflicts_with_subcommands, so a lone prompt with one of these names would run
+// that subcommand, not a session (inferred from clap's parsing; not run).
+const CODEX_SUBCOMMANDS: readonly string[] = ["resume", "fork", "review"];
 // What the check says about a flag the runner never passes, when that flag has a rule of its own.
 const NEVER: Record<Tool, readonly [RegExp, string][]> = {
 	"claude-code": [
@@ -216,6 +220,7 @@ export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "bi
 	const p = parse(s.tool === "codex" ? a.slice(1) : a, s.tool);
 	if (typeof p === "string") return p;
 	if (p.operands.length !== 1) return `prompt: a session takes one prompt, not ${p.operands.length}`;
+	if (s.tool === "codex" && CODEX_SUBCOMMANDS.includes(p.operands[0]!)) return `prompt: codex exec would run its ${p.operands[0]} subcommand, not take it as the prompt`;
 	const has = (f: string) => p.flags.has(f);
 	const one = (f: string) => p.flags.get(f)?.[0] ?? null;
 	// Whether a flag holds exactly these values: a flag that takes several holds no more.
