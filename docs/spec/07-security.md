@@ -104,6 +104,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `event_type` | the migration runner, from `grants.json` | the migration runner |
 | `action_kind` | the migrations | the migrations |
 | `schema_migration` | the migration runner | nobody |
+| `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
+| `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 
 ## Untrusted input
 

@@ -1,0 +1,115 @@
+// Plant one research defect at a time in a copy of packages/core, packages/db and packages/control, and check that this
+// package's unit or database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+// The file is a path under packages/.
+// `also` is a second edit in the same file, for a break that needs two.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
+const R = "control/research/research.ts";
+const C = "control/research/capital.ts";
+const M = "control/research/memo.ts";
+const SQL = "db/migrations/0026_research.sql";
+
+const all: Mutation[] = [
+	{ name: "a 21% false-pass rate is accepted", file: R, from: "rates.false_pass_bps > policy.experiments.max_false_pass_bps", to: "rates.false_pass_bps > policy.experiments.max_false_pass_bps + 100" },
+	{ name: "a false-fail rate above 20% is accepted", file: R, from: "if (rates.false_fail_bps > policy.experiments.max_false_fail_bps)", to: "if (false)" },
+	{ name: "the false-pass limit is a literal 20%, not the policy's", file: R, from: "> policy.experiments.max_false_pass_bps)", to: "> 2000)" },
+	{ name: "an agent-supplied rate is used", file: R, from: 'if (RATE.test(k)) return { ok: false, reason: "rate_supplied", field: k };', to: "if (RATE.test(k)) continue;" },
+	{
+		name: "an agent-supplied rate replaces the computed one",
+		file: R,
+		from: "const rates = ratesBps(design);",
+		to: "const rates = { ...ratesBps(design), ...Object.fromEntries(Object.entries(raw as object).filter(([k]) => RATE.test(k))) };",
+		also: { from: 'if (RATE.test(k)) return { ok: false, reason: "rate_supplied", field: k };', to: "if (RATE.test(k)) continue;" },
+	},
+	{ name: "a metric with no power function is taken as paid acquisition", file: R, from: 'metric: (v) => typeof v === "string" && hasPower(v),', to: 'metric: (v) => typeof v === "string",' },
+	{ name: "control may update an archived forecast", file: "db/grants.sql", from: "grant select, insert on table forecast to office_control;", to: "grant select, insert, update, delete on table forecast to office_control;" },
+	{ name: "the forecast archive has no write-once trigger", file: SQL, from: "create trigger forecast_write_once before update or delete or truncate on forecast", to: "create trigger forecast_write_once before truncate on forecast" },
+	{ name: "a different registration under a registered id returns the old one", file: R, from: 'if (!was.same) throw new Refusal("already_registered", g.experiment);', to: "" },
+	{ name: "a changed memo at an imported path returns the old idea", file: R, from: 'if (w.digest !== digest) throw new Refusal("memo_changed", m.source);', to: "" },
+	{ name: "a registered experiment needs no forecast in the database", file: SQL, from: "if new.registration is not null and not exists", to: "if false and not exists" },
+	{ name: "registration archives the forecast under the idea", file: R, from: 'await archive(c, ctx, g.experiment, "experiment",', to: 'await archive(c, ctx, g.idea, "experiment",' },
+	{ name: "the loss cap is not the spend ceiling", file: R, from: "limit: g.spend_ceiling_cents,", to: "limit: g.spend_ceiling_cents * 2," },
+	{ name: "holding cash is missing from the ranking", file: C, from: "{ subject: HOLD, e: 0n, c: 1n, commitment: 0 }, ", to: "" },
+	{ name: "options rank by expected cash, not per dollar committed", file: C, from: "const d = b.e * a.c - a.e * b.c;", to: "const d = b.e - a.e;" },
+	{ name: "a ranking without holding cash is filed", file: C, from: 'if (!m.ranking.includes(HOLD)) throw new Refusal<CapitalReason>("hold_cash_missing", "ranking");', to: "" },
+	{ name: "a memo out of the computed order is filed", file: C, from: 'if (m.ranking.join() !== memo.ranking.map((r) => r.subject).join()) throw new Refusal<CapitalReason>("out_of_order", "ranking");', to: "" },
+	{ name: "a memo citing an old treasury review is filed", file: C, from: 'if (m.review !== (memo.review?.event ?? null)) throw new Refusal<CapitalReason>("stale_review", "review");', to: "" },
+	{ name: "options past free cash are not marked", file: C, from: "if (committed + r.commitment > room.free_cash_cents)", to: "if (false)" },
+	{ name: "a second import of a memo files it again", file: R, from: "if (w) {", to: "if (false) {" },
+	{ name: "a memo with no buyer is imported", file: M, from: '\t["buyer", "text"],\n', to: "" },
+	{ name: "a memo's typed rates are not checked", file: M, from: 'if (percent(r.falsePass) !== m.test.false_pass) return { ok: false, reason: "rate_mismatch", field: "test.false_pass" };', to: "" },
+	{ name: "an idea with a 'no' operability line stays in Screen", file: M, from: 'const no = OPERABILITY.find((l) => m.operability[l].answer === "no");', to: "const no = undefined;" },
+	{ name: "the work-in-progress limits are not checked", file: R, from: "if (r.rows[0].n >= policy.loop.wip[stage])", to: "if (false)" },
+	{ name: "the owner's minutes are not checked", file: R, from: "if (m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month)", to: "if (false)" },
+	{ name: "any role may act", file: R, from: "if (!titles.includes(r.rows[0]?.name))", to: "if (false)" },
+	{ name: "the port's Poisson tail starts at one sale", file: "control/research/power.ts", from: "for (let i = 0; i < k; i++) {", to: "for (let i = 1; i < k; i++) {" },
+];
+
+// The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
+	for (const p of ["core", "db", "control"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["db", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<string | null> {
+	const cwd = join(dir, "packages/control/research");
+	const files = readdirSync(cwd).filter((f) => f.endsWith(".unit.test.ts") || f.endsWith(".db.test.ts"));
+	try {
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...files], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		const out = String((err as { stdout?: string }).stdout ?? err);
+		const failed = [...out.matchAll(/^\s*not ok \d+ - (.*)$/gm)].map((m) => m[1]).filter((t) => !t?.endsWith(".test.ts"));
+		return failed.length ? failed.join("; ") : "the suite failed";
+	}
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	let source = readFileSync(join(repo, "packages", m.file), "utf8");
+	for (const e of m.also ? [m, m.also] : [m]) {
+		const count = source.split(e.from).length - 1;
+		if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+		source = source.replace(e.from, () => e.to);
+	}
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, "packages", m.file), source);
+		const failed = await suite(dir);
+		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+const baseline = copy();
+const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
+const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

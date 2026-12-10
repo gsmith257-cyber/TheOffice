@@ -1,0 +1,71 @@
+# Research in control
+
+Build plan PR-15: the import of R-01 memos, idea stage moves, experiment registration with its forecast and loss cap,
+and the capital review memo, from [research and ventures](../../../docs/spec/10-research-and-ventures.md). Migration
+`0026_research.sql` holds the rows.
+
+| File | Holds |
+|---|---|
+| `power.ts` | the power function of each metric design (G-41): `paid_acquisition` ports `spec/research/power.ts` |
+| `memo.ts` | the memo format: its required fields, the parser, and Screen's archive reason |
+| `research.ts` | on Postgres: `importMemo`, `moveIdea` and `registerExperiment` |
+| `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18) |
+| `mutations.ts` | plants one defect at a time and checks that the tests catch it |
+
+```sh
+pnpm --filter @theoffice/control-research test       # tsc, the power port against the script, the memo format, the ranking
+DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-research test:db
+DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts
+```
+
+## The memo format
+
+An R-01 memo is `research/<name>.md`. The prose is for people. The importer reads only the first fenced block tagged
+`research-memo`, which holds one JSON object with the fields the [operating loop](../../../docs/spec/14-operating-loop.md#research-starts-before-the-platform)
+lists. `fixtures/data-digest.md` is a complete example. Every field below is required, and a memo missing one is
+refused with the field's path.
+
+| Field | Holds |
+|---|---|
+| `memo` | the format version, `1` |
+| `buyer`, `substitute`, `purchase_trigger`, `channel`, `delivery` | text |
+| `launch_constraints.passes`, `launch_constraints.notes` | the [charter](../../../docs/spec/01-charter.md) check: true or false, and why |
+| `operability.<line>` | `{"answer": "yes" or "no", "evidence": "..."}` for each line of the [agent-operability test](../../../docs/spec/10-research-and-ventures.md#the-agent-operability-test): `recurring_operations`, `no_person`, `partners_api`, `stack_path`, `obligations_priced`, `compliance_path` |
+| `owner_minutes_per_month` | the estimated owner touches, in minutes |
+| `model.good_cac_cents`, `model.bad_cac_cents` | the metric's good and bad values from the model stage. Other model numbers may sit beside them. |
+| `test.hypothesis`, `test.refund_policy` | text |
+| `test.metric` | a metric with a power function: `paid_acquisition` |
+| `test.spend_ceiling_cents`, `test.pass_at_least`, `test.window_days` | the spend ceiling, the pass rule's paid orders, the window |
+| `test.false_fail`, `test.false_pass` | the rates as `node spec/research/power.ts` prints them, such as `9.7%` |
+
+The importer computes both rates again and refuses a memo whose typed rates differ (`rate_mismatch`). A memo with a
+"no" on any operability line, or a failed launch-constraint check, is filed archived with that reason. Any other memo
+files an idea in Screen, within Screen's work-in-progress limit. A memo is keyed by its path: importing the same file
+again changes nothing and returns the same records, and a changed file at an imported path is refused
+(`memo_changed`), since its forecast is archived.
+
+## Rules and where each is enforced
+
+| Rule | Enforced by |
+|---|---|
+| The error rates come from code (G-41) | `registerExperiment` computes both from the idea's model-stage values. A registration that names a rate is refused (`rate_supplied`), as is a metric with no power function. |
+| A rate above `experiments.max_false_fail_bps` or `max_false_pass_bps` is refused | `registerExperiment`, with the limits from the operating policy it is given |
+| Every registered experiment has its forecast (G-41) | `registerExperiment` inserts both in one transaction, and a deferred constraint trigger refuses the commit otherwise |
+| The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
+| Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), and so is a changed memo. |
+| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment. Each stage holds at most its `loop.wip` limit. |
+| The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again and refuses a ranking without holding cash, one out of the computed order, and one that cites any treasury review but the latest |
+
+## The capital memo
+
+`draftCapitalMemo` reads the latest `treasury.reviewed` event and its age, the treasury's state through its read-only
+snapshot (cleared cash, the reserve, committed cash, free cash, the limit basis and the envelopes), each venture's
+contribution to date from the ledger's postings to accounts 4000 to 5400, and the incubating ventures. It writes
+nothing.
+
+It ranks the options by expected incremental cash per dollar committed: the probability-weighted low, base and high
+cases over the commitment, compared as exact integers. Holding cash commits nothing and expects nothing, so an option
+ranks above it only when it expects to add cash, and a tie goes to holding cash. Then, keeping the order, it marks an
+option whose commitment, added to the unmarked options above it, exceeds free cash (`exceeds_free_cash`), and a new
+venture past `loop.wip.live_pilots` (`live_pilot_limit`). `fileCapitalMemo` appends the computed memo as `capital.memo`
+and archives each option's cases as a forecast.

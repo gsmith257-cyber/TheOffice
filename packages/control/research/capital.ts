@@ -1,0 +1,151 @@
+// The weekly capital review's memo (docs/spec/10-research-and-ventures.md#capital-review, G-18). control computes the
+// ranking: expected incremental cash per dollar committed, with holding cash always one of the options. It then marks
+// the limits each option breaks, keeping the order. The CEO receives the memo and files it as `capital.memo` in that
+// order. Nothing here writes money: the figures are reads of the treasury, the ledger and the event log.
+import type pg from "pg";
+import { type BusinessId, type LegalEntityId, parseId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { derive } from "../../core/treasury/treasury.ts";
+import { treasury } from "../treasury/treasury.ts";
+import { isObject } from "./memo.ts";
+import { actingAs, append, archive, type Ctx, IDEA, Refusal, type ResearchPolicy, type Result, tx } from "./research.ts";
+
+// One case of an option: the incremental operating cash over the forecast window, and its probability.
+export type Case = { cash_cents: number; probability_bps: number };
+// A proposed tranche, from a pitch (an idea) or for expanding a current venture (a business).
+export type Option = {
+	subject: string;
+	commitment_cents: number;
+	cases: { low: Case; base: Case; high: Case };
+	max_cash_at_risk_cents: number;
+	next_evidence_days: number;
+	// For early research: the cost of the test against the larger commitment its result could prevent.
+	research?: { test_cost_cents: number; prevented_commitment_cents: number };
+};
+export const HOLD = "hold_cash";
+export type Flag = "exceeds_free_cash" | "live_pilot_limit";
+export type Ranked = { subject: string; commitment_cents: number; expected_cents: number; flags: Flag[] };
+export type CapitalReason = "invalid_option" | "unknown_subject" | "not_permitted" | "hold_cash_missing" | "out_of_order" | "stale_review";
+
+const int = (v: unknown, min: number) => Number.isSafeInteger(v) && (v as number) >= min;
+
+export function parseOption(raw: unknown, i: number): Result<Option, CapitalReason> {
+	const bad = (field: string): Result<Option, CapitalReason> => ({ ok: false, reason: "invalid_option", field: `options[${i}].${field}` });
+	if (!isObject(raw)) return bad("");
+	if (typeof raw.subject !== "string" || !(IDEA.test(raw.subject) || parseId("business", raw.subject).ok)) return bad("subject");
+	if (!int(raw.commitment_cents, 1)) return bad("commitment_cents");
+	if (!isObject(raw.cases)) return bad("cases");
+	let total = 0;
+	for (const k of ["low", "base", "high"] as const) {
+		const c = raw.cases[k];
+		if (!isObject(c) || !int(c.cash_cents, Number.MIN_SAFE_INTEGER) || !int(c.probability_bps, 0)) return bad(`cases.${k}`);
+		total += c.probability_bps as number;
+	}
+	if (total !== 10_000) return bad("cases");
+	if (!int(raw.max_cash_at_risk_cents, 0)) return bad("max_cash_at_risk_cents");
+	if (!int(raw.next_evidence_days, 1)) return bad("next_evidence_days");
+	if (raw.research !== undefined && !(isObject(raw.research) && int(raw.research.test_cost_cents, 0) && int(raw.research.prevented_commitment_cents, 0))) return bad("research");
+	return { ok: true, value: raw as Option };
+}
+
+// Expected incremental cash in cents times 10,000, an exact integer.
+const expected = (o: Option) => (["low", "base", "high"] as const).reduce((s, k) => s + BigInt(o.cases[k].cash_cents) * BigInt(o.cases[k].probability_bps), 0n);
+
+// Rank by expected cash per dollar committed, highest first. Holding cash commits nothing and expects nothing, so its
+// ratio is zero: an option ranks above it only when it expects to add cash. Ties put holding cash first, then subjects
+// in order. Then walk the ranking and mark, without moving anything: an option whose commitment, added to the options
+// above it that break no limit, exceeds free cash, and a new venture past the live-pilot limit.
+export function rank(options: readonly Option[], room: { free_cash_cents: number; live_pilots: number }): Ranked[] {
+	const rows = [{ subject: HOLD, e: 0n, c: 1n, commitment: 0 }, ...options.map((o) => ({ subject: o.subject, e: expected(o), c: BigInt(o.commitment_cents), commitment: o.commitment_cents }))];
+	rows.sort((a, b) => {
+		const d = b.e * a.c - a.e * b.c;
+		if (d !== 0n) return d > 0n ? 1 : -1;
+		if (a.subject === HOLD || b.subject === HOLD) return a.subject === HOLD ? -1 : 1;
+		return a.subject < b.subject ? -1 : a.subject > b.subject ? 1 : 0;
+	});
+	let committed = 0;
+	let pilots = room.live_pilots;
+	return rows.map((r) => {
+		const flags: Flag[] = [];
+		if (r.subject !== HOLD) {
+			if (committed + r.commitment > room.free_cash_cents) flags.push("exceeds_free_cash");
+			if (r.subject.startsWith("idea_") && pilots <= 0) flags.push("live_pilot_limit");
+			if (!flags.length) {
+				committed += r.commitment;
+				if (r.subject.startsWith("idea_")) pilots--;
+			}
+		}
+		return { subject: r.subject, commitment_cents: r.commitment, expected_cents: Number(r.e / 10_000n), flags };
+	});
+}
+
+export type CapitalMemo = {
+	at: Instant;
+	// The latest treasury review, which set the reserve and the limit basis. Null when none has run.
+	review: { event: string; at: Instant; age_hours: number } | null;
+	treasury: { cleared_cents: number; reserve_cents: number; committed_cents: number; free_cash_cents: number; limit_basis_cents: number; envelopes: Record<string, number> };
+	// Each venture's contribution to date from the ledger: revenue less refunds and direct costs, accounts 4000 to 5400.
+	ventures: { business: BusinessId; state: string; contribution_cents: number }[];
+	live_pilots: { limit: number; incubating: number };
+	options: Option[];
+	ranking: Ranked[];
+};
+
+// The memo the CEO receives. Every number is read: the treasury's state through its read-only snapshot, the latest
+// treasury.reviewed event, and the ledger's postings.
+export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, policy: ResearchPolicy, raw: readonly unknown[], at: Instant): Promise<Result<CapitalMemo, CapitalReason>> {
+	const options: Option[] = [];
+	for (const [i, r] of raw.entries()) {
+		const o = parseOption(r, i);
+		if (!o.ok) return o;
+		options.push(o.value);
+	}
+	const known = await pool.query(
+		`select id from idea where entity = $1 and stage <> 'archived' and id = any($2::text[])
+		union select id from business where entity = $1 and id = any($2::text[])`,
+		[entity, options.map((o) => o.subject)],
+	);
+	const missing = options.find((o) => !known.rows.some((k) => k.id === o.subject));
+	if (missing) return { ok: false, reason: "unknown_subject", field: missing.subject };
+	const [reviews, { state, policy: money }, ventures] = await Promise.all([
+		pool.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity]),
+		treasury(pool, entity).snapshot(at),
+		pool.query(
+			`select b.id as business, b.state, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0)::bigint as contribution
+			from business b left join posting p on p.business = b.id where b.entity = $1 group by b.id, b.state order by b.id`,
+			[entity],
+		),
+	]);
+	const review = reviews.rows[0];
+	const d = derive(state, money);
+	const incubating = ventures.rows.filter((v) => v.state === "incubating").length;
+	return {
+		ok: true,
+		value: {
+			at,
+			review: review ? { event: review.id, at: review.at, age_hours: Math.floor((Date.parse(at) - Date.parse(review.at)) / 3_600_000) } : null,
+			treasury: { cleared_cents: d.cleared, reserve_cents: d.reserveTarget, committed_cents: d.obligations, free_cash_cents: d.freeCash, limit_basis_cents: state.limitBasis, envelopes: d.envelopes },
+			ventures: ventures.rows.map((v) => ({ business: v.business, state: v.state, contribution_cents: Number(v.contribution) })),
+			live_pilots: { limit: policy.loop.wip.live_pilots, incubating },
+			options,
+			ranking: rank(options, { free_cash_cents: d.freeCash, live_pilots: policy.loop.wip.live_pilots - incubating }),
+		},
+	};
+}
+
+// The CEO files the memo. control drafts it again from the same options, and refuses a ranking without holding cash,
+// one out of the computed order, and a memo that cites any treasury review but the latest. The filed memo is the
+// computed one. Each option's cases go to the forecast archive in the same transaction.
+export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, m: { options: readonly unknown[]; ranking: readonly string[]; review: string | null }, at: Instant): Promise<Result<{ event: string; memo: CapitalMemo }, CapitalReason>> {
+	const draft = await draftCapitalMemo(pool, ctx.entity, policy, m.options, at);
+	if (!draft.ok) return draft;
+	const memo = draft.value;
+	return tx(pool, async (c) => {
+		await actingAs(c, ctx, ["ceo"]);
+		if (!m.ranking.includes(HOLD)) throw new Refusal<CapitalReason>("hold_cash_missing", "ranking");
+		if (m.ranking.join() !== memo.ranking.map((r) => r.subject).join()) throw new Refusal<CapitalReason>("out_of_order", "ranking");
+		if (m.review !== (memo.review?.event ?? null)) throw new Refusal<CapitalReason>("stale_review", "review");
+		for (const o of memo.options) await archive(c, ctx, o.subject, "capital", { ...o, expected_cents: memo.ranking.find((r) => r.subject === o.subject)?.expected_cents }, at);
+		return { event: await append(c, ctx, "capital.memo", null, memo), memo };
+	});
+}

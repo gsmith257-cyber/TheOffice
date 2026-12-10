@@ -1,0 +1,105 @@
+// An R-01 research memo, parsed for import (docs/spec/14-operating-loop.md#research-starts-before-the-platform). The
+// memo is Markdown, and its first fenced block tagged `research-memo` holds one JSON object with the fields the spec
+// lists. The prose around the block is for people and is not imported. README.md describes the format.
+import { createHash } from "node:crypto";
+import { type Design, hasPower, percent, POWER } from "./power.ts";
+
+// The six lines of the agent-operability test (docs/spec/10-research-and-ventures.md#the-agent-operability-test).
+export const OPERABILITY = ["recurring_operations", "no_person", "partners_api", "stack_path", "obligations_priced", "compliance_path"] as const;
+export type Line = (typeof OPERABILITY)[number];
+export type Answer = { answer: "yes" | "no"; evidence: string };
+
+export type Memo = {
+	memo: 1;
+	buyer: string;
+	substitute: string;
+	purchase_trigger: string;
+	channel: string;
+	delivery: string;
+	launch_constraints: { passes: boolean; notes: string };
+	operability: Record<Line, Answer>;
+	owner_minutes_per_month: number;
+	// The metric's good and bad values from the model stage. Other model numbers may sit beside them.
+	model: { good_cac_cents: number; bad_cac_cents: number } & Record<string, unknown>;
+	// The cheapest disproving test, with its rates as `node spec/research/power.ts` prints them.
+	test: { hypothesis: string; metric: "paid_acquisition"; spend_ceiling_cents: number; pass_at_least: number; window_days: number; refund_policy: string; false_fail: string; false_pass: string };
+};
+
+type Kind = "version" | "text" | "flag" | "minutes" | "cents" | "count" | "answer" | "metric" | "percent";
+
+// Every field a memo must have, by its path, with its kind.
+export const FIELDS: readonly (readonly [string, Kind])[] = [
+	["memo", "version"],
+	["buyer", "text"],
+	["substitute", "text"],
+	["purchase_trigger", "text"],
+	["channel", "text"],
+	["delivery", "text"],
+	["launch_constraints.passes", "flag"],
+	["launch_constraints.notes", "text"],
+	...OPERABILITY.map((l) => [`operability.${l}`, "answer"] as const),
+	["owner_minutes_per_month", "minutes"],
+	["model.good_cac_cents", "cents"],
+	["model.bad_cac_cents", "cents"],
+	["test.hypothesis", "text"],
+	["test.metric", "metric"],
+	["test.spend_ceiling_cents", "cents"],
+	["test.pass_at_least", "count"],
+	["test.window_days", "count"],
+	["test.refund_policy", "text"],
+	["test.false_fail", "percent"],
+	["test.false_pass", "percent"],
+];
+
+export const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+export const text = (v: unknown) => typeof v === "string" && v.trim() !== "" && v.length <= 2000;
+const VALID: Record<Kind, (v: unknown) => boolean> = {
+	version: (v) => v === 1,
+	text,
+	flag: (v) => typeof v === "boolean",
+	minutes: (v) => Number.isSafeInteger(v) && (v as number) >= 0,
+	cents: (v) => Number.isSafeInteger(v) && (v as number) > 0,
+	count: (v) => Number.isSafeInteger(v) && (v as number) > 0,
+	answer: (v) => isObject(v) && (v.answer === "yes" || v.answer === "no") && text(v.evidence),
+	metric: (v) => typeof v === "string" && hasPower(v),
+	percent: (v) => typeof v === "string" && /^\d{1,3}\.\d%$/.test(v),
+};
+
+export type MemoReason = "no_memo_block" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "rate_mismatch";
+export type MemoParsed = { ok: true; value: Memo } | { ok: false; reason: MemoReason; field: string | null };
+
+const at = (o: unknown, path: string): unknown => path.split(".").reduce<unknown>((x, k) => (isObject(x) && Object.hasOwn(x, k) ? x[k] : undefined), o);
+
+export function parseMemo(markdown: string): MemoParsed {
+	const block = /^```research-memo\n([\s\S]*?)\n```$/m.exec(markdown);
+	if (!block) return { ok: false, reason: "no_memo_block", field: null };
+	let raw: unknown;
+	try {
+		raw = JSON.parse(block[1] ?? "");
+	} catch {
+		return { ok: false, reason: "not_json", field: null };
+	}
+	if (!isObject(raw)) return { ok: false, reason: "not_json", field: null };
+	for (const [path, kind] of FIELDS) {
+		const v = at(raw, path);
+		if (v === undefined || v === null) return { ok: false, reason: "missing_field", field: path };
+		if (!VALID[kind](v)) return { ok: false, reason: kind === "metric" ? "no_power_function" : "invalid_field", field: path };
+	}
+	const m = raw as Memo;
+	const r = POWER[m.test.metric](designOf(m));
+	if (percent(r.falseFail) !== m.test.false_fail) return { ok: false, reason: "rate_mismatch", field: "test.false_fail" };
+	if (percent(r.falsePass) !== m.test.false_pass) return { ok: false, reason: "rate_mismatch", field: "test.false_pass" };
+	return { ok: true, value: m };
+}
+
+// The memo's proposed test as a metric design.
+export const designOf = (m: Memo): Design => ({ metric: m.test.metric, spend_cents: m.test.spend_ceiling_cents, pass_at_least: m.test.pass_at_least, good_cac_cents: m.model.good_cac_cents, bad_cac_cents: m.model.bad_cac_cents });
+
+export const digestOf =(markdown: string) => createHash("sha256").update(markdown).digest("hex");
+
+// Why Screen archives the idea at once, or null: a "no" on an operability line, or a failed launch-constraint check.
+export function archiveReason(m: Memo): string | null {
+	const no = OPERABILITY.find((l) => m.operability[l].answer === "no");
+	const why = no ? `operability.${no}: ${m.operability[no].evidence}` : m.launch_constraints.passes ? null : `launch_constraints: ${m.launch_constraints.notes}`;
+	return why === null ? null : why.slice(0, 500);
+}

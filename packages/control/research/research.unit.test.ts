@@ -1,0 +1,130 @@
+// The research pipeline's pure parts: the power port against spec/research/power.ts, the memo format, the registration
+// parse and the capital ranking.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { HOLD, type Option, rank } from "./capital.ts";
+import { parseMemo } from "./memo.ts";
+import { percent, POWER } from "./power.ts";
+import { parseRegistration } from "./research.ts";
+
+const REPO = new URL("../../../", import.meta.url);
+const script = (...args: string[]) => execFileSync(process.execPath, [new URL("spec/research/power.ts", REPO).pathname, ...args], { encoding: "utf8" });
+const port = (spend: number, k: number, good: number, bad: number) => POWER.paid_acquisition({ metric: "paid_acquisition", spend_cents: spend * 100, pass_at_least: k, good_cac_cents: good * 100, bad_cac_cents: bad * 100 });
+
+test("the power port prints spec/research/power.ts's example table row for row", () => {
+	const rows = [...script("--example").matchAll(/^\$(\d+)\s+(\d+)\s+\$(\d+)\s+\$(\d+)\s+([\d.]+%)\s+([\d.]+%)$/gm)];
+	assert.equal(rows.length, 4);
+	for (const [, spend, k, good, bad, falseFail, falsePass] of rows) {
+		const r = port(Number(spend), Number(k), Number(good), Number(bad));
+		assert.deepEqual([percent(r.falseFail), percent(r.falsePass)], [falseFail, falsePass], `$${spend}, ${k} sales, $${good} against $${bad}`);
+	}
+});
+
+test("the power port agrees with the script on tests outside its example", () => {
+	for (const [spend, k, good, bad] of [[340, 9, 30, 90], [230, 4, 20, 100], [1000, 12, 45, 140]] as const) {
+		const r = port(spend, k, good, bad);
+		assert.equal(script(String(spend), String(k), String(good), String(bad)).trim(), `false fail ${percent(r.falseFail)}, false pass ${percent(r.falsePass)}`);
+	}
+});
+
+const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");
+const BLOCK = /```research-memo\n[\s\S]*?\n```/;
+const memoOf = (md: string) => JSON.parse(md.match(BLOCK)![0].slice("```research-memo\n".length, -4));
+const withMemo = (md: string, m: unknown) => md.replace(BLOCK, () => `\`\`\`research-memo\n${JSON.stringify(m, null, "\t")}\n\`\`\``);
+
+// The fields docs/spec/14-operating-loop.md#research-starts-before-the-platform lists, as the README's format names them.
+const REQUIRED = [
+	"memo",
+	"buyer",
+	"substitute",
+	"purchase_trigger",
+	"channel",
+	"delivery",
+	"launch_constraints.passes",
+	"launch_constraints.notes",
+	"operability.recurring_operations",
+	"operability.no_person",
+	"operability.partners_api",
+	"operability.stack_path",
+	"operability.obligations_priced",
+	"operability.compliance_path",
+	"owner_minutes_per_month",
+	"model.good_cac_cents",
+	"model.bad_cac_cents",
+	"test.hypothesis",
+	"test.metric",
+	"test.spend_ceiling_cents",
+	"test.pass_at_least",
+	"test.window_days",
+	"test.refund_policy",
+	"test.false_fail",
+	"test.false_pass",
+];
+
+test("both fixture memos parse", () => {
+	for (const name of ["data-digest.md", "phone-concierge.md"]) assert.equal(parseMemo(fixture(name)).ok, true, name);
+});
+
+test("a memo missing any required field is refused with that field named", () => {
+	const md = fixture("data-digest.md");
+	for (const path of REQUIRED) {
+		const m = memoOf(md);
+		const keys = path.split(".");
+		const last = keys.pop()!;
+		delete keys.reduce((o, k) => o[k], m)[last];
+		assert.deepEqual(parseMemo(withMemo(md, m)), { ok: false, reason: "missing_field", field: path });
+	}
+});
+
+test("a memo whose rates are not power.ts's, whose metric has no power function, or with no memo block is refused", () => {
+	const md = fixture("data-digest.md");
+	const typo = memoOf(md);
+	typo.test.false_pass = "9.5%";
+	assert.deepEqual(parseMemo(withMemo(md, typo)), { ok: false, reason: "rate_mismatch", field: "test.false_pass" });
+	const metric = memoOf(md);
+	metric.test.metric = "conversion_rate";
+	assert.deepEqual(parseMemo(withMemo(md, metric)), { ok: false, reason: "no_power_function", field: "test.metric" });
+	assert.deepEqual(parseMemo(md.replace("```research-memo", "```json")), { ok: false, reason: "no_memo_block", field: null });
+});
+
+const registration = { experiment: "exp_01JF0000000000000000000000", idea: "idea_01JF0000000000000000000000", business: "biz_01JF0000000000000000000000", hypothesis: "h", metric: "paid_acquisition", pass_at_least: 6, spend_ceiling_cents: 28_000, window_days: 30, refund_policy: "r" };
+
+test("a registration that types a rate is refused, and so is one with a field missing or a metric with no power function", () => {
+	assert.equal(parseRegistration(registration).ok, true);
+	assert.deepEqual(parseRegistration({ ...registration, false_pass_bps: 0 }), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
+	assert.deepEqual(parseRegistration({ ...registration, rates: {} }), { ok: false, reason: "rate_supplied", field: "rates" });
+	assert.deepEqual(parseRegistration({ ...registration, good_cac_cents: 1 }), { ok: false, reason: "unknown_field", field: "good_cac_cents" });
+	const { hypothesis: _, ...missing } = registration;
+	assert.deepEqual(parseRegistration(missing), { ok: false, reason: "missing_field", field: "hypothesis" });
+	assert.deepEqual(parseRegistration({ ...registration, metric: "conversion_rate" }), { ok: false, reason: "no_power_function", field: "metric" });
+});
+
+const option = (subject: string, commitment: number, low: number, base: number, high: number): Option => ({
+	subject,
+	commitment_cents: commitment,
+	cases: { low: { cash_cents: low, probability_bps: 2_500 }, base: { cash_cents: base, probability_bps: 5_000 }, high: { cash_cents: high, probability_bps: 2_500 } },
+	max_cash_at_risk_cents: commitment,
+	next_evidence_days: 30,
+});
+
+test("the ranking orders options by expected cash per dollar committed, with holding cash among them", () => {
+	// Expected cash: a 7,500 on 5,000 (1.5 per dollar), b 10,000 on 20,000 (0.5), c -2,500 on 10,000 (below holding cash).
+	const a = option("idea_01JF000000000000000000000A", 5_000, 0, 5_000, 20_000);
+	const b = option("biz_01JF0000000000000000000000B", 20_000, -10_000, 10_000, 30_000);
+	const c = option("idea_01JF000000000000000000000C", 10_000, -20_000, 0, 10_000);
+	const ranked = rank([c, b, a], { free_cash_cents: 100_000, live_pilots: 1 });
+	assert.deepEqual(ranked.map((r) => [r.subject, r.expected_cents]), [[a.subject, 7_500], [b.subject, 10_000], [HOLD, 0], [c.subject, -2_500]]);
+	assert.deepEqual(rank([], { free_cash_cents: 0, live_pilots: 0 }).map((r) => r.subject), [HOLD]);
+	// An option that expects nothing ties with holding cash and ranks below it.
+	assert.deepEqual(rank([option("biz_01JF0000000000000000000000Z", 1_000, 0, 0, 0)], { free_cash_cents: 10_000, live_pilots: 1 }).map((r) => r.subject), [HOLD, "biz_01JF0000000000000000000000Z"]);
+});
+
+test("the ranking marks the options past free cash and past the live-pilot limit, and keeps the order", () => {
+	const a = option("idea_01JF000000000000000000000A", 5_000, 0, 5_000, 20_000);
+	const b = option("biz_01JF0000000000000000000000B", 20_000, -10_000, 10_000, 30_000);
+	const d = option("idea_01JF000000000000000000000D", 4_000, 0, 1_000, 2_000);
+	const ranked = rank([d, b, a], { free_cash_cents: 12_000, live_pilots: 1 });
+	assert.deepEqual(ranked.map((r) => [r.subject, r.flags]), [[a.subject, []], [b.subject, ["exceeds_free_cash"]], [d.subject, ["live_pilot_limit"]], [HOLD, []]]);
+});
