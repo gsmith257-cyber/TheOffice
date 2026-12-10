@@ -400,7 +400,7 @@ test("G-49: a decision written outside a gate run passes checkout only on a case
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development", newer), ["no_pass:refund_policy"], "the record's checks name the version it ran under, whatever the decision lists");
 
 	// Known limit (docs/spec/11-legal-compliance.md, "How the gate runs"): a whole record of the digest, written outside a
-	// gate run by code that holds control's database role, passes. No exported function and no tool takes one.
+	// gate run by code that holds control's database role, passes. No case call and no tool takes one.
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), []);
 });
 
