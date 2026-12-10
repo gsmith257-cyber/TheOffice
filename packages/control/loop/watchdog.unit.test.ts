@@ -13,7 +13,7 @@ const DAY = 24 * H;
 const NOW = Date.parse("2026-12-09T15:00:00.000Z");
 const TZ = "America/Denver";
 
-const empty: Snapshot = { now: NOW, runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null };
+const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null };
 const fire = (check: keyof typeof CHECKS, s: Partial<Snapshot>): Alert[] => CHECKS[check]({ ...empty, ...s }, L);
 const to = (a: readonly Alert[]) => a.flatMap((x) => x.to.map((r) => r.title)).sort();
 const run = (over: Partial<Run> = {}): Run => ({ cycle: "reconcile.daily", business: null, planned: NOW - 10 * H, deadline: NOW - 3 * H, owner: "controller", state: null, ...over });
@@ -49,7 +49,7 @@ test("Unit: a second miss of a cycle in a week alerts the owner", () => {
 	assert.deepEqual(to(fire("cycles", { runs: [other, run()] })).filter((t) => t === "owner"), [], "another cycle's miss does not count");
 });
 
-const task = (over: Partial<Snapshot["tasks"][number]> = {}): Snapshot["tasks"][number] => ({ id: "task_1", type: "support.reply", business: "biz_a", owner: "worker", priority: "P2", state: "open", created: NOW - H, deadline: NOW + H, ...over });
+const task = (over: Partial<Snapshot["tasks"][number]> = {}): Snapshot["tasks"][number] => ({ id: "task_1", type: "support.reply", business: "biz_a", owner: "worker", role: "role_w", priority: "P2", state: "open", created: NOW - H, deadline: NOW + H, ...over });
 
 test("Unit: the P0 queue check goes to the CEO after 2 hours and the owner after 8", () => {
 	assert.deepEqual(to(fire("p0", { tasks: [task({ priority: "P0", created: NOW - 3 * H })] })), ["ceo"]);
@@ -130,6 +130,22 @@ test("Unit: a cap hit goes to the Platform lead", () => {
 		fire("caps", { caps: hits }).map((a) => a.key),
 		["caps/open_tasks_per_role/role_1/2026-12-09", "caps/open_tasks_per_role/role_1/2026-12-10", "caps/open_tasks_per_role/role_2/2026-12-09", "caps/tasks_per_role_per_day/role_1/2026-12-09"],
 	);
+});
+
+// PR-12b fix round 2: the mail connector opens its tasks without control, so no task.capped names them. The pass counts
+// each role's open tasks itself.
+test("Unit: a role holding more open tasks than its cap has the open-task cap's alert for the day, as a task.capped of that day would", () => {
+	const held = (n: number, role = "role_w") => Array.from({ length: n }, (_, i) => task({ id: `task_${role}_${i}`, role }));
+	const keys = (s: Partial<Snapshot>) => fire("caps", s).map((a) => a.key);
+	const cap = L.open_tasks_per_role;
+	assert.deepEqual(keys({ tasks: held(cap) }), [], "a role at its cap holds what the cap allows");
+	assert.deepEqual(to(fire("caps", { tasks: held(cap + 1) })), ["platform_lead"]);
+	assert.deepEqual(keys({ tasks: held(cap + 1) }), ["caps/open_tasks_per_role/role_w/2026-12-09"]);
+	assert.deepEqual(keys({ tasks: [...held(cap), task({ id: "task_done", role: "role_w", state: "done" })] }), [], "a done task is not held");
+	assert.deepEqual(keys({ tasks: [...held(cap, "role_a"), ...held(cap, "role_b")] }), [], "each role counts its own");
+	// The count and a task.capped of the same role, cap and day are one alert.
+	assert.deepEqual(keys({ tasks: held(cap + 1), caps: [{ cap: "open_tasks_per_role", role: "role_w", day: "2026-12-09" }] }), ["caps/open_tasks_per_role/role_w/2026-12-09"]);
+	assert.deepEqual(keys({ tasks: held(cap + 1), day: "2026-12-10" }), ["caps/open_tasks_per_role/role_w/2026-12-10"]);
 });
 
 test("Unit: a staffing request waiting a business day, or a worker idle 14 days, goes to the CEO, and the idle worker is retired", () => {

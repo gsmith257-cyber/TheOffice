@@ -12,7 +12,7 @@ import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
 import { authority } from "../authority/authority.ts";
 import { close, fund, type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
-import { zoned } from "./cycles.ts";
+import { dayOf, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
@@ -290,11 +290,12 @@ test("Unit: two watchdog passes at once take turns, so each alert is recorded on
 		[w.biz, tty, w.role.ceo, at(NOW)],
 	);
 	await w.l.complete("money.invariants", null, at(zoned("2026-12-09", "07:00", TZ)), { problems: ["planted"] }, at(zoned("2026-12-09", "07:30", TZ)));
-	// 200 overdue tasks, the missed reconciliation and the money problem: 202 alerts, all raised by whichever pass goes first.
+	// 200 overdue tasks, the CEO holding them past its open-task cap, the missed reconciliation and the money problem: 203
+	// alerts, all raised by whichever pass goes first.
 	const passes = await Promise.all([w.l.watch(at(NOW)), w.l.watch(at(NOW))]);
-	assert.deepEqual(passes.map((p) => p.raised.length).sort((a, b) => a - b), [0, 202]);
+	assert.deepEqual(passes.map((p) => p.raised.length).sort((a, b) => a - b), [0, 203]);
 	const alerts = await events(w.entity, "watchdog.alert");
-	assert.deepEqual([alerts.length, new Set(alerts.map((p) => p.key)).size], [202, 202], "one event per key");
+	assert.deepEqual([alerts.length, new Set(alerts.map((p) => p.key)).size], [203, 203], "one event per key");
 	assert.equal((await holds(w.entity)).length, 1);
 	assert.deepEqual(w.beats.map(([b]) => b), ["watchdog", "watchdog"]);
 });
@@ -632,6 +633,33 @@ test("Unit: a mail task opened with no class is P0 for inbound mail and P1 for a
 	const p0 = (await w.l.watch(at(Date.now() + 3 * H))).raised.filter((a) => a.key.startsWith("p0/"));
 	assert.deepEqual(p0.map((a) => [a.key, a.to.map((x) => x.title)]), [[`p0/${opened["mail.inbound"]}/ceo`, ["ceo"]]]);
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [Object.values(opened)]);
+});
+
+// PR-12b fix round 2: the mail connector opens its tasks without control, so control records no task.capped for them.
+// The pass counts each role's open tasks itself, and a role holding more than the cap has the caps alert for the day.
+test("Unit: a role past its open-task cap by mail the connector opened has the caps alert, once a day (PR-12b)", async () => {
+	const w = await world();
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
+	const tty = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'mail.inbound', 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type")])).rows[0].id;
+	const now = Date.now();
+	const caps = async (t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "caps").map((a) => [a.key, a.to.map((x) => x.title)]);
+	const tasks: string[] = [];
+	const mail = async () => {
+		const task = newId("task");
+		await s.control.query("select append_event($1, 'task.created', $2, $3, $4, $5)", [newId("event"), w.entity, w.biz, w.policyId, { task, task_type: "mail.inbound" }]);
+		await s.control.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, w.biz, tty, gm, at(now + 48 * H)]);
+		tasks.push(task);
+	};
+	try {
+		for (let i = 0; i < operating.loop.wip.open_tasks_per_role; i++) await mail();
+		assert.deepEqual(await caps(now), [], "at the cap");
+		await mail();
+		assert.deepEqual(await caps(now + 60_000), [[`caps/open_tasks_per_role/${gm}/${dayOf(now, TZ)}`, ["platform_lead"]]]);
+		assert.deepEqual(await caps(now + 120_000), [], "raised once");
+	} finally {
+		await s.admin.query("update task set state = 'cancelled' where id = any($1)", [tasks]);
+	}
 });
 
 test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {

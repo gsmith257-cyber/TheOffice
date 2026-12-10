@@ -17,15 +17,17 @@ export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; s
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
 export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null };
-// type: its task type's name, which says what the task is: tasks carry no title. created: when its task.created event
-// was written; null for a task with none.
-export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number | null; deadline: number };
+// type: its task type's name, which says what the task is: tasks carry no title. owner: its owner role's title, and
+// role: that role's id. created: when its task.created event was written; null for a task with none.
+export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; role: string; priority: Priority | null; state: string; created: number | null; deadline: number };
 // A plan account as the runner counts it (packages/runner/usage.ts usedBps). week_start: when its week began, by the
 // reset its tool last reported; null with no current report. warning, suspended: the runner took it out of routing.
 export type Account = { id: string; used_bps: number; week_start: number | null; warning: boolean; suspended: boolean };
 
 export type Snapshot = {
 	now: number;
+	// The control plane's day at now, in its time zone, as task.capped names its day.
+	day: string;
 	runs: readonly Run[];
 	// Businesses that have a director, to whom their GM answers.
 	directors: ReadonlySet<string>;
@@ -52,13 +54,18 @@ export type Limits = {
 	second_miss_days: number;
 	idle_worker_days: number;
 	feed_max_age_hours: number;
+	open_tasks_per_role: number;
 };
 
-type Operating = { loop: { watchdog: Omit<Limits, "route_switch_bps" | "idle_worker_days" | "feed_max_age_hours"> }; plan_usage: { switch_at_bps: number }; staffing: { idle_days_before_retirement: number } };
+type Operating = {
+	loop: { watchdog: Omit<Limits, "route_switch_bps" | "idle_worker_days" | "feed_max_age_hours" | "open_tasks_per_role">; wip: { open_tasks_per_role: number } };
+	plan_usage: { switch_at_bps: number };
+	staffing: { idle_days_before_retirement: number };
+};
 
 // The thresholds, from the signed operating policy and the treasury policy's feed age (never from the spec's text).
 export function limitsOf(o: Operating, treasury: { bank_feed_max_age_hours: number }): Limits {
-	return { ...o.loop.watchdog, route_switch_bps: o.plan_usage.switch_at_bps, idle_worker_days: o.staffing.idle_days_before_retirement, feed_max_age_hours: treasury.bank_feed_max_age_hours };
+	return { ...o.loop.watchdog, route_switch_bps: o.plan_usage.switch_at_bps, idle_worker_days: o.staffing.idle_days_before_retirement, feed_max_age_hours: treasury.bank_feed_max_age_hours, open_tasks_per_role: o.loop.wip.open_tasks_per_role };
 }
 
 const H = 3_600_000;
@@ -140,9 +147,14 @@ function ownerQueue(s: Snapshot, l: Limits): Alert[] {
 }
 
 // One alert per role, cap and day, however often the role hits it: P0 work and work no role creates open past a
-// per-role cap each time, and each records task.capped.
-function caps(s: Snapshot): Alert[] {
-	const keys = new Map(s.caps.map((c) => [`caps/${c.cap}/${c.role}/${c.day}`, c]));
+// per-role cap each time, and each records task.capped. The mail connector opens its tasks without control, so no
+// task.capped names them: the pass counts each role's open tasks itself, and a role holding more than
+// open_tasks_per_role has the open-task cap's alert for the pass's day.
+function caps(s: Snapshot, l: Limits): Alert[] {
+	const held = new Map<string, number>();
+	for (const t of s.tasks) if (OPEN.has(t.state)) held.set(t.role, (held.get(t.role) ?? 0) + 1);
+	const over = [...held].filter(([, n]) => n > l.open_tasks_per_role).map(([role]) => ({ cap: "open_tasks_per_role", role, day: s.day }));
+	const keys = new Map([...s.caps, ...over].map((c) => [`caps/${c.cap}/${c.role}/${c.day}`, c]));
 	return [...keys].map(([key, c]) => ({ check: "caps", key, to: [at("platform_lead")], subject: `role ${c.role} hit the ${c.cap} cap on ${c.day}`, acts: [] }));
 }
 
