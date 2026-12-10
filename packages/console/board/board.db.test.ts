@@ -4,11 +4,17 @@
 // ticket columns are one tab stop with a table view of the same tickets.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/board/board.db.test.ts
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
+import type pg from "pg";
+import { REPO } from "../../control/tasks/load.ts";
 import { newId } from "../../core/ids.ts";
 import { test } from "../../db/db-test.ts";
 import { client, type Harness, harness } from "../harness.ts";
+import { boardOf, portfolioRows } from "./board.ts";
 import { type Seeded, seed } from "./fixture.ts";
+
+const { accountability } = JSON.parse(readFileSync(`${REPO}/spec/policy/operating.launch.json`, "utf8"));
 
 let w: Harness;
 let f: Seeded;
@@ -129,6 +135,33 @@ test("Board: a ticket and its task are marked P0 only while the ticket is an ope
 	assert.match(col.triaged!, /sev-s3/);
 	assert.doesNotMatch(col.triaged!, /pill stop">P0/);
 	assert.doesNotMatch((await c.get(`/ventures/${f.other}?view=table`)).html, new RegExp(`${down.ticket}</span> <span class="pill stop">P0`));
+});
+
+test("Board: a draft's key result is never at risk, and the same key result is once its objective is active (rv1's R10)", async () => {
+	const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+	// Fifteen of twenty days gone and no progress: far behind its pace line once it starts.
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Reach 100 playlist subscribers", deadline: ago(-5), at: ago(15), key_results: [{ metric: "paying_customers", baseline: 0, target: 100, deadline: ago(-5) }] });
+	assert.ok(o.ok);
+	const kr = async () => (await c.get(`/ventures/${f.other}`)).html.split("Reach 100 playlist subscribers")[1]!.match(/<li class="(kr[^"]*)">/)![1];
+	assert.equal(await kr(), "kr");
+	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: ago(15) })).ok);
+	assert.equal(await kr(), "kr at-risk");
+});
+
+test("Board: none of the board's or the portfolio's reads scans the event log (SF1, rv1's R22)", async () => {
+	const reads: { text: string; values: unknown[] | undefined }[] = [];
+	const spy = { query: (text: string, values?: unknown[]) => (reads.push({ text, values }), w.s.admin.query(text, values)) } as unknown as pg.Pool;
+	const at = new Date().toISOString();
+	assert.ok(await boardOf(spy, w.entity, f.biz, at, accountability));
+	await portfolioRows(spy, w.entity, at, accountability);
+	const relations = new Set<string>();
+	for (const r of reads) {
+		const plan = (await w.s.admin.query(`explain (format json) ${r.text}`, r.values)).rows[0]["QUERY PLAN"];
+		for (const m of JSON.stringify(plan).matchAll(/"Relation Name":"(\w+)"/g)) relations.add(m[1]!);
+	}
+	assert.equal(reads.length, 8);
+	assert.ok(relations.has("ticket") && relations.has("task"), [...relations].join(", "));
+	assert.ok(!relations.has("event"), [...relations].join(", "));
 });
 
 // Changes the seeded venture, so it runs last.

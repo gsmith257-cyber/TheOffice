@@ -64,7 +64,7 @@ const all: Mutation[] = [
 	// G-54: an S1's P0 task and the checkout hold.
 	m("control opens no P0 task", DEL, "\t\tif (!needsP0(t)) return t.p0_task;\n", "\t\treturn t.p0_task;\n", "delivery"),
 	m("the P0 task is of another type", DEL, 'export const P0_TASK_TYPE = "developer.fix_s1_ticket";', 'export const P0_TASK_TYPE = "gm.daily_review";', "delivery"),
-	m("the P0 task stays with the GM after triage", MIG, "update public.task set owner_role = new.owner_role where", "update public.task set owner_role = owner_role where", "delivery"),
+	m("the P0 task stays with the GM after triage", MIG, "update public.task k set owner_role = new.owner_role from", "update public.task k set owner_role = k.owner_role from", "delivery"),
 	m("a fix is accepted with CI running", "packages/core/tasks/accept.ts", 'return o.ci === "green" ? null', "return o.ci ? null", "core"),
 	m("the database never holds checkout", MIG, "and public.checkout_held(new.business)", "and false", "delivery"),
 	m("the hold outlasts the shipped fix", MIG, "state in ('new', 'triaged', 'in_progress', 'in_review')\n\t)", "state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')\n\t)", "delivery"),
@@ -81,12 +81,38 @@ const all: Mutation[] = [
 	m("the board shows every venture's tickets", BRD, "where t.business = $1 and t.state in ${OPEN} order by", "where t.state in ${OPEN} and $1::text is not null order by", "board"),
 	m("the board shows every venture's holds", BRD, "scope = 'business' and scope_ref = $1 order by", "$1::text is not null order by", "board"),
 	m("a ticket keeps its P0 mark after the task ended", BRD, "k.state in ${LIVE} as p0", "k.id is not null as p0", "board"),
-	m("no task is marked P0", BRD, "exists (select from ticket x where x.p0_task = k.id) as p0", "false as p0", "board"),
+	m("no task is marked P0", BRD, "exists (select from ticket x where x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0", "false as p0", "board"),
 	m("a task is held by its owner, not its claimant", BRD, "coalesce(rr.name, r.name) as holder", "r.name as holder", "board"),
 	m("a card's summary is not escaped", BRD, '<p class="summary">${t.summary ?? "No summary"}</p>', '<p class="summary">${{ html: t.summary ?? "" }}</p>', "board"),
 	m("the arrow keys stop at empty columns", "packages/console/static/board.js", "for (let c = col + step; c >= 0 && c < columns.length && !target; c += step)", "for (let c = col + step; c >= 0 && c < columns.length && c === col + step; c += step)", "unit"),
 	m("the columns have two tab stops", BRD, 'tabindex="${first ? "0" : "-1"}"', 'tabindex="0"', "board"),
 	m("a pill is set under 12px", "packages/console/static/console.css", ".pill { display: inline-block; font-size: 0.8rem;", ".pill { display: inline-block; font-size: 0.78rem;", "unit"),
+	// The re-verifier rv1's plants, kept for good.
+	m("rv1 R2 reopening changes the severity", MIG, "when new.state = 'triaged' then array['due_at', 'p0_task']", "when new.state = 'triaged' then array['due_at', 'p0_task', 'severity', 'breaks']", "delivery"),
+	m("rv1 R4 filed for any venture's role", MIG, "r.id = new.owner_role and r.business = new.business)) then", "r.id = new.owner_role and r.business is not null)) then", "delivery"),
+	m("rv1 R5 triage to any venture's role", MIG, "r.id = new.owner_role and r.business = new.business) then\n\t\traise exception 'ticket %: its owner", "r.id = new.owner_role and r.business is not null) then\n\t\traise exception 'ticket %: its owner", "delivery"),
+	m("rv1 R6 the owner hand-off moves an ended task", MIG, "\t\tand k.owner_role <> new.owner_role and k.state in ('open', 'claimed', 'waiting');", "\t\tand k.owner_role <> new.owner_role;", "delivery"),
+	m("rv1 R10 a draft is at risk", BRD, 'atRisk: o.state === "active" && atRisk(progress, pace, policy)', "atRisk: atRisk(progress, pace, policy)", "board"),
+	m("rv1 R15 a reopened S1 keeps its ended P0 task", DEL, 'if (t.p0_task && !TERMINAL_TASK.includes(t.p0_state ?? "")) return t.p0_task;', "if (t.p0_task) return t.p0_task;", "delivery"),
+	m("rv1 R17 a parent of another entity", MIG, "if p.entity <> new.entity or new.deadline > p.deadline then", "if new.deadline > p.deadline then", "delivery"),
+	m("rv1 R19 the P0 task commits outside the ticket's transaction", "packages/control/tasks/tasks.ts", "await (within ? body(within) : tx(pool, body));", "await tx(pool, body);", "delivery"),
+	m("rv1 R20 the hold matches the operation's case", MIG, "lower(new.payload ->> 'operation') = 'checkout'", "new.payload ->> 'operation' = 'checkout'", "delivery"),
+	m("rv1 R21 the insert rules apply to nobody", MIG, "if current_user = 'office_control' and (", "if current_user = 'nobody' and (", "delivery"),
+	m("rv1 R22 the board reads the event log again", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "t.severity = 'S1' and k.state in ${LIVE} and exists (select from event e where e.type = 'task.created' and e.payload ->> 'task' = k.id) as p0", "board"),
+	// f2: a ticket's P0 task is its own, and only its own follows the owner (rv1's S1).
+	m("a ticket's P0 task may be another venture's", MIG, "where k.id = new.p0_task and k.business = new.business and tt.name", "where k.id = new.p0_task and tt.name", "delivery"),
+	m("a ticket's P0 task may be of another type", MIG, "tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id\n", "k.input ->> 'ticket' = new.id\n", "delivery"),
+	m("a ticket's P0 task may be another ticket's", MIG, "and k.input ->> 'ticket' = new.id\n\t\t\tand k.state", "\n\t\t\tand k.state", "delivery"),
+	m("a ticket's P0 task may have ended", MIG, "\n\t\t\tand k.state in ('open', 'claimed', 'waiting')\n\t) then", "\n\t) then", "delivery"),
+	m("the hand-off ignores the task's venture, type and ticket", MIG, "and tt.name = 'developer.fix_s1_ticket' and k.business = new.business and k.input ->> 'ticket' = new.id\n", "\n", "delivery"),
+	m("the hand-off fires on any update that names the owner", MIG, "when (new.p0_task is not null and old.owner_role is distinct from new.owner_role)", "when (new.p0_task is not null)", "delivery"),
+	// f2: a P0 task ends when its ticket is no longer an open S1, and only an open S1 is marked P0 (rv1's S2).
+	m("core counts a downgraded ticket as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', "=> OPEN.includes(t.state);", "core", "delivery"),
+	m("core counts a closed S1 as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', '=> t.severity === "S1" && [...OPEN, "closed"].includes(t.state);', "core", "delivery"),
+	m("control leaves the P0 task live", DEL, "if (now.p0_task && !p0Work(now) && ", "if (false && ", "delivery"),
+	m("control cancels the P0 task without its event", DEL, "\t\t\t\tawait event(c, \"task.cancelled\",", "\t\t\t\tif (false) await event(c, \"task.cancelled\",", "delivery"),
+	m("the board marks a downgraded ticket P0", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "k.state in ${LIVE} as p0", "board"),
+	m("the board marks a closed or downgraded ticket's task P0", BRD, "x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0", "x.p0_task = k.id) as p0", "board"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

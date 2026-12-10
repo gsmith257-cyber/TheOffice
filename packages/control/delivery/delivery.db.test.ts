@@ -113,6 +113,14 @@ test("G-53: a key result without a registered metric, a numeric target or a dead
 		await sql(s.control, "insert into objective (id, entity, business, level, parent, statement, owner_role, deadline) values ($1, $2, $3, 'venture', $4, 'x', $5, '2026-02-01Z')", [newId("objective"), w.entity, w.a, company.objective, w.gm]),
 		"23514",
 	);
+	// rv1's R17: a parent of another entity is refused, through control and in the database, whatever its deadline.
+	const foreign = newId("objective");
+	await s.admin.query("insert into objective (id, entity, level, statement, owner_role, deadline) values ($1, $2, 'company', 'Other LLC grows', $3, '2027-01-01Z')", [foreign, w.other, w.ceo]);
+	assert.equal(reason(await d.propose(venture({ parent: foreign }))), "unknown_parent");
+	assert.equal(
+		await sql(s.control, "insert into objective (id, entity, business, level, parent, statement, owner_role, deadline) values ($1, $2, $3, 'venture', $4, 'x', $5, '2026-02-01Z')", [newId("objective"), w.entity, w.a, foreign, w.gm]),
+		"23514",
+	);
 });
 
 test("G-53: an objective cannot be marked achieved by hand: control decides it from the metric at the deadline", async () => {
@@ -362,6 +370,19 @@ test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and
 	await s.admin.query("update task set owner_role = $2 where id = $1", [t.p0_task, w.qa2]);
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now(), owner_role = owner_role where id = $1", [t.ticket]), "ok");
 	assert.equal(await ownerOf(t.p0_task!), w.qa2);
+	// rv1's R6: an owner change leaves a P0 task that has ended where it is.
+	const ended = ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Card is charged twice", source: "synthetic_check", found_by: "synthetic check: charge", evidence: { charges: 2 }, key_result: null, at }));
+	await s.admin.query("update task set state = 'failed' where id = $1", [ended.p0_task]);
+	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [ended.ticket, w.dev]), "ok");
+	assert.equal(await ownerOf(ended.p0_task!), w.gm);
+});
+
+test("G-54: an S1's P0 task opens in the filing's transaction, so a filing the database refuses leaves no task (rv1's R19)", async () => {
+	const count = async () => (await s.admin.query("select count(*)::int as n from task where business = $1", [w.a])).rows[0].n;
+	const before = await count();
+	// Postgres refuses a NUL in text, after control's own checks pass and the P0 task has opened.
+	await assert.rejects(d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Checkout returns \u0000", source: "synthetic_check", found_by: "synthetic check: checkout", evidence: { status: 500 }, key_result: null, at: "2026-12-07T10:00:00.000Z" }));
+	assert.equal(await count(), before);
 });
 
 test("G-54: a move that leaves the ticket no longer an open S1 cancels its live P0 task in the same transaction (rv1's S2)", async () => {
