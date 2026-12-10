@@ -1032,9 +1032,10 @@ test("SF2: open and openAdhoc refuse an owner or creator of another entity, and 
 test("SF3: a briefing's alerts hold the open holds and owner exceptions in the role's scope, and none of another entity", async () => {
 	const x = await publishedEntity();
 	const far = await publishedEntity();
-	const [y, ceo] = [newId("business"), newId("role")];
+	const [y, ceo, owner, cx, cf] = [newId("business"), newId("role"), newId("role"), newId("connector"), newId("connector")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Second Shop', 'operating')", [y, x.entity]);
-	await s.admin.query("insert into role values ($1, null, 'ceo')", [ceo]);
+	await s.admin.query("insert into role values ($1, null, 'ceo'), ($2, null, 'owner')", [ceo, owner]);
+	await s.admin.query("insert into connector (id, business, provider) values ($1, $2, 'mail'), ($3, $4, 'mail')", [cx, x.business, cf, far.business]);
 	const hold = async (scope: string, ref: string | null, released = false) => {
 		const id = newId("hold");
 		await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by, kind, released_at, released_by) values ($1, $2, $3, 'compliance', $4, $5, $6, $7)", [id, scope, ref, ceo, scope === "action_class" ? "purchase" : null, released ? new Date() : null, released ? ceo : null]);
@@ -1044,9 +1045,12 @@ test("SF3: a briefing's alerts hold the open holds and owner exceptions in the r
 	const hk = await hold("action_class", x.business);
 	const he = await hold("entity", x.entity);
 	const hy = await hold("business", y);
+	const hc = await hold("connector", cx);
+	const hp = await hold("portfolio", null);
 	await hold("business", x.business, true);
 	await hold("business", far.business);
 	await hold("entity", far.entity);
+	await hold("connector", cf);
 	const exception = async (entity: string, business: string | null, cleared = false) => {
 		const id = newId("owner_exception");
 		await s.admin.query("insert into owner_exception (id, business, deadline, act, cleared_at) values ($1, $2, $3, 'review the card limit', $4)", [id, business, deadline(), cleared ? new Date() : null]);
@@ -1064,15 +1068,20 @@ test("SF3: a briefing's alerts hold the open holds and owner exceptions in the r
 		const p = await projections(s.control, { entity: x.entity, task: "none", role, budget: t.budget, now: Date.now() });
 		return [p.alerts.holds.map((h) => h.hold).sort(), p.alerts.exceptions.map((e) => e.owner_exception).sort()];
 	};
-	assert.deepEqual(await alerts(x.gm), [[hx, hk, he].sort(), [ox]]);
-	assert.deepEqual(await alerts(ceo), [[hx, hk, he, hy].sort(), [ox, oy, oe].sort()]);
-	const g = await tc.open({ type: "support.note", entity: x.entity, business: x.business, owner: x.gm, creator: null, input: { business: x.business }, deadline: deadline() });
-	assert.ok(g.ok, JSON.stringify(g));
-	const req = await tc.request(g.task, { entity: x.entity, policy: "" });
-	assert.ok(!("ok" in req), JSON.stringify(req));
-	for (const part of [hx, hk, he, ox]) assert.ok(req.prompt.includes(part), part);
-	for (const part of [hy, oy, oe]) assert.ok(!req.prompt.includes(part), part);
-	await s.admin.query("update task set state = 'cancelled' where id = $1", [g.task]);
+	try {
+		assert.deepEqual(await alerts(x.gm), [[hx, hk, he, hc, hp].sort(), [ox]]);
+		assert.deepEqual(await alerts(ceo), [[hx, hk, he, hy, hc, hp].sort(), [ox, oy, oe].sort()]);
+		const g = await tc.open({ type: "support.note", entity: x.entity, business: x.business, owner: x.gm, creator: null, input: { business: x.business }, deadline: deadline() });
+		assert.ok(g.ok, JSON.stringify(g));
+		const req = await tc.request(g.task, { entity: x.entity, policy: "" });
+		assert.ok(!("ok" in req), JSON.stringify(req));
+		for (const part of [hx, hk, he, hc, hp, ox]) assert.ok(req.prompt.includes(part), part);
+		for (const part of [hy, oy, oe]) assert.ok(!req.prompt.includes(part), part);
+		await s.admin.query("update task set state = 'cancelled' where id = $1", [g.task]);
+	} finally {
+		// A portfolio hold covers every entity, so it does not outlive this test.
+		await s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [hp, owner]);
+	}
 });
 
 // PR-12b fix round 3 (SF4, rv1 plants R1 to R4 and R10): a role over the whole entity, such as the CEO, gets only its
