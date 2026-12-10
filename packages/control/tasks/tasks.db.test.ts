@@ -479,6 +479,10 @@ test("a person accepts a task of a type whose file names that person, and no one
 	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [o.task]), /done needs an accepted result/);
 	assert.equal(refusal(await accept(counsel)), "ok");
 	await s.control.query("update task set state = 'done' where id = $1", [o.task]);
+	// The claimant that person's row records, with no run of the type, still may not review its incident.
+	const scope = { task_type: "support.signoff", entity: w.entity, business: w.a };
+	await tc.ladder(scope, { kind: "incident", class: "data", ref: "inc-signoff" }, null);
+	assert.equal(refusal(await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-signoff" }, w.worker)), "self_review");
 	// A task of a type outside the registry: the owner of another business is refused.
 	const tty = newId("task_type");
 	const mail = newId("task");
