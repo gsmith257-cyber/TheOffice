@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { after, before } from "node:test";
 import { newId } from "../core/ids.ts";
+import type { Instant } from "../core/treasury/keys.ts";
 import { test } from "../db/db-test.ts";
 import { client, type Harness, harness } from "./harness.ts";
 import { staffingFixture } from "./staffing.fixture.ts";
@@ -98,4 +99,20 @@ test("a name on the Staffing page is escaped", async () => {
 	} finally {
 		await w.s.admin.query("update business set name = $2 where id = $1", [w.businesses[1], w.names[1]]);
 	}
+});
+
+test("the owner's approval on the Approvals page runs staffing's apply: an escalated hire is hired, and staffing.decided carries the owner's session", async () => {
+	const at = new Date().toISOString() as Instant;
+	const filed = (await w.s.admin.query("select action_request, facts from staffing_request where id = $1", [f.frontier])).rows[0];
+	// The Controller answers and the CEO passes the decision up to the owner, who decides it as the CEO would (06).
+	assert.equal((await f.x.input({ by: w.role.controller, request: f.frontier, input: { facts: filed.facts, recommendation: "approve", reason: "support is queueing" }, at })).ok, true);
+	assert.equal((await w.a.escalate({ request: filed.action_request, by: w.role.ceo, at })).ok, true);
+	const c = client(w.base);
+	await c.signIn();
+	assert.match((await c.post("/approvals/decide", { request: filed.action_request, outcome: "approved" })).html, /Approved staffing\.request for Ledgerline Templates\./);
+	assert.deepEqual((await w.s.admin.query("select tier, state, allowance_bps from worker where request = $1", [f.frontier])).rows, [{ tier: "frontier", state: "active", allowance_bps: 200 }]);
+	const payload = async (type: string) => (await w.s.admin.query("select payload from event where type = $1 and payload ->> 'action_request' = $2", [type, filed.action_request])).rows.map((r) => r.payload);
+	const [[decided], [approval]] = [await payload("staffing.decided"), await payload("approval.decided")];
+	assert.deepEqual([decided?.applied, decided?.by, decided?.session], ["hired", w.role.owner, approval?.session]);
+	assert.ok(approval?.session?.id);
 });

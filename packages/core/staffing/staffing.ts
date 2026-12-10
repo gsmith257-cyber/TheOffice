@@ -125,6 +125,8 @@ export function routeRequest(x: { holder: Holder; tier: Tier | null; need_bps: n
 // the holder spent its room since filing, is refused `over_allowance`; an approval the pool no longer holds is refused
 // `pool_short`; and the owner's approval of a policy change moves nothing here.
 export type Raise = { need_bps: number; holder_to: number; director: { director: string; to: number } | null };
+// Why an approval cannot take effect, so the decision is not recorded.
+export type ApplyRefusal = "pool_short" | "over_allowance" | "worker_cap";
 export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act" | "holder" | "allowance_bps" | "need_bps">; layers: Layers }): { ok: true; value: Raise } | { ok: false; reason: "pool_short" | "over_allowance" | "policy_change" } {
 	if (x.decider === "owner") return { ok: false, reason: "policy_change" };
 	const { holder } = x.terms;

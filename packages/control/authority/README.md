@@ -4,7 +4,7 @@
 
 | File | Holds |
 |---|---|
-| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `passkeys`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `onDecision`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `passkeys`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `passkey.ts` | the operator's step for the owner's first passkey: it signs the Passkey page's record with the owner key, offline |
 | `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
@@ -26,6 +26,8 @@
 | `submit` or `prepare` of a `staffing.request` | `pending_approval` at the title [staffing](../staffing/README.md) computed, when staffing passes the filed terms with the draft. A draft an agent submits alone names no filed request: `not_filed` | `action.requested`, `approval.requested` |
 | `decide` of a `staffing.request` by the CEO or the owner, with no Controller's input on its `stf_` | unchanged, refused as `controller_input_missing`. A trigger on `decision` refuses the row too | none |
 | `decide` or `escalate` of a `staffing.request` by a director other than the one its terms name, the venture's pool director when it was filed | unchanged, refused as `not_routed`. A trigger on `decision` refuses the row too | none |
+| `decide` of a kind whose module registered an apply with `onDecision` | the decision is recorded, then the apply runs in the same transaction: [staffing](../staffing/README.md) moves the allowances and hires on an approval. A refused apply, such as `pool_short`, undoes the decision, so the request stays `pending_approval`. Every path that decides runs it: the agents' `decide` tool, the console's approvals page and a direct call | `approval.decided`, then the apply's events |
+| `decide` of a `staffing.request` where no apply is registered | unchanged, refused as `apply_missing`, so no approval lands without its effect | none |
 
 Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. A transaction that holds the heads reads only on its own client, never through a second pool connection: on a small or busy pool that connection may never come back. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
 

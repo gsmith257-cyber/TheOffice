@@ -7,11 +7,11 @@
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority does.
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import { canonical } from "../../core/authority/digest.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
-import { type ActionRequestId, type DecisionId, type LegalEntityId, newId, type RoleId, type StaffingRequestId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type LegalEntityId, newId, type RoleId, type StaffingRequestId, type TaskId } from "../../core/ids.ts";
 import {
+	type ApplyRefusal,
 	type AssignRefusal,
 	assignRefusal,
 	capOf,
@@ -43,7 +43,7 @@ import { checkHire, type Registry, type Tier } from "../../core/tasks/registry.t
 import type { Instant } from "../../core/treasury/keys.ts";
 import { ACCOUNTS, accountOf } from "../../runner/ledger.ts";
 import { usedBps } from "../../runner/usage.ts";
-import type { Authority, Refusal as AuthorityRefusal } from "../authority/authority.ts";
+import type { Authority, Refusal as AuthorityRefusal, DecisionMade, OwnerSession } from "../authority/authority.ts";
 
 export type Refusal =
 	| "unknown_role"
@@ -92,6 +92,7 @@ const iso = (t: number | Date) => new Date(t).toISOString() as Instant;
 const sha256 = (v: unknown) => createHash("sha256").update(canonical(v)).digest("hex");
 const holderOf = (r: { business: string | null; department: string | null }): Holder => (r.business ? { kind: "venture", business: r.business } : { kind: "department", department: r.department as Department });
 const columns = (h: Holder) => (h.kind === "venture" ? { business: h.business, department: null } : { business: null, department: h.department });
+const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
 // The week a route's usage counts in, as the runner's ledger reads it: to the reset its tool last reported, or the
 // last seven days with no report.
 const WEEK_START = "case when a.week_resets_at is null then $2::timestamptz - interval '7 days' when a.week_resets_at > $2 then a.week_resets_at - interval '7 days' else a.week_resets_at end";
@@ -230,7 +231,7 @@ export function staffing(cfg: Config) {
 		);
 	}
 
-	async function hireWorker(c: Db, x: { holder: Holder; skill: string; task_types: readonly string[]; tier: Tier; route: string; allowance_bps: number; manager: RoleId; request: StaffingRequestId; by: RoleId; at: Instant }): Promise<RoleId> {
+	async function hireWorker(c: Db, x: { holder: Holder; skill: string; task_types: readonly string[]; tier: Tier; route: string; allowance_bps: number; manager: RoleId; request: StaffingRequestId; by: RoleId; at: Instant; session?: OwnerSession | undefined }): Promise<RoleId> {
 		const k = columns(x.holder);
 		const role = newId("role") as RoleId;
 		// Every hired worker runs as its own `worker` identity (roles/README.md).
@@ -240,7 +241,7 @@ export function staffing(cfg: Config) {
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $13, $10, $11, $12)`,
 			[role, entity, k.business, k.department, x.skill, x.task_types, x.tier, x.route, x.allowance_bps, x.manager, x.request, x.at, nextWorkerState("none", "hired")],
 		);
-		await event(c, entity, "worker.hired", k.business, { worker: role, staffing_request: x.request, holder: holderKey(x.holder), skill: x.skill, task_types: x.task_types, tier: x.tier, route: x.route, allowance_bps: x.allowance_bps }, x.by);
+		await event(c, entity, "worker.hired", k.business, { worker: role, staffing_request: x.request, holder: holderKey(x.holder), skill: x.skill, task_types: x.task_types, tier: x.tier, route: x.route, allowance_bps: x.allowance_bps, ...withSession(x.session) }, x.by);
 		return role;
 	}
 
@@ -436,33 +437,29 @@ export function staffing(cfg: Config) {
 	// route, waits for the policy change. The title that decided moves the pools, not the one filed: a director's request
 	// escalated to the CEO is topped up from the CEO pool, and the owner deciding one escalated to it acts as the CEO
 	// would. Every refusal is typed, so the trigger's sums never meet a write past them.
-	async function apply(c: Db, t: StaffingTerms, by: RoleId, at: Instant): Promise<{ applied: "hired" | "raised" | "policy_change"; worker: RoleId | null }> {
+	type Applied = { applied: "hired" | "raised" | "policy_change" | null; worker: RoleId | null };
+	async function apply(c: Db, t: StaffingTerms, d: DecisionMade<"staffing.request">): Promise<{ ok: true; value: Applied } | { ok: false; reason: ApplyRefusal }> {
 		const layers = await layersOf(c, t.route);
-		const title = (await who(c, by)).title;
-		const decider: Decider = title === "director" ? "director" : title === "owner" && t.decider === "owner" ? "owner" : "ceo";
+		const decider: Decider = d.title === "director" ? "director" : d.title === "owner" && t.decider === "owner" ? "owner" : "ceo";
 		const raise = raiseFor({ decider, terms: t, layers });
-		if (!raise.ok) return raise.reason === "policy_change" ? { applied: "policy_change", worker: null } : refuse(raise.reason);
-		if (raise.value.director) await setAllowance(c, { kind: "director", director: raise.value.director.director }, t.route, raise.value.director.to, by, at);
-		if (raise.value.need_bps > 0) await setAllowance(c, t.holder.kind === "venture" ? { kind: "venture", business: t.holder.business, pool: poolOf(layers, t.holder.business) } : t.holder, t.route, raise.value.holder_to, by, at);
-		if (t.act !== "hire") return { applied: "raised", worker: null };
-		if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) refuse("worker_cap");
-		const worker = await hireWorker(c, { holder: t.holder, skill: t.skill as string, task_types: t.task_types, tier: t.tier as Tier, route: t.route, allowance_bps: t.allowance_bps, manager: t.requester as RoleId, request: t.request as StaffingRequestId, by, at });
-		return { applied: "hired", worker };
+		if (!raise.ok) return raise.reason === "policy_change" ? { ok: true, value: { applied: "policy_change", worker: null } } : { ok: false, reason: raise.reason };
+		if (raise.value.director) await setAllowance(c, { kind: "director", director: raise.value.director.director }, t.route, raise.value.director.to, d.approver, d.at);
+		if (raise.value.need_bps > 0) await setAllowance(c, t.holder.kind === "venture" ? { kind: "venture", business: t.holder.business, pool: poolOf(layers, t.holder.business) } : t.holder, t.route, raise.value.holder_to, d.approver, d.at);
+		if (t.act !== "hire") return { ok: true, value: { applied: "raised", worker: null } };
+		if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) return { ok: false, reason: "worker_cap" };
+		const worker = await hireWorker(c, { holder: t.holder, skill: t.skill as string, task_types: t.task_types, tier: t.tier as Tier, route: t.route, allowance_bps: t.allowance_bps, manager: t.requester as RoleId, request: t.request as StaffingRequestId, by: d.approver, at: d.at, session: d.session });
+		return { ok: true, value: { applied: "hired", worker } };
 	}
 
-	// The routed approver decides on authority's path, in this transaction, and an approval is applied in it too: a
-	// refused apply, such as a pool that no longer holds the need, records no decision.
-	async function decide(x: { request: StaffingRequestId; approver: RoleId; outcome: DecisionOutcome; at: Instant }): Promise<Outcome<{ state: string; decision: DecisionId | null; applied: "hired" | "raised" | "policy_change" | null; worker: RoleId | null }>> {
-		return tx(async (c) => {
-			const r = (await c.query("select r.action_request, r.business, q.action from staffing_request r join action_request q on q.id = r.action_request where r.id = $1 and r.entity = $2", [x.request, entity])).rows[0];
-			if (!r) return refuse("unknown_request");
-			const d = await cfg.authority.decide({ request: r.action_request, approver: x.approver, outcome: x.outcome, at: x.at }, c);
-			if (!d.ok) return refuse(d.reason);
-			const done = d.value.state === "approved" ? await apply(c, r.action.terms as StaffingTerms, x.approver, x.at) : { applied: null, worker: null };
-			if (d.value.decision) await decided(c, r.business, { staffing_request: x.request, action_request: r.action_request, outcome: d.value.state, by: x.approver, applied: done.applied, worker: done.worker }, x.approver);
-			return { state: d.value.state, decision: d.value.decision, ...done };
-		});
-	}
+	// authority runs this in the transaction of every decision on a staffing request, whatever path decided it: the
+	// agents' decide tool, the owner's Approvals page, or a direct call. An approval applies first, and a refused apply
+	// undoes the decision, so the request stays open for a rejection. Each decision records staffing.decided, with the
+	// owner's console session when the owner decided.
+	cfg.authority.onDecision("staffing.request", async (c, d) => {
+		const done = d.state === "approved" ? await apply(c, d.action.terms, d) : { ok: true as const, value: { applied: null, worker: null } };
+		if (done.ok) await decided(c, d.action.business, { staffing_request: d.action.staffing, action_request: d.request, outcome: d.state, by: d.approver, ...done.value, ...withSession(d.session) }, d.approver);
+		return done;
+	});
 
 	return {
 		assign,
@@ -471,7 +468,6 @@ export function staffing(cfg: Config) {
 		retire,
 		request,
 		input,
-		decide,
 		retireIdle: (x: { at: Instant }, db?: Db) => tx((c) => retireIdle(c, entity, x.at, policy.staffing.idle_days_before_retirement), db).then((r) => (r.ok ? r.value : [])),
 	};
 }

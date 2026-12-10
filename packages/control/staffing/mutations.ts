@@ -19,9 +19,10 @@ type Mutation = { name: string; file: string; from: string; to: string; also?: {
 const CORE = "core/staffing/staffing.ts";
 const CONTROL = "control/staffing/staffing.ts";
 const DB = "db/migrations/0024_staffing.sql";
+const AUTHORITY = "control/authority/authority.ts";
 const all: Mutation[] = [
 	// Result: a GM hires within its allowance; a request beyond it reaches the CEO with the Controller's input.
-	{ name: "the CEO's approval of a hire raises the allowance and hires nobody", file: CONTROL, from: 'if (t.act !== "hire") return { applied: "raised", worker: null };', to: 'return { applied: "raised", worker: null };' },
+	{ name: "the CEO's approval of a hire raises the allowance and hires nobody", file: CONTROL, from: 'if (t.act !== "hire") return { ok: true, value: { applied: "raised", worker: null } };', to: 'return { ok: true, value: { applied: "raised", worker: null } };' },
 	{ name: "the snapshot leaves out the allowances", file: CONTROL, from: "return { request, as_of: at, routes, allowances, workers,", to: "return { request, as_of: at, routes, allowances: [], workers," },
 	{ name: "a GM hires into a department", file: CONTROL, from: 'if (!own) refuse("not_manager");', to: "" },
 	{ name: "a department's manager is the GM", file: CORE, from: '(h.kind === "venture" ? "gm" : LEADS[h.department])', to: '"gm"' },
@@ -85,7 +86,7 @@ const all: Mutation[] = [
 	{ name: "V6 idleness counts from the hire, never the last task", file: CONTROL, from: "last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0)", to: "last_task: r.hired_at.getTime()" },
 	{ name: "V7 a claimed or waiting task is not open", file: CONTROL, from: "t.state in ('open', 'claimed', 'waiting')", to: "t.state in ('open')" },
 	{ name: "V8 the snapshot counts usage from every week", file: CONTROL, from: "and p.reserved_at > ${WEEK_START}), 0)::integer as used", to: "and p.reserved_at > $2::timestamptz - interval '1000 days'), 0)::integer as used" },
-	{ name: "V9 an approval skips the worker cap", file: CONTROL, from: 'if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) refuse("worker_cap");', to: "" },
+	{ name: "V9 an approval skips the worker cap", file: CONTROL, from: 'if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) return { ok: false, reason: "worker_cap" };', to: "" },
 	{ name: "V10 the database lets ventures sum past their director's pool", file: DB, from: "if used + new.amount_bps > coalesce(cap, 0) then", to: "if false then" },
 	{ name: "V11 the database lowers a director pool below its ventures", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'director pool", to: "if false then\n\t\t\traise exception 'director pool" },
 	{ name: "V12 anyone files a request for any holder", file: CONTROL, from: "await managerOf(c, x.by, x.holder);\n\t\t\tconst layers", to: "const layers" },
@@ -94,6 +95,11 @@ const all: Mutation[] = [
 	{ name: "C1 the console lists every entity's open requests", file: "console/staffing.ts", from: "where r.entity = $1 and q.state in", to: "where $1::text is not null and q.state in", console: true },
 	{ name: "C2 the console lists every entity's workers", file: "console/staffing.ts", from: "where k.entity = $1 and (k.state", to: "where $1::text is not null and (k.state", console: true },
 	{ name: "C3 the console lists every entity's allowances", file: "console/staffing.ts", from: "where a.entity = $1 order by", to: "where $1::text is not null order by", console: true },
+	// The PR-12c fixer f3's rules. SF1: every path that decides a staffing request runs staffing's apply in its transaction.
+	{ name: "F1 authority records a decision and skips the kind's apply", file: AUTHORITY, from: "const applied = apply ? await apply(c, {", to: "const applied = false && apply ? await apply(c, {" },
+	{ name: "F2 authority decides a staffing request with no apply registered", file: AUTHORITY, from: 'if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");', to: "" },
+	{ name: "F3 a refused apply leaves its decision recorded", file: AUTHORITY, from: "if (applied && !applied.ok) return refuse(applied.reason);", to: "" },
+	{ name: "F4 staffing.decided leaves out the owner's console session", file: CONTROL, from: "...done.value, ...withSession(d.session) }", to: "...done.value }", console: true },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

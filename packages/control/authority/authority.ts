@@ -21,7 +21,7 @@ import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
 import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
-import type { StaffingTerms } from "../../core/staffing/staffing.ts";
+import type { ApplyRefusal, StaffingTerms } from "../../core/staffing/staffing.ts";
 import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
@@ -96,6 +96,8 @@ export type Refusal =
 	| "plan_exists"
 	| "not_filed"
 	| "controller_input_missing"
+	| "apply_missing"
+	| ApplyRefusal
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -135,6 +137,15 @@ export type Config = {
 export type OwnerSession = { id: string; oid: string; signed_in_at: Instant };
 export type StartCheck = { version: number | null; verifies: boolean; refusals: string[] };
 const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
+
+// A decision on a kind whose approval takes effect inside the decision's own transaction, as the module that owns the
+// kind registers it with onDecision. authority runs it after it records the decision, on every path that decides, so the
+// decision and its effect commit together or not at all, and a refusal undoes the decision. `title` is the title that
+// decided, and `session` the owner's console session when the owner decided.
+export type DecisionMade<K extends ActionKind = ActionKind> = { request: ActionRequestId; action: ActionOf<K>; business: BusinessId | null; decision: DecisionId; state: string; approver: RoleId; title: RoleTitle; at: Instant; session?: OwnerSession };
+export type Apply<K extends ActionKind = ActionKind> = (c: pg.PoolClient, d: DecisionMade<K>) => Promise<{ ok: true; value: Readonly<Record<string, unknown>> } | { ok: false; reason: Refusal }>;
+// The kinds no decision may land on without its apply: deciding one where none is registered is refused.
+const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];
 
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
@@ -190,6 +201,7 @@ export async function refundLeft(c: pg.Pool | pg.PoolClient, entity: LegalEntity
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
+	const applies = new Map<ActionKind, Apply>();
 	// The owner key and the passkeys it binds, read at each check on the caller's connection.
 	const passkeyDocuments = async (c: Db | pg.Pool): Promise<string[]> =>
 		(await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows.map((r) => String(r.document));
@@ -677,7 +689,8 @@ export function authority(cfg: Config) {
 		return refuse(next.reason);
 	}
 
-	type Decided = { decision: DecisionId | null; state: string; escalated: readonly RoleTitle[] | null; owner_exception: OwnerExceptionId | null };
+	// `applied`: what the kind's registered apply did, when one ran.
+	type Decided = { decision: DecisionId | null; state: string; escalated: readonly RoleTitle[] | null; owner_exception: OwnerExceptionId | null; applied?: Readonly<Record<string, unknown>> };
 
 	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
 	// second return for the same field escalates instead, or, for a kind with fixed approvers, rejects the request.
@@ -686,6 +699,8 @@ export function authority(cfg: Config) {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
+			const apply = applies.get(q.action.kind);
+			if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");
 			const title = await routedTitle(c, q, r.approver);
 			if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
 			// A CEO staffing decision cites the Controller's input, and so does the owner's policy change (06, G-38). A
@@ -721,8 +736,15 @@ export function authority(cfg: Config) {
 			const s = approvalState((await latestHop(c, q)).approvers, q.digest as never, await decisionsOf(c, q));
 			const to = s.state === "pending" ? "pending_approval" : s.state;
 			if (to !== q.state) await setState(c, q.id, q.state, to);
-			return { decision: id, state: to, escalated: null, owner_exception: null };
+			const applied = apply ? await apply(c, { request: q.id, action: q.action, business: q.business, decision: id, state: to, approver: r.approver, title, at: r.at, ...withSession(r.session) }) : null;
+			if (applied && !applied.ok) return refuse(applied.reason);
+			return { decision: id, state: to, escalated: null, owner_exception: null, ...(applied ? { applied: applied.value } : {}) };
 		}, db);
+	}
+
+	// The module that owns a kind registers what its decision does in the decision's transaction (DecisionMade).
+	function onDecision<K extends ActionKind>(kind: K, apply: Apply<K>): void {
+		applies.set(kind, apply as unknown as Apply);
 	}
 
 	// The approver passes the decision up a level instead of deciding.
@@ -1268,6 +1290,7 @@ export function authority(cfg: Config) {
 		prepare,
 		decide,
 		escalate: escalateRequest,
+		onDecision,
 		recordChallenge,
 		reserve,
 		issue,

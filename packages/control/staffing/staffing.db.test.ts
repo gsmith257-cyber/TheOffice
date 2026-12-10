@@ -1,7 +1,7 @@
 // Build plan PR-12c's Result and Unit items, and gate G-38, on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/staffing/staffing.db.test.ts
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import pg from "pg";
@@ -17,6 +17,7 @@ import { test } from "../../db/db-test.ts";
 import { authority } from "../authority/authority.ts";
 import { loop } from "../loop/store.ts";
 import { limitsOf } from "../loop/watchdog.ts";
+import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { openTreasury } from "../treasury/treasury.ts";
 import { retireIdle, staffing, watchStaffing } from "./staffing.ts";
@@ -125,7 +126,7 @@ test("Result: a GM hires a worker for a task type within its allowance. A reques
 	assert.deepEqual(f.workers.map((x) => x.worker), [hired.worker]);
 	assert.equal(f.cash_cost_cents, 0);
 	ok(await answer(w, filed.request));
-	const done = ok(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 }));
+	const done = ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 }));
 	assert.equal(done.state, "approved");
 	// The venture's allowance rose by the 200 it lacked, from the CEO pool, and the worker is hired.
 	assert.equal(await w.allowance(), 600);
@@ -176,10 +177,9 @@ test("Unit: with no director, a GM's request beyond its allowance routes to the 
 	assert.equal(reason(await w.a.submit({ requester: w.role.gm, task: w.ventureTask, draft: { kind: "staffing.request", entity: w.entity, business: w.business, expires_at: WEEK, staffing: newId("staffing_request") }, at: T0 })), "not_filed");
 });
 
-test("Unit: a CEO staffing decision without the Controller's input is refused, by staffing, by authority and by the database", async () => {
+test("Unit: a CEO staffing decision without the Controller's input is refused, by authority and by the database", async () => {
 	const w = await world();
 	const filed = ok(await w.request());
-	assert.equal(reason(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 })), "controller_input_missing");
 	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "controller_input_missing");
 	await assert.rejects(directDecision(w, w.role.ceo, filed.action_request), /cites the Controller's input/);
 	assert.deepEqual(await w.workers(), []);
@@ -193,7 +193,7 @@ test("Unit: a CEO staffing decision without the Controller's input is refused, b
 	await assert.rejects(s.control.query("insert into staffing_input values ($1, $2, $3, 'approve', 'x', now())", [filed.request, w.role.ceo, f]), /only the Controller answers the consult/);
 	ok(await answer(w, filed.request));
 	assert.equal(reason(await answer(w, filed.request)), "already_answered");
-	ok(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 }));
+	ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 }));
 	// A decided request takes no input.
 	assert.equal(reason(await answer(w, filed.request)), "wrong_state");
 });
@@ -212,7 +212,7 @@ test("Unit: a sixth worker in one venture is refused, and so is a GM's frontier-
 	const filed = ok(await v.request({ task_types: ["support.escalation"], allowance_bps: 100 }));
 	assert.deepEqual([filed.decider, await v.hop(filed.request)], ["ceo", ["ceo"]]);
 	ok(await answer(v, filed.request));
-	ok(await v.x.decide({ request: filed.request, approver: v.role.ceo, outcome: approve, at: T0 }));
+	ok(await v.a.decide({ request: filed.action_request, approver: v.role.ceo, outcome: approve, at: T0 }));
 	assert.deepEqual((await v.workers()).map((r) => r.allowance_bps), [100]);
 	assert.equal(await v.allowance(), 400);
 	// A hire names one skill, and each task type names it.
@@ -223,7 +223,7 @@ test("Unit: a sixth worker in one venture is refused, and so is a GM's frontier-
 	const late = ok(await u.request({ task_types: ["support.escalation"], allowance_bps: 100 }));
 	ok(await u.hire({ allowance_bps: 10 }));
 	ok(await answer(u, late.request));
-	assert.equal(reason(await u.x.decide({ request: late.request, approver: u.role.ceo, outcome: approve, at: T0 })), "worker_cap");
+	assert.equal(reason(await u.a.decide({ request: late.action_request, approver: u.role.ceo, outcome: approve, at: T0 })), "worker_cap");
 	assert.equal((await u.workers()).length, 5);
 });
 
@@ -314,14 +314,14 @@ test("Unit: a request for more credit than the route holds routes to the owner a
 	assert.deepEqual(await w.hop(filed.request), ["owner"]);
 	// The owner's policy change cites the Controller's input too, which states its cash cost (06), and a decision written
 	// past control is refused the same way.
-	assert.equal(reason(await w.x.decide({ request: filed.request, approver: w.role.owner, outcome: approve, at: T0 })), "controller_input_missing");
+	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.owner, outcome: approve, at: T0 })), "controller_input_missing");
 	await assert.rejects(directDecision(w, w.role.owner, filed.action_request), /cites the Controller's input/);
 	ok(await answer(w, filed.request));
 	assert.equal((await w.facts(filed.request)).cash_cost_cents, 0);
-	const done = ok(await w.x.decide({ request: filed.request, approver: w.role.owner, outcome: approve, at: T0 }));
+	const done = ok(await w.a.decide({ request: filed.action_request, approver: w.role.owner, outcome: approve, at: T0 }));
 	// The owner's approval is the policy change's answer: nothing in the route moves until a policy turns the API-key
 	// route on.
-	assert.deepEqual([done.state, done.applied], ["approved", "policy_change"]);
+	assert.deepEqual([done.state, done.applied?.applied], ["approved", "policy_change"]);
 	assert.equal(await w.allowance(), 400);
 	// Within the route's share it is the CEO's.
 	assert.equal(ok(await w.request({ act: "allowance", skill: undefined, task_types: undefined, allowance_bps: 1750 - 400 })).decider, "ceo");
@@ -335,12 +335,12 @@ test("an approval recomputes the need: room the GM spent since filing is refused
 	// The GM then spends the room within its own allowance: the hire now needs 500, more than the 200 approved.
 	ok(await w.hire({ allowance_bps: 300 }));
 	ok(await answer(w, filed.request));
-	assert.equal(reason(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 })), "over_allowance");
+	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "over_allowance");
 	// Nothing is recorded, so the request stays open for a rejection.
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [filed.action_request])).rows[0].state, "pending_approval");
 	assert.equal((await s.admin.query("select count(*)::integer as n from decision where action_request = $1", [filed.action_request])).rows[0].n, 0);
 	assert.deepEqual([await w.allowance(), (await w.workers()).length], [400, 2]);
-	ok(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: { outcome: "rejected", reason: "the venture spent the room" }, at: T0 }));
+	ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: { outcome: "rejected", reason: "the venture spent the room" }, at: T0 }));
 	// A hire filed with a need of 200, after which the GM freed 100: the approval raises the allowance by the 100 it
 	// needs now, not by the 200 filed.
 	const v = await world();
@@ -349,7 +349,7 @@ test("an approval recomputes the need: room the GM spent since filing is refused
 	const again = ok(await v.request({ allowance_bps: 200 }));
 	ok(await v.x.retire({ by: v.role.gm, worker: freed.worker, at: T0 }));
 	ok(await answer(v, again.request));
-	assert.equal(ok(await v.x.decide({ request: again.request, approver: v.role.ceo, outcome: approve, at: T0 })).applied, "hired");
+	assert.equal(ok(await v.a.decide({ request: again.action_request, approver: v.role.ceo, outcome: approve, at: T0 })).applied?.applied, "hired");
 	assert.equal(await v.allowance(), 500);
 });
 
@@ -401,7 +401,7 @@ test("director routing: only the CEO puts a venture in a director's pool, and th
 	await assert.rejects(s.admin.query("update staffing_allowance set pool = $2 where business = $1", [v.b, dB]), /keeps the pool it was put in/);
 });
 
-test("director routing: only the venture's pool director decides its request, by control, authority and the database", async () => {
+test("director routing: only the venture's pool director decides its request, by authority and the database", async () => {
 	const w = await world();
 	const [dA, dB] = [await director(w), await director(w)];
 	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 500, at: T0 }));
@@ -410,13 +410,12 @@ test("director routing: only the venture's pool director decides its request, by
 	const filed = ok(await v.raise(50));
 	assert.deepEqual([filed.decider, await w.hop(filed.request)], ["director", ["director"]]);
 	assert.equal((await s.admin.query("select director from staffing_request where id = $1", [filed.request])).rows[0].director, dA);
-	assert.equal(reason(await w.x.decide({ request: filed.request, approver: dB, outcome: approve, at: T0 })), "not_routed");
 	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: dB, outcome: approve, at: T0 })), "not_routed");
 	assert.equal(reason(await w.a.escalate({ request: filed.action_request, by: dB, at: T0 })), "not_routed");
 	await assert.rejects(directDecision(w, dB, filed.action_request), /only the director whose pool holds the venture decides it/);
 	assert.equal((await v.amount()).amount_bps, 100);
 	// dA's pool covers the 50: its approval raises the venture from it, and no Controller input is needed.
-	assert.equal(ok(await w.x.decide({ request: filed.request, approver: dA, outcome: approve, at: T0 })).applied, "raised");
+	assert.equal(ok(await w.a.decide({ request: filed.action_request, approver: dA, outcome: approve, at: T0 })).applied?.applied, "raised");
 	assert.deepEqual([(await v.amount()).amount_bps, await pool(dA)], [150, 500]);
 });
 
@@ -430,13 +429,51 @@ test("director routing: a director's approval its pool no longer holds is refuse
 	assert.equal(filed.decider, "director");
 	// The CEO shrinks dA's pool to 150, so 50 of it is unassigned, short of the 100 needed.
 	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 150, at: T0 }));
-	assert.equal(reason(await w.x.decide({ request: filed.request, approver: dA, outcome: approve, at: T0 })), "pool_short");
+	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: dA, outcome: approve, at: T0 })), "pool_short");
 	ok(await w.a.escalate({ request: filed.action_request, by: dA, at: T0 }));
 	assert.deepEqual(await w.hop(filed.request), ["ceo"]);
 	ok(await answer(w, filed.request));
 	// The CEO decided, so the CEO pool tops dA's pool up by the 50 it lacks (06).
-	assert.equal(ok(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 })).applied, "raised");
+	assert.equal(ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })).applied?.applied, "raised");
 	assert.deepEqual([(await v.amount()).amount_bps, await pool(dA)], [200, 200]);
+});
+
+// The staffing.decided events of one action request.
+const decidedOf = async (w: W, request: string) => (await w.events("staffing.decided")).filter((e) => e.action_request === request);
+
+test("authority's decide runs staffing's apply in the decision's transaction: an approval hires and records staffing.decided", async () => {
+	const w = await world();
+	// 400 of room, so a 700 hire needs 300 from the CEO pool.
+	const filed = ok(await w.request({ allowance_bps: 700 }));
+	ok(await answer(w, filed.request));
+	const done = ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 }));
+	assert.equal(done.state, "approved");
+	assert.deepEqual([await w.allowance(), (await w.workers()).map((r) => r.allowance_bps)], [700, [700]]);
+	const [decided] = await decidedOf(w, filed.action_request);
+	assert.deepEqual([decided?.staffing_request, decided?.outcome, decided?.by, decided?.applied], [filed.request, "approved", w.role.ceo, "hired"]);
+	assert.equal(decided?.worker, (await w.workers())[0].role);
+});
+
+test("an authority with no staffing apply registered refuses a staffing decision rather than approve it with no effect", async () => {
+	const w = await world();
+	const filed = ok(await w.request({ allowance_bps: 700 }));
+	ok(await answer(w, filed.request));
+	const bare = authority({ pool: s.control, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	for (const outcome of [approve, { outcome: "rejected", reason: "no" } as DecisionOutcome]) assert.equal(reason(await bare.decide({ request: filed.action_request, approver: w.role.ceo, outcome, at: T0 })), "apply_missing");
+	assert.equal((await s.admin.query("select state from action_request where id = $1", [filed.action_request])).rows[0].state, "pending_approval");
+	assert.deepEqual([await w.allowance(), await w.workers(), await decidedOf(w, filed.action_request)], [400, [], []]);
+});
+
+test("the agents' decide tool runs staffing's apply: the CEO's run approves a hire and the worker is hired", async () => {
+	const w = await world();
+	const filed = ok(await w.request({ allowance_bps: 700 }));
+	ok(await answer(w, filed.request));
+	const key = "5".repeat(64);
+	const run = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{decide}')", [run, w.ventureTask, w.role.ceo, w.entity, createHash("sha256").update(key).digest("hex")]);
+	const answered = await toolServer({ pool: s.control, authority: w.a, now: () => T0 }).call({ run, key, tool: "decide", input: { request: filed.action_request, decision: approve } });
+	assert.equal(answered.ok, true, JSON.stringify(answered));
+	assert.deepEqual([await w.allowance(), (await w.workers()).length, (await decidedOf(w, filed.action_request)).map((e) => e.applied)], [700, 1, ["hired"]]);
 });
 
 test("a department lead hires within its allowance, a manager retires and resizes its own workers, and nobody else's", async () => {
