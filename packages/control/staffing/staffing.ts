@@ -43,7 +43,7 @@ import { checkHire, type Registry, type Tier } from "../../core/tasks/registry.t
 import type { Instant } from "../../core/treasury/keys.ts";
 import { ACCOUNTS, accountOf } from "../../runner/ledger.ts";
 import { usedBps } from "../../runner/usage.ts";
-import type { Authority, Refusal as AuthorityRefusal, DecisionMade, OwnerSession } from "../authority/authority.ts";
+import { type Authority, type Refusal as AuthorityRefusal, type DecisionMade, type OwnerSession, withSession } from "../authority/authority.ts";
 
 export type Refusal =
 	| "unknown_role"
@@ -92,7 +92,6 @@ const iso = (t: number | Date) => new Date(t).toISOString() as Instant;
 const sha256 = (v: unknown) => createHash("sha256").update(canonical(v)).digest("hex");
 const holderOf = (r: { business: string | null; department: string | null }): Holder => (r.business ? { kind: "venture", business: r.business } : { kind: "department", department: r.department as Department });
 const columns = (h: Holder) => (h.kind === "venture" ? { business: h.business, department: null } : { business: null, department: h.department });
-const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
 // The week a route's usage counts in, as the runner's ledger reads it: to the reset its tool last reported, or the
 // last seven days with no report.
 const WEEK_START = "case when a.week_resets_at is null then $2::timestamptz - interval '7 days' when a.week_resets_at > $2 then a.week_resets_at - interval '7 days' else a.week_resets_at end";
@@ -264,7 +263,7 @@ export function staffing(cfg: Config) {
 			// Without a pool named, a venture stays in the pool it holds, or the CEO pool on its first assignment.
 			const target: Target = t.kind === "venture" ? { kind: "venture", business: t.business, pool: t.pool === undefined ? poolOf(layers, t.business) : t.pool } : t;
 			// The directors whose pools hold the venture on the entity's other routes: its one supervisor.
-			const supervisors = t.kind === "venture" ? (await c.query("select distinct pool from staffing_allowance where entity = $1 and business = $2 and route <> $3 and pool is not null", [entity, t.business, x.route])).rows.map((r) => String(r.pool)) : [];
+			const supervisors = target.kind === "venture" && target.pool !== null ? (await c.query("select distinct pool from staffing_allowance where entity = $1 and business = $2 and route <> $3 and pool is not null", [entity, target.business, x.route])).rows.map((r) => String(r.pool)) : [];
 			const why = assignRefusal({ by: w.title, role: x.by, target, amount_bps: x.amount_bps, layers, supervisors });
 			if (why) refuse(why);
 			await setAllowance(c, target, x.route, x.amount_bps, x.by, x.at);

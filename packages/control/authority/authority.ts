@@ -136,7 +136,7 @@ export type Config = {
 // the session's public id, never its cookie, the owner's Entra object id and when the owner signed in.
 export type OwnerSession = { id: string; oid: string; signed_in_at: Instant };
 export type StartCheck = { version: number | null; verifies: boolean; refusals: string[] };
-const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
+export const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
 
 // A decision on a kind whose approval takes effect inside the decision's own transaction, as the module that owns the
 // kind registers it with onDecision. authority runs it after it records the decision, on every path that decides, so the
