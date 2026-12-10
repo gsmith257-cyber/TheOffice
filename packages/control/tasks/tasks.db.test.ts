@@ -91,11 +91,11 @@ function fixtureTypes(dir: string) {
 	);
 	writeFileSync(join(dir, "support", "refund.md"), "# Refund fixture\n");
 	writeFileSync(join(dir, "support", "refund.eval.json"), JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x", customer_email: "a@example.com" }, output: { amount_cents: 500 }, accepted: true }] }));
-	// A reviewer-accepted note that touches neither money nor customer data, for the ladder's races.
+	// A reviewer-accepted P1 note that touches neither money nor customer data, for the ladder's races.
 	writeFileSync(
 		join(dir, "support", "note.json"),
 		JSON.stringify({
-			name: "support.note", role: "worker", skill: "support", opens_with: null, sandbox: false, reusable_kind: null, tier: "fast",
+			name: "support.note", role: "worker", skill: "support", opens_with: null, sandbox: false, reusable_kind: null, tier: "fast", priority: "P1",
 			budget: { calls: 10, tokens: 20000, usage_bps: 10 }, tools: ["query", "report"], input: object({ business: text }),
 			output: { kind: "note.result", schema: object({ summary: text }) },
 			acceptance: { kind: "reviewer", tier: "strong" }, eval_set: "support/note.eval.json", playbook: "support/note.md",
@@ -105,6 +105,8 @@ function fixtureTypes(dir: string) {
 	writeFileSync(join(dir, "support", "note.eval.json"), JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x" }, output: { summary: "ok" }, accepted: true }] }));
 	// A note that a person accepts, by a role no agent runs as.
 	writeFileSync(join(dir, "support", "signoff.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "support", "note.json"), "utf8")), name: "support.signoff", acceptance: { kind: "person", role: "counsel" }, eval_set: "support/note.eval.json", playbook: "support/note.md" }));
+	// The note as a P0 task type, such as a customer obligation: the only kind of task that opens as P0.
+	writeFileSync(join(dir, "support", "urgent.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "support", "note.json"), "utf8")), name: "support.urgent", priority: "P0" }));
 }
 
 before(async () => {
@@ -223,13 +225,13 @@ test("Result: the GM daily review runs as a registered task type, is judged, and
 });
 
 test("Unit: a result that fails its output schema is rejected without a reviewer call", async () => {
-	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Answer the reseller's question about bulk pricing", deadline: deadline(), priority: "P1" });
+	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Answer the reseller's question about bulk pricing", deadline: deadline() });
 	assert.ok(a.ok);
 	const before = reviews.length;
 	const j = await judged(await ran(a.task, w.worker, "adhoc.result", { summary: 42 }));
 	assert.deepEqual(j.verdict, { via: "schema", accepted: false, reason: "$.summary is not a string" });
 	// A run that attached nothing is rejected the same way.
-	const b = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check one order's shipping label", deadline: deadline(), priority: "P1" });
+	const b = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check one order's shipping label", deadline: deadline() });
 	assert.ok(b.ok);
 	assert.equal((await judged(await ran(b.task, w.worker, "adhoc.result", undefined))).verdict.via, "schema");
 	assert.equal(reviews.length, before);
@@ -241,7 +243,7 @@ test("Unit: a result that fails its output schema is rejected without a reviewer
 });
 
 test("Unit: the third repeat of the same adhoc work files an improvement item, once", async () => {
-	const open = (description: string) => tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description, deadline: deadline(), priority: "P1" });
+	const open = (description: string) => tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description, deadline: deadline() });
 	const got = [];
 	for (const d of ["Refund order 1041 after a double charge", "refund order 2210 after a double charge.", "Look up a customer's address", "Refund order 3307 after a double charge", "Refund order 4410 after a double charge"]) got.push(await open(d));
 	assert.deepEqual(got.map((g) => g.ok && [g.nth, g.improvement !== null]), [[1, false], [2, false], [1, false], [3, true], [4, false]]);
@@ -282,7 +284,7 @@ test("Unit: a task type that touches money starts at L1 in a new business, whate
 	assert.equal((await judged(await ran(await gmTask(w.b, "watch"), w.gmB, "venture.daily_report", report("watch")))).level, "L2");
 	// support.refund reaches L2 in business A, then runs at L1 in business B, where every result goes to the reviewer.
 	const refund = async (business: string) => {
-		const o = await tc.open({ creator: null, type: "support.refund", entity: w.entity, business, owner: w.worker, input: { business, customer_email: "a@example.com" }, deadline: deadline(), priority: "P1" });
+		const o = await tc.open({ creator: null, type: "support.refund", entity: w.entity, business, owner: w.worker, input: { business, customer_email: "a@example.com" }, deadline: deadline() });
 		assert.ok(o.ok, JSON.stringify(o));
 		return judged(await ran(o.task, w.worker, "refund.draft", { amount_cents: 500 }));
 	};
@@ -297,7 +299,7 @@ test("Unit: a task type that touches money starts at L1 in a new business, whate
 });
 
 test("a claimant accepting its own result is refused, and a task is done only on a recorded acceptance (G-34)", async () => {
-	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Tidy the FAQ page", deadline: deadline(), priority: "P1" });
+	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Tidy the FAQ page", deadline: deadline() });
 	assert.ok(a.ok);
 	const run = await ran(a.task, w.worker, "adhoc.result", { summary: "Done" });
 	verdictOf = () => ({ accepted: true, reviewer: w.worker });
@@ -426,7 +428,7 @@ test("a reviewer given by name is refused by name, not by a database error (prob
 test("adhoc never steps the ladder or files the L2 item, and every adhoc result is reviewed (probe PL5)", async () => {
 	const before = reviews.length;
 	for (const word of "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform".split(" ")) {
-		const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.b, owner: w.worker, identity: "worker", skill: "support", description: `Sort the ${word} folder`, deadline: deadline(), priority: "P1" });
+		const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.b, owner: w.worker, identity: "worker", skill: "support", description: `Sort the ${word} folder`, deadline: deadline() });
 		assert.ok(a.ok, JSON.stringify(a));
 		assert.equal((await judged(await ran(a.task, w.worker, "adhoc.result", { summary: "sorted" }))).verdict.via, "reviewer");
 	}
@@ -473,7 +475,7 @@ test("an acceptance row names a run of its own task (probe PA2)", async () => {
 });
 
 test("adhoc work described by punctuation alone is refused", async () => {
-	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "!!! ???", deadline: deadline(), priority: "P1" });
+	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "!!! ???", deadline: deadline() });
 	assert.equal(refusal(a), "bad_input");
 });
 
@@ -524,7 +526,7 @@ test("a person accepts a task of a type whose file names that person, and no one
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [mail, w.a, tty, w.gm]);
 	assert.equal(refusal(await tc.acceptByPerson({ task: mail, by: ownerB, accepted: true, reason: null })), "wrong_person");
 	// An adhoc task is never accepted by a person: a reviewer model accepts every adhoc result.
-	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Write the signoff checklist", deadline: deadline(), priority: "P1" });
+	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Write the signoff checklist", deadline: deadline() });
 	assert.ok(a.ok);
 	assert.equal(refusal(await tc.acceptByPerson({ task: a.task, by: w.owner, accepted: true, reason: null })), "not_person_accepted");
 });
@@ -552,7 +554,7 @@ test("open, openAdhoc and ladder refuse a business of another entity and write n
 	const rows = async () => (await s.admin.query("select (select count(*) from task) as tasks, (select count(*) from event) as events, (select count(*) from adhoc_work) as adhoc, (select count(*) from task_type_state) as states")).rows[0];
 	const before = await rows();
 	assert.equal(refusal(await tc.open({ creator: null, type: "support.note", entity: w.entity, business: x2, owner: w.worker, input: { business: x2 }, deadline: deadline(), priority: "P1" })), "entity_mismatch");
-	assert.equal(refusal(await tc.openAdhoc({ creator: null, entity: w.entity, business: x2, owner: w.worker, identity: "worker", skill: "support", description: "Sort another entity's inbox", deadline: deadline(), priority: "P1" })), "entity_mismatch");
+	assert.equal(refusal(await tc.openAdhoc({ creator: null, entity: w.entity, business: x2, owner: w.worker, identity: "worker", skill: "support", description: "Sort another entity's inbox", deadline: deadline() })), "entity_mismatch");
 	assert.equal(refusal(await tc.ladder({ task_type: "support.note", entity: w.entity, business: x2 }, { kind: "incident", class: "money", ref: "inc-e6" }, null)), "entity_mismatch");
 	assert.equal(refusal(await tc.ladder({ task_type: "support.note", entity: w.entity, business: newId("business") }, { kind: "incident", class: "money", ref: "inc-e7" }, null)), "unknown_business");
 	assert.deepEqual(await rows(), before);
@@ -667,7 +669,7 @@ test("runAgent and evaluate() refuse a task-type hash that is missing or not a s
 });
 
 test("adhoc has no evaluation set, so the runner refuses every adhoc run with no_evaluation (G-36, SF3)", async () => {
-	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check the adhoc evaluation path", deadline: deadline(), priority: "P1" });
+	const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Check the adhoc evaluation path", deadline: deadline() });
 	assert.ok(a.ok, JSON.stringify(a));
 	const req = await tc.request(a.task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
@@ -682,7 +684,7 @@ test("open, openAdhoc and ladder refuse an entity that does not exist, and write
 	const ghost = newId("legal_entity");
 	const before = await counts();
 	assert.equal(refusal(await tc.open({ creator: null, type: "support.note", entity: ghost, business: null, owner: w.worker, input: { business: "none" }, deadline: deadline(), priority: "P1" })), "unknown_entity");
-	assert.equal(refusal(await tc.openAdhoc({ creator: null, entity: ghost, business: null, owner: w.worker, identity: "worker", skill: "support", description: "Sort a missing entity's inbox", deadline: deadline(), priority: "P1" })), "unknown_entity");
+	assert.equal(refusal(await tc.openAdhoc({ creator: null, entity: ghost, business: null, owner: w.worker, identity: "worker", skill: "support", description: "Sort a missing entity's inbox", deadline: deadline() })), "unknown_entity");
 	assert.equal(refusal(await tc.ladder({ task_type: "support.note", entity: ghost, business: null }, { kind: "incident", class: "money", ref: "inc-ghost" }, null)), "unknown_entity");
 	assert.deepEqual(await counts(), before);
 });
@@ -741,7 +743,7 @@ test("a task's sixth child task is refused and goes to its supervisor, and a tre
 
 test("a task opens with its priority class, and the runner's request carries it (PR-12b)", async () => {
 	assert.equal(refusal(await tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P9" as never })), "bad_priority");
-	const o = await tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P0" });
+	const o = await tc.open({ creator: null, type: "support.urgent", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline() });
 	assert.ok(o.ok);
 	assert.equal((await s.admin.query("select priority from task where id = $1", [o.task])).rows[0].priority, "P0");
 	const req = await tc.request(o.task, { entity: w.entity, policy: "" });
@@ -856,7 +858,7 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 	await s.admin.query("insert into role values ($1, $5, 'gm'), ($2, $5, 'director'), ($3, $5, 'worker'), ($4, $5, 'worker')", [gm, director, w1, w2, x]);
 	const caps = (o: Partial<ReturnType<typeof tcConfig>> = {}) => taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 3, open_tasks_per_role: 2 }, ...o });
 	const tc3 = caps();
-	const note = (owner: string, creator: string | null, priority: "P0" | "P2" = "P2", t = tc3) => t.open({ type: "support.note", entity: w.entity, business: x, owner, creator, input: { business: x }, deadline: deadline(), priority });
+	const note = (owner: string, creator: string | null, priority: "P0" | "P2" = "P2", t = tc3) => t.open({ type: priority === "P0" ? "support.urgent" : "support.note", entity: w.entity, business: x, owner, creator, input: { business: x }, deadline: deadline(), priority });
 	const before = (await events("task.capped")).length;
 	const capped = async () => (await events("task.capped")).slice(before);
 	// The director creates two tasks first: the daily cap counts each creator's own, so the GM still creates three.
@@ -867,7 +869,7 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 	assert.equal(refusal(await note(w1, gm)), "wip_cap");
 	const day = dayOf(Date.now(), "UTC");
 	assert.deepEqual(await capped(), [{ cap: "open_tasks_per_role", role: w1, task_type: "support.note", owner: w1, creator: gm, day, to: { title: "gm", business: x } }]);
-	// A P0 task, and a task no role created, open past the cap, and each still tells the supervisor.
+	// A task of a P0 type, and a task no role created, open past the cap, and each still tells the supervisor.
 	const p0 = await note(w1, gm, "P0");
 	const unowned = await note(w1, null);
 	assert.ok(p0.ok && unowned.ok, JSON.stringify([p0, unowned]));
@@ -887,6 +889,38 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 		.find((z) => utcDay(z.now) === utcDay(t0));
 	if (zone) assert.ok((await note(w2, gm, "P2", caps({ tz: zone.tz, now: () => zone.now }))).ok, `a new day in ${zone.tz}`);
 	assert.ok((await note(w2, gm, "P2", caps({ now: () => Date.now() + 86_400_000 }))).ok, "the next day");
+});
+
+// PR-12b fix round 3 (SF1, probe RV1-a): a task's priority class comes from its task type. A caller may lower it and
+// never raise it, so a role cannot pass its daily cap by labelling its tasks P0: only a P0 task type opens P0 work.
+test("SF1: a role cannot pass its daily cap by labelling its tasks P0; only a P0 task type opens P0 work past it", async () => {
+	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'P0 Shop', 'operating')", [x, w.entity]);
+	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
+	const t = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 2, open_tasks_per_role: 100 } });
+	const open = async (type: string, priority?: "P0" | "P1" | "P2" | "P3") => {
+		const o = await t.open({ type, entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline(), ...(priority ? { priority } : {}) });
+		return o.ok ? "opened" : o.reason;
+	};
+	const out: string[] = [];
+	for (const p of ["P2", "P2", "P2", "P0", "P0", "P0", "P0", "P0"] as const) out.push(await open("support.note", p));
+	assert.deepEqual(out, ["opened", "opened", "fan_out_cap", "priority_above_type", "priority_above_type", "priority_above_type", "priority_above_type", "priority_above_type"]);
+	const created = async () => Number((await s.admin.query("select count(*) as n from event where type = 'task.created' and payload ->> 'by' = $1", [gm])).rows[0].n);
+	assert.equal(await created(), 2);
+	// With no class named, the task takes its type's: the note's P1, at the cap like any other.
+	assert.equal(await open("support.note"), "fan_out_cap");
+	// A P0 task type opens past the cap, and counts; the same type lowered to P3 is ordinary work, refused at the cap.
+	assert.deepEqual([await open("support.urgent"), await open("support.urgent", "P3")], ["opened", "fan_out_cap"]);
+	assert.equal(await created(), 3);
+	const urgent = (await s.admin.query("select t.priority from task t join task_type y on y.id = t.task_type where y.name = 'support.urgent' and t.owner_role = $1", [w1])).rows;
+	assert.deepEqual(urgent, [{ priority: "P0" }]);
+	// adhoc's class is P2: an adhoc task never opens as P0 or P1.
+	const adhoc = (priority?: "P0" | "P1" | "P3") => t.openAdhoc({ creator: null, entity: w.entity, business: x, owner: w1, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline(), ...(priority ? { priority } : {}) });
+	assert.deepEqual([refusal(await adhoc("P0")), refusal(await adhoc("P1"))], ["priority_above_type", "priority_above_type"]);
+	const [a2, a3] = [await adhoc(), await adhoc("P3")];
+	assert.ok(a2.ok && a3.ok, JSON.stringify([a2, a3]));
+	assert.deepEqual((await s.admin.query("select priority from task where id = any($1) order by priority", [[a2.task, a3.task]])).rows.map((r) => r.priority), ["P2", "P3"]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
 });
 
 // PR-12b fix round 2 (S6): control loads a run's briefing sections from its rows. The run's role sees its own open

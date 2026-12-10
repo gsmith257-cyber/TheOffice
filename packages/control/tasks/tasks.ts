@@ -8,10 +8,9 @@ import { newId } from "../../core/ids.ts";
 import { judge, type Reviewer, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
 import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
-import type { Registry, TaskType } from "../../core/tasks/registry.ts";
+import { type Priority, type Registry, type TaskType, taskClass } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
 import type { RunRequest } from "../../runner/run.ts";
-import type { Priority } from "../../runner/usage.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { projections } from "../briefings/load.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
@@ -63,8 +62,6 @@ function recorded(x: { via: string; accepted: boolean; reason: string | null; re
 	if (x.via === "sample") return { via: "sample", accepted: true, reason: null, draw: x.draw_bps! };
 	return x.via === "schema" ? { via: "schema", accepted: false, reason: x.reason ?? "" } : { via: "check", accepted: x.accepted, reason: x.reason };
 }
-
-const PRIORITIES: readonly string[] = ["P0", "P1", "P2", "P3"];
 
 // The per-role caps, from the operating policy's loop.fan_out.tasks_per_role_per_day and loop.wip.open_tasks_per_role.
 export type RoleCaps = { tasks_per_role_per_day: number; open_tasks_per_role: number };
@@ -159,7 +156,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	}
 
 	// A task at a per-role cap goes to the supervisor of the role at it as task.capped, naming the task when it opened
-	// anyway: P0 work, and work no role created, are never refused by these caps.
+	// anyway: P0 work, which only a P0 task type opens, and work no role created, are never refused by these caps.
 	async function roleCapped(c: pg.ClientBase, x: { entity: string; business: string | null; owner: string; creator: string | null; type: string }, hits: readonly Hit[], task: string | null) {
 		for (const h of hits) {
 			const to = await supervisorOf(c, h.role, x.business);
@@ -170,13 +167,15 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	const roleRefusal = (hits: readonly Hit[]): Refusal =>
 		refuse(hits[0]!.cap === "tasks_per_role_per_day" ? "fan_out_cap" : "wip_cap", hits.map((h) => `${h.role} is at its ${h.cap} cap for ${h.day}`).join("; ") + "; the work goes to its supervisor");
 
-	// A task of a registered type, whose input its type's input schema accepts, with its priority class. A child task
-	// names its parent, and the database refuses one past a fan-out cap. creator is the role that creates it, or null for
-	// work no role creates, such as control's own.
-	async function open(x: { type: string; entity: string; business: string | null; owner: string; creator: string | null; input: unknown; deadline: string; priority: Priority; parent?: string }): Promise<{ ok: true; task: string } | Refusal> {
-		const t = registry.types.get(x.type);
-		if (!t) return refuse("unknown_task_type", `${x.type} is not a registered task type`);
-		if (!PRIORITIES.includes(x.priority)) return refuse("bad_priority", `${String(x.priority)} is not a priority class`);
+	// A task of a registered type, whose input its type's input schema accepts, in its type's priority class or a lower
+	// one the caller asks for. A child task names its parent, and the database refuses one past a fan-out cap. creator is
+	// the role that creates it, or null for work no role creates, such as control's own.
+	async function open(o: { type: string; entity: string; business: string | null; owner: string; creator: string | null; input: unknown; deadline: string; priority?: Priority; parent?: string }): Promise<{ ok: true; task: string } | Refusal> {
+		const t = registry.types.get(o.type);
+		if (!t) return refuse("unknown_task_type", `${o.type} is not a registered task type`);
+		const cls = taskClass(t, o.priority);
+		if (!cls.ok) return refuse(cls.reason, cls.message);
+		const x = { ...o, priority: cls.priority };
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
 		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null);
@@ -205,13 +204,16 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 
 	// Work no task type fits. The third time the same work is opened in an entity, control files an improvement item
 	// proposing a task type for it, once.
-	async function openAdhoc(x: { entity: string; business: string | null; owner: string; creator: string | null; identity: string; skill: string; description: string; deadline: string; priority: Priority }): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
-		if (!PRIORITIES.includes(x.priority)) return refuse("bad_priority", `${String(x.priority)} is not a priority class`);
+	async function openAdhoc(o: { entity: string; business: string | null; owner: string; creator: string | null; identity: string; skill: string; description: string; deadline: string; priority?: Priority }): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
+		let t: TaskType;
 		try {
-			registry.adhoc.type({ role: x.identity, skill: x.skill });
+			t = registry.adhoc.type({ role: o.identity, skill: o.skill });
 		} catch (e) {
 			return refuse("bad_adhoc", (e as Error).message);
 		}
+		const cls = taskClass(t, o.priority);
+		if (!cls.ok) return refuse(cls.reason, cls.message);
+		const x = { ...o, priority: cls.priority };
 		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
 		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");
 		const wrong = await scoped(pool, x.entity, { business: x.business });
