@@ -38,5 +38,6 @@ node packages/core/tasks/mutations.ts                                         # 
 - G-36's CI check, that a change to `task-types/` carries its replay result, is not built.
 - No adhoc run passes G-36: adhoc has no evaluation set. PR-12b, which schedules adhoc work, must give it an evaluation path or a stated exemption.
 - The database accepts a `via 'person'` row for any task type: only `acceptByPerson` checks that the type's file names a person.
+- A role over no business, such as the CEO, has no entity of record, so `open` cannot refuse one of another entity as a task's owner or creator. A `role.entity` column would close this. It changes the domain model in 03, so it is an owner question, and it is needed before a second entity exists.
 - The L3 replay is the caller's claim: no table stores a replay record yet.
 - `checkHire` in `packages/core/tasks/registry.ts` refuses a hire whose task types name another skill. PR-12c records hires and calls it.
