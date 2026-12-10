@@ -309,6 +309,7 @@ test("G-23: only the latest contact's link confirms; an earlier change's link an
 	const h2 = await world();
 	const b = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: B, at: T1 });
 	const c = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: C, at: T2 });
+	assert.equal(await h2.submit({ body_sha256: b.confirmation_sha256 }), "contact_pending", "B's body is no message once C is the latest");
 	assert.equal(await confirmByPost(h2.business, "cus_1", b, T5), 409, "a newer change replaced B's");
 	assert.deepEqual(await contacts(h2.business), [[OLD, "confirmed"], [B, "pending"], [C, "pending"]]);
 	assert.equal(await h2.submit(), "contact_pending");
