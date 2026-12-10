@@ -37,6 +37,7 @@ MIN_BITS = 2048
 SKEW = 300
 REFRESH = 24 * 3600  # Entra rolls its keys; check them about once a day (access tokens, key rollover)
 UNKNOWN_KID_WAIT = 300  # an unknown kid fetches the keys again, at most once in this many seconds
+RETRY = 30  # keys a day old, or none, are fetched again at most once in this many seconds
 GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 B64URL = re.compile(r"[A-Za-z0-9_-]*")
 
@@ -100,15 +101,17 @@ def fetch_keys(url: str) -> object:
 
 
 class Keys:
-    """The tenant's signing keys. They are fetched when first needed, again after a day, and again for an unknown kid at
-    most every five minutes. Keys older than a day that cannot be fetched again are dropped, so every token fails."""
+    """The tenant's signing keys. They are fetched when a day old or missing, at most every 30 seconds, and for an
+    unknown kid at most every five minutes. One fetch runs at a time: the request that starts it waits for it, and every
+    other request goes on with the keys there are. Keys older than a day that cannot be fetched again are dropped, so
+    every token fails."""
 
     def __init__(self, fetch: Callable[[], object], now: Callable[[], float] = time.time):
         self.fetch, self.now = fetch, now
         self.keys: dict[str, tuple[int, int]] = {}
         self.fetched = float("-inf")
         self.tried = float("-inf")
-        self.lock = threading.Lock()
+        self.fetching = threading.Lock()
 
     def refresh(self) -> None:
         self.tried = self.now()
@@ -118,13 +121,20 @@ class Keys:
             if self.tried - self.fetched >= REFRESH:
                 self.keys = {}
 
+    def due(self, kid: str) -> bool:
+        now = self.now()
+        if now - self.fetched >= REFRESH:
+            return now - self.tried >= RETRY
+        return kid not in self.keys and now - self.tried >= UNKNOWN_KID_WAIT
+
     def get(self, kid: str) -> tuple[int, int] | None:
-        with self.lock:
-            if self.now() - self.fetched >= REFRESH:
-                self.refresh()
-            if kid not in self.keys and self.now() - self.tried >= UNKNOWN_KID_WAIT:
-                self.refresh()
-            return self.keys.get(kid)
+        if self.due(kid) and self.fetching.acquire(blocking=False):
+            try:
+                if self.due(kid):
+                    self.refresh()
+            finally:
+                self.fetching.release()
+        return self.keys.get(kid)
 
 
 def check(token: str, policy: Policy, keys: Keys, now: float) -> str | None:
@@ -161,8 +171,11 @@ def check(token: str, policy: Policy, keys: Keys, now: float) -> str | None:
 
 
 def authorizer(policy: Policy, keys: Keys | None = None, now: Callable[[], float] = time.time) -> Callable[[str | None], bool]:
-    """The check the server runs on each request's Authorization header."""
-    keys = keys or Keys(lambda: fetch_keys(policy.keys_url), now)
+    """The check the server runs on each request's Authorization header. Built without keys, it fetches the tenant's
+    keys before the server answers, so no request meets the first fetch."""
+    if keys is None:
+        keys = Keys(lambda: fetch_keys(policy.keys_url), now)
+        keys.refresh()
 
     def authorize(header: str | None) -> bool:
         scheme, _, token = (header or "").partition(" ")

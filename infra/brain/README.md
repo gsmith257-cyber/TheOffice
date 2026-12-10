@@ -46,7 +46,7 @@ So the template keeps the public endpoint on and admits only the environment's s
 
 ## How the worker knows its caller
 
-An internal ingress is reachable from every app in the environment, so the worker checks who calls. From Microsoft Learn, read 10 December 2026:
+An internal ingress is reachable from every app in the environment. [Rule-based routing](https://learn.microsoft.com/azure/container-apps/rule-based-routing), read 10 December 2026, adds a second way in: an environment-level HTTP route can target an app with internal ingress and give it a public entry point, and anyone who may write the environment's `httpRouteConfigs` can add one. So the worker checks who calls on every request, whichever way the request arrives. From Microsoft Learn, read 10 December 2026:
 
 - [Authentication and authorization in Azure Container Apps](https://learn.microsoft.com/azure/container-apps/authentication): the built-in authentication secures an app with external ingress. Learn does not describe it for an internal-ingress app called by another app's managed identity.
 - [Enable authentication with Microsoft Entra ID](https://learn.microsoft.com/azure/container-apps/authentication-entra): to accept only certain client applications, the app's own code checks the token, because the authentication layer does not.

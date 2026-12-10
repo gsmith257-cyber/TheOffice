@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -27,7 +28,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from auth import REFRESH, SHA256_DIGEST_INFO, SKEW, UNKNOWN_KID_WAIT, Keys, Policy, authorizer, check, parse_keys, rs256_verify  # noqa: E402
+from auth import REFRESH, RETRY, SHA256_DIGEST_INFO, SKEW, UNKNOWN_KID_WAIT, Keys, Policy, authorizer, check, parse_keys, rs256_verify  # noqa: E402
 
 TENANT = "00000000-0000-4000-8000-0000000000ff"
 WORKER = "00000000-0000-4000-8000-0000000000aa"
@@ -188,6 +189,44 @@ class KeyCache(unittest.TestCase):
         self.assertIsNone(k.get("k1"), "keys a day old that cannot be fetched again are dropped")
         self.assertEqual(parse_keys({"keys": [{"kty": "EC", "kid": "x"}, {"kty": "RSA", "kid": "y", "use": "enc", "n": "AQAB", "e": "AQAB"}, "junk"]}), {})
 
+    def test_while_the_keys_cannot_be_fetched_requests_do_not_each_fetch_again(self) -> None:
+        clock = [float(NOW)]
+        calls = []
+
+        def unreachable() -> object:
+            calls.append(clock[0])
+            raise OSError("unreachable")
+
+        k = Keys(unreachable, lambda: clock[0])
+        self.assertEqual([k.get("k1"), k.get("k1"), len(calls)], [None, None, 1], "the second request does not fetch again")
+        clock[0] += RETRY
+        self.assertEqual([k.get("k1"), len(calls)], [None, 2], "a fetch again after the retry wait")
+
+    def test_a_request_never_waits_on_another_request_s_fetch(self) -> None:
+        clock = [float(NOW)]
+        started, release = threading.Event(), threading.Event()
+        answers = [JWKS]
+
+        def fetch() -> object:
+            if answers[0] is None:
+                started.set()
+                release.wait(10)
+            return JWKS
+
+        k = Keys(fetch, lambda: clock[0])
+        self.assertIsNotNone(k.get("k1"))
+        clock[0] += REFRESH
+        answers[0] = None
+        slow = threading.Thread(target=k.get, args=("k1",))
+        slow.start()
+        self.assertTrue(started.wait(10))
+        t = time.monotonic()
+        self.assertIsNotNone(k.get("k1"), "the day-old keys serve until the fetch ends")
+        waited = time.monotonic() - t
+        release.set()
+        slow.join()
+        self.assertLess(waited, 1)
+
 
 class Endpoints(unittest.TestCase):
     def test_keys_come_from_the_tenant_s_discovery_endpoint_and_tokens_name_its_v2_issuer(self) -> None:
@@ -195,6 +234,7 @@ class Endpoints(unittest.TestCase):
         asked: list[str] = []
         with mock.patch("auth.fetch_keys", lambda url: (asked.append(url), JWKS)[1]):
             authorize = authorizer(POLICY, now=lambda: NOW)
+            self.assertEqual(len(asked), 1, "the keys are fetched before the server answers a request")
             self.assertTrue(authorize(f"Bearer {sign({'alg': 'RS256', 'kid': 'k1'}, GOOD, KEY)}"))
         self.assertEqual(asked, [f"https://login.microsoftonline.com/{TENANT}/discovery/v2.0/keys"])
         self.assertEqual(POLICY.issuer, f"https://login.microsoftonline.com/{TENANT}/v2.0")
