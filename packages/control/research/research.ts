@@ -86,10 +86,18 @@ export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "
 	return id;
 }
 
-// G-40: each stage's work-in-progress limit. A new idea enters a full stage only when another leaves it.
-type Limited = keyof ResearchPolicy["loop"]["wip"];
+// G-40: each stage's work-in-progress limit, and what it counts (docs/spec/14-operating-loop.md#scheduling-and-usage):
+// ideas in Screen and Model, and experiments registered for ideas in Test. Nothing records an experiment's result yet,
+// so an experiment counts until its idea leaves Test. A new idea or experiment enters a full stage only when another
+// leaves it.
+const IN_STAGE = {
+	screen: "select count(*)::int as n from idea where entity = $1 and stage = 'screen'",
+	model: "select count(*)::int as n from idea where entity = $1 and stage = 'model'",
+	test: "select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'",
+} as const;
+type Limited = keyof typeof IN_STAGE;
 async function room(c: Db, entity: LegalEntityId, stage: Limited, policy: ResearchPolicy): Promise<void> {
-	const r = await c.query("select count(*)::int as n from idea where entity = $1 and stage = $2", [entity, stage]);
+	const r = await c.query(IN_STAGE[stage], [entity]);
 	if (r.rows[0].n >= policy.loop.wip[stage]) throw new Refusal("stage_full", stage);
 }
 
@@ -100,10 +108,11 @@ function screened(m: Memo, policy: ResearchPolicy): void {
 }
 
 const LIVE: readonly Stage[] = ["source", "screen", "model", "simulate", "test", "pitch", "incubate", "scale"];
-// The stage moves this package makes. Test is entered only by registering an experiment.
+// The stage moves this package makes. Test is entered only by registering an experiment, which checks Test's room
+// itself, since every registration adds an experiment there.
 const MOVES = {
 	model: { from: ["screen"], wip: "model", guard: screened },
-	test: { from: ["model"], wip: "test", guard: () => {} },
+	test: { from: ["model"], wip: null, guard: () => {} },
 	archived: { from: LIVE, wip: null, guard: () => {} },
 } as const satisfies Record<string, { from: readonly Stage[]; wip: Limited | null; guard: (m: Memo, p: ResearchPolicy) => void }>;
 
@@ -222,9 +231,9 @@ export type Registered = { experiment: ExperimentId; business: BusinessId; forec
 
 // G-41 and G-12: register an experiment for an idea in Model or Test. control computes the rates from the idea's facts
 // before it takes the chain heads. Then, in one transaction, it refuses a registration whose idea's facts changed since,
-// or with either rate above its policy limit, moves the idea into Test, inserts the experiment under the research
-// business, archives its forecast and sets its loss cap, a treasury ceiling of the spend ceiling. The same registration
-// again returns the same records; a different one under the same experiment id is refused.
+// with either rate above its policy limit, or with Test full. It moves the idea into Test, inserts the experiment under
+// the research business, archives its forecast and sets its loss cap, a treasury ceiling of the spend ceiling. The same
+// registration again returns the same records; a different one under the same experiment id is refused.
 export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Registered>> {
 	const parsed = parseRegistration(raw);
 	if (!parsed.ok) return parsed;
@@ -252,6 +261,7 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 		if (idea.stage !== "model" && idea.stage !== "test") throw new Refusal("wrong_stage", idea.stage);
 		if (rates.false_fail_bps > policy.experiments.max_false_fail_bps) throw new Refusal("false_fail_above_limit", String(rates.false_fail_bps));
 		if (rates.false_pass_bps > policy.experiments.max_false_pass_bps) throw new Refusal("false_pass_above_limit", String(rates.false_pass_bps));
+		await room(c, ctx.entity, "test", policy);
 		if (idea.stage === "model") await move(c, ctx, policy, idea, "test", null);
 		const business = await researchBusiness(c, ctx);
 		await c.query(

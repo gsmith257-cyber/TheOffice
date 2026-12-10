@@ -56,7 +56,7 @@ again changes nothing and returns the same records, and a changed file at an imp
 | The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
 | An idea's experiment runs under its entity's one research business | `registerExperiment` finds or opens it, and the database allows one per entity and keeps its state at `incubating`. See [the research business](#the-research-business). |
 | Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), and so is a changed memo. |
-| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment. Each stage holds at most its `loop.wip` limit. |
+| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment. Screen and Model hold at most their `loop.wip` limit of ideas. Test holds at most `loop.wip.test` experiments registered for ideas in Test, checked on every registration. Nothing records a result yet, so an experiment counts until its idea leaves Test. |
 | The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again and refuses a ranking without holding cash, one out of the computed order, and one that cites any treasury review but the latest |
 
 ## The research business

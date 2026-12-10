@@ -217,6 +217,19 @@ test("control computes the rates before it takes the chain heads, and refuses a 
 	}
 });
 
+test("the Test limit counts experiments, not ideas, on every registration", async () => {
+	const { lead: l } = await company();
+	const [a, b] = [await modeled(DIGEST, l), await modeled(DIGEST, l)];
+	// Three experiments in Test at launch: one idea's three fill it, and a fourth, for that idea or another, is refused.
+	for (let i = 0; i < operating.loop.wip.test; i++) ok(await registerExperiment(s.control, l, operating, registration(a), T1));
+	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(a), T1), { ok: false, reason: "stage_full", field: "test" });
+	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(b), T1), { ok: false, reason: "stage_full", field: "test" });
+	assert.equal((await s.admin.query("select stage from idea where id = $1", [b])).rows[0].stage, "model");
+	// No result is recorded yet, so an experiment counts until its idea leaves Test.
+	ok(await moveIdea(s.control, l, operating, { idea: a, to: "archived", reason: "the digest is retested as another idea" }));
+	ok(await registerExperiment(s.control, l, operating, registration(b), T1));
+});
+
 test("Unit: research cannot edit an archived forecast", async () => {
 	const source = "research/archived.md";
 	const memo = ok(await importMemo(s.control, lead, operating, { source, markdown: DIGEST, at: T0 }));
