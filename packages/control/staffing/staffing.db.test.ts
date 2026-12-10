@@ -282,6 +282,32 @@ test("Unit: a request for more credit than the route holds routes to the owner a
 	assert.equal(ok(await w.request({ act: "allowance", skill: undefined, task_types: undefined, allowance_bps: 1750 - 400 })).decider, "ceo");
 });
 
+test("an approval recomputes the need: room the GM spent since filing is refused over_allowance, and room it freed is not drawn again", async () => {
+	const w = await world();
+	ok(await w.hire({ allowance_bps: 100 }));
+	// 300 left of 400, so a 500 hire needs 200.
+	const filed = ok(await w.request());
+	// The GM then spends the room within its own allowance: the hire now needs 500, more than the 200 approved.
+	ok(await w.hire({ allowance_bps: 300 }));
+	ok(await answer(w, filed.request));
+	assert.equal(reason(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 })), "over_allowance");
+	// Nothing is recorded, so the request stays open for a rejection.
+	assert.equal((await s.admin.query("select state from action_request where id = $1", [filed.action_request])).rows[0].state, "pending_approval");
+	assert.equal((await s.admin.query("select count(*)::integer as n from decision where action_request = $1", [filed.action_request])).rows[0].n, 0);
+	assert.deepEqual([await w.allowance(), (await w.workers()).length], [400, 2]);
+	ok(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: { outcome: "rejected", reason: "the venture spent the room" }, at: T0 }));
+	// A hire filed with a need of 200, after which the GM freed 100: the approval raises the allowance by the 100 it
+	// needs now, not by the 200 filed.
+	const v = await world();
+	ok(await v.hire({ allowance_bps: 300 }));
+	const freed = ok(await v.hire({ allowance_bps: 100 }));
+	const again = ok(await v.request({ allowance_bps: 200 }));
+	ok(await v.x.retire({ by: v.role.gm, worker: freed.worker, at: T0 }));
+	ok(await answer(v, again.request));
+	assert.equal(ok(await v.x.decide({ request: again.request, approver: v.role.ceo, outcome: approve, at: T0 })).applied, "hired");
+	assert.equal(await v.allowance(), 500);
+});
+
 test("a department lead hires within its allowance, a manager retires and resizes its own workers, and nobody else's", async () => {
 	const w = await world();
 	const r = ok(await w.x.hire({ by: w.role.research_lead, holder: { kind: "department", department: "research" }, skill: "support", task_types: ["support.reply"], route: w.route, allowance_bps: 600, at: T0 }));

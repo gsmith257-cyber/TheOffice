@@ -25,6 +25,7 @@ import {
 	isIdle,
 	type Layers,
 	managerTitle,
+	needOf,
 	type Policy,
 	parseInput,
 	poolOf,
@@ -35,7 +36,6 @@ import {
 	type StaffingTerms,
 	type Target,
 	tierOf,
-	unassigned,
 } from "../../core/staffing/staffing.ts";
 import { checkHire, type Registry, type Tier } from "../../core/tasks/registry.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -388,7 +388,7 @@ export function staffing(cfg: Config) {
 			await routeOpen(c, x.route);
 			await managerOf(c, x.by, x.holder);
 			const layers = await layersOf(c, x.route);
-			const need = hiring ? Math.max(0, x.allowance_bps - unassigned(layers, x.holder)) : x.allowance_bps;
+			const need = needOf({ act: x.act, holder: x.holder, allowance_bps: x.allowance_bps, layers });
 			const routed = routeRequest({ holder: x.holder, tier, need_bps: need, hire: hiring !== null, workers: await workersOf(c, x.holder), layers, policy: policy.staffing });
 			if (!routed.ok) return refuse(routed.reason);
 			const id = newId("staffing_request") as StaffingRequestId;
@@ -422,13 +422,14 @@ export function staffing(cfg: Config) {
 		});
 	}
 
-	// An approved request moves the allowances and hires, or, approved by the owner, waits for the policy change.
+	// An approved request moves the allowances by what it needs now and hires, or, approved by the owner, waits for the
+	// policy change. Every refusal is typed, so the trigger's sums never meet a write past them.
 	async function apply(c: Db, t: StaffingTerms, by: RoleId, at: Instant): Promise<{ applied: "hired" | "raised" | "policy_change"; worker: RoleId | null }> {
 		const layers = await layersOf(c, t.route);
-		const raise = raiseFor({ decider: t.decider, holder: t.holder, need_bps: t.need_bps, layers });
+		const raise = raiseFor({ decider: t.decider, terms: t, layers });
 		if (!raise.ok) return raise.reason === "policy_change" ? { applied: "policy_change", worker: null } : refuse(raise.reason);
 		if (raise.value.director) await setAllowance(c, { kind: "director", director: raise.value.director.director }, t.route, raise.value.director.to, by, at);
-		if (t.need_bps > 0) await setAllowance(c, t.holder.kind === "venture" ? { kind: "venture", business: t.holder.business, pool: poolOf(layers, t.holder.business) } : t.holder, t.route, raise.value.holder_to, by, at);
+		if (raise.value.need_bps > 0) await setAllowance(c, t.holder.kind === "venture" ? { kind: "venture", business: t.holder.business, pool: poolOf(layers, t.holder.business) } : t.holder, t.route, raise.value.holder_to, by, at);
 		if (t.act !== "hire") return { applied: "raised", worker: null };
 		if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) refuse("worker_cap");
 		const worker = await hireWorker(c, { holder: t.holder, skill: t.skill as string, task_types: t.task_types, tier: t.tier as Tier, route: t.route, allowance_bps: t.allowance_bps, manager: t.requester as RoleId, request: t.request as StaffingRequestId, by, at });

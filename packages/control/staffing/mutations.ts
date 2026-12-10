@@ -59,6 +59,9 @@ const all: Mutation[] = [
 	{ name: "the owner's approval raises the allowance", file: CORE, from: 'if (x.decider === "owner") return { ok: false, reason: "policy_change" };', to: "" },
 	{ name: "the owner's staffing decision needs no Controller input in control", file: "control/authority/authority.ts", from: '(title === "ceo" || title === "owner") &&', to: 'title === "ceo" &&' },
 	{ name: "the database records the owner's staffing decision without the input", file: DB, from: "in ('ceo', 'owner') and not exists", to: "in ('ceo') and not exists" },
+	// An approval recomputes the need against the allowances at approval.
+	{ name: "an approval raises by the need filed", file: CORE, from: "const need = needOf({ ...x.terms, layers: x.layers });", to: "const need = x.terms.need_bps;" },
+	{ name: "an approval passes a need grown past the one approved", file: CORE, from: 'if (need > x.terms.need_bps) return { ok: false, reason: "over_allowance" };', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

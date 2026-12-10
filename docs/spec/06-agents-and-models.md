@@ -115,7 +115,7 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 
 A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
 
-A request names one route. An approval raises the holder's allowance on it by what the request needs. A venture's comes from its director's pool, which the CEO pool tops up when the CEO approves and that pool is short. A department's, and a venture's with no director, come from the CEO pool. `control` refuses to record an approval that the pools no longer hold, so the request stays open for a rejection. The owner's approval answers the policy change and moves no allowance until a policy turns the API-key route on.
+A request names one route. An approval raises the holder's allowance on it by what the request needs when it is approved: a hire needs its allowance less the holder's unassigned allowance at that moment, so room the manager freed since filing is not drawn again. A venture's comes from its director's pool, which the CEO pool tops up when the CEO approves and that pool is short. A department's, and a venture's with no director, come from the CEO pool. `control` refuses to record an approval that the pools no longer hold, or a hire that now needs more than the request asked because its manager spent the room since filing, so the request stays open for a rejection. The owner's approval answers the policy change and moves no allowance until a policy turns the API-key route on.
 
 ### The Controller's input
 

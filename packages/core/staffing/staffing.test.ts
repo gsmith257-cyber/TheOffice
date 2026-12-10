@@ -26,6 +26,8 @@ const layers = (over: Partial<Layers> = {}): Layers => ({
 	...over,
 });
 const hire = (over: Partial<Parameters<typeof hireRefusal>[0]> = {}) => hireRefusal({ holder: V, tier: "strong", allowance_bps: 100, workers: 2, layers: layers(), policy, ...over });
+// An approval of an allowance request for `need_bps` more.
+const raise = (decider: "director" | "ceo" | "owner", need_bps: number, l = layers()) => raiseFor({ decider, terms: { act: "allowance", holder: V, allowance_bps: need_bps, need_bps }, layers: l });
 
 test("the route's Workers share is the workers split of what the builder reserve leaves: 1,750 bps at launch", () => {
 	assert.equal(workers_share_bps, 1750);
@@ -73,17 +75,26 @@ test("Unit: a request for more credit than the route holds routes to the owner a
 	const route = (need_bps: number) => routeRequest({ holder: V, tier: "strong", need_bps, hire: false, workers: 2, layers: layers(), policy });
 	assert.deepEqual(route(1750 - 400), { ok: true, decider: "ceo" });
 	assert.deepEqual(route(1750 - 400 + 1), { ok: true, decider: "owner" });
-	assert.deepEqual(raiseFor({ decider: "owner", holder: V, need_bps: 2000, layers: layers() }), { ok: false, reason: "policy_change" });
+	assert.deepEqual(raise("owner", 2000), { ok: false, reason: "policy_change" });
 });
 
 test("an approval raises the holder from its pool, and is refused once the pool no longer holds it", () => {
-	assert.deepEqual(raiseFor({ decider: "ceo", holder: V, need_bps: 750, layers: layers() }), { ok: true, value: { holder_to: 1150, director: null } });
-	assert.deepEqual(raiseFor({ decider: "ceo", holder: V, need_bps: 751, layers: layers() }), { ok: false, reason: "pool_short" });
+	assert.deepEqual(raise("ceo", 750), { ok: true, value: { need_bps: 750, holder_to: 1150, director: null } });
+	assert.deepEqual(raise("ceo", 751), { ok: false, reason: "pool_short" });
 	const directed = layers({ directors: [{ director: "role_D", amount_bps: 600 }], ventures: [{ business: "biz_A", pool: "role_D", amount_bps: 400 }] });
-	assert.deepEqual(raiseFor({ decider: "director", holder: V, need_bps: 200, layers: directed }), { ok: true, value: { holder_to: 600, director: null } });
-	assert.deepEqual(raiseFor({ decider: "director", holder: V, need_bps: 201, layers: directed }), { ok: false, reason: "pool_short" });
+	assert.deepEqual(raise("director", 200, directed), { ok: true, value: { need_bps: 200, holder_to: 600, director: null } });
+	assert.deepEqual(raise("director", 201, directed), { ok: false, reason: "pool_short" });
 	// The CEO tops the director's pool up by what it lacks.
-	assert.deepEqual(raiseFor({ decider: "ceo", holder: V, need_bps: 300, layers: directed }), { ok: true, value: { holder_to: 700, director: { director: "role_D", to: 700 } } });
+	assert.deepEqual(raise("ceo", 300, directed), { ok: true, value: { need_bps: 300, holder_to: 700, director: { director: "role_D", to: 700 } } });
+});
+
+test("an approved hire needs what the holder lacks now: more than approved is refused, less raises less", () => {
+	// The venture has 100 unassigned. A 300 hire filed when it had none needs 200 now.
+	const hire = (allowance_bps: number, need_bps: number) => raiseFor({ decider: "ceo", terms: { act: "hire", holder: V, allowance_bps, need_bps }, layers: layers() });
+	assert.deepEqual(hire(300, 300), { ok: true, value: { need_bps: 200, holder_to: 600, director: null } });
+	assert.deepEqual(hire(300, 200), { ok: true, value: { need_bps: 200, holder_to: 600, director: null } });
+	assert.deepEqual(hire(300, 199), { ok: false, reason: "over_allowance" });
+	assert.deepEqual(hire(100, 0), { ok: true, value: { need_bps: 0, holder_to: 400, director: null } });
 });
 
 test("allocations: the CEO sets pools and allowances inside its unassigned pool, never below what is assigned", () => {

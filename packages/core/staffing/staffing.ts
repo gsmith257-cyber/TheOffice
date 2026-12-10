@@ -100,6 +100,12 @@ export const capOf = (h: Holder, p: StaffingPolicy): number => (h.kind === "vent
 export type Decider = "director" | "ceo" | "owner";
 export type RouteRefusal = "within_authority" | "worker_cap" | "nothing_asked";
 
+// How much a holder's allowance must rise for a request: a hire's allowance less the holder's unassigned room, or the
+// whole amount an allowance request asks. Computed when the request is filed, to route it, and again when it is
+// approved, since the holder's own hires and retirements move its room in between.
+export const needOf = (x: { act: "hire" | "allowance"; holder: Holder; allowance_bps: number; layers: Layers }): number =>
+	x.act === "hire" ? Math.max(0, x.allowance_bps - unassigned(x.layers, x.holder)) : x.allowance_bps;
+
 // `need_bps`: how much the holder's allowance must rise. The owner decides when the holder's allowance would exceed the
 // route's whole Workers share, which no allocation inside the route can cover: a policy change. A department, a tier
 // above the cap, and a venture its director's pool cannot cover go to the CEO.
@@ -114,18 +120,22 @@ export function routeRequest(x: { holder: Holder; tier: Tier | null; need_bps: n
 	return { ok: true, decider: pool !== null && x.need_bps <= unassigned(x.layers, { kind: "director", director: pool }) ? "director" : "ceo" };
 }
 
-// The allowance moves an approval makes: the holder rises by the need, from its director's pool, and the CEO tops the
-// director's pool up from the CEO pool when it decides. An approval made when the pool no longer holds it is refused,
-// and the owner's approval of a policy change moves nothing here.
-export type Raise = { holder_to: number; director: { director: string; to: number } | null };
-export function raiseFor(x: { decider: Decider; holder: Holder; need_bps: number; layers: Layers }): { ok: true; value: Raise } | { ok: false; reason: "pool_short" | "policy_change" } {
+// The allowance moves an approval makes: the holder rises by what the request needs now, from its director's pool, and
+// the CEO tops the director's pool up from the CEO pool when it decides. A need grown past the one approved, because
+// the holder spent its room since filing, is refused `over_allowance`; an approval the pool no longer holds is refused
+// `pool_short`; and the owner's approval of a policy change moves nothing here.
+export type Raise = { need_bps: number; holder_to: number; director: { director: string; to: number } | null };
+export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act" | "holder" | "allowance_bps" | "need_bps">; layers: Layers }): { ok: true; value: Raise } | { ok: false; reason: "pool_short" | "over_allowance" | "policy_change" } {
 	if (x.decider === "owner") return { ok: false, reason: "policy_change" };
-	const holder_to = amountOf(x.layers, x.holder) + x.need_bps;
-	const pool = x.holder.kind === "venture" ? poolOf(x.layers, x.holder.business) : null;
-	if (pool === null) return x.decider === "ceo" && x.need_bps <= unassigned(x.layers, { kind: "ceo" }) ? { ok: true, value: { holder_to, director: null } } : { ok: false, reason: "pool_short" };
-	const short = Math.max(0, x.need_bps - unassigned(x.layers, { kind: "director", director: pool }));
+	const { holder } = x.terms;
+	const need = needOf({ ...x.terms, layers: x.layers });
+	if (need > x.terms.need_bps) return { ok: false, reason: "over_allowance" };
+	const holder_to = amountOf(x.layers, holder) + need;
+	const pool = holder.kind === "venture" ? poolOf(x.layers, holder.business) : null;
+	if (pool === null) return x.decider === "ceo" && need <= unassigned(x.layers, { kind: "ceo" }) ? { ok: true, value: { need_bps: need, holder_to, director: null } } : { ok: false, reason: "pool_short" };
+	const short = Math.max(0, need - unassigned(x.layers, { kind: "director", director: pool }));
 	if (short > 0 && (x.decider === "director" || short > unassigned(x.layers, { kind: "ceo" }))) return { ok: false, reason: "pool_short" };
-	return { ok: true, value: { holder_to, director: short > 0 ? { director: pool, to: amountOf(x.layers, { kind: "director", director: pool }) + short } : null } };
+	return { ok: true, value: { need_bps: need, holder_to, director: short > 0 ? { director: pool, to: amountOf(x.layers, { kind: "director", director: pool }) + short } : null } };
 }
 
 // The CEO's and a director's allocations: a director pool, a venture's or a department's staffing allowance.
