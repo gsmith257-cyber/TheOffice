@@ -125,24 +125,18 @@ begin
 		end if;
 		return new;
 	end if;
-	-- Only the CEO puts a venture in a director's pool, moves it to another or takes it back to the CEO pool, and a venture
-	-- has one supervisor: its pool names the same director on every route (docs/spec/06-agents-and-models.md#staffing-allowances).
-	-- An upsert fires this as an insert first, then as the update it becomes. The lock on the venture makes two writes
-	-- that put it in pools on two routes take turns, so the second sees the first.
+	-- Only the CEO puts a venture in a director's pool, moves it to another or takes it back to the CEO pool
+	-- (docs/spec/06-agents-and-models.md#staffing-allowances). A new row in the pool of the director that already
+	-- supervises the venture on another route is no move. An upsert fires this as an insert first, then as the update it
+	-- becomes.
 	if new.holder = 'venture' then
 		if tg_op = 'UPDATE' then
 			moved := new.pool is distinct from old.pool;
 		else
-			moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.route = new.route and a.business = new.business and a.pool = new.pool);
+			moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.business = new.business and a.pool = new.pool);
 		end if;
 		if moved and (select name from role where id = new.set_by) is distinct from 'ceo' then
 			raise exception 'staffing allowance %: only the CEO puts a venture in a director''s pool or moves it', new.business using errcode = '23514';
-		end if;
-		if new.pool is not null then
-			perform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));
-			if exists (select from staffing_allowance a where a.entity = new.entity and a.business = new.business and a.route <> new.route and a.pool is not null and a.pool <> new.pool) then
-				raise exception 'staffing allowance %: a venture has one supervisor, and another route has it in another director''s pool', new.business using errcode = '23514';
-			end if;
 		end if;
 	end if;
 	if new.holder in ('venture', 'department') then
@@ -169,6 +163,22 @@ begin
 end $$;
 create trigger worker_within_allowance before insert or update on worker for each row execute function staffing_fits();
 create trigger staffing_allowance_fits before insert or update on staffing_allowance for each row execute function staffing_fits();
+
+-- A venture has one supervisor: every director pool that holds it, on any route, is one director's; the CEO pool is no
+-- supervisor (docs/spec/06-agents-and-models.md#staffing-allowances). A move takes the venture's rows on every route in
+-- one transaction, so the check is deferred to commit and judges the state the transaction leaves. The lock on the
+-- venture makes two transactions' checks take turns, and the second's count, a statement after the lock under READ
+-- COMMITTED (staffing_fits refuses any other level), sees the first's commit.
+create function staffing_one_supervisor() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	perform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));
+	if (select count(distinct a.pool) from staffing_allowance a where a.entity = new.entity and a.business = new.business) > 1 then
+		raise exception 'staffing allowance %: a venture has one supervisor, and its routes name more than one director''s pool', new.business using errcode = '23514';
+	end if;
+	return null;
+end $$;
+create constraint trigger staffing_one_supervisor after insert or update of pool on staffing_allowance deferrable initially deferred
+	for each row when (new.pool is not null) execute function staffing_one_supervisor();
 
 -- G-38: the Controller's input on a routed staffing request. Its numbers are the snapshot control filed, and it adds a
 -- recommendation; one input per request.

@@ -448,18 +448,92 @@ test("director routing: only the CEO puts a venture in a director's pool or move
 	// Past control, the trigger lets only a write the CEO set move a venture.
 	await assert.rejects(s.control.query("update staffing_allowance set pool = $2, set_by = $2 where business = $1", [v.b, dB]), /only the CEO puts a venture in a director's pool or moves it/);
 	await s.control.query("update staffing_allowance set pool = $2, set_by = $3 where business = $1", [v.b, dB, w.role.ceo]);
-	// One supervisor: on a second route the venture joins dB's pool or the CEO pool, never dA's, by control or past it.
+	// One supervisor: naming dA's pool on a second route moves the venture on every route, and dA's emptied pool on the
+	// first cannot take its 160. Past control, a write that leaves it in two directors' pools is refused at commit.
 	const r2 = `${w.route}-b`;
 	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'codex', $2)", [r2, process.pid * 100 + 90 + routes]);
 	for (const d of [dA, dB]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route: r2, amount_bps: 300, at: T0 }));
-	assert.equal(reason(await move(w.role.ceo, dA, 100, r2)), "two_supervisors");
+	assert.equal(reason(await move(w.role.ceo, dA, 100, r2)), "over_pool");
 	await assert.rejects(
 		s.control.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 100, $5, now())", [w.entity, r2, v.b, dA, w.role.ceo]),
 		/a venture has one supervisor/,
 	);
+	// On a route where it holds nothing yet, the venture is already in its director's pool: joining it there is no move.
 	ok(await move(w.role.ceo, dB, 100, r2));
-	ok(await move(w.role.ceo, null, 100, r2, w.business));
 	assert.deepEqual((await s.admin.query("select route, pool from staffing_allowance where business = $1 order by route", [v.b])).rows, [{ route: w.route, pool: dB }, { route: r2, pool: dB }]);
+});
+
+// A second route of the world's entity, with a pool of `amount_bps` for each director given on it.
+async function route2(w: W, suffix: string, directors: readonly RoleId[] = [], amount_bps = 300): Promise<string> {
+	const r = `${w.route}-${suffix}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', greatest(max(route_order), 2000000000) + 1 from plan_account", [r]);
+	for (const d of directors) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route: r, amount_bps, at: T0 }));
+	return r;
+}
+const rowsOf = async (b: string, ...routes2: string[]) =>
+	(await s.admin.query("select route, pool, amount_bps from staffing_allowance where business = $1 order by route", [b])).rows.map((r) => [routes2.indexOf(r.route), r.pool, r.amount_bps]);
+// The part of the CEO pool on a route that nothing is assigned from.
+const ceoLeft = async (w: W, route: string) => 1750 - Number((await s.admin.query("select coalesce(sum(amount_bps), 0) as n from staffing_allowance where entity = $1 and route = $2 and (holder <> 'venture' or pool is null)", [w.entity, route])).rows[0].n);
+
+test("director routing: a move is one act over the venture: held on two routes, it moves from one director's pool to another's directly, with the CEO pool full, by control and by direct SQL", async () => {
+	const w = await world();
+	const [dA, dB] = [await director(w), await director(w)];
+	for (const d of [dA, dB]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route: w.route, amount_bps: 300, at: T0 }));
+	const r2 = await route2(w, "m", [dA, dB]);
+	const [v, u] = [await venture(w, "Moves"), await venture(w, "MovesBySql")];
+	for (const route of [w.route, r2]) for (const b of [v.b, u.b]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: b, pool: dA }, route, amount_bps: 100, at: T0 }));
+	// The CEO assigns what is left of its pool on both routes, so no move can pass through it.
+	for (const route of [w.route, r2]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "department", department: "finance" }, route, amount_bps: await ceoLeft(w, route), at: T0 }));
+	assert.deepEqual([await ceoLeft(w, w.route), await ceoLeft(w, r2)], [0, 0]);
+	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: null }, route: w.route, amount_bps: 100, at: T0 })), "over_pool");
+	// Naming dB on one route moves the venture on both, and only the CEO moves it.
+	assert.equal(reason(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b, pool: dB }, route: w.route, amount_bps: 100, at: T0 })), "not_allocator");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dB }, route: w.route, amount_bps: 120, at: T0 }));
+	assert.deepEqual(await rowsOf(v.b, w.route, r2), [[0, dB, 120], [1, dB, 100]]);
+	const moved = (await w.events("staffing.decided")).at(-1);
+	assert.deepEqual([moved.route, moved.pool, moved.carried], [w.route, dB, [{ route: r2, amount_bps: 100 }]]);
+	// Each route's allowance must fit the pool it joins: dB has 300 - 100 = 200 left on route 2, short of u's 250 there.
+	ok(await w.x.assign({ by: dA, target: { kind: "venture", business: u.b }, route: r2, amount_bps: 250, at: T0 }));
+	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: u.b, pool: dB }, route: w.route, amount_bps: 100, at: T0 })), "over_pool");
+	assert.deepEqual(await rowsOf(u.b, w.route, r2), [[0, dA, 100], [1, dA, 250]]);
+	ok(await w.x.assign({ by: dA, target: { kind: "venture", business: u.b }, route: r2, amount_bps: 100, at: T0 }));
+	// Past control, one transaction moves both rows, and the one-supervisor check judges the state it commits.
+	const c = await s.control.connect();
+	try {
+		await c.query("begin");
+		for (const route of [w.route, r2]) await c.query("update staffing_allowance set pool = $3, set_by = $4 where business = $1 and route = $2", [u.b, route, dB, w.role.ceo]);
+		await c.query("commit");
+	} finally {
+		c.release();
+	}
+	assert.deepEqual(await rowsOf(u.b, w.route, r2), [[0, dB, 100], [1, dB, 100]]);
+	// A transaction that leaves the venture in two directors' pools is refused when it commits, and changes nothing.
+	await assert.rejects(s.control.query("update staffing_allowance set pool = $3, set_by = $4 where business = $1 and route = $2", [u.b, r2, dA, w.role.ceo]), /a venture has one supervisor/);
+	assert.deepEqual(await rowsOf(u.b, w.route, r2), [[0, dB, 100], [1, dB, 100]]);
+});
+
+test("director routing: a supervised venture's request on a route where it holds nothing goes to its director, and the approval puts it in that director's pool", async () => {
+	const w = await world();
+	const dA = await director(w);
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 300, at: T0 }));
+	const [r2, r3] = [await route2(w, "p", [dA]), await route2(w, "q", [dA])];
+	const v = await venture(w, "NewRoute");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dA }, route: w.route, amount_bps: 100, at: T0 }));
+	const ask = (route: string, allowance_bps: number) => w.x.request({ by: v.gm, task: v.task, act: "allowance", holder: { kind: "venture", business: v.b }, route, allowance_bps, justification: why, expires_at: WEEK, at: T0 });
+	const filed = ok(await ask(r2, 50));
+	assert.deepEqual([filed.decider, await w.hop(filed.request)], ["director", ["director"]]);
+	assert.equal((await s.admin.query("select director from staffing_request where id = $1", [filed.request])).rows[0].director, dA);
+	assert.equal(ok(await w.a.decide({ request: filed.action_request, approver: dA, outcome: approve, at: T0 })).applied?.applied, "raised");
+	assert.deepEqual(await rowsOf(v.b, w.route, r2), [[0, dA, 100], [1, dA, 50]]);
+	// More than dA's pool on route 2 holds goes to the CEO, whose approval tops that pool up and keeps the venture in it.
+	const big = ok(await ask(r2, 300));
+	assert.equal(big.decider, "ceo");
+	ok(await answer(w, big.request));
+	ok(await w.a.decide({ request: big.action_request, approver: w.role.ceo, outcome: approve, at: T0 }));
+	assert.deepEqual([await rowsOf(v.b, w.route, r2), Number((await s.admin.query("select amount_bps from staffing_allowance where director = $1 and route = $2", [dA, r2])).rows[0].amount_bps)], [[[0, dA, 100], [1, dA, 350]], 350]);
+	// And dA sets the venture's allowance on a third route, inside its pool there, with no move.
+	ok(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b }, route: r3, amount_bps: 20, at: T0 }));
+	assert.deepEqual(await rowsOf(v.b, w.route, r2, r3), [[0, dA, 100], [1, dA, 350], [2, dA, 20]]);
 });
 
 test("director routing: a request filed under the venture's old pool is refused when approved, and can still be rejected", async () => {
@@ -659,7 +733,7 @@ test("concurrency: two direct worker writes for the last of an allowance take tu
 	assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [300, 100]);
 });
 
-test("concurrency: two direct writes that put a venture in two directors' pools on two routes take turns, and the second is refused", async () => {
+test("concurrency: two direct writes that put a venture in two directors' pools on two routes take turns at commit, and the second is refused", async () => {
 	const w = await world();
 	const [dA, dB] = [await director(w), await director(w)];
 	const r2 = `${w.route}-b`;
@@ -674,15 +748,18 @@ test("concurrency: two direct writes that put a venture in two directors' pools 
 		await a.query("begin");
 		await b.query("begin");
 		await insert(a, w.route, dA);
-		const second = insert(b, r2, dB).then(
-			() => "written",
+		await insert(b, r2, dB);
+		// a runs its one-supervisor check now, which takes the venture's lock until a commits; b's check at its commit
+		// waits for that lock, then counts a's row.
+		await a.query("set constraints staffing_one_supervisor immediate");
+		const second = b.query("commit").then(
+			() => "committed",
 			(e: Error) => e.message,
 		);
-		// The second write waits on the venture's lock the first took; give it up to 2 s to get there.
-		for (let i = 0; i < 100 && !(await s.admin.query("select from pg_stat_activity where wait_event_type = 'Lock' and query like 'insert into staffing_allowance%'")).rowCount; i++) await new Promise((r) => setTimeout(r, 20));
+		// Give b's commit up to 2 s to reach the lock.
+		for (let i = 0; i < 100 && !(await s.admin.query("select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query = 'commit'")).rowCount; i++) await new Promise((r) => setTimeout(r, 20));
 		await a.query("commit");
 		assert.match(await second, /a venture has one supervisor/);
-		await b.query("rollback");
 	} finally {
 		a.release();
 		b.release();

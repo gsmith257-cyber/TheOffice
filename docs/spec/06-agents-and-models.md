@@ -99,7 +99,7 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 | Worker allowance | one worker's weekly usage | the venture's GM, or the department lead |
 
 - An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
-- Only the CEO puts a venture in a director's pool, which makes that director its supervisor, and only the CEO moves it to another director's pool or back to the CEO pool. The venture brings its allowance to the pool it joins. A venture has one supervisor: on every route that a director's pool holds it, it is the same director's. A director sets the allowances of the ventures in its own pool only.
+- Only the CEO puts a venture in a director's pool, which makes that director its supervisor, and only the CEO moves it to another director's pool or back to the CEO pool. The venture brings its allowance to the pool it joins. A venture has one supervisor: on every route that a director's pool holds it, it is the same director's. So a move covers every route: the venture's allowance on each route where it holds one joins the new pool in one act, and each must fit there. On a route where a supervised venture holds no allowance yet, it is in its director's pool: its requests there go to that director, and an approval puts it in that pool. A director sets the allowances of the ventures in its own pool only.
 - At launch no director exists, so the CEO assigns venture allowances directly.
 - Allowances reset with the route's weekly limit. Paid overage stays off, so no staffing decision can spend cash.
 - A worker that needs a paid tool goes through a normal spend request in [treasury](05-treasury.md).

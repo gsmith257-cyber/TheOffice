@@ -67,7 +67,7 @@ const all: Mutation[] = [
 	{ name: "an approval passes a need grown past the one approved", file: CORE, from: 'if (need > x.terms.need_bps) return { ok: false, reason: "over_allowance" };', to: "" },
 	// Director routing: the CEO puts a venture in a director's pool, only that director decides its requests, and the
 	// title that decided moves the pools.
-	{ name: "a director puts a venture in its own pool or moves it", file: CORE, from: 'if (moves && x.by !== "ceo") return "not_allocator";', to: "" },
+	{ name: "a director puts a venture in its own pool or moves it", file: CORE, from: 'if ((joins(x.layers) || x.elsewhere.some(joins)) && x.by !== "ceo") return "not_allocator";', to: "" },
 	{ name: "the database lets a director put a venture in its pool", file: DB, from: "if moved and (select name from role where id = new.set_by) is distinct from 'ceo' then", to: "if false then" },
 	{ name: "the database lets a write the CEO did not set change a venture's pool", file: DB, from: "moved := new.pool is distinct from old.pool;", to: "moved := false;" },
 	{ name: "any director decides a staffing request", file: "control/authority/authority.ts", from: 'if (q.action.kind === "staffing.request" && title === "director" && q.action.terms.director !== role) return refuse("not_routed");', to: "" },
@@ -101,13 +101,14 @@ const all: Mutation[] = [
 	{ name: "F3 a refused apply leaves its decision recorded", file: AUTHORITY, from: "if (applied && !applied.ok) return refuse(applied.reason);", to: "" },
 	{ name: "F4 staffing.decided leaves out the owner's console session", file: CONTROL, from: "...done.value, ...withSession(d.session) }", to: "...done.value }", console: true },
 	// SF2: the CEO moves a venture between pools, a venture has one supervisor, and a request filed before a move is
-	// refused when approved.
+	// refused when approved. F7 to F10 are restated after SF-A, where a move covers every route and the database judges
+	// one supervisor at commit.
 	{ name: "F5 an approval of a request filed under the venture's old pool draws on its new one", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director) return { ok: false, reason: "pool_moved" };', to: "" },
-	{ name: "F7 core puts a venture in a second director's pool on another route", file: CORE, from: 'if (t.kind === "venture" && t.pool !== null && x.supervisors.some((d) => d !== t.pool)) return "two_supervisors";', to: "" },
-	{ name: "F8 control reads no other route's supervisor", file: CONTROL, from: "and route <> $3 and pool is not null", to: "and route = $3 and pool is not null" },
-	{ name: "F9 the database puts a venture in a second director's pool on another route", file: DB, from: "a.route <> new.route and a.pool is not null and a.pool <> new.pool) then", to: "a.route <> new.route and false) then" },
-	{ name: "F10 two direct writes that put a venture in two pools do not take turns", file: DB, from: "\t\t\tperform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));\n", to: "" },
-	{ name: "F11 a venture that moves pools keeps its allowance counted against the pool it joins", file: CORE, from: "x.amount_bps - (moves ? 0 : amountOf(x.layers, t))", to: "x.amount_bps - amountOf(x.layers, t)" },
+	{ name: "F7 core's move checks no other route's room in the pool it joins", file: CORE, from: 'if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above))) return "over_pool";', to: "" },
+	{ name: "F8 control's move leaves the venture's other routes in the old pool", file: CONTROL, from: "for (const m of carried) await setAllowance(c, target, m.route, m.amount_bps, x.by, x.at);", to: "" },
+	{ name: "F9 the database puts a venture in a second director's pool on another route", file: DB, from: "if (select count(distinct a.pool) from staffing_allowance a where a.entity = new.entity and a.business = new.business) > 1 then", to: "if false then" },
+	{ name: "F10 two direct writes that put a venture in two pools do not take turns", file: DB, from: "\tperform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));\n", to: "" },
+	{ name: "F11 a venture that moves pools keeps its allowance counted against the pool it joins", file: CORE, from: "x.amount_bps - (joins(x.layers) ? 0 : amountOf(x.layers, t))", to: "x.amount_bps - amountOf(x.layers, t)" },
 	// The re-verifier's nits: control's staffing transaction is READ COMMITTED whatever the session's default, an
 	// approval in another's transaction is refused typed, and core's lifecycle matches 03's Who column.
 	{ name: "F12 control's staffing transaction begins at the session's default level", file: CONTROL, from: ': ["begin isolation level read committed", "commit", "rollback"]', to: ': ["begin", "commit", "rollback"]' },
@@ -132,6 +133,13 @@ const all: Mutation[] = [
 	{ name: "R8 the triggers accept SERIALIZABLE too, as the contract worded it", file: DB, from: "if current_setting('transaction_isolation') <> 'read committed' then", to: "if current_setting('transaction_isolation') not in ('read committed', 'serializable') then" },
 	{ name: "R9 a staffing approval records no staffing.decided event", file: CONTROL, from: "if (done.ok) await decided(c, d.action.business", to: "if (false) await decided(c, d.action.business" },
 	{ name: "R10 a director request whose director is not active stays routed to a director", file: "core/authority/decision.ts", from: 'titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff]', to: "titles: [r.staff]", equivalent: "a request routes to a director only when its venture's pool names a director's role row, and authority's active titles count every role row, so a director is always active for it" },
+	// The PR-12c fixer f4's rules. SF-A: a move is one act over the venture, on every route, and the database judges one
+	// supervisor at commit. Nit 5: on a route where a supervised venture holds nothing, it is in its director's pool.
+	{ name: "G1 the one-supervisor check runs at each statement, not at commit", file: DB, from: "on staffing_allowance deferrable initially deferred", to: "on staffing_allowance not deferrable" },
+	{ name: "G2 a director moves a venture whose allowance on another route sits in another pool", file: CORE, from: 'if ((joins(x.layers) || x.elsewhere.some(joins)) && x.by !== "ceo")', to: 'if (joins(x.layers) && x.by !== "ceo")', core: true },
+	{ name: "G3 a supervised venture is in the CEO pool on a route where it holds nothing", file: CORE, from: "return held ? held.pool : (l.supervisors.find((s) => s.business === business)?.director ?? null);", to: "return held ? held.pool : null;" },
+	{ name: "G4 the database takes a director's first row in the pool of the venture it supervises as a move", file: DB, from: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.business = new.business and a.pool = new.pool);", to: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.route = new.route and a.business = new.business and a.pool = new.pool);" },
+	{ name: "G5 control reads no venture's supervisor", file: CONTROL, from: "supervisors: s.map((r) => ({ business: r.business, director: r.pool })),", to: "supervisors: []," },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

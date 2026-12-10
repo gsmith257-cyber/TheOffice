@@ -50,7 +50,8 @@ export const tierAbove = (tier: Tier, cap: Tier): boolean => TIERS.indexOf(tier)
 // A hire's tier is at least the highest tier its task types name, so a hire cannot understate it to pass the tier cap.
 export const tierOf = (taskTypeTiers: readonly Tier[]): Tier | null => taskTypeTiers.reduce<Tier | null>((a, t) => (a === null || tierAbove(t, a) ? t : a), null);
 
-// One route's layers, as control reads them. `workers` holds the non-retired workers on the route.
+// One route's layers, as control reads them. `workers` holds the non-retired workers on the route. `supervisors` holds
+// each supervised venture's director, from its allowances on every route of the entity.
 export type Layers = {
 	route: string;
 	share_bps: number;
@@ -58,6 +59,7 @@ export type Layers = {
 	ventures: readonly { business: string; pool: string | null; amount_bps: number }[];
 	departments: readonly { department: Department; amount_bps: number }[];
 	workers: readonly { role: string; holder: Holder; allowance_bps: number }[];
+	supervisors: readonly { business: string; director: string }[];
 };
 export type Layer = Holder | { kind: "director"; director: string } | { kind: "ceo" };
 
@@ -70,7 +72,12 @@ export const amountOf = (l: Layers, h: Layer): number =>
 			: h.kind === "venture"
 				? (l.ventures.find((v) => v.business === h.business)?.amount_bps ?? 0)
 				: (l.departments.find((d) => d.department === h.department)?.amount_bps ?? 0);
-export const poolOf = (l: Layers, business: string): string | null => l.ventures.find((v) => v.business === business)?.pool ?? null;
+// The pool a venture is in on the route: where it holds an allowance, that allowance's; where it holds none yet, its
+// supervisor's, since a venture has one supervisor on every route; else the CEO pool (null).
+export function poolOf(l: Layers, business: string): string | null {
+	const held = l.ventures.find((v) => v.business === business);
+	return held ? held.pool : (l.supervisors.find((s) => s.business === business)?.director ?? null);
+}
 
 // What a layer has not assigned to the layer below it. An assigned allowance never exceeds the unassigned part of the
 // layer above it (docs/spec/06-agents-and-models.md#staffing-allowances).
@@ -150,18 +157,18 @@ export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act"
 export type Target = { kind: "director"; director: string } | { kind: "venture"; business: string; pool: string | null } | { kind: "department"; department: Department };
 // Only the CEO puts a venture in a director's pool, the pool of the ventures that director supervises, moves it to
 // another, or takes it back to the CEO pool: a director allocates only to ventures already in its own. A venture has one
-// supervisor, so its pool names the same director on every route: `supervisors` are the directors whose pools hold it
-// on the entity's other routes. A venture that moves brings its whole allowance into the pool it joins.
-export type AssignRefusal = "not_allocator" | "over_pool" | "below_assigned" | "two_supervisors";
-export function assignRefusal(x: { by: RoleTitle; role: string; target: Target; amount_bps: number; layers: Layers; supervisors: readonly string[] }): AssignRefusal | null {
+// supervisor, so a move is one act over the venture: on the route named and on every other route it holds an allowance
+// (`elsewhere`, those routes' layers), it joins the new pool with its whole allowance there, which must fit each.
+export type AssignRefusal = "not_allocator" | "over_pool" | "below_assigned";
+export function assignRefusal(x: { by: RoleTitle; role: string; target: Target; amount_bps: number; layers: Layers; elsewhere: readonly Layers[] }): AssignRefusal | null {
 	const t = x.target;
-	const moves = t.kind === "venture" && t.pool !== poolOf(x.layers, t.business);
-	if (moves && x.by !== "ceo") return "not_allocator";
-	if (t.kind === "venture" && t.pool !== null && x.supervisors.some((d) => d !== t.pool)) return "two_supervisors";
+	const joins = (l: Layers) => t.kind === "venture" && poolOf(l, t.business) !== t.pool;
+	if ((joins(x.layers) || x.elsewhere.some(joins)) && x.by !== "ceo") return "not_allocator";
 	const above: Layer = t.kind === "venture" && t.pool !== null ? { kind: "director", director: t.pool } : { kind: "ceo" };
 	const allowed = x.by === "ceo" || (above.kind === "director" && x.by === "director" && x.role === above.director);
 	if (!allowed) return "not_allocator";
-	if (x.amount_bps - (moves ? 0 : amountOf(x.layers, t)) > unassigned(x.layers, above)) return "over_pool";
+	if (x.amount_bps - (joins(x.layers) ? 0 : amountOf(x.layers, t)) > unassigned(x.layers, above)) return "over_pool";
+	if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above))) return "over_pool";
 	if (x.amount_bps < assignedOf(x.layers, t)) return "below_assigned";
 	return null;
 }

@@ -11,6 +11,7 @@ import { canonical } from "../../core/authority/digest.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type ActionRequestId, type LegalEntityId, newId, type RoleId, type StaffingRequestId, type TaskId } from "../../core/ids.ts";
 import {
+	amountOf,
 	type ApplyRefusal,
 	type AssignRefusal,
 	assignRefusal,
@@ -190,6 +191,8 @@ export function staffing(cfg: Config) {
 	async function layersOf(c: Db, route: string): Promise<Layers> {
 		const a = (await c.query("select holder, business, department, director, pool, amount_bps from staffing_allowance where entity = $1 and route = $2", [entity, route])).rows;
 		const w = (await c.query("select role, business, department, allowance_bps from worker where entity = $1 and route = $2 and state <> 'retired'", [entity, route])).rows;
+		// Each supervised venture's director, on any route: the CEO pool is no supervisor.
+		const s = (await c.query("select distinct business, pool from staffing_allowance where entity = $1 and holder = 'venture' and pool is not null", [entity])).rows;
 		return {
 			route,
 			share_bps: policy.workers_share_bps,
@@ -197,6 +200,7 @@ export function staffing(cfg: Config) {
 			ventures: a.filter((r) => r.holder === "venture").map((r) => ({ business: r.business, pool: r.pool, amount_bps: r.amount_bps })),
 			departments: a.filter((r) => r.holder === "department").map((r) => ({ department: r.department, amount_bps: r.amount_bps })),
 			workers: w.map((r) => ({ role: r.role, holder: holderOf(r), allowance_bps: r.allowance_bps })),
+			supervisors: s.map((r) => ({ business: r.business, director: r.pool })),
 		};
 	}
 
@@ -251,6 +255,7 @@ export function staffing(cfg: Config) {
 	// The CEO's and a director's allocations: a director pool, a venture's or a department's staffing allowance, each
 	// inside the unassigned part of the layer above and never below what the layer under it holds.
 	// A venture's `pool` names the director whose pool it joins, or null for the CEO pool, which only the CEO may change.
+	// A move takes the venture's allowance on every route it holds one into that pool, in this transaction.
 	async function assign(x: { by: RoleId; target: { kind: "director"; director: RoleId } | { kind: "venture"; business: string; pool?: RoleId | null } | { kind: "department"; department: Department }; route: string; amount_bps: number; at: Instant }): Promise<Outcome<StaffingRequestId>> {
 		return tx(async (c) => {
 			await routeOpen(c, x.route);
@@ -260,20 +265,22 @@ export function staffing(cfg: Config) {
 			if (t.kind === "venture") await ownVenture(c, t.business);
 			const named = t.kind === "director" ? t.director : t.kind === "venture" ? t.pool : null;
 			if (named && (await who(c, named)).title !== "director") refuse("unknown_role");
-			// Without a pool named, a venture stays in the pool it holds, or the CEO pool on its first assignment.
+			// Without a pool named, a venture stays in the pool it is in (poolOf), or the CEO pool on its first assignment.
 			const target: Target = t.kind === "venture" ? { kind: "venture", business: t.business, pool: t.pool === undefined ? poolOf(layers, t.business) : t.pool } : t;
-			// The directors whose pools hold the venture on the entity's other routes: its one supervisor.
-			const supervisors = target.kind === "venture" && target.pool !== null ? (await c.query("select distinct pool from staffing_allowance where entity = $1 and business = $2 and route <> $3 and pool is not null", [entity, target.business, x.route])).rows.map((r) => String(r.pool)) : [];
-			const why = assignRefusal({ by: w.title, role: x.by, target, amount_bps: x.amount_bps, layers, supervisors });
+			const others = t.kind === "venture" ? (await c.query("select route from staffing_allowance where entity = $1 and business = $2 and route <> $3 order by route collate \"C\"", [entity, t.business, x.route])).rows : [];
+			const elsewhere = await Promise.all(others.map((r) => layersOf(c, r.route)));
+			const why = assignRefusal({ by: w.title, role: x.by, target, amount_bps: x.amount_bps, layers, elsewhere });
 			if (why) refuse(why);
 			await setAllowance(c, target, x.route, x.amount_bps, x.by, x.at);
+			const carried = elsewhere.filter((l) => target.kind === "venture" && poolOf(l, target.business) !== target.pool).map((l) => ({ route: l.route, amount_bps: amountOf(l, target) }));
+			for (const m of carried) await setAllowance(c, target, m.route, m.amount_bps, x.by, x.at);
 			const id = newId("staffing_request") as StaffingRequestId;
 			const holder: Holder | null = t.kind === "director" ? null : t.kind === "venture" ? { kind: "venture", business: t.business } : t;
 			// The director a director pool names, or the pool a venture is in after the assignment.
 			const director = target.kind === "director" ? target.director : target.kind === "venture" ? target.pool : null;
 			await file(c, id, { act: "assign", requester: x.by, holder, director, allowance_bps: x.amount_bps, route: x.route, at: x.at });
 			const key = t.kind === "director" ? `director:${t.director}` : holderKey(holder as Holder);
-			await decided(c, holder ? columns(holder).business : null, { staffing_request: id, act: "assign", decider: "self", by: x.by, holder: key, route: x.route, amount_bps: x.amount_bps, ...(target.kind === "venture" ? { pool: target.pool } : {}) }, x.by);
+			await decided(c, holder ? columns(holder).business : null, { staffing_request: id, act: "assign", decider: "self", by: x.by, holder: key, route: x.route, amount_bps: x.amount_bps, ...(target.kind === "venture" ? { pool: target.pool, carried } : {}) }, x.by);
 			return id;
 		});
 	}
