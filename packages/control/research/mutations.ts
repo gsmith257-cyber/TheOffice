@@ -75,7 +75,7 @@ const all: Mutation[] = [
 	},
 	{ name: "a registration uses the facts it read before the lock without reading them again", file: R, from: 'if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);', to: "" },
 	{ name: "V2 registration ignores the Test limit", file: R, from: 'await room(c, ctx.entity, "test", policy);', to: "" },
-	{ name: "a capital memo may name a subject twice", file: C, from: 'if (options.some((p) => p.subject === o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };', to: "" },
+	{ name: "a capital memo may name a subject twice", file: C, from: 'if (seen.has(o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };', to: "" },
 	{ name: "a CRLF memo is read as it is", file: M, from: 'markdown.replace(/\\r\\n/g, "\\n").split("\\n")', to: 'markdown.split("\\n")' },
 	{ name: "a memo block inside another fence is read", file: M, from: "} else open.lines?.push(line);", to: '} else if (line === "```research-memo") open = { fence: "```", lines: [] };\n\t\telse open.lines?.push(line);' },
 	{ name: "the first of two memo blocks is read", file: M, from: 'if (second !== undefined) return { reason: "two_memo_blocks" };', to: "" },
@@ -118,6 +118,9 @@ const all: Mutation[] = [
 		to: "",
 		also: { from: "\tconst [json, second] = blocks;\n", to: '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n\tconst [json, second] = blocks;\n' },
 	},
+	{ name: "a capital memo takes more than 100 options", file: C, from: "!Array.isArray(raw) || raw.length > MAX_OPTIONS", to: "!Array.isArray(raw)" },
+	{ name: "capital options that are not an array throw", file: C, from: "!Array.isArray(raw) || raw.length > MAX_OPTIONS", to: "raw.length > MAX_OPTIONS" },
+	{ name: "a ranking that is not an array of strings throws", file: C, from: '\tif (!Array.isArray(m.ranking) || !m.ranking.every((s) => typeof s === "string")) return { ok: false, reason: "invalid_option", field: "ranking" };\n', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

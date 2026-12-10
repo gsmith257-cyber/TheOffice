@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { HOLD, type Option, rank } from "./capital.ts";
+import { HOLD, type Option, parseOptions, rank } from "./capital.ts";
 import { parseMemo } from "./memo.ts";
 import { percent, POWER, ratesBps } from "./power.ts";
 import { parseRegistration } from "./research.ts";
@@ -197,6 +197,15 @@ const option = (subject: string, commitment: number, low: number, base: number, 
 	cases: { low: { cash_cents: low, probability_bps: 2_500 }, base: { cash_cents: base, probability_bps: 5_000 }, high: { cash_cents: high, probability_bps: 2_500 } },
 	max_cash_at_risk_cents: commitment,
 	next_evidence_days: 30,
+});
+
+test("a capital memo takes an array of at most 100 options, each subject once, and refuses anything else as invalid_option", () => {
+	const subjects = Array.from({ length: 101 }, (_, i) => `biz_01JF${String(i).padStart(22, "0")}`);
+	const options = subjects.map((s) => option(s, 1_000, 0, 1_000, 0));
+	assert.deepEqual(parseOptions(options.slice(0, 100)), { ok: true, value: options.slice(0, 100) });
+	assert.deepEqual(parseOptions(options), { ok: false, reason: "invalid_option", field: "options" });
+	for (const raw of [null, undefined, {}, { 0: options[0] }, "options", 5]) assert.deepEqual(parseOptions(raw), { ok: false, reason: "invalid_option", field: "options" }, JSON.stringify(raw));
+	assert.deepEqual(parseOptions([options[0], options[1], options[0]]), { ok: false, reason: "invalid_option", field: "options[2].subject" });
 });
 
 test("the ranking orders options by expected cash per dollar committed, with holding cash among them", () => {

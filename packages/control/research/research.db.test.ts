@@ -183,6 +183,19 @@ test("a capital memo names each option's subject once", async () => {
 	assert.deepEqual(await draftCapitalMemo(s.control, w.entity, operating, options, T1), { ok: false, reason: "invalid_option", field: "options[1].subject" });
 });
 
+test("a capital memo whose options or ranking is not an array, or whose ranking holds a non-string, is refused, not thrown", async () => {
+	const biz = await w.business();
+	const options = [pitch(biz, 1_000, 0, 2_000, 0)];
+	for (const bad of [null, {}, HOLD]) {
+		assert.deepEqual(await draftCapitalMemo(s.control, w.entity, operating, bad as never, T1), { ok: false, reason: "invalid_option", field: "options" });
+		assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options: bad as never, ranking: [HOLD, biz], review: null }, T1), { ok: false, reason: "invalid_option", field: "options" });
+		assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: bad as never, review: null }, T1), { ok: false, reason: "invalid_option", field: "ranking" });
+	}
+	// A JSON object has no string form, so joining it threw.
+	const ranking = JSON.parse(`["${HOLD}", {"toString": 1}]`);
+	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking, review: null }, T1), { ok: false, reason: "invalid_option", field: "ranking" });
+});
+
 test("a capital option for an idea needs the idea in Pitch: options come from Pitch or from expanding a venture", async () => {
 	const { w: c, lead: l } = await company();
 	const screened = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 })).idea;

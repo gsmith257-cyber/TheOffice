@@ -88,7 +88,8 @@ snapshot (cleared cash, the reserve, committed cash, free cash, the limit basis 
 contribution to date from the ledger's postings to accounts 4000 to 5400, and the incubating ventures. It reads
 all of them in one read-only `repeatable read` transaction, so they agree with each other, and writes nothing.
 
-Each option names its subject once, and a second option for the same subject is refused (`invalid_option`). A
+The options are an array of at most 100, and the CEO's ranking an array of subjects: anything else is refused
+(`invalid_option`). Each option names its subject once, and a second option for the same subject is refused (`invalid_option`). A
 subject is an idea in Pitch or a current venture: an unknown one is refused (`unknown_subject`), and an idea in any
 other stage (`not_in_pitch`).
 It ranks the options by expected incremental cash per dollar committed: the probability-weighted low, base and high

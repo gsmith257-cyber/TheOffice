@@ -48,13 +48,18 @@ export function parseOption(raw: unknown, i: number): Result<Option, CapitalReas
 	return { ok: true, value: raw as Option };
 }
 
-// The options in order, one per subject: the ranking and the CEO's filed order name an option by its subject.
-export function parseOptions(raw: readonly unknown[]): Result<Option[], CapitalReason> {
+// The options in order, at most 100, one per subject: the ranking and the CEO's filed order name an option by its
+// subject.
+const MAX_OPTIONS = 100;
+export function parseOptions(raw: unknown): Result<Option[], CapitalReason> {
+	if (!Array.isArray(raw) || raw.length > MAX_OPTIONS) return { ok: false, reason: "invalid_option", field: "options" };
 	const options: Option[] = [];
+	const seen = new Set<string>();
 	for (const [i, r] of raw.entries()) {
 		const o = parseOption(r, i);
 		if (!o.ok) return o;
-		if (options.some((p) => p.subject === o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };
+		if (seen.has(o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };
+		seen.add(o.value.subject);
 		options.push(o.value);
 	}
 	return { ok: true, value: options };
@@ -152,6 +157,7 @@ export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, pol
 export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, m: { options: readonly unknown[]; ranking: readonly string[]; review: string | null }, at: Instant): Promise<Result<{ event: string; memo: CapitalMemo }, CapitalReason>> {
 	const options = parseOptions(m.options);
 	if (!options.ok) return options;
+	if (!Array.isArray(m.ranking) || !m.ranking.every((s) => typeof s === "string")) return { ok: false, reason: "invalid_option", field: "ranking" };
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["ceo"]);
 		const memo = await draftOn(c, ctx.entity, policy, options.value, at);
