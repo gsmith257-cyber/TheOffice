@@ -5,7 +5,7 @@
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
-import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
+import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 
 export type Refusal = { ok: false; reason: string; message: string };
@@ -43,8 +43,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		}
 	}
 	// An objective's or a ticket's event names it in its payload: an event correlates only tasks and cases.
-	const event = (c: pg.ClientBase, type: string, x: { entity: string; business: string | null; role: string | null }, payload: Record<string, unknown>) =>
-		c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, x.entity, x.business, payload, x.role]);
+	const event = (c: pg.ClientBase, type: string, x: { entity: string; business: string | null; role: string | null; task?: string }, payload: Record<string, unknown>) =>
+		c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, x.entity, x.business, payload, x.role, x.task ?? null]);
 
 	// A role as an actor, refused unless it exists and any business it belongs to is the entity's.
 	async function actor(q: pg.ClientBase, entity: string, role: string): Promise<NonNullable<Actor>> {
@@ -243,10 +243,14 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			if (no) throw new Refused(refuse(no.reason, no.message));
 			const set = await change(t, c);
 			const cols = Object.keys(set);
-			const now = (await c.query(`update ticket set ${cols.map((k, i) => `${k} = $${i + 2}`).join(", ")} where id = $1 returning state, severity, breaks`, [t.id, ...cols.map((k) => set[k])])).rows[0];
+			const now = (await c.query(`update ticket set ${cols.map((k, i) => `${k} = $${i + 2}`).join(", ")} where id = $1 returning state, severity, breaks, p0_task`, [t.id, ...cols.map((k) => set[k])])).rows[0];
 			const held = holdsCheckout(now);
 			const { state: _, ...changed } = set;
 			await event(c, "ticket.transitioned", { entity: x.entity, business: t.business, role: x.by }, { ticket: t.id, from: t.state, to: now.state, ...changed, ...detail, checkout_held: held, ...(check ? { check } : {}) });
+			// A ticket that is no longer an open S1 ends its live P0 task, so no scheduler runs it as P0 work.
+			if (now.p0_task && !p0Work(now) && (await c.query("update task set state = 'cancelled' where id = $1 and state <> all ($2)", [now.p0_task, TERMINAL_TASK])).rowCount) {
+				await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: now.p0_task }, { task: now.p0_task, task_type: P0_TASK_TYPE, ticket: t.id });
+			}
 			return { ok: true as const, state: now.state as TicketState, checkout_held: held };
 		});
 	}

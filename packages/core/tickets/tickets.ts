@@ -47,6 +47,9 @@ export const next = (from: TicketState | "none", event: TicketEvent): TicketStat
 export const UNSHIPPED: readonly TicketState[] = ["new", "triaged", "in_progress", "in_review"];
 export const OPEN: readonly TicketState[] = [...UNSHIPPED, "verifying"];
 export const needsP0 = (t: { severity: Severity; state: TicketState }) => t.severity === "S1" && UNSHIPPED.includes(t.state);
+// An S1's P0 task stays P0 work while the ticket is an open S1, until QA closes it. A move that leaves S1, or ends the
+// ticket as a duplicate, won't fix or closed, ends a live P0 task.
+export const p0Work = (t: { severity: Severity; state: TicketState }) => t.severity === "S1" && OPEN.includes(t.state);
 export const holdsCheckout = (t: { severity: Severity; state: TicketState; breaks: readonly Breaks[] }) =>
 	needsP0(t) && t.breaks.some((b) => b === "checkout" || b === "customer_data");
 

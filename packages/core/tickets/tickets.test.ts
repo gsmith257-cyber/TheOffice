@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { checkLifecycle } from "../lifecycle/lifecycle.ts";
-import { type Actor, checkSeverity, dueAt, holdsCheckout, may, mayFile, needsP0, type TicketView, ticketLifecycle } from "./tickets.ts";
+import { type Actor, checkSeverity, dueAt, holdsCheckout, may, mayFile, needsP0, p0Work, type TicketView, ticketLifecycle } from "./tickets.ts";
 
 const root = new URL("../../../", import.meta.url);
 const spec = readFileSync(new URL("docs/spec/16-objectives-and-delivery.md", root), "utf8");
@@ -31,6 +31,12 @@ test("an S1, and only an S1, names what it breaks; one that breaks checkout or c
 	assert.deepEqual(["new", "triaged", "in_progress", "in_review", "verifying", "closed", "wont_fix"].map((s) => held(s, ["customer_data"])), [true, true, true, true, false, false, false]);
 	assert.deepEqual([held("new", ["security"]), held("new", ["checkout", "security"]), held("new", [], "S2")], [false, true, false]);
 	assert.deepEqual(["new", "in_review", "verifying"].map((state) => needsP0({ severity: "S1", state } as never)), [true, true, false]);
+});
+
+test("an S1's P0 task is P0 work while the ticket is an open S1, until QA closes it", () => {
+	const work = (state: string, severity = "S1") => p0Work({ severity, state } as never);
+	assert.deepEqual(["new", "triaged", "in_progress", "in_review", "verifying", "closed", "duplicate", "wont_fix"].map((s) => work(s)), [true, true, true, true, true, false, false, false]);
+	assert.deepEqual(["S2", "S3", "S4"].map((s) => work("triaged", s)), [false, false, false]);
 });
 
 const biz = "biz_a";

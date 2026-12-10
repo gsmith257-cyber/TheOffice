@@ -17,8 +17,8 @@ export type VentureRow = { id: string; name: string; stage: string; objectives: 
 
 const iso = (d: Date | string) => new Date(d).toISOString();
 const OPEN = "('new', 'triaged', 'in_progress', 'in_review', 'verifying')";
-// A task in flight. The P0 marks come from the ticket's link to its P0 task, never from the event log: a ticket is
-// marked while its P0 task is in flight, and a task while it is a ticket's P0 task.
+// A task in flight. The P0 marks come from the ticket's link to its P0 task, never from the event log: an open S1 is
+// marked while its P0 task is in flight, and a task while it is an open S1's P0 task.
 const LIVE = "('open', 'claimed', 'waiting')";
 
 // Each key result of the entity's draft and active objectives, or of one business's, with its latest reading. `policy`
@@ -73,14 +73,14 @@ export async function boardOf(pool: pg.Pool, entity: string, business: string, a
 	const [objs, tickets, done, tasks, holds] = await Promise.all([
 		objectives(pool, entity, business, at, policy),
 		pool.query(
-			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, k.state in ${LIVE} as p0
+			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, t.severity = 'S1' and k.state in ${LIVE} as p0
 			from ticket t join role r on r.id = t.owner_role left join task k on k.id = t.p0_task
 			where t.business = $1 and t.state in ${OPEN} order by t.severity, t.due_at nulls last, t.filed_at, t.id`,
 			[business],
 		),
 		pool.query("select state, count(*)::int as n from ticket where business = $1 and state in ('closed', 'duplicate', 'wont_fix') and changed_at > $2::timestamptz - interval '7 days' group by state", [business, at]),
 		pool.query(
-			`select k.id, tt.name as type, k.state, coalesce(rr.name, r.name) as holder, a.id as run, k.deadline, exists (select from ticket x where x.p0_task = k.id) as p0
+			`select k.id, tt.name as type, k.state, coalesce(rr.name, r.name) as holder, a.id as run, k.deadline, exists (select from ticket x where x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0
 			from task k join task_type tt on tt.id = k.task_type join role r on r.id = k.owner_role
 			left join lateral (select id, role from agent_run where task = k.id and finished_at is null order by started_at desc, id desc limit 1) a on true
 			left join role rr on rr.id = a.role

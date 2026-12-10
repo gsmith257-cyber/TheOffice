@@ -106,6 +106,31 @@ test("Board: the ticket columns are one tab stop with a key guide, and the table
 	assert.match(table, /<th scope="row"><span class="summary">Receipt email shows the wrong plan<\/span> <span class="id">tkt_\w+<\/span><\/th><td><span class="pill sev-s2"[^>]*>S2<\/span><\/td><td>In progress<\/td>/);
 });
 
+// Files on the other venture, after the portfolio test reads its counts. By direct SQL a ticket can leave S1 or close
+// while its P0 task stays live, and the board marks P0 only an open S1's ticket and task.
+test("Board: a ticket and its task are marked P0 only while the ticket is an open S1 (rv1's S2)", async () => {
+	const file = async () => {
+		const t = await f.d.file({ entity: w.entity, business: f.other, by: null, kind: "bug", severity: "S1", breaks: ["security"], summary: "Admin page needs no sign-in", source: "synthetic_check", found_by: "synthetic check: admin", evidence: { status: 200 }, key_result: null, at: new Date().toISOString() });
+		assert.ok(t.ok);
+		return t;
+	};
+	const [open, down, dup] = [await file(), await file(), await file()];
+	await w.s.control.query("update ticket set state = 'triaged', severity = 'S3', breaks = '{}', due_at = now() + interval '14 days' where id = $1", [down.ticket]);
+	await w.s.control.query("update ticket set state = 'duplicate', duplicate_of = $2 where id = $1", [dup.ticket, open.ticket]);
+	const html = (await c.get(`/ventures/${f.other}`)).html;
+	const p0 = (id: string) => new RegExp(`${id}</span> <span class="pill stop">P0</span>`);
+	const tasks = html.split('id="tasks"')[1]!.split("</section>")[0]!;
+	assert.match(tasks, /Tasks in flight <span class="sub">3, 1 P0<\/span>/);
+	assert.match(tasks, p0(open.p0_task!));
+	assert.doesNotMatch(tasks, p0(down.p0_task!));
+	assert.doesNotMatch(tasks, p0(dup.p0_task!));
+	const col = columns(html);
+	assert.match(col.new!, /sev-s1[\s\S]*<span class="pill stop">P0<\/span>/);
+	assert.match(col.triaged!, /sev-s3/);
+	assert.doesNotMatch(col.triaged!, /pill stop">P0/);
+	assert.doesNotMatch((await c.get(`/ventures/${f.other}?view=table`)).html, new RegExp(`${down.ticket}</span> <span class="pill stop">P0`));
+});
+
 // Changes the seeded venture, so it runs last.
 test("Board: only the venture's own holds, a P0 mark only while its task is in flight, and each task held by its claimant", async () => {
 	const [mine, theirs] = [newId("hold"), newId("hold")];
