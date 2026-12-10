@@ -561,7 +561,8 @@ test("G-48: the loop's daily compliance.case_review cycle runs reopenDue and rec
 	const dated = await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "terms_change", activity: "campaign", authorities: [], affected: "mail.send" as const, review_on: "2027-01-07" }, T1));
 	await decideByCounsel(w, dated.case, "allow", [], "2027-01-07");
 	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
-	const day = "2027-01-07T00:00:00.000Z" as Instant;
+	// Planned the day before the review date and run on it: the job reads the time it runs, not the planned time.
+	const day = "2027-01-06T23:00:00.000Z" as Instant;
 	const reopen = (at: Instant) => reopenDue(s.control, w.cx, at, []);
 	const r = await l.reviewCases(day, "2027-01-07T00:05:00.000Z" as Instant, reopen);
 	assert.equal(r.ok && r.state, "completed");

@@ -428,7 +428,8 @@ test("PR-09b S2: the loop's daily infra.plan_expiry cycle runs expire() and reco
 	const late = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
 	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
 	const runs = async () => (await s.admin.query("select state, output from cycle_run where entity = $1 and loop = 'infra.plan_expiry'", [w.entity])).rows;
-	const r = await l.expirePlans(hoursAfter(T1, 5), hoursAfter(T1, 5), w.x.expire);
+	// Planned an hour before the plan's expiry and run at it: the job reads the time it runs, not the planned time.
+	const r = await l.expirePlans(hoursAfter(T1, 4), hoursAfter(T1, 5), w.x.expire);
 	assert.equal(r.ok && r.state, "completed");
 	assert.equal(await w.stateOf(late.plan), "expired");
 	assert.deepEqual(await runs(), [{ state: "completed", output: { expired: [late.plan] } }]);
