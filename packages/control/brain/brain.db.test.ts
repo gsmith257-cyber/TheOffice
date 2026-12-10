@@ -4,7 +4,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/brain/brain.db.test.ts
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before } from "node:test";
@@ -312,6 +312,60 @@ test("Unit: two control instances writing at once each land or come back conflic
 	const events = Number((await s.admin.query("select count(*) from event where type = 'claim.proposed' and payload ->> 'path' like $1", [`${A}/offer/race-%`])).rows[0].count);
 	assert.deepEqual([commits, events], [shape.filter((x) => x === "ok").length, shape.filter((x) => x === "ok").length]);
 	assert.ok(shape.includes("ok"), "some write lands");
+});
+
+// A brain on `dir` whose writes find the branch moved by another writer, `moves.left` times in all.
+function racing(dir: string) {
+	const git = repo(dir);
+	const moves = { left: 0 };
+	const b = brain({
+		pool: s.control,
+		entity: entity as never,
+		dir,
+		worker: fakeWorker(dir),
+		beforeWrite: async () => {
+			if (moves.left === 0) return;
+			moves.left--;
+			await git.write(await git.head(), { [`moved-${moves.left}.txt`]: "x" }, "test: another writer\n", T0);
+		},
+	});
+	return { b, git, moves };
+}
+
+test("Unit: a write that finds the branch moved once lands on its retry, and one that loses twice comes back conflict and writes nothing", async () => {
+	const { dir } = await setup();
+	const { b, git, moves } = racing(dir);
+	moves.left = 1;
+	const once = value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/once.md`, A, "Once", "Candles moved once."), at: T0 }));
+	const log = await git.log();
+	assert.deepEqual([log.at(-1)?.id, log.at(-2)?.message], [once.commit, "test: another writer\n"], "the retry commits on the moved head");
+	moves.left = 2;
+	const path = `${A}/offer/twice.md`;
+	assert.equal(reason(await b.propose({ role: role.gmA, draft: draft(path, A, "Twice", "Candles moved twice."), at: T0 })), "conflict");
+	assert.equal(moves.left, 0, "the write ran twice");
+	assert.equal((await git.files(await git.head())).has(path), false, "nothing landed");
+	assert.equal(Number((await s.admin.query("select count(*) from event where payload ->> 'path' = $1", [path])).rows[0].count), 0, "no event");
+});
+
+test("Unit: expire skips a claim it loses twice, moves the next one, and its next run moves the skipped one", async () => {
+	const { b, dir } = await setup();
+	const at = dayAfter(T0, 11);
+	for (const slug of ["a-first", "b-second"]) await publish(b, role.gmA, role.directorA, draft(`${A}/offer/${slug}.md`, A, `Cutoff ${slug}`, `Holiday cutoff ${slug}.`, { review_by: "2026-12-20" }));
+	const { b: expiring, moves } = racing(dir);
+	moves.left = 2;
+	assert.deepEqual((await expiring.expire(at)).map((m) => m.path), [`${A}/offer/b-second.md`]);
+	assert.equal(value(await b.read({ role: role.gmA, path: `${A}/offer/a-first.md`, mode: "historical", at })).claim.status, "verified", "the claim it lost stays as it was");
+	assert.deepEqual((await expiring.expire(at)).map((m) => m.path), [`${A}/offer/a-first.md`]);
+});
+
+test("Unit: a branch whose ref lock another writer holds comes back conflict, not an error, and the write lands once the lock is gone", async () => {
+	const { b, dir } = await setup();
+	const lock = join(dir, "refs", "heads", "main.lock");
+	const d = draft(`${A}/offer/locked.md`, A, "Locked", "Candles behind a held lock.");
+	writeFileSync(lock, "");
+	assert.equal(reason(await b.propose({ role: role.gmA, draft: d, at: T0 })), "conflict");
+	rmSync(lock);
+	value(await b.propose({ role: role.gmA, draft: d, at: T0 }));
 });
 
 test("Unit: a proposed claim shows only to its author and the scope's verifiers, in search and in a read", async () => {

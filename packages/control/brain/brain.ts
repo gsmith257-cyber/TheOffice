@@ -65,6 +65,8 @@ export type Config = {
 	// The bare repository's directory: control's read-write mount of the brain share.
 	dir: string;
 	worker: Worker;
+	// Runs after a write has read the head and before it commits. Tests use it to move the branch there.
+	beforeWrite?: () => Promise<void>;
 	// Runs after a commit lands and before its event is appended. Tests use it to kill control there.
 	afterCommit?: (commit: string) => Promise<void>;
 };
@@ -278,6 +280,7 @@ export function brain(cfg: Config) {
 		const scanned: [string, string][] = [["path", w.path], ["commit message", message], ...Object.entries(files)];
 		const found = scanned.flatMap(([p, t]) => scan(t).map((rule) => `${p}: ${rule}`));
 		if (found.length) refuse("scan", found);
+		await cfg.beforeWrite?.();
 		const id = (await git.write(s.head, files, message, at)) ?? refuse("conflict");
 		await cfg.afterCommit?.(id);
 		await append(write, id);
