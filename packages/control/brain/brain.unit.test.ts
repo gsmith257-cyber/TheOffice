@@ -257,6 +257,47 @@ test("G-26: infra/brain defines only brain-rw and brain-ro, by exact name, and n
 	assert.deepEqual(brainLint({ [B]: ported as never }), [], "an internal one passes");
 });
 
+test("G-26: letter case, a second app with an allowed name, a linked template and languageVersion 2.0 do not get past the lint", () => {
+	const all = templates();
+	const B = "infra/brain/main.json";
+	const C = "infra/control/main.json";
+	const R = "infra/runner/main.json";
+	const app = (name: string, storageName: string, type = "Microsoft.App/containerApps") => ({ type, name, properties: { template: { volumes: [{ name: "v", storageType: "AzureFile", storageName }] } } });
+	const lint = (extra: Record<string, object>) => brainLint({ ...all, ...extra } as never);
+	const runner = (...resources: object[]) => lint({ [R]: { resources } });
+	// ARM reads a resource type and a resource name without regard to letter case.
+	assert.deepEqual(runner(app("runner", "brain-rw", "microsoft.app/containerapps")), [`${R}: runner mounts brain-rw`]);
+	assert.deepEqual(runner(app("runner", "brain-rw", "Microsoft.App/Jobs")), [`${R}: job runner mounts brain-rw`]);
+	assert.deepEqual(runner(app("runner", "BRAIN-RO")), [`${R}: runner mounts brain-ro`]);
+	assert.deepEqual(runner({ type: "Microsoft.App/managedEnvironments/Storages", name: "env/notes", properties: { azureFile: { shareName: "brain" } } }, app("runner", "notes")), [
+		`${R}: a storage definition outside infra/brain names the brain share`,
+		`${R}: runner mounts notes, a storage on the brain share`,
+	]);
+	assert.deepEqual(runner({ type: "Microsoft.App/managedEnvironments/storages", name: "env/Brain-RW", properties: { azureFile: { shareName: "notes" } } }), [`${R}: defines brain-rw outside infra/brain`]);
+	assert.deepEqual(runner({ type: "microsoft.resources/deployments", name: "inner", properties: { template: { resources: [app("runner", "brain-rw")] } } }), [`${R}: runner mounts brain-rw`]);
+	const brain = structuredClone(all[B]) as { resources: (Resource & { properties: Record<string, any> })[] };
+	for (const r of brain.resources) if (r.type === "Microsoft.Storage/storageAccounts") Object.assign(r, { type: "microsoft.storage/storageaccounts" }).properties.allowSharedKeyAccess = true;
+	for (const r of brain.resources) if (r.name === "brain") Object.assign(r, { type: "Microsoft.app/containerApps" }).properties.configuration.ingress.external = true;
+	assert.deepEqual(lint({ [B]: brain }), [`${B}: the brain's storage account allows shared keys`, `${B}: the brain worker's ingress is not internal`]);
+	// Each allowed mount is one app in one template.
+	assert.deepEqual(runner(app("control", "brain-rw")), [`${R}: control mounts brain-rw`], "control's name in another template");
+	assert.deepEqual(runner(app("brain", "brain-ro")), [`${R}: brain mounts brain-ro`], "the worker's name in another template");
+	assert.deepEqual(lint({ [C]: { resources: [app("control", "brain-rw")] } }), [], "control in its own template");
+	assert.deepEqual(lint({ [C]: { resources: [app("controller", "brain-rw")] } }), [`${C}: controller mounts brain-rw`], "a name that only starts like control");
+	assert.deepEqual(lint({ [C]: { resources: [app("control", "brain-ro")] } }), [`${C}: control mounts brain-ro`]);
+	// A template the lint cannot read fails by name.
+	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "linked", properties: { mode: "Incremental", templateLink: { uri: "https://example.invalid/runner.json" } } }), [`${R}: deployment linked links its template, which the lint cannot read`]);
+	assert.deepEqual(lint({ [R]: { languageVersion: "2.0", resources: { r: app("runner", "brain-rw") } } }), [`${R}: the template is languageVersion 2.0, whose resources the lint cannot read`]);
+	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "n", properties: { template: { languageVersion: "2.0", resources: { r: app("runner", "brain-rw") } } } }), [`${R}: deployment n's template is languageVersion 2.0, whose resources the lint cannot read`]);
+	// An account that leaves publicNetworkAccess out has its public endpoint on.
+	const open = structuredClone(all[B]) as { resources: (Resource & { properties: Record<string, any> })[] };
+	for (const r of open.resources) if (r.type === "Microsoft.Storage/storageAccounts") {
+		delete r.properties.publicNetworkAccess;
+		r.properties.networkAcls.defaultAction = "Allow";
+	}
+	assert.deepEqual(lint({ [B]: open }), [`${B}: the brain's storage account is open to every network`]);
+});
+
 test("the lint reads each infra/<dir>/main.json, and skips a plain file and a directory with no template", () => {
 	const root = mkdtempSync(join(tmpdir(), "infra-"));
 	try {
