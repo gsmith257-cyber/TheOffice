@@ -26,6 +26,7 @@ import {
 	isIdle,
 	type Layers,
 	managerTitle,
+	moves,
 	needOf,
 	nextWorkerState,
 	type Policy,
@@ -272,7 +273,7 @@ export function staffing(cfg: Config) {
 			const why = assignRefusal({ by: w.title, role: x.by, target, amount_bps: x.amount_bps, layers, elsewhere });
 			if (why) refuse(why);
 			await setAllowance(c, target, x.route, x.amount_bps, x.by, x.at);
-			const carried = elsewhere.filter((l) => target.kind === "venture" && poolOf(l, target.business) !== target.pool).map((l) => ({ route: l.route, amount_bps: amountOf(l, target) }));
+			const carried = elsewhere.filter((l) => moves(l, target)).map((l) => ({ route: l.route, amount_bps: amountOf(l, target) }));
 			for (const m of carried) await setAllowance(c, target, m.route, m.amount_bps, x.by, x.at);
 			const id = newId("staffing_request") as StaffingRequestId;
 			const holder: Holder | null = t.kind === "director" ? null : t.kind === "venture" ? { kind: "venture", business: t.business } : t;

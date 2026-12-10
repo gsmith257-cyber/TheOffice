@@ -470,8 +470,8 @@ async function route2(w: W, suffix: string, directors: readonly RoleId[] = [], a
 	for (const d of directors) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: d }, route: r, amount_bps, at: T0 }));
 	return r;
 }
-const rowsOf = async (b: string, ...routes2: string[]) =>
-	(await s.admin.query("select route, pool, amount_bps from staffing_allowance where business = $1 order by route", [b])).rows.map((r) => [routes2.indexOf(r.route), r.pool, r.amount_bps]);
+const rowsOf = async (b: string, ...named: string[]) =>
+	(await s.admin.query("select route, pool, amount_bps from staffing_allowance where business = $1 order by route", [b])).rows.map((r) => [named.indexOf(r.route), r.pool, r.amount_bps]);
 // The part of the CEO pool on a route that nothing is assigned from.
 const ceoLeft = async (w: W, route: string) => 1750 - Number((await s.admin.query("select coalesce(sum(amount_bps), 0) as n from staffing_allowance where entity = $1 and route = $2 and (holder <> 'venture' or pool is null)", [w.entity, route])).rows[0].n);
 

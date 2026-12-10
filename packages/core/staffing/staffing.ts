@@ -160,9 +160,11 @@ export type Target = { kind: "director"; director: string } | { kind: "venture";
 // supervisor, so a move is one act over the venture: on the route named and on every other route it holds an allowance
 // (`elsewhere`, those routes' layers), it joins the new pool with its whole allowance there, which must fit each.
 export type AssignRefusal = "not_allocator" | "over_pool" | "below_assigned";
+// Whether assigning the target moves its venture into another pool on this route.
+export const moves = (l: Layers, t: Target): boolean => t.kind === "venture" && poolOf(l, t.business) !== t.pool;
 export function assignRefusal(x: { by: RoleTitle; role: string; target: Target; amount_bps: number; layers: Layers; elsewhere: readonly Layers[] }): AssignRefusal | null {
 	const t = x.target;
-	const joins = (l: Layers) => t.kind === "venture" && poolOf(l, t.business) !== t.pool;
+	const joins = (l: Layers) => moves(l, t);
 	if ((joins(x.layers) || x.elsewhere.some(joins)) && x.by !== "ceo") return "not_allocator";
 	const above: Layer = t.kind === "venture" && t.pool !== null ? { kind: "director", director: t.pool } : { kind: "ceo" };
 	const allowed = x.by === "ceo" || (above.kind === "director" && x.by === "director" && x.role === above.director);
