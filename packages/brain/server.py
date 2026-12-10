@@ -20,11 +20,11 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from auth import Policy, authorizer
-from brain import HashEmbedder, Worker
+from brain import ULID, HashEmbedder, Worker
 
 MAX_BODY = 100_000
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
-ROLE = re.compile(r"^role_[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+ROLE = re.compile(rf"^role_{ULID}$")
 
 
 def fields(body: object, *names: str) -> list:

@@ -27,7 +27,8 @@ from typing import Callable, Collection, Protocol
 import faiss
 import numpy as np
 
-BIZ = r"biz_[0-7][0-9A-HJKMNP-TV-Z]{25}"
+ULID = r"[0-7][0-9A-HJKMNP-TV-Z]{25}"
+BIZ = rf"biz_{ULID}"
 SCOPE = re.compile(rf"^(?:portfolio|ventures/{BIZ}|departments/(?:research|finance|compliance|platform)|roles/(?:gm|worker|research))$")
 CLAIM = re.compile(rf"^(portfolio|ventures/{BIZ}|departments/[a-z]+|roles/[a-z]+)/(?:(offer|commitments|experiments|vendors|decisions)/)?[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 RRF_K = 60
