@@ -625,8 +625,13 @@ test("a call or hook that reaches control while its run's end is in flight waits
 // reach control, beside plain authority submits.
 test("calls and hooks racing their runs' ends: each is answered before agent_run.finished or refused after it, and no answered effect is lost (G-70)", async () => {
 	await resetAccounts();
+	// control's own pool, with each lock wait capped, so a call that waits on its own transaction's locks fails the test
+	// in bounded time instead of holding the chain heads from every later test.
+	const u = new URL(s.url);
+	u.username = "office_control";
+	const pool = new pg.Pool({ connectionString: u.toString(), max: 40, options: "-c lock_timeout=10s" });
 	const a = realAuthority();
-	const tools = toolServer({ pool: s.control, authority: a, now });
+	const tools = toolServer({ pool, authority: a, now });
 	const key = "3".repeat(64);
 	const tally: Record<string, number> = {};
 	const bump = (k: string) => (tally[k] = (tally[k] ?? 0) + 1);
@@ -663,7 +668,9 @@ test("calls and hooks racing their runs' ends: each is answered before agent_run
 			if (JSON.stringify(kept) !== JSON.stringify(answered.get(run))) bad.push(`${run}: ${JSON.stringify(kept)} recorded for ${JSON.stringify(answered.get(run))} answered`);
 			if (called.filter((e) => e.payload.via === "mcp").length !== ev.filter((e) => e.type === "agent.tool_answered").length) bad.push(`${run}: an MCP call without its answer row`);
 		}
+		if (errors.length) break;
 	}
+	await close(pool);
 	// Each chain's events follow on from one another: no seq skipped and no prev_hash other than the event before's hash.
 	const breaks = await count(
 		`select count(*)::int as n from (select seq, prev_hash, lag(hash) over (partition by chain order by seq) as before, lag(seq) over (partition by chain order by seq) as pseq from event) x
