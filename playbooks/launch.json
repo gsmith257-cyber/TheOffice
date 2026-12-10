@@ -1,0 +1,123 @@
+{
+	"note": "One playbook per launch-gate check (docs/spec/11-legal-compliance.md#launch-gate). `cites` names sources in sources.json; `basis` names what else the check rests on. `professional` names who must have reviewed the facts the check reads. Each test applies `patch` to the `base` venture in fixtures.json and expects the check to fail with exactly `fails`. Compliance proposes changes; it never edits this file.",
+	"playbooks": [
+		{
+			"id": "launch.ai_disclosure", "version": 1, "check": "ai_disclosure", "specialty": "us_law",
+			"cites": ["cal-bpc-17941", "utah-13-77-103", "provider-usage-policy"], "basis": null, "professional": null, "params": {},
+			"tests": [
+				{ "name": "every message opens with the disclosure", "base": "digital", "patch": {}, "fails": [] },
+				{ "name": "a chat greeting without the disclosure", "base": "digital", "patch": { "messages": [{ "channel": "chat", "text": "Hi! Our plan is 50% off today." }] }, "fails": ["message_without_disclosure"] },
+				{ "name": "the pitch comes before the disclosure", "base": "service", "patch": { "messages": [{ "channel": "chat", "text": "Logos from $99! You are talking with an AI agent of Example Co, not a person." }] }, "fails": ["disclosure_after_pitch"] },
+				{ "name": "the mail footer carries another disclosure", "base": "physical", "patch": { "email": { "footer": { "disclosure": "Sent by our team." } } }, "fails": ["email_disclosure_differs"] }
+			]
+		},
+		{
+			"id": "launch.automatic_renewal", "version": 1, "check": "automatic_renewal", "specialty": "us_law",
+			"cites": ["usc-15-8403", "cal-bpc-17602"], "basis": null, "professional": null,
+			"params": { "required_notices": ["acknowledgment"], "note": "counsel confirms the list of required notices" },
+			"tests": [
+				{ "name": "a monthly plan with every renewal control", "base": "digital", "patch": {}, "fails": [] },
+				{ "name": "a one-time offer needs no renewal controls", "base": "digital", "patch": { "offer": { "renewal": null, "documents": { "renewal_terms": null } }, "checkout": { "consent": "terms_link_only", "notices": [] } }, "fails": [] },
+				{ "name": "no renewal terms published", "base": "digital", "patch": { "offer": { "documents": { "renewal_terms": null } } }, "fails": ["no_renewal_terms"] },
+				{ "name": "renewal terms state another price", "base": "digital", "patch": { "offer": { "documents": { "renewal_terms": { "vars": { "renewal_price": "$9.00" } } } } }, "fails": ["renewal_terms_differ"] },
+				{ "name": "terms shown only after billing", "base": "digital", "patch": { "checkout": { "renewal_terms_before_billing": false } }, "fails": ["terms_after_billing"] },
+				{ "name": "a checkout without renewal consent", "base": "digital", "patch": { "checkout": { "consent": "terms_link_only" } }, "fails": ["no_express_consent"] },
+				{ "name": "a pre-checked consent box", "base": "digital", "patch": { "checkout": { "consent": "prechecked_box" } }, "fails": ["no_express_consent"] },
+				{ "name": "no acknowledgment notice", "base": "digital", "patch": { "checkout": { "notices": [] } }, "fails": ["notice_missing"] },
+				{ "name": "cancellation by phone only", "base": "digital", "patch": { "checkout": { "cancellation": "phone_or_mail" } }, "fails": ["no_online_cancellation"] }
+			]
+		},
+		{
+			"id": "launch.commercial_email", "version": 1, "check": "commercial_email", "specialty": "us_law",
+			"cites": ["usc-15-7704", "cfr-16-316.2p", "cfr-16-316.5"], "basis": null, "professional": null, "params": {},
+			"tests": [
+				{ "name": "a registered mailbox, a one-page opt-out and suppression", "base": "digital", "patch": {}, "fails": [] },
+				{ "name": "an email without a postal address", "base": "digital", "patch": { "email": { "footer": { "postal_address": "" } } }, "fails": ["postal_address_missing"] },
+				{ "name": "a mailbox nobody registered", "base": "service", "patch": { "email": { "postal": "unregistered_box" } }, "fails": ["postal_address_invalid"] },
+				{ "name": "an opt-out behind a login", "base": "physical", "patch": { "email": { "opt_out": "login_required" } }, "fails": ["opt_out_too_hard"] },
+				{ "name": "an opt-out the sender does not honor", "base": "digital", "patch": { "email": { "suppression": false } }, "fails": ["opt_out_not_honored"] },
+				{ "name": "an unsubscribe link that is not https", "base": "digital", "patch": { "email": { "unsubscribe_url": "http://example.com/u/sample" } }, "fails": ["unsubscribe_missing"] }
+			]
+		},
+		{
+			"id": "launch.reviews", "version": 1, "check": "reviews", "specialty": "us_law",
+			"cites": ["cfr-16-465.2", "cfr-16-465.4", "cfr-16-465.7b"], "basis": null, "professional": null, "params": {},
+			"tests": [
+				{ "name": "reviews from verified customers", "base": "digital", "patch": {}, "fails": [] },
+				{ "name": "a review an agent wrote", "base": "digital", "patch": { "reviews": { "shown": [{ "written_by": "agent", "verified_purchase": false }] } }, "fails": ["fake_review"] },
+				{ "name": "a review from someone who never bought", "base": "service", "patch": { "reviews": { "shown": [{ "written_by": "customer", "verified_purchase": false }] } }, "fails": ["fake_review"] },
+				{ "name": "a discount for five-star reviews", "base": "digital", "patch": { "reviews": { "incentive": "sentiment" } }, "fails": ["sentiment_incentive"] },
+				{ "name": "negative reviews hidden", "base": "digital", "patch": { "reviews": { "suppression": "by_sentiment" } }, "fails": ["review_suppression"] }
+			]
+		},
+		{
+			"id": "launch.privacy", "version": 1, "check": "privacy", "specialty": "us_law",
+			"cites": [], "basis": "state privacy law, per counsel; transcript retention from docs/spec/17-audit-and-transcripts.md", "professional": null, "params": { "transcript_days": 30 },
+			"tests": [
+				{ "name": "the notice lists exactly what the venture collects", "base": "digital", "patch": {}, "fails": [] },
+				{ "name": "the venture collects data the notice omits", "base": "digital", "patch": { "privacy": { "collects": ["contact details", "payment reference", "support conversations", "location"] } }, "fails": ["undeclared_data"] },
+				{ "name": "the notice lists data the venture does not collect", "base": "service", "patch": { "privacy": { "collects": ["contact details"] } }, "fails": ["declares_uncollected"] },
+				{ "name": "the notice states another transcript retention", "base": "physical", "patch": { "offer": { "documents": { "privacy_notice": { "vars": { "transcript_days": "90" } } } } }, "fails": ["transcript_retention"] }
+			]
+		},
+		{
+			"id": "launch.refund_policy", "version": 1, "check": "refund_policy", "specialty": "us_law",
+			"cites": [], "basis": "the offer's own terms", "professional": null, "params": {},
+			"tests": [
+				{ "name": "policy, offer, processor and holdback agree", "base": "digital", "patch": {}, "fails": [] },
+				{ "name": "the published policy states another window", "base": "digital", "patch": { "offer": { "documents": { "refund_policy": { "vars": { "refund_window_days": "60" } } } } }, "fails": ["policy_differs_from_offer"] },
+				{ "name": "the processor allows another window", "base": "service", "patch": { "processor": { "refund_window_days": 30 } }, "fails": ["processor_differs"] },
+				{ "name": "treasury holds back for another window", "base": "physical", "patch": { "holdback": { "refund_window_days": 14 } }, "fails": ["holdback_differs"] }
+			]
+		},
+		{
+			"id": "launch.shipping", "version": 1, "check": "shipping", "specialty": "us_law",
+			"cites": ["cfr-16-435.2a", "cfr-16-435.2b"], "basis": null, "professional": null, "params": {},
+			"tests": [
+				{ "name": "a time the partner meets, with the delay option", "base": "physical", "patch": {}, "fails": [] },
+				{ "name": "no shipping policy", "base": "physical", "patch": { "offer": { "documents": { "shipping_policy": null } } }, "fails": ["no_shipping_policy"] },
+				{ "name": "the policy states another time than the offer", "base": "physical", "patch": { "offer": { "documents": { "shipping_policy": { "vars": { "shipping_days": "3" } } } } }, "fails": ["no_shipping_policy"] },
+				{ "name": "no fulfillment partner", "base": "physical", "patch": { "fulfillment": null }, "fails": ["no_fulfillment_partner"] },
+				{ "name": "a time the partner cannot meet", "base": "physical", "patch": { "fulfillment": { "partner_max_days": 10 } }, "fails": ["unmeetable_shipping_time"] },
+				{ "name": "the stated time is the partner's maximum", "base": "physical", "patch": { "fulfillment": { "partner_max_days": 7 } }, "fails": [] },
+				{ "name": "the stated time is one day under the partner's maximum", "base": "physical", "patch": { "fulfillment": { "partner_max_days": 8 } }, "fails": ["unmeetable_shipping_time"] },
+				{ "name": "no option to cancel a delayed order", "base": "physical", "patch": { "fulfillment": { "cancel_option": false } }, "fails": ["no_delay_option"] }
+			]
+		},
+		{
+			"id": "launch.product_safety", "version": 1, "check": "product_safety", "specialty": "us_law",
+			"cites": [], "basis": "per counsel", "professional": "counsel", "params": {},
+			"tests": [
+				{ "name": "a safety case allowed after counsel's review", "base": "physical", "patch": {}, "fails": [] },
+				{ "name": "no safety case", "base": "physical", "patch": { "safety": null }, "fails": ["no_safety_case"] },
+				{ "name": "a safety case allowed with conditions", "base": "physical", "patch": { "safety": { "outcome": "allow_with_conditions" } }, "fails": [] },
+				{ "name": "a safety case not yet decided", "base": "physical", "patch": { "safety": { "outcome": null } }, "fails": ["safety_case_not_allowed"] },
+				{ "name": "a safety case without counsel's review", "base": "physical", "patch": { "safety": { "counsel_reviewed_on": null } }, "fails": ["no_counsel_review"] }
+			]
+		},
+		{
+			"id": "launch.sales_tax", "version": 1, "check": "sales_tax", "specialty": "compliance_operations",
+			"cites": [], "basis": "per the accountant", "professional": "accountant", "params": {},
+			"tests": [
+				{ "name": "registered and collecting where it must", "base": "physical", "patch": {}, "fails": [] },
+				{ "name": "no sales tax set-up", "base": "physical", "patch": { "sales_tax": null }, "fails": ["no_sales_tax_setup"] },
+				{ "name": "a state with no registration", "base": "physical", "patch": { "sales_tax": { "must_collect": ["IL", "TX"], "collecting": ["IL", "TX"] } }, "fails": ["not_registered"] },
+				{ "name": "registered but not collecting", "base": "physical", "patch": { "sales_tax": { "collecting": [] } }, "fails": ["not_collecting"] },
+				{ "name": "the Controller has not reviewed it", "base": "physical", "patch": { "sales_tax": { "controller_reviewed_on": null } }, "fails": ["no_controller_review"] },
+				{ "name": "the accountant has not reviewed it", "base": "physical", "patch": { "sales_tax": { "accountant_reviewed_on": null } }, "fails": ["no_accountant_review"] }
+			]
+		},
+		{
+			"id": "launch.service_terms", "version": 1, "check": "service_terms", "specialty": "us_law",
+			"cites": [], "basis": "the offer's own terms", "professional": null, "params": {},
+			"tests": [
+				{ "name": "deliverable, deadline and remedy stated", "base": "service", "patch": {}, "fails": [] },
+				{ "name": "no service terms", "base": "service", "patch": { "offer": { "documents": { "service_terms": null } } }, "fails": ["no_service_terms"] },
+				{ "name": "no deadline", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "deadline_days": "soon" } } } } }, "fails": ["no_deadline"] },
+				{ "name": "a deadline of zero days", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "deadline_days": "0" } } } } }, "fails": ["no_deadline"] },
+				{ "name": "no remedy", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "remedy": " " } } } } }, "fails": ["no_remedy"] },
+				{ "name": "nothing to deliver", "base": "service", "patch": { "offer": { "documents": { "service_terms": { "vars": { "deliverable": "" } } } } }, "fails": ["no_deliverable"] }
+			]
+		}
+	]
+}

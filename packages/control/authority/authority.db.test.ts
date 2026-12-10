@@ -909,3 +909,104 @@ test("A control transaction reads on its own connection: a resume and an approva
 		await close(pool);
 	}
 });
+
+// A sale the processor reported for the world's business, on a live Stripe connector, and a later charge.refunded
+// webhook, which reports the charge's cumulative refunded amount.
+async function sale(w: W, amount: number): Promise<string> {
+	const connector = newId("connector");
+	const charge = `ch_${newId("event").slice(4, 20)}`;
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, w.business]);
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, country, occurred_at) values ($1, $2, $3, $4, 'charge.succeeded', $5, $6, 'US', $7)", [connector, `evt_${newId("event").slice(4)}`, w.entity, w.business, charge, amount, T0]);
+	return charge;
+}
+async function reportedRefunded(w: W, charge: string, total: number): Promise<void> {
+	const { connector } = (await s.admin.query("select connector from processor_event where charge = $1 and type = 'charge.succeeded'", [charge])).rows[0];
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.refunded', $5, $6, $7)", [connector, `evt_${newId("event").slice(4)}`, w.entity, w.business, charge, total, T1]);
+}
+const refund = (w: W, charge: string, amount_cents: number) => ({ kind: "refund", entity: w.entity, business: w.business, charge, amount_cents, expires_at: WEEK });
+
+// What a charge has left resolves again in the transaction that records the refund, which lock_chain_heads() runs one
+// at a time, so refunds submitted at once never commit more than the charge has left (G-51 runs two at once). The test
+// holds the chain heads while both resolve, so each sees the whole charge left before either records. Two refunds of
+// more than half the charge each must not both fit either.
+test("Two refunds of a charge at once, each of its whole amount or of more than half of it: one is recorded and the other is refused, so no more than the charge is committed", async () => {
+	for (const amount of [4900, 3000]) {
+		const w = await world();
+		const charge = await sale(w, 4900);
+		const gate = await s.admin.connect();
+		try {
+			await gate.query("begin");
+			await gate.query("select lock_chain_heads()");
+			const both = [w.submit("gm", refund(w, charge, amount)), w.submit("gm", refund(w, charge, amount))];
+			const waiting = "select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'";
+			for (let i = 0; i < 300 && (await count(waiting)) < 2; i++) await new Promise((r) => setTimeout(r, 20));
+			assert.equal(await count(waiting), 2, "both refunds wait on the chain heads");
+			await gate.query("commit");
+			assert.deepEqual((await Promise.all(both)).map(reason).sort(), ["ok", "refund_above_charge"], `${amount} each`);
+		} finally {
+			gate.release();
+		}
+		assert.equal(await count("select coalesce(sum((action ->> 'amount_cents')::bigint), 0)::int as n from action_request where action ->> 'original_charge' = $1", [charge]), amount);
+	}
+});
+
+// The re-resolution reads on the transaction's own connection, as a resume's does, so it never waits for a second one
+// while it holds the chain heads.
+test("A refund resolves again on its transaction's own connection, so it is recorded on a pool of one", async () => {
+	const w = await world();
+	const charge = await sale(w, 4900);
+	const u = new URL(s.url);
+	u.username = "office_control";
+	u.searchParams.set("application_name", "refund_pool_of_one");
+	const pool = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	pool.on("error", () => {});
+	const a = authority({ pool, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	try {
+		const submitted = a.submit({ requester: w.role.gm, task: w.task, draft: refund(w, charge, 1000), at: T1 });
+		const done = await Promise.race([submitted, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))]);
+		if (!done) await s.admin.query("select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'refund_pool_of_one'");
+		assert.ok(done, "the refund waited for a second connection while it held the chain heads");
+		assert.equal(reason(done), "ok");
+	} finally {
+		await close(pool);
+	}
+});
+
+// The executor's outcome event for a claimed request, which finish() reads (PR-08).
+async function executorReports(w: W, req: ActionRequestId, capability: string, type: "action.ambiguous", trigger: "result_unknown") {
+	const pol = (await executor.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	await executor.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, w.entity, w.business, pol, { action_request: req, capability, receipt: newId("receipt"), trigger }]);
+}
+
+// Stripe's charge.refunded reports every refund that landed on the charge, the system's and any made outside it, such
+// as one from Stripe's dashboard. A refund request not yet sent is not in it, and one sent counts until its webhook.
+test("What a charge has left counts a refund Stripe reported from outside the system plus the requests not yet sent, and a sent refund once", async () => {
+	const w = await world();
+	const charge = await sale(w, 4900);
+	await reportedRefunded(w, charge, 2000);
+	ok(await w.submit("gm", refund(w, charge, 500)));
+	assert.equal(reason(await w.submit("gm", refund(w, charge, 2401))), "refund_above_charge", "2,000 reported and 500 requested leave 2,400");
+	ok(await w.submit("gm", refund(w, charge, 2400)));
+	assert.equal(reason(await w.submit("gm", refund(w, charge, 1))), "refund_above_charge");
+
+	// A refund the executor sent counts once, whether control has moved it to executing yet or not, and once its answer
+	// was lost too.
+	for (const stage of ["ready", "executing", "ambiguous"] as const) {
+		const sent = await sale(w, 4900);
+		const sub = ok(await w.submit("gm", refund(w, sent, 1000)));
+		ok(await w.a.decide({ request: sub.request, approver: w.role[(sub.approvers[0] ?? "director") as RoleTitle], outcome: approve(), at: T1 }));
+		ok(await w.a.reserve({ request: sub.request, at: T1 }));
+		const capability = ok(await w.a.issue({ request: sub.request, at: T1 })).capability;
+		await executorClaims(w, sub.request, capability);
+		if (stage !== "ready") ok(await w.a.claimed({ request: sub.request }));
+		if (stage === "ambiguous") {
+			await executorReports(w, sub.request, capability, "action.ambiguous", "result_unknown");
+			ok(await w.a.finish({ request: sub.request, at: T1 }));
+		}
+		assert.equal(await w.stateOf(sub.request), stage);
+		assert.equal(reason(await w.submit("gm", refund(w, sent, 3901))), "refund_above_charge", "a refund sent and not yet reported counts");
+		await reportedRefunded(w, sent, 1000);
+		assert.equal(reason(await w.submit("gm", refund(w, sent, 3901))), "refund_above_charge");
+		ok(await w.submit("gm", refund(w, sent, 3900)));
+	}
+});

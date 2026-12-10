@@ -1,0 +1,10 @@
+{
+	"note": "Case playbooks: each decides every open case whose case.opened names its trigger. A case no playbook covers is referred.",
+	"playbooks": [
+		{
+			"id": "case.billing_country", "version": 1, "trigger": "billing_country_outside_checkout_countries",
+			"outcome": "block", "remedy": "refund_what_is_left", "review_days": 7, "specialty": "export_sanctions",
+			"cites": [], "basis": "owner decision O-5: customers in the United States only (docs/spec/01-charter.md#owner-decisions); G-51"
+		}
+	]
+}

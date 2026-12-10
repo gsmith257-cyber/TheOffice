@@ -1,0 +1,12 @@
+{
+	"note": "Legal templates with named variables. A venture fills the variables and never edits the text. Each is unconfirmed by counsel until counsel fills its `counsel` record: who confirmed it, on which day, and the SHA-256 of the file they confirmed. An edited file no longer matches that hash. The commercial email footer is the mail adapter's render() in packages/connectors/m365-mail/mail.ts.",
+	"templates": [
+		{ "id": "ai-disclosure", "version": 1, "file": "templates/ai-disclosure.md", "variables": ["business_name"], "check": "ai_disclosure", "counsel": null },
+		{ "id": "terms-of-service", "version": 1, "file": "templates/terms-of-service.md", "variables": ["business_name", "contact", "offer_name"], "check": "service_terms", "counsel": null },
+		{ "id": "renewal-terms", "version": 1, "file": "templates/renewal-terms.md", "variables": ["cancel_url", "offer_name", "period", "renewal_price"], "check": "automatic_renewal", "counsel": null },
+		{ "id": "refund-policy", "version": 1, "file": "templates/refund-policy.md", "variables": ["business_name", "contact", "refund_window_days"], "check": "refund_policy", "counsel": null },
+		{ "id": "privacy-notice", "version": 1, "file": "templates/privacy-notice.md", "variables": ["business_name", "contact", "data_categories", "transcript_days"], "check": "privacy", "counsel": null },
+		{ "id": "shipping-policy", "version": 1, "file": "templates/shipping-policy.md", "variables": ["shipping_days"], "check": "shipping", "counsel": null },
+		{ "id": "service-terms", "version": 1, "file": "templates/service-terms.md", "variables": ["business_name", "deadline_days", "deliverable", "remedy"], "check": "service_terms", "counsel": null }
+	]
+}
