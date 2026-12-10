@@ -162,6 +162,8 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Sibling')", [sibling, w.entity]);
 	await recordContact(s.control, { business: sibling, customer: "cus_1", address: OLD, at: T0 });
 	assert.equal((await recordContact(s.control, { business: sibling, customer: "cus_1", address: NEW, at: T1 })).state, "pending");
+	// And another customer of this business, recorded later. Neither is this customer's latest contact.
+	await recordContact(s.control, { business: w.business, customer: "cus_2", address: "sam@customer.example.net", at: hoursAfter(T1, 1) });
 	const asked = w.gate.asked.length;
 	const { request, cap } = await w.approved({ body_sha256: pending.confirmation_sha256 });
 	assert.deepEqual((await actionOf(request)).recipients, [OLD], "the link goes to the confirmed address on file, never the new one");
