@@ -1,0 +1,185 @@
+// The SendGrid adapter, its pre-call check, its transport and the confirmation link, without a database.
+//   node --test packages/connectors/sendgrid/sendgrid.unit.test.ts
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Action } from "../../core/authority/action.ts";
+import { liveProblems, parseManifest } from "../../core/connector/manifest.ts";
+import { type BusinessId, type ConnectorId, type LegalEntityId, newId } from "../../core/ids.ts";
+import { Disallowed, NoResponse, type Request, requestFor } from "../../executor/connector.ts";
+import { sha256 } from "../m365-mail/mail.ts";
+import { unsubscribeLink, verifyToken } from "../m365-mail/unsubscribe.ts";
+import { CONFIRM_MARKER, confirmationBody, confirmLink, verifyConfirm } from "./contact.ts";
+import { FakeSendGrid } from "./fake.ts";
+import { BYPASS, type Config, KEY_ARG, MANIFEST, parts, sendgrid } from "./sendgrid.ts";
+import { SendGridError, sendgridTransport } from "./transport.ts";
+
+const LINK_KEY = Buffer.from("fixture link key, never a real one");
+const UNSUBSCRIBE = "https://mail.example.com/unsubscribe";
+const CONFIRM = "https://mail.example.com/confirm";
+const FOOTER = { disclosure: "This message was written by an AI agent of Fixture Shop.", postal_address: "Fixture Shop, 1 Example Way, Springfield" };
+const SENDER = { email: "hello@shop.example.com", name: "Fixture Shop" };
+const BODY = "Your order shipped\n\nIt arrives on Friday.";
+const TO = "pat@customer.example.net";
+const CREDENTIAL = "fixture-sendgrid-key";
+const business = newId("business") as BusinessId;
+const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+
+const adapter = (over: Partial<Config> = {}) => sendgrid({ body: (h) => [BODY, confirmationBody("new@customer.example.net")].find((b) => sha256(b) === h) ?? null, footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, sandbox: false, manifest: DEV, ...over });
+const action = (over: Record<string, unknown> = {}): Action =>
+	({ kind: "mail.send", entity: newId("legal_entity") as LegalEntityId, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: "2026-12-31T00:00:00.000Z", recipients: [TO], in_pattern: true, thread: null, ...over }) as unknown as Action;
+// The request the executor builds for a send, then the adapter's check of it, as the executor runs it.
+async function built(a = action(), over: Partial<Config> = {}): Promise<Request> {
+	const s = adapter(over);
+	return requestFor(s.parsed, await s.write(a, "key_1"), CREDENTIAL);
+}
+const checked = (r: Request, a: Action | null = action(), over: Partial<Config> = {}) => adapter(over).check?.(r, a);
+const withBody = (r: Request, edit: (b: Record<string, any>) => void): Request => {
+	const b = structuredClone(r.body) as Record<string, any>;
+	edit(b);
+	return { ...r, body: b };
+};
+const refusedFor = (r: Request, why: RegExp, a: Action | null = action()) => assert.throws(() => checked(r, a), (e: unknown) => e instanceof Disallowed && why.test(e.message));
+
+test("the manifest parses, may go live once the owner verifies recovery, and declares only the send and the Email Activity lookup", () => {
+	const m = parseManifest({ ...MANIFEST, ...DEV });
+	assert.ok(m.ok);
+	assert.deepEqual(Object.keys(m.value.operations).sort(), ["mail.send", "messages.lookup"]);
+	assert.deepEqual(liveProblems(m.value, "development"), []);
+	const shipped = parseManifest(MANIFEST);
+	assert.ok(shipped.ok);
+	assert.deepEqual(liveProblems(shipped.value, "production"), ["the owner has not verified that the account is owner-recoverable"]);
+});
+
+test("a send carries the approved text under PR-11's footer, the one-click headers and its key, and passes the check", async () => {
+	const r = await built();
+	assert.deepEqual([r.method, r.host, r.path], ["POST", "api.sendgrid.com", "/v3/mail/send"]);
+	const b = r.body as Record<string, any>;
+	const link = unsubscribeLink(UNSUBSCRIBE, LINK_KEY, { business, address: TO });
+	assert.deepEqual(b.personalizations, [{ to: [{ email: TO }], custom_args: { [KEY_ARG]: "key_1" } }]);
+	assert.deepEqual([b.from, b.subject], [SENDER, "Your order shipped"]);
+	assert.equal(b.content[0].value, `${FOOTER.disclosure}\n\nIt arrives on Friday.\n\n--\n${FOOTER.postal_address}\nUnsubscribe: ${link}\n`);
+	assert.deepEqual(b.headers, { "List-Unsubscribe": `<${link}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
+	assert.deepEqual(b.mail_settings, { sandbox_mode: { enable: false }, footer: { enable: false } });
+	assert.equal(checked(r), undefined);
+});
+
+test("Unit: a send that sets any suppression bypass flag is refused before it leaves", async () => {
+	// The four filters SendGrid's Mail Send reference documents (read 10 December 2026), and any other bypass_ key.
+	assert.deepEqual(BYPASS, ["bypass_list_management", "bypass_spam_management", "bypass_bounce_management", "bypass_unsubscribe_management"]);
+	const r = await built();
+	for (const k of [...BYPASS, "bypass_future_filter", "Bypass_List_Management"])
+		for (const enable of [true, false]) refusedFor(withBody(r, (b) => (b.mail_settings[k] = { enable })), new RegExp(`suppression bypass ${k}`));
+});
+
+test("Unit: a body without the footer or the unsubscribe link is refused", async () => {
+	await assert.rejects(built(action(), { footer: () => null }), /no footer on file/);
+	await assert.rejects(built(action(), { footer: () => ({ ...FOOTER, disclosure: " " }) }), /lacks disclosure/);
+	await assert.rejects(built(action(), { unsubscribe: { base: "http://mail.example.com/unsubscribe", key: LINK_KEY } }), /lacks unsubscribe_url/);
+	const r = await built();
+	const link = unsubscribeLink(UNSUBSCRIBE, LINK_KEY, { business, address: TO });
+	refusedFor(withBody(r, (b) => (b.content[0].value = b.content[0].value.replace(link, "https://mail.example.com/elsewhere"))), /lacks unsubscribe_url/);
+	refusedFor(withBody(r, (b) => (b.content[0].value = b.content[0].value.replace(FOOTER.disclosure, ""))), /lacks disclosure/);
+	refusedFor(withBody(r, (b) => (b.content[0].value = b.content[0].value.replace(FOOTER.postal_address, ""))), /lacks postal_address/);
+	refusedFor(withBody(r, (b) => delete b.headers["List-Unsubscribe-Post"]), /one-click unsubscribe headers/);
+	refusedFor(withBody(r, (b) => b.content.push({ type: "text/html", value: "<p>hi</p>" })), /lacks disclosure/);
+	assert.throws(() => checked(r, action(), { footer: () => null }), /no footer on file/);
+});
+
+test("the check refuses every other change to the send: recipients, sender, headers, tracking, sandbox and key", async () => {
+	const r = await built();
+	refusedFor(withBody(r, (b) => (b.personalizations[0].cc = [{ email: "other@elsewhere.example.net" }])), /goes to/);
+	refusedFor(withBody(r, (b) => b.personalizations[0].to.push({ email: "other@elsewhere.example.net" })), /goes to/);
+	refusedFor(withBody(r, (b) => b.personalizations.push({ to: [{ email: TO }] })), /goes to/);
+	refusedFor(withBody(r, (b) => (b.personalizations[0].custom_args[KEY_ARG] = "key_2")), /goes to/);
+	refusedFor(withBody(r, (b) => (b.from.email = "spoof@elsewhere.example.net")), /not from the business's sender/);
+	refusedFor(withBody(r, (b) => (b.headers["X-SMTPAPI"] = '{"filters":{"bypass_list_management":{"settings":{"enable":1}}}}')), /one-click unsubscribe headers/);
+	refusedFor(withBody(r, (b) => (b.tracking_settings.click_tracking.enable = true)), /tracking on/);
+	refusedFor(withBody(r, (b) => (b.mail_settings.sandbox_mode.enable = true)), /mail settings/);
+	refusedFor(withBody(r, (b) => (b.asm = { group_id: 1 })), /sets asm/);
+	refusedFor(withBody(r, (b) => delete b.tracking_settings), /tracking on/);
+	refusedFor(r, /under its capability/, null);
+	refusedFor(r, /under its capability/, action({ thread: { connector: newId("connector") as ConnectorId, mailbox: "a@x.example.com", message: "m" } }));
+	assert.equal(adapter().check?.({ ...r, method: "GET", path: "/v3/messages", body: null }, null), undefined, "a lookup carries no send");
+});
+
+test("only a new message to a customer, with a subject line, goes through this connector", async () => {
+	await assert.rejects(built(action({ to: { lead: "msg_1" } })), /only a new message to a customer/);
+	await assert.rejects(built(action({ thread: { connector: newId("connector"), mailbox: "a@x.example.com", message: "m" } })), /only a new message to a customer/);
+	await assert.rejects(built(action({ data: ["payment_reference"] })), /data-flow table/);
+	await assert.rejects(built(action(), { sender: () => null }), /no sender address/);
+	await assert.rejects(built(action({ body_sha256: sha256("another body") })), /no body with the approved hash/);
+	const noSubject = "It arrives on Friday.";
+	await assert.rejects(built(action({ body_sha256: sha256(noSubject) }), { body: () => noSubject }), /subject line/);
+	assert.deepEqual(parts("Hi\r\n\r\nthere"), { subject: "Hi", text: "there" });
+	for (const bad of ["Hi\nthere", "\n\nthere", "  \n\nthere", "Hi\n\n  ", `${"x".repeat(201)}\n\nthere`]) assert.equal(parts(bad), null, JSON.stringify(bad));
+});
+
+test("a confirmation body's marker becomes the link signed for its business, customer and body", async () => {
+	const body = confirmationBody("new@customer.example.net");
+	const r = await built(action({ body_sha256: sha256(body) }));
+	const value = (r.body as Record<string, any>).content[0].value as string;
+	assert.ok(!value.includes(CONFIRM_MARKER));
+	assert.ok(value.includes(`\n${confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_1", sha256: sha256(body) })}\n`));
+	assert.ok(value.includes("new@customer.example.net"));
+	assert.equal(checked(r, action({ body_sha256: sha256(body) })), undefined);
+});
+
+test("a confirmation link verifies only as itself, under its own key", () => {
+	const c = { business, customer: "cus_1", sha256: sha256("x") };
+	const token = (url: string) => url.split("/").at(-1) ?? "";
+	const link = token(confirmLink(CONFIRM, LINK_KEY, c));
+	assert.deepEqual(verifyConfirm(LINK_KEY, link), c);
+	assert.equal(verifyConfirm(Buffer.from("another key"), link), null);
+	assert.equal(verifyToken(LINK_KEY, link), null, "a confirmation link is no unsubscribe link");
+	assert.equal(verifyConfirm(LINK_KEY, token(unsubscribeLink(UNSUBSCRIBE, LINK_KEY, { business, address: TO }))), null, "an unsubscribe link is no confirmation link");
+	const [payload, sig] = link.split(".");
+	const other = Buffer.from(JSON.stringify(["confirm", business, "cus_2", c.sha256])).toString("base64url");
+	assert.equal(verifyConfirm(LINK_KEY, `${other}.${sig}`), null);
+	assert.equal(verifyConfirm(LINK_KEY, `${payload}.${"A".repeat(43)}`), null);
+});
+
+test("the transport's sandbox switch refuses a send in the other mode before any request leaves", async () => {
+	const calls: { url: string; init: RequestInit }[] = [];
+	const answer = (status: number, body = "") => async (url: string | URL | globalThis.Request, init?: RequestInit) => {
+		calls.push({ url: String(url), init: init ?? {} });
+		return new Response(body || null, { status });
+	};
+	const live = await built();
+	const sandboxed = await built(action(), { sandbox: true });
+	await assert.rejects(sendgridTransport({ sandbox: true, fetchFn: answer(200) }).send(live), Disallowed);
+	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: answer(202) }).send(sandboxed), Disallowed);
+	assert.equal(calls.length, 0, "nothing left");
+
+	assert.deepEqual(await sendgridTransport({ sandbox: true, fetchFn: answer(200) }).send(sandboxed), { status: 200 });
+	assert.deepEqual(await sendgridTransport({ sandbox: false, fetchFn: answer(202) }).send(live), { status: 202 });
+	const [first] = calls;
+	assert.equal(first?.url, "https://api.sendgrid.com/v3/mail/send");
+	assert.deepEqual([first?.init.method, (first?.init.headers as Record<string, string>).authorization], ["POST", `Bearer ${CREDENTIAL}`]);
+	assert.deepEqual(JSON.parse(String(first?.init.body)), sandboxed.body);
+
+	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: answer(400, '{"errors":[{"message":"bad"}]}') }).send(live), (e: unknown) => e instanceof SendGridError && e.status === 400);
+	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: answer(503, "<html>down</html>") }).send(live), (e: unknown) => e instanceof SendGridError && e.status === 503);
+	await assert.rejects(sendgridTransport({ sandbox: false, fetchFn: async () => Promise.reject(new TypeError("fetch failed")) }).send(live), NoResponse);
+	const s = adapter();
+	await sendgridTransport({ sandbox: false, fetchFn: answer(200, '{"messages":[]}') }).send(requestFor(s.parsed, s.lookup("key_1", action()), CREDENTIAL));
+	assert.equal(calls.at(-1)?.url, "https://api.sendgrid.com/v3/messages?limit=10&query=unique_args%5B'office_key'%5D%3D%22key_1%22");
+});
+
+test("the fake validates a sandbox send with 200 and delivers nothing, and the lookup finds a delivered send by its key", async () => {
+	const fake = new FakeSendGrid(CREDENTIAL);
+	const sandbox = adapter({ sandbox: true });
+	const sent = await sandbox.write(action(), "key_1");
+	assert.deepEqual(sandbox.read(sent, await fake.send(requestFor(sandbox.parsed, sent, CREDENTIAL))), { provider_ref: "sendgrid:key_1", amount_cents: 0 });
+	assert.deepEqual([fake.delivered.length, fake.validated.length], [0, 1]);
+	const look = sandbox.lookup("key_1", action());
+	assert.equal(sandbox.read(look, await fake.send(requestFor(sandbox.parsed, look, CREDENTIAL))), null, "sandbox mode makes no activity");
+
+	const live = adapter();
+	const call = await live.write(action(), "key_2");
+	assert.deepEqual(live.read(call, await fake.send(requestFor(live.parsed, call, CREDENTIAL))), { provider_ref: "sendgrid:key_2", amount_cents: 0 });
+	assert.equal(live.read(call, { status: 200 }), "unknown", "a 200 outside sandbox mode says nothing of a send");
+	const found = live.lookup("key_2", action());
+	assert.deepEqual(live.read(found, await fake.send(requestFor(live.parsed, found, CREDENTIAL))), { provider_ref: "sendgrid:key_2", amount_cents: 0 });
+	assert.deepEqual(fake.delivered.map((m) => [m.to, m.key]), [[[TO], "key_2"]]);
+	assert.throws(() => live.lookup("key with spaces", action()), Disallowed);
+});

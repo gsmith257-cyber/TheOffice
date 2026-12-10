@@ -1,0 +1,34 @@
+{
+	"provider": "sendgrid",
+	"rail": "none",
+	"owner": "gm",
+	"vendor": "Twilio SendGrid, the business's own account, sending from its authenticated domain",
+	"endpoints": ["api.sendgrid.com"],
+	"sdk_version": "none: plain HTTPS against the v3 Web API",
+	"environment": "production",
+	"operations": {
+		"mail.send": { "effect": "write", "method": "POST", "host": "api.sendgrid.com", "path": "/v3/mail/send" },
+		"messages.lookup": { "effect": "read", "method": "GET", "host": "api.sendgrid.com", "path": "/v3/messages", "query": { "query": null, "limit": "10" } }
+	},
+	"data_classes": ["public", "business_internal", "customer_personal"],
+	"auth": { "method": "an API key, sent as a bearer token", "secrets": ["sendgrid/api-key"], "scopes": ["Mail Send", "Email Activity read"] },
+	"automated_access": { "allowed": true, "clause": "https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send", "checked_on": "2026-12-10" },
+	"price": "not read: the builder environment's proxy refuses sendgrid.com/en-us/pricing (10 December 2026). The operator records the plan and the Email Activity history add-on quote at bootstrap.",
+	"rate_limits": "a fixed number of requests per refresh period per endpoint, reported in each answer's X-RateLimit headers; past it the API answers 429",
+	"retry": { "idempotency": true, "lookup": "messages.lookup", "max_landing_seconds": 3600, "key_lifetime_seconds": 2592000 },
+	"approvals": ["mail.send"],
+	"audit_fields": ["provider_ref"],
+	"usage_feed": { "none": "the account is on the owner's SendGrid plan, so there is no per-use subscription to idle out" },
+	"effects_feed": { "operation": "messages.lookup" },
+	"account": { "owner_login": "the owner's SendGrid login", "recovery_email": "an owner address outside the business's sending domain", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": [
+		"the owner creates the business's SendGrid account with the owner's login",
+		"the owner authenticates the business's sending domain, and the sender address on it",
+		"the owner buys the Email Activity history add-on, which the lookup by key needs",
+		"the owner issues an API key with Mail Send and Email Activity read only, never Full Access or Billing Access",
+		"the operator runs the sandbox check in packages/connectors/sendgrid/README.md"
+	],
+	"expiry": "an API key has no expiry; the grant ends when the owner deletes it",
+	"revocation": "the owner deletes the API key in SendGrid's settings",
+	"recovery": "the owner's SendGrid login, with the recovery address outside the sending domain"
+}

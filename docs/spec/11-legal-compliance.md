@@ -53,7 +53,7 @@ Any role can open a case. Policy opens one automatically on a trigger. A case re
 
 PR-14 builds the rules above. These parts of G-48, G-49 and G-51 have no caller yet, or an input that falls short:
 
-- Campaigns. `launchBlockers` is the check a campaign sender asks before a send, and no sender calls it. No campaign can leave today, because the authority refuses every new customer message with `no_sender`. The sender that lifts that refusal calls the gate in the same change.
+- Campaigns. `launchBlockers` is the check a campaign sender asks before a send. A `mail.send` cannot say whether it is a campaign, so since PR-11a the authority asks its `launch` source for every new customer message except a contact's confirmation link, and refuses with `launch_gate` while the source names a blocker. `launchBlockers` takes an offer, and no registry maps a business to its offer yet, so nothing wires that source, and the authority refuses every such message with `launch_gate` until something does.
 - The end of a covering refund. The daily job is the operating loop's case review [cycle](14-operating-loop.md#cycles), which calls `reopenDue` each day with its local day, so a case reopens on its review date in the entity's local time. A G-51 refund that a rejected request left short waits for that reopening. So does a G-51 case decided as covered by another refund request that is later rejected, returned, expired or failed: nothing reopens it when that request ends.
 - The weekly terms check. It needs a terms URL and SHA-256 in each connector manifest, from `packages/core/connector`. `reopenDue` takes the changed source ids.
 - The nightly diffs. Nothing compares the published privacy notice, refund window and shipping times with the live systems yet.

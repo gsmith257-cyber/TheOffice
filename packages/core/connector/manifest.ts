@@ -7,6 +7,11 @@ import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey } from
 export const ENVIRONMENTS = ["development", "production"] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
 
+// The provider that sends a business's new messages, transactional and marketing (docs/spec/08-connectors.md): control
+// resolves a new message to a customer only while the business has a live connector of it, and the executor sends the
+// message through that connector.
+export const NEW_MESSAGE_PROVIDER = "sendgrid";
+
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 

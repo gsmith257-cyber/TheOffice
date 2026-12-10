@@ -1,0 +1,52 @@
+# SendGrid connector
+
+Build plan [PR-11a](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-message-sender). A business's new messages to its customers, transactional and marketing, go through SendGrid's v3 Mail Send from the business's authenticated domain, as [connectors](../../../docs/spec/08-connectors.md#microsoft-365-mail) says. A reply to inbound mail goes through the [Microsoft 365 connector](../m365-mail/README.md). The footer, the unsubscribe link, the data-flow check and the approved-body store are PR-11's, imported from `m365-mail`.
+
+| File | Holds |
+|---|---|
+| `manifest.json` | two operations: `mail.send` (POST `/v3/mail/send`) and `messages.lookup` (GET `/v3/messages`, the Email Activity API), which finds a send by its key. The executor's `guard` refuses every other route. |
+| `sendgrid.ts` | the adapter for a `mail.send` to a customer, and its `check`, which the executor runs on every request it builds, before `provider.called` |
+| `contact.ts` | `recordContact`, as `office_control`: a customer's first address is confirmed, and a later one is `pending` with its confirmation body stored in `mail_body` (G-23). The signed confirmation link, and its endpoint: a GET shows a form, and only a POST confirms. |
+| `transport.ts` | the HTTPS transport, with its sandbox switch |
+| `live-sandbox.ts` | the operator's sandbox check, step 5 below |
+| `fake.ts` | a fake SendGrid account that answers as the documents below say |
+| `sendgrid.unit.test.ts`, `live-sandbox.unit.test.ts` | the adapter, the check, the links and the transport, without a database |
+| `sendgrid.db.test.ts` | the build plan's Result and Unit items through control and the executor, `no_sender`, the launch gate, and gates G-16, G-23 and G-50 |
+
+## What a send can never do
+
+SendGrid's [Mail Send reference](https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send), read on 10 December 2026, lists four `mail_settings` filters that send past a suppression list: `bypass_list_management`, `bypass_spam_management`, `bypass_bounce_management` and `bypass_unsubscribe_management`. The adapter's `check` refuses a send that names any of them, enabled or not, or any other `mail_settings` key that starts with `bypass_`. It also refuses, before the provider call (G-50):
+
+- any top-level key but `personalizations`, `from`, `subject`, `content`, `headers`, `mail_settings` and `tracking_settings`. So `asm`, `send_at`, `batch_id`, `template_id` and the rest never go.
+- `mail_settings` other than sandbox mode as the adapter set it and SendGrid's own footer off.
+- tracking turned on. Click tracking would rewrite the unsubscribe and confirmation links, and subscription tracking adds a link that skips the business's own list.
+- recipients other than the action's one, a key other than the send's own, or a sender other than the business's.
+- headers other than `List-Unsubscribe` and `List-Unsubscribe-Post` with the footer's link (RFC 8058). An `X-SMTPAPI` header cannot carry a bypass filter.
+- content other than one `text/plain` part that carries PR-11's disclosure, postal address and unsubscribe link.
+
+The executor checks `mail_suppression` when it claims the capability, as it does for a reply.
+
+## A new contact
+
+A customer's first address is the contact on file. A later one is recorded `pending`, with `confirmation_sha256`, the hash of its confirmation body (migration 0028). While the latest contact is pending, control lets only that body through, and sends it to the latest confirmed address. The adapter replaces the body's `{{confirm}}` marker with a link signed for the business, the customer and the body's hash. The link uses the unsubscribe key, under its own tag, so neither kind of link passes for the other. Only a POST to the link confirms the contact. The mail host serves it at the `confirm` path beside the unsubscribe route.
+
+## Idempotency
+
+Each send carries its idempotency key in `personalizations[0].custom_args.office_key`. SendGrid accepts a send with 202 and keeps no key of its own, so the executor never resends it. After a lost answer or a 5xx, it looks the send up in Email Activity by `unique_args['office_key']="<key>"` until the manifest's landing bound. Email Activity needs SendGrid's paid history add-on, which keeps 30 days of events. In sandbox mode SendGrid answers 200 and makes no Email Activity event.
+
+## Operator steps
+
+A builder holds no SendGrid key, so the sandbox send is an operator step. Builders run `live-sandbox.ts` against the fake in `live-sandbox.unit.test.ts`.
+
+1. Create the business's SendGrid account with the business's own email, and record that the owner can recover it (`account.owner_recoverable_verified_at`).
+2. Authenticate the business's sending domain (SPF and DKIM), and set the business's sender to an address on it.
+3. Add the Email Activity history add-on. Without it, a send whose answer was lost stays ambiguous until a person checks.
+4. Create an API key with only Mail Send and Email Activity read, and store it in the vault as `sendgrid/api-key`.
+5. Run the sandbox check: `SENDGRID_API_KEY=<key> node packages/connectors/sendgrid/live-sandbox.ts --from <sender> --to <a test address>`. It sends a new message and a confirmation link with sandbox mode on, through a transport that refuses any other send, and passes when SendGrid validates both with 200. SendGrid delivers nothing. Attach its JSON report to the go-live.
+6. Set the connector `live`. Control then stops refusing that business's customer mail with `no_sender`.
+
+## Left open
+
+- The launch gate. `launchBlockers` takes an offer, and no registry maps a business to its offer yet. So control asks `Config.launch` for every new message but a confirmation link, and refuses with `launch_gate` when nothing wires it.
+- Sandbox mode cannot show that DKIM signs the two unsubscribe headers, or how long Email Activity takes to list a send. The first real send shows both. Raise `retry.max_landing_seconds` if the lookup misses it.
+- The price page, `sendgrid.com/en-us/pricing`, was refused by this builder's network on 10 December 2026, so `price` is unread.

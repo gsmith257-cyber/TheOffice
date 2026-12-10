@@ -21,7 +21,7 @@ import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, 
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
-import { disputeWindowProblem, type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
+import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
 import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -164,9 +164,11 @@ export function executor(cfg: Config) {
 	// destination: the adapter sends the action's own fields.
 	function connectorFor(a: Action): Live | undefined {
 		if ("connector" in a) return live.get(a.connector);
-		// A reply goes out through the connector its thread came in through, which must be the business's own.
+		// A reply goes out through the connector its thread came in through, which must be the business's own, and a new
+		// message through the business's live connector of the new-message provider.
 		if (a.kind === "mail.send") {
-			const c = a.thread ? live.get(a.thread.connector) : undefined;
+			if (!a.thread) return [...live.values()].find((c) => c.business === a.business && c.provider === NEW_MESSAGE_PROVIDER);
+			const c = live.get(a.thread.connector);
 			return c?.business === a.business ? c : undefined;
 		}
 		if (a.kind === "purchase") return [...live.values()].find((c) => c.business === a.business && c.provider === a.vendor);
@@ -264,10 +266,13 @@ export function executor(cfg: Config) {
 		...("stop" in a ? { stop: a.stop } : {}),
 	});
 
-	// The request a call sends, with the credential from memory.
-	function request(conn: Live, call: Call): Request {
+	// The request a call sends, with the credential from memory, after the adapter's own check of it for the action it
+	// runs for (null for a call no capability covers).
+	function request(conn: Live, call: Call, action: Action | null): Request {
 		const ref = conn.manifest.auth.secrets[0];
-		return requestFor(conn.manifest, call, (ref && conn.secrets.get(ref)) ?? "");
+		const req = requestFor(conn.manifest, call, (ref && conn.secrets.get(ref)) ?? "");
+		conn.adapter.check?.(req, action);
+		return req;
 	}
 
 	type Running = { p: CapabilityPayload; a: Action; conn: Live };
@@ -387,7 +392,7 @@ export function executor(cfg: Config) {
 		if (!conn) return refuse("no_connector");
 		const effect = conn.manifest.operations[c.operation]?.effect ?? "write";
 		if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
-		const req = request(conn, c);
+		const req = request(conn, c, null);
 		await tx(async (db) => {
 			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) };
 			await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]);
@@ -469,7 +474,7 @@ export function executor(cfg: Config) {
 		if (ACTION_KINDS[a.kind].runbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
 		const bound = conn.manifest.retry.max_landing_seconds * 1000;
 		let call = await conn.adapter.write(a, p.idempotency_key);
-		let req = request(conn, call);
+		let req = request(conn, call, a);
 		let callId: string | null = await called(running, call, req, true);
 		// The write's first call, and what the making call left as this process saw its answer: the id it named, or
 		// `unnamed` when it named none.
@@ -505,7 +510,7 @@ export function executor(cfg: Config) {
 			let next: Call | null;
 			try {
 				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
-				if (next) req = request(conn, next);
+				if (next) req = request(conn, next, a);
 			} catch (e) {
 				if (e instanceof Disallowed) return none("prepared");
 				throw e;
@@ -556,7 +561,7 @@ export function executor(cfg: Config) {
 			unnamed = seen ? seen.unnamed : made ? 0 : 1;
 		}
 		const once = async (call: Call, removes = false): Promise<{ answer: unknown } | null> => {
-			const req = request(run.conn, call);
+			const req = request(run.conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);
@@ -626,7 +631,7 @@ export function executor(cfg: Config) {
 			return { state: "applied", receipt: (await final({ answer: "effect", trigger: ambiguous ? "effect_found" : "effect_confirmed", ...named })).receipt, writes, ...named };
 		};
 		const one = async (call: Step): Promise<unknown> => {
-			const req = request(conn, call);
+			const req = request(conn, call, a);
 			const first = !claimed;
 			const id = await called(run, call, req, first);
 			claimed = true;
@@ -682,7 +687,7 @@ export function executor(cfg: Config) {
 		let unanswered = 0;
 		for (;;) {
 			const call = conn.adapter.lookup(p.idempotency_key, run.a);
-			const req = request(conn, call);
+			const req = request(conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);

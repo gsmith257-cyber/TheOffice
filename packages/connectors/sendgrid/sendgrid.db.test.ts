@@ -1,0 +1,376 @@
+// The SendGrid connector end to end against Postgres and a fake SendGrid: control resolves and approves a new message
+// to a customer, and the executor sends it (build plan PR-11a). Gates G-16, G-23 and G-50.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node --test packages/connectors/sendgrid/sendgrid.db.test.ts
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before } from "node:test";
+import pg from "pg";
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { authority } from "../../control/authority/authority.ts";
+import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
+import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
+import { test } from "../../db/db-test.ts";
+import type { Adapter, Call, Transport } from "../../executor/connector.ts";
+import { executor } from "../../executor/executor.ts";
+import { virtualClock } from "../../executor/fake.ts";
+import { mailHost } from "../../executor/host.ts";
+import { sha256 } from "../m365-mail/mail.ts";
+import { approvedBody } from "../m365-mail/store.ts";
+import { unsubscribeEndpoint } from "../m365-mail/unsubscribe.ts";
+import { confirmationBody, confirmEndpoint, confirmLink, recordContact } from "./contact.ts";
+import { FakeSendGrid } from "./fake.ts";
+import { BYPASS, type Config, MANIFEST, sendgrid } from "./sendgrid.ts";
+
+const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const owner = generateKeyPairSync("ed25519");
+const signing = generateKeyPairSync("ed25519");
+
+let s: Scratch;
+let execPool: pg.Pool;
+before(async () => {
+	s = await scratch("sendgrid");
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	execPool = new pg.Pool({ connectionString: u.toString(), max: 4 });
+});
+after(async () => {
+	await close(execPool);
+	await s.drop();
+});
+
+const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 86_400_000).toISOString() as Instant;
+const T1 = hoursAfter(T0, 1);
+const WEEK = hoursAfter(T0, 24 * 7);
+const OLD = "pat@customer.example.net";
+const NEW = "pat.new@customer.example.net";
+const CREDENTIAL = "fixture-sendgrid-key";
+const BODY = "Your order shipped\n\nIt arrives on Friday.";
+const UNSUBSCRIBE = "https://mail.example.com/unsubscribe";
+const CONFIRM = "https://mail.example.com/confirm";
+const LINK_KEY = Buffer.from("fixture link key, never a real one");
+const FOOTER = { disclosure: "This message was written by an AI agent of Fixture Shop.", postal_address: "Fixture Shop, 1 Example Way, Springfield" };
+const SENDER = { email: "hello@shop.example.com", name: "Fixture Shop" };
+const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "worker", "controller", "compliance", "independent_reviewer"];
+const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+
+// One entity, a business with the given SendGrid connector state (none when null), a role per title with an
+// owner-signed delegation for each agent approver, and customer cus_1 on file at OLD. The launch gate answers
+// `gate.blockers` for every business it is asked about, and remembers each ask.
+async function world(state: string | null = "live") {
+	const entity = newId("legal_entity") as LegalEntityId;
+	const business = newId("business") as BusinessId;
+	const task = newId("task") as TaskId;
+	const tty = newId("task_type");
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, entity]);
+	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
+	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" || t === "worker" ? business : null, t]);
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role.worker]);
+	await openTreasury(s.control, entity);
+	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, T0);
+	const gate = { blockers: [] as string[], asked: [] as BusinessId[] };
+	const launch = async (b: BusinessId) => (gate.asked.push(b), gate.blockers);
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map(), launch });
+	for (const x of TITLES) if (x !== "owner") for (const k of ["spend", "data", "scope"]) ok(await a.delegate(signDocument({ role: role[x], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	const connector = newId("connector") as ConnectorId;
+	if (state) await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', $3)", [connector, business, state]);
+	assert.deepEqual(await recordContact(s.control, { business, customer: "cus_1", address: OLD, at: T0 }), { state: "confirmed", confirmation_sha256: null });
+	// The approved body, which control stores when the message is submitted.
+	await s.control.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict do nothing", [sha256(BODY), BODY, T0]);
+
+	const fake = new FakeSendGrid(CREDENTIAL);
+	const config: Config = { body: approvedBody(execPool), footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, sandbox: false, manifest: DEV };
+	const adapter = sendgrid(config);
+	const draft = (over: Record<string, unknown> = {}) => ({ kind: "mail.send", entity, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: WEEK, ...over });
+	const submit = async (over: Record<string, unknown> = {}) => reason(await a.submit({ requester: role.worker, task, draft: draft(over), at: T1 }));
+
+	// A message approved by the routed approver, with its capability issued at T1.
+	async function approved(over: Record<string, unknown> = {}) {
+		const sub = ok(await a.submit({ requester: role.worker, task, draft: draft(over), at: T1 }));
+		const title = (sub.approvers[0] ?? "gm") as RoleTitle;
+		ok(await a.decide({ request: sub.request, approver: role[title], outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
+		ok(await a.reserve({ request: sub.request, at: T1 }));
+		return { request: sub.request, cap: ok(await a.issue({ request: sub.request, at: T1 })) };
+	}
+
+	async function start(transport: Transport = fake, over: { adapter?: Adapter } = {}) {
+		const ex = executor({
+			pool: execPool,
+			entity,
+			environment: "development",
+			controlKey: signing.publicKey,
+			adapters: new Map([["sendgrid", over.adapter ?? adapter]]),
+			vault: async (_c, ref) => ({ ref, environment: "development", secret: CREDENTIAL }),
+			transport,
+			clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
+			lookupEveryMs: 60_000,
+		});
+		assert.deepEqual((await ex.load()).refused, []);
+		return ex;
+	}
+
+	return { entity, business, role, connector, a, gate, fake, config, adapter, draft, submit, approved, start };
+}
+
+// What each receipt of a request records, in order: the operation, the answer and the lifecycle trigger.
+async function receipts(request: string): Promise<[string, string, string | null][]> {
+	return (await s.admin.query("select result from receipt where action_request = $1 order by xmin::text::bigint", [request])).rows.map((r) => [r.result.operation, r.result.answer, r.result.trigger]);
+}
+const calls = async (request: string): Promise<number> => (await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n;
+const actionOf = async (request: string) => (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
+const contacts = async (business: BusinessId) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = 'cus_1' order by recorded_at", [business])).rows.map((r) => [r.address, r.state]);
+const linkIn = (content: string | undefined, base: string): string => new RegExp(`(${base.replaceAll(".", "\\.")}/\\S+)`).exec(content ?? "")?.[1] ?? assert.fail(`no link under ${base}`);
+
+test("Result: a new message to a customer sends through SendGrid with PR-11's footer, its one-click headers and its key", async () => {
+	const w = await world();
+	const { request, cap } = await w.approved();
+	assert.deepEqual((await actionOf(request)).recipients, [OLD]);
+	assert.deepEqual(w.gate.asked.slice(0, 1), [w.business], "the launch gate was asked");
+	const out = ok(await (await w.start()).execute(cap));
+	assert.equal(out.state, "succeeded");
+	assert.equal(w.fake.delivered.length, 1);
+	const [sent] = w.fake.delivered;
+	const link = linkIn(sent?.content, UNSUBSCRIBE);
+	assert.deepEqual([sent?.to, sent?.from, sent?.subject], [[OLD], SENDER.email, "Your order shipped"]);
+	assert.ok(sent?.content.startsWith(FOOTER.disclosure) && sent.content.includes("It arrives on Friday.") && sent.content.includes(FOOTER.postal_address));
+	assert.deepEqual(sent?.headers, { "List-Unsubscribe": `<${link}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
+	assert.equal(sent?.key, cap.payload.idempotency_key, "the send carries its capability's idempotency key");
+	assert.deepEqual(w.fake.validated, [], "not in sandbox mode");
+	assert.deepEqual(await receipts(request), [["mail.send", "effect", "effect_confirmed"]]);
+	assert.equal(await calls(request), 1);
+});
+
+test("Result: a new contact's confirmation link reaches the old address, and only its POST confirms the new one", async () => {
+	const w = await world();
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	assert.deepEqual(pending, { state: "pending", confirmation_sha256: sha256(confirmationBody(NEW)) });
+	assert.deepEqual(await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW.toUpperCase(), at: T1 }), pending, "the same address again changes nothing");
+	const asked = w.gate.asked.length;
+	const { request, cap } = await w.approved({ body_sha256: pending.confirmation_sha256 });
+	assert.deepEqual((await actionOf(request)).recipients, [OLD], "the link goes to the confirmed address on file, never the new one");
+	assert.equal(w.gate.asked.length, asked, "a confirmation link is no campaign: the launch gate is not asked");
+	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
+	const [sent] = w.fake.delivered;
+	assert.deepEqual([sent?.to, sent?.subject], [[OLD], "Confirm your new email address"]);
+	assert.ok(sent?.content.includes(NEW));
+	const link = linkIn(sent?.content, CONFIRM);
+	assert.equal(link, confirmLink(CONFIRM, LINK_KEY, { business: w.business, customer: "cus_1", sha256: pending.confirmation_sha256 ?? "" }));
+
+	// The link is served on the mail host, beside the unsubscribe route, and goes to control's endpoint.
+	const host = mailHost({
+		notifyPath: "/graph/notify",
+		unsubscribePath: "/unsubscribe",
+		subscriptions: async () => [],
+		wake: async () => {},
+		unsubscribe: (req, at) => unsubscribeEndpoint(s.control, LINK_KEY, req, at),
+		confirm: { path: "/confirm", handle: (req, at) => confirmEndpoint(s.control, LINK_KEY, req, at) },
+		now: () => T1,
+		failed: (e) => assert.fail(String(e)),
+	});
+	const path = new URL(link).pathname;
+	const at = async (method: string, url = path) => (await host({ method, url, body: "" })).page;
+	// A mail gateway that fetches the link to scan it sees the form, and confirms nothing; nor does any other method, a
+	// link for another customer, or one under another key.
+	assert.deepEqual([(await at("GET")).status, (await at("GET")).body.includes('<form method="post">')], [200, true]);
+	for (const m of ["HEAD", "PUT", "DELETE", "OPTIONS"]) assert.equal((await at(m)).status, 405, m);
+	const other = new URL(confirmLink(CONFIRM, LINK_KEY, { business: w.business, customer: "cus_2", sha256: pending.confirmation_sha256 ?? "" })).pathname;
+	const otherKey = new URL(confirmLink(CONFIRM, Buffer.from("another key"), { business: w.business, customer: "cus_1", sha256: pending.confirmation_sha256 ?? "" })).pathname;
+	for (const url of [other, otherKey, `${path}x`]) assert.equal((await at("POST", url)).status, 404, url);
+	assert.equal((await at("POST", path.replace("/confirm/", "/unsubscribe/"))).status, 404, "a confirmation link unsubscribes nobody");
+	assert.deepEqual(await contacts(w.business), [[OLD, "confirmed"], [NEW, "pending"]]);
+	assert.equal(await w.submit(), "contact_pending");
+
+	assert.equal((await at("POST")).status, 200);
+	assert.equal((await at("POST")).status, 200, "a second click changes nothing");
+	assert.deepEqual(await contacts(w.business), [[OLD, "confirmed"], [NEW, "confirmed"]]);
+	const next = await w.approved();
+	assert.deepEqual((await actionOf(next.request)).recipients, [NEW], "mail goes to the new address once it is confirmed");
+	const gated = w.gate.asked.length;
+	assert.equal(await w.submit({ body_sha256: pending.confirmation_sha256 }), "ok");
+	assert.equal(w.gate.asked.length, gated + 1, "nor is the old link's body a confirmation any longer: it asks the launch gate");
+});
+
+test("Unit: a message to a pending contact other than its confirmation link is refused", async () => {
+	const w = await world();
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	const elsewhere = confirmationBody("someone@elsewhere.example.net");
+	await s.control.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict do nothing", [sha256(elsewhere), elsewhere, T1]);
+	for (const over of [{}, { data: ["public"] }, { data: ["business_internal"] }, { body_sha256: sha256(elsewhere) }]) assert.equal(await w.submit(over), "contact_pending", JSON.stringify(over));
+	assert.equal(await w.submit({ body_sha256: pending.confirmation_sha256 }), "ok");
+	// A pending contact with no confirmed one before it has no old address to confirm through: nothing goes.
+	await s.control.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmation_sha256) values ($1, 'cus_2', $2, 'pending', $3, $4)", [w.business, NEW, T1, pending.confirmation_sha256]);
+	assert.equal(await w.submit({ to: { customer: "cus_2" }, body_sha256: pending.confirmation_sha256 }), "contact_pending");
+	// The latest contact decides: a confirmed one recorded after the pending one takes the mail.
+	await s.control.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, 'cus_1', 'pat.newer@customer.example.net', 'confirmed', $2, $2)", [w.business, hoursAfter(T1, 1)]);
+	assert.equal(await w.submit(), "ok");
+	assert.equal(w.fake.received.length, 0);
+});
+
+// The adapter with its write's body changed after it was built, as a faulty or hostile adapter change would.
+const tampered = (a: Adapter, edit: (b: Record<string, any>) => void): Adapter => ({
+	...a,
+	async write(action, key): Promise<Call> {
+		const c = await a.write(action, key);
+		const body = structuredClone(c.body) as Record<string, any>;
+		edit(body);
+		return { ...c, body };
+	},
+});
+
+test("Unit: a send that sets any suppression bypass flag is refused before the provider call", async () => {
+	const w = await world();
+	for (const [k, enable] of [...BYPASS.map((k) => [k, true] as const), ["bypass_list_management", false] as const, ["bypass_some_new_filter", true] as const]) {
+		const { request, cap } = await w.approved();
+		const ex = await w.start(w.fake, { adapter: tampered(w.adapter, (b) => (b.mail_settings[k] = { enable })) });
+		assert.equal(reason(await ex.execute(cap)), "disallowed", `${k} ${enable}`);
+		assert.equal(await calls(request), 0, "no provider.called");
+	}
+	assert.equal(w.fake.received.length, 0, "nothing reached SendGrid");
+});
+
+test("Unit: a body without the footer or the unsubscribe link is refused before the provider call", async () => {
+	const w = await world();
+	const link = (b: Record<string, any>) => /^Unsubscribe: (\S+)$/m.exec(b.content[0].value)?.[1] ?? "";
+	const edits: [string, (b: Record<string, any>) => void][] = [
+		["no unsubscribe link", (b) => (b.content[0].value = b.content[0].value.replace(link(b), "https://mail.example.com/elsewhere"))],
+		["no disclosure", (b) => (b.content[0].value = b.content[0].value.replace(FOOTER.disclosure, ""))],
+		["no postal address", (b) => (b.content[0].value = b.content[0].value.replace(FOOTER.postal_address, ""))],
+		["no one-click header", (b) => delete b.headers["List-Unsubscribe-Post"]],
+		["an html part without them", (b) => b.content.push({ type: "text/html", value: "<p>It arrives on Friday.</p>" })],
+	];
+	for (const [why, edit] of edits) {
+		const { request, cap } = await w.approved();
+		assert.equal(reason(await (await w.start(w.fake, { adapter: tampered(w.adapter, edit) })).execute(cap)), "disallowed", why);
+		assert.equal(await calls(request), 0, why);
+	}
+	const noFooter = sendgrid({ ...w.config, footer: () => null });
+	const { request, cap } = await w.approved();
+	assert.equal(reason(await (await w.start(w.fake, { adapter: noFooter })).execute(cap)), "disallowed");
+	assert.equal(await calls(request), 0);
+	assert.equal(w.fake.received.length, 0, "nothing reached SendGrid");
+});
+
+test("no_sender: refused while the business has no live SendGrid connector, and not once it has one", async () => {
+	const w = await world(null);
+	assert.equal(await w.submit(), "no_sender");
+	assert.equal(await w.submit({ data: ["public"] }), "no_sender");
+	// A connector of another provider, another business's live SendGrid connector, or one not yet live is no sender.
+	const mail = newId("connector") as ConnectorId;
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [mail, w.business]);
+	const other = await world();
+	assert.equal(await other.submit(), "ok");
+	assert.equal(await w.submit(), "no_sender");
+	const connector = newId("connector") as ConnectorId;
+	for (const state of ["proposed", "approved", "tested"]) {
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', $3) on conflict (id) do update set state = $3", [connector, w.business, state]);
+		assert.equal(await w.submit(), "no_sender", state);
+	}
+	await s.admin.query("update connector set state = 'live' where id = $1", [connector]);
+	// This executor has no Microsoft 365 adapter to load.
+	await s.admin.query("update connector set state = 'revoked' where id = $1", [mail]);
+	const { cap } = await w.approved();
+	assert.equal(await w.submit(), "ok");
+	// Revoked after its capability was issued: the executor has no connector to send it through.
+	await s.admin.query("update connector set state = 'revoked' where id = $1", [connector]);
+	assert.equal(await w.submit(), "no_sender");
+	assert.equal(reason(await (await w.start()).execute(cap)), "no_connector");
+	await s.admin.query("update connector set state = 'live' where id = $1", [connector]);
+	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
+	assert.deepEqual(w.fake.delivered.map((m) => m.to), [[OLD]]);
+});
+
+test("a new message leaves only through its own business's SendGrid connector, never another business's of the entity", async () => {
+	const w = await world(null);
+	const sibling = newId("business") as BusinessId;
+	const theirs = newId("connector") as ConnectorId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Sibling')", [sibling, w.entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [theirs, sibling]);
+	assert.equal(await w.submit(), "no_sender", "the sibling's sender is not this business's");
+	const ours = newId("connector") as ConnectorId;
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [ours, w.business]);
+	const { request, cap } = await w.approved();
+	await s.admin.query("update connector set state = 'revoked' where id = $1", [ours]);
+	assert.equal(reason(await (await w.start()).execute(cap)), "no_connector");
+	await s.admin.query("update connector set state = 'live' where id = $1", [ours]);
+	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
+	assert.deepEqual((await s.admin.query("select result ->> 'connector' as c from receipt where action_request = $1", [request])).rows.map((r) => r.c), [ours]);
+});
+
+test("the launch gate: a new message other than a confirmation link is refused while the gate names a blocker, or when control has no gate", async () => {
+	const w = await world();
+	w.gate.blockers = ["no_pass:refund_policy"];
+	assert.equal(await w.submit(), "launch_gate");
+	w.gate.blockers = [];
+	assert.equal(await w.submit(), "ok");
+	const noGate = authority({ pool: s.control, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
+	assert.equal(reason(await noGate.submit({ requester: w.role.worker, task, draft: w.draft(), at: T1 })), "launch_gate");
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	assert.equal(reason(await noGate.submit({ requester: w.role.worker, task, draft: w.draft({ body_sha256: pending.confirmation_sha256 }), at: T1 })), "ok", "a confirmation link needs no gate");
+});
+
+test("G-50: a new message's one-click unsubscribe link writes a suppression row, and the next send is refused before the provider call", async () => {
+	const w = await world();
+	assert.equal(ok(await (await w.start()).execute((await w.approved()).cap)).state, "succeeded");
+	const header = w.fake.delivered[0]?.headers["List-Unsubscribe"] ?? "";
+	const link = header.slice(1, -1);
+	assert.equal(link, linkIn(w.fake.delivered[0]?.content, UNSUBSCRIBE));
+	// The RFC 8058 one-click POST a mailbox provider sends to the header's URL.
+	assert.equal((await unsubscribeEndpoint(s.control, LINK_KEY, { method: "POST", url: link }, T1)).status, 200);
+	assert.deepEqual((await s.admin.query("select address from mail_suppression where business = $1", [w.business])).rows.map((r) => r.address), [OLD]);
+	const next = await w.approved();
+	const received = w.fake.received.length;
+	assert.equal(reason(await (await w.start()).execute(next.cap)), "suppressed");
+	assert.deepEqual([w.fake.received.length, await calls(next.request)], [received, 0]);
+});
+
+test("G-16: a send whose answer was lost, and whose activity shows late, is found by its key exactly once, and never resent", async () => {
+	const w = await world();
+	const { request, cap } = await w.approved();
+	w.fake.lose = 1;
+	w.fake.hidden = 2;
+	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
+	assert.equal(w.fake.delivered.length, 1);
+	assert.deepEqual(
+		w.fake.received.map((r) => r.method),
+		["POST", "GET", "GET", "GET"],
+	);
+	assert.deepEqual(await receipts(request), [
+		["mail.send", "no_response", "result_unknown"],
+		["messages.lookup", "no_effect", null],
+		["messages.lookup", "no_effect", null],
+		["messages.lookup", "effect", "effect_found"],
+	]);
+	assert.equal(await calls(request), 4, "one provider.called per call, each committed before it");
+});
+
+test("a send SendGrid answers with a 5xx is looked up by its key; one it refuses with a 4xx ends with no effect and is never resent", async () => {
+	const w = await world();
+	const late = await w.approved();
+	const fails: Transport = {
+		async send(r) {
+			const answer = await w.fake.send(r);
+			if (r.method === "POST") throw Object.assign(new Error("service unavailable"), { status: 503 });
+			return answer;
+		},
+	};
+	assert.equal(ok(await (await w.start(fails)).execute(late.cap)).state, "succeeded");
+	const sent = (await s.admin.query("select result from receipt where action_request = $1 and result ->> 'operation' = 'mail.send'", [late.request])).rows[0]?.result;
+	assert.deepEqual([sent?.answer, sent?.status, sent?.trigger], ["refused", 503, "result_unknown"]);
+	assert.deepEqual((await receipts(late.request)).at(-1), ["messages.lookup", "effect", "effect_found"]);
+
+	const refused = await w.approved();
+	w.fake.refuse = 400;
+	assert.equal(ok(await (await w.start()).execute(refused.cap)).state, "failed");
+	assert.deepEqual(await receipts(refused.request), [["mail.send", "refused", "no_effect_confirmed"]]);
+	assert.equal(w.fake.delivered.length, 1);
+	assert.equal(w.fake.received.filter((r) => r.method === "POST").length, 2, "never resent");
+});

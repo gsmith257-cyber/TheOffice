@@ -15,7 +15,7 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 		inputSchema: schema({ request: { type: "string" }, decision: { type: "object" } }, ["request", "decision"]),
 	},
 	request_action: {
-		description: "Submit a typed action request for an external effect. A mail.send carries the drafted body; control stores it and the request names its SHA-256.",
+		description: "Submit a typed action request for an external effect. A mail.send carries the drafted body; control stores it and the request names its SHA-256. A new message to a customer starts its body with the subject line, then a blank line.",
 		inputSchema: schema({ draft: { type: "object" }, body: { type: "string" } }, ["draft"]),
 	},
 	consult: { description: "Ask a specialist role a question, or add a question to an open compliance case.", inputSchema: schema({ to: { type: "string" }, question: { type: "string" } }, ["to", "question"]) },

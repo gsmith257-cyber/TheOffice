@@ -50,6 +50,11 @@ export interface Adapter {
 	// The write operations no capability covers, which the executor's `call` may send: a hosted checkout session, which
 	// moves no money. Every other write runs only under a capability.
 	readonly writesWithoutCapability?: readonly string[];
+	// The provider's own rule for a request the executor built, with the action it runs for, or null for a call no
+	// capability covers. The executor runs it on every request before its provider.called row, so a request it throws
+	// Disallowed for never leaves, however the adapter built it: SendGrid's refuses a suppression bypass flag and a body
+	// without its footer (G-50).
+	check?(r: Request, action: Action | null): void;
 }
 
 // One write of a runbook's plan. `restore` is the call that puts back what it changes, as the adapter read it before

@@ -1,8 +1,9 @@
-// The mail connector's two public HTTPS endpoints, served together on one host (build plan PR-09a): PR-11's
-// change-notification webhook at each subscription's notification URL, and its unsubscribe endpoint at the base the
-// adapter's Config.unsubscribe names. A notification is answered first, within Graph's 10 seconds, and the wakes it
-// verified run after, one at a time. The unsubscribe route goes to control's port, which writes mail_suppression as
-// office_control; the executor never writes that table.
+// The mail connectors' public HTTPS endpoints, served together on one host (build plan PR-09a): PR-11's
+// change-notification webhook at each subscription's notification URL, its unsubscribe endpoint at the base the
+// adapter's Config.unsubscribe names, and PR-11a's confirmation endpoint at the base the SendGrid adapter's
+// Config.confirm names. A notification is answered first, within Graph's 10 seconds, and the wakes it verified run
+// after, one at a time. The unsubscribe and confirmation routes go to control's port, which writes mail_suppression and
+// customer_contact as office_control; the executor never writes those tables.
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Instant } from "../core/treasury/keys.ts";
 import { type Subscription, type Wake, webhook } from "../connectors/m365-mail/inbound.ts";
@@ -18,6 +19,8 @@ export type HostConfig<S extends Subscription> = {
 	subscriptions: () => Promise<readonly S[]>;
 	wake: (w: Wake & { subscription: S }) => Promise<unknown>;
 	unsubscribe: (req: { method: string; url: string }, at: Instant) => Promise<Page>;
+	// The path of the SendGrid adapter's Config.confirm, such as /confirm, and its endpoint (sendgrid/contact.ts).
+	confirm?: { path: string; handle: (req: { method: string; url: string }, at: Instant) => Promise<Page> };
 	now: () => Instant;
 	// A wake that threw. Its notification was answered already, so Graph does not resend it; the hourly
 	// mail.subscriptions cycle and the next notification's delta round recover what it missed.
@@ -43,6 +46,7 @@ export function mailHost<S extends Subscription>(cfg: HostConfig<S>): (req: Host
 			return { page: { status: r.status, contentType: r.contentType, body: r.body }, after };
 		}
 		if (url.pathname.startsWith(`${cfg.unsubscribePath}/`)) return { page: await cfg.unsubscribe(req, cfg.now()), after: none };
+		if (cfg.confirm && url.pathname.startsWith(`${cfg.confirm.path}/`)) return { page: await cfg.confirm.handle(req, cfg.now()), after: none };
 		return { page: text(404, "not found"), after: none };
 	};
 }
