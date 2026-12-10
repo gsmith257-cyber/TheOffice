@@ -90,7 +90,11 @@ create trigger worker_lifecycle before update on worker for each row execute fun
 
 -- An assigned allowance never exceeds the part of the layer above it that is unassigned: a holder's non-retired workers
 -- never sum past its allowance on the route, and a director's ventures never sum past its pool. Each check locks the
--- row it sums against first, so two writes for the last of one allowance take turns and the second sees the first.
+-- row it sums against first, so two writes for the last of one allowance take turns, and the second's sum, a statement
+-- of its own, sees the first. That holds only under READ COMMITTED, where each statement reads a snapshot taken after
+-- the lock: under REPEATABLE READ or SERIALIZABLE the sum reads the transaction's first snapshot, which can predate a
+-- write that committed while it waited, and SERIALIZABLE detects no conflict with a READ COMMITTED writer. So a write
+-- that a sum checks runs under READ COMMITTED only, as control's own transactions do.
 create function staffing_fits() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	cap integer;
@@ -100,6 +104,11 @@ begin
 		if new.state = 'retired' then
 			return new;
 		end if;
+	end if;
+	if current_setting('transaction_isolation') <> 'read committed' then
+		raise exception '%: staffing allowances are written under read committed, not %', tg_table_name, current_setting('transaction_isolation') using errcode = '25000';
+	end if;
+	if tg_table_name = 'worker' then
 		select amount_bps into cap from staffing_allowance a where a.entity = new.entity and a.route = new.route
 			and ((new.business is not null and a.holder = 'venture' and a.business = new.business) or (new.department is not null and a.holder = 'department' and a.department = new.department))
 			for update;

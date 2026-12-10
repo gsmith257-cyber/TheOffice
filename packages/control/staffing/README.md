@@ -5,7 +5,7 @@
 | File | Holds |
 |---|---|
 | `staffing.ts` | `staffing(config)`: `assign`, `hire`, `resize`, `retire`, `request`, `input`, `decide` and `retireIdle`; and `retireIdle` and `watchStaffing` for the loop's watchdog |
-| `staffing.db.test.ts` | the build plan's Result and Unit tests, G-38, and two races for the last of an allowance |
+| `staffing.db.test.ts` | the build plan's Result and Unit tests, G-38, two races for the last of an allowance, and the same race for an allowance and a director pool under each isolation level |
 | `mutations.ts` | one planted defect at a time in core, control, authority, the loop and migration 0024; each must fail `staffing.db.test.ts` |
 | [`../../core/staffing/staffing.ts`](../../core/staffing/staffing.ts) | the layers and their sums, `hireRefusal`, `routeRequest`, `raiseFor`, `assignRefusal`, the worker lifecycle table, `isIdle`, `StaffingFacts` and `parseInput` |
 
@@ -24,7 +24,7 @@ Every allowance is basis points of one route's weekly limit, as the runner's `pl
 
 | Rule | core | control | database |
 |---|---|---|---|
-| Workers never sum past their venture's or department's allowance, and ventures never past their director's pool | `hireRefusal`, `assignRefusal` | under the chain heads | `staffing_fits`, which locks the allowance row it sums against, so two writes take turns |
+| Workers never sum past their venture's or department's allowance, and ventures never past their director's pool | `hireRefusal`, `assignRefusal` | under the chain heads | `staffing_fits`, which locks the row it sums against, so two writes take turns and the second's sum sees the first. It refuses a write under any isolation level but READ COMMITTED: under REPEATABLE READ or SERIALIZABLE the sum reads a snapshot from before the lock, and SERIALIZABLE detects no conflict with a READ COMMITTED writer |
 | An allowance never drops below what the layer under it holds | `assignRefusal` (`below_assigned`) | yes | `staffing_fits` |
 | The CEO pool never passes the route's `Workers` share | `assignRefusal`, `raiseFor` | yes | no: the share is a policy number |
 | 5 workers per venture, 8 per department, counting paused ones | `hireRefusal`, `routeRequest` | `workersOf`, and again when an approval hires | no: a policy number |

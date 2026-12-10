@@ -29,6 +29,7 @@ const all: Mutation[] = [
 	{ name: "the database lets workers sum past their allowance", file: DB, from: "if used + new.allowance_bps > coalesce(cap, 0) then", to: "if false then" },
 	{ name: "the database lowers an allowance below its workers", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'staffing allowance %: below", to: "if false then\n\t\t\traise exception 'staffing allowance %: below" },
 	{ name: "two direct writes for the last of an allowance do not take turns", file: DB, from: "a.department = new.department))\n\t\t\tfor update;", to: "a.department = new.department));" },
+	{ name: "the triggers sum under REPEATABLE READ and SERIALIZABLE too", file: DB, from: "if current_setting('transaction_isolation') <> 'read committed' then", to: "if false then" },
 	{ name: "control's staffing transaction skips the chain heads", file: CONTROL, from: '\t\t\tawait c.query(open);\n\t\t\tawait c.query("select lock_chain_heads()");', to: "\t\t\tawait c.query(open);" },
 	// Unit: with no director, a GM's request beyond its allowance routes to the CEO.
 	{ name: "a venture with no director routes to the director", file: CORE, from: "decider: pool !== null && x.need_bps <=", to: "decider: pool === null || x.need_bps <=" },

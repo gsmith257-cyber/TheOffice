@@ -343,3 +343,59 @@ test("concurrency: two direct worker writes for the last of an allowance take tu
 	}
 	assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [300, 100]);
 });
+
+// The triggers' sums read after the row lock taken before them, which READ COMMITTED gives each statement. Under
+// REPEATABLE READ or SERIALIZABLE a transaction reads its first snapshot, which can predate a READ COMMITTED writer's
+// commit, and SERIALIZABLE detects no conflict with a READ COMMITTED writer. So both triggers refuse any other level.
+for (const [level, refused] of [
+	["read committed", [/workers would hold 500 of an allowance of 400 bps/, /director pool \S+ would hold 700 of 500 bps/]],
+	["read uncommitted", [/under read committed, not read uncommitted/, /under read committed, not read uncommitted/]],
+	["repeatable read", [/under read committed, not repeatable read/, /under read committed, not repeatable read/]],
+	["serializable", [/under read committed, not serializable/, /under read committed, not serializable/]],
+] as const)
+	test(`concurrency: under ${level}, a direct write whose transaction began before another's commit passes neither an allowance nor a director pool`, async () => {
+		const w = await world();
+		const first = ok(await w.hire({ allowance_bps: 300 }));
+		const stf = (await s.admin.query("select request from worker where role = $1", [first.worker])).rows[0].request;
+		const roles = [newId("role"), newId("role")] as const;
+		await s.admin.query("insert into role values ($1, $3, 'worker'), ($2, $3, 'worker')", [...roles, w.business]);
+		// A director pool of 500 with one venture holding 300 of it.
+		const director = newId("role");
+		const [v1, v2] = [newId("business"), newId("business")];
+		await s.admin.query("insert into role values ($1, null, 'director')", [director]);
+		await s.admin.query("insert into business (id, entity, name) values ($1, $3, 'V1'), ($2, $3, 'V2')", [v1, v2, w.entity]);
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 500, $4, now())", [w.entity, w.route, director, w.role.ceo]);
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 300, $5, now())", [w.entity, w.route, v1, director, w.role.ceo]);
+		const timed = new pg.Pool({ connectionString: (s.control as unknown as { options: { connectionString: string } }).options.connectionString, max: 2, options: "-c lock_timeout=5000" });
+		const [a, b] = [await timed.connect(), await timed.connect()];
+		// b's transaction reads first, then a commits its write, then b writes for the same last room.
+		const race = async (write: (c: pg.PoolClient) => Promise<unknown>, other: (c: pg.PoolClient) => Promise<unknown>) => {
+			await b.query(`begin isolation level ${level}`);
+			await b.query("select from worker, staffing_allowance limit 1");
+			await other(a);
+			const second = await write(b).then(
+				() => "written",
+				(e: Error) => e.message,
+			);
+			await b.query("rollback");
+			return second;
+		};
+		const worker = (c: pg.PoolClient, role: string) =>
+			c.query("insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'support', '{support.reply}', 'fast', $4, 100, 'active', $5, $6, now())", [role, w.entity, w.business, w.route, w.role.gm, stf]);
+		try {
+			assert.match(await race((c) => worker(c, roles[1]), (c) => worker(c, roles[0])), refused[0]);
+			assert.match(
+				await race(
+					(c) => c.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 200, $5, now())", [w.entity, w.route, v2, director, w.role.ceo]),
+					(c) => c.query("update staffing_allowance set amount_bps = 500 where business = $1", [v1]),
+				),
+				refused[1],
+			);
+		} finally {
+			a.release();
+			b.release();
+			await close(timed);
+		}
+		assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [300, 100]);
+		assert.equal(Number((await s.admin.query("select sum(amount_bps) as n from staffing_allowance where pool = $1", [director])).rows[0].n), 500);
+	});
