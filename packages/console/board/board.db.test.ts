@@ -158,7 +158,7 @@ test("Board: the at-risk grace counts on the objective's time, so a key result d
 	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">refund rate bps<\/span>[\s\S]*?0% of the way, pace 75%<\/p>/);
 });
 
-test("Board: none of the board's or the portfolio's reads scans the event log (SF1, rv1's R22)", async () => {
+test("Board: none of the board's or the portfolio's reads, nor any function they call, reads the event log (SF1, rv1's R22, rv2's N3)", async () => {
 	const reads: { text: string; values: unknown[] | undefined }[] = [];
 	const spy = { query: (text: string, values?: unknown[]) => (reads.push({ text, values }), w.s.admin.query(text, values)) } as unknown as pg.Pool;
 	const at = new Date().toISOString();
@@ -172,6 +172,17 @@ test("Board: none of the board's or the portfolio's reads scans the event log (S
 	assert.equal(reads.length, 8);
 	assert.ok(relations.has("ticket") && relations.has("task"), [...relations].join(", "));
 	assert.ok(!relations.has("event"), [...relations].join(", "));
+	// EXPLAIN cannot see into a function with a SET clause, such as checkout_held(): Postgres does not inline it, so its
+	// body never shows in a plan. So neither the functions the reads call nor the functions those call name `event`.
+	const bodies = new Map<string, string>();
+	for (let texts = reads.map((r) => r.text); texts.length; ) {
+		const names = [...new Set(texts.flatMap((t) => [...t.matchAll(/(\w+)\s*\(/g)].map((m) => m[1]!)))].filter((n) => !bodies.has(n));
+		const found = (await w.s.admin.query("select p.proname, p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any ($1)", [names])).rows;
+		for (const f of found) bodies.set(f.proname, f.prosrc);
+		texts = found.map((f) => f.prosrc);
+	}
+	assert.ok(bodies.has("checkout_held"), [...bodies.keys()].join(", "));
+	for (const [name, body] of bodies) assert.doesNotMatch(body, /\bevent\b/, name);
 });
 
 // Changes the seeded venture, so it runs last.
