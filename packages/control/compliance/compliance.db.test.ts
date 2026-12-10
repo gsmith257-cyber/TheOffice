@@ -307,8 +307,13 @@ test("Lifecycle: no entity opens a case on another entity's business or runs the
 	for (const v of [onceOf(a, { email: { footer: { postal_address: "" } } }), once])
 		await assert.rejects(runLaunchGate(s.control, b.cx, b.receiver, v, "rehearsal_b2", T1), refusedFor("unknown_case"));
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), []);
+	// And while A's case stands open after its review date, B's run cannot decide it.
+	assert.deepEqual(await reopenDue(s.control, a.cx, `${daysAfterT1(30)}T00:00:00.000Z` as Instant, []), [run.case]);
+	await assert.rejects(runLaunchGate(s.control, b.cx, b.receiver, once, "rehearsal_b3", T1), refusedFor("unknown_case"));
+	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), due);
 	assert.equal((await runLaunchGate(s.control, a.cx, a.receiver, once, "rehearsal_a2", T1)).case, run.case, "A's own run works again");
 	assert.deepEqual((await events(a, "case.decided", run.case)).map((d) => d.launch.rehearsal), ["rehearsal_a1", "rehearsal_a2"]);
+	assert.equal((await s.admin.query("select from event where type = 'case.decided' and payload ->> 'case' = $1", [run.case])).rowCount, 2, "no decision on another chain");
 	assert.equal((await openCheckout(s.control, a.receiver, once.offer, order("ord_2"))).ok, true);
 });
 

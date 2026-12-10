@@ -45,9 +45,9 @@ export class CaseRefused extends Error {
 // The calendar day an instant falls on `hours` east of UTC.
 const dayAt = (t: number, hours: number): string => new Date(t + hours * 3_600_000).toISOString().slice(0, 10);
 
-// A human decision on a case referred to `referral.to` at `referral.at`, recorded at `at`: by that person, with a name,
-// on a real calendar day from the day of the referral to the day of the record, each as days anywhere on Earth
-// (UTC-12 and UTC+14), since an entity has no time zone yet.
+// A human decision on a case referred to `referral.to` at `referral.at`, recorded at `at`: by that person, whom
+// referCase took only from REFEREES, with a name, on a real calendar day from the day of the referral to the day of the
+// record, each as days anywhere on Earth (UTC-12 and UTC+14), since an entity has no time zone yet.
 const isHuman = (h: unknown, referral: { to: unknown; at: unknown } | undefined, at: Instant): h is HumanDecision => {
 	const x = h as Record<keyof HumanDecision, unknown> | null | undefined;
 	const on = x?.decided_on;
@@ -55,7 +55,6 @@ const isHuman = (h: unknown, referral: { to: unknown; at: unknown } | undefined,
 	return (
 		!!x &&
 		!!referral &&
-		REFEREES.includes(x.by as Referee) &&
 		x.by === referral.to &&
 		typeof x.name === "string" &&
 		x.name.trim() !== "" &&
