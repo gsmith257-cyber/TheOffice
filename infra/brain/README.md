@@ -27,7 +27,7 @@ So nothing at the storage account stops a third app from mounting `brain-rw`: th
 - any other `.json`, `.bicep` or `.bicepparam` file is under `infra/`, at any depth: the lint does not read it;
 - a template has two keys in one object that differ only in letter case;
 - any container app mounts `brain-rw` other than `control` in `infra/control/main.json`, where the environment's template (PR-18) must define it, or mounts `brain-ro` other than `brain` in `infra/brain/main.json`. An app with an allowed name in another template fails too: apps in other resource groups can share the environment;
-- a nested deployment links its template instead of holding it inline, or a template is in languageVersion 2.0, whose resources are keyed by symbolic name: the lint cannot read either;
+- a nested deployment links its template or gives it as a JSON string, instead of holding it inline as an object, or a template is in languageVersion 2.0, whose resources are keyed by symbolic name: the lint cannot read any of these;
 - any Container Apps job mounts either;
 - `infra/brain` defines a storage other than exactly `brain-rw` and `brain-ro`, or names one by an expression other than `format('{0}/<name>', parameters('...'))`;
 - a template other than `infra/brain` defines `brain-rw` or `brain-ro`, or any storage definition whose share is `brain` or an expression;

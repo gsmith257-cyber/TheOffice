@@ -92,6 +92,7 @@ export function flatten(rs: readonly Resource[], parent?: Resource): Resource[] 
 // A nested deployment's resources are read only when its template is inline and not languageVersion 2.0.
 function deploymentProblems(r: Resource): string[] {
 	const t = r.properties?.template;
+	if (typeof t === "string") return [`deployment ${r.name} gives its template as a string, which the lint cannot read`];
 	if (!t || typeof t !== "object") return [`deployment ${r.name} links its template, which the lint cannot read`];
 	return isSymbolic(t) ? [unreadable(`deployment ${r.name}'s template`, t)] : [];
 }

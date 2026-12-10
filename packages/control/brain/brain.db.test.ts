@@ -539,6 +539,25 @@ test("Unit: a commit that repeats another commit's Event trailer is malformed, a
 	assert.deepEqual(alerts.map((r) => [r.payload.commit, r.payload.errors]), [[again, ["Event repeats another commit's"]], [later, ["Event repeats another commit's"]]]);
 });
 
+test("Unit: a commit whose Event trailer names another event type's id is malformed, and a later write's event is still appended", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const w = (event: string, slug: string): Write => ({ event, type: "claim.proposed", actor: role.gmA, claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/${slug}.md`, scope: A, business: biz.a, act: "propose", from: null, to: "proposed" });
+	const bare = (await git.write(await git.head(), { "junk.txt": "0" }, "a commit with no trailers\n", T0)) as string;
+	assert.deepEqual((await b.replay()).malformed, [bare]);
+	// An alert, whose payload names the commit it is about, and an event whose payload names no commit at all.
+	const alert = (await s.admin.query("select id from event where type = 'brain.commit_malformed' and payload ->> 'commit' = $1", [bare])).rows[0].id as string;
+	const other = newId("event");
+	await s.control.query("select append_event($1, 'watchdog.alert', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), '{}'::jsonb)", [other, entity]);
+	const forged = (await git.write(bare, { "junk.txt": "1" }, messageOf(w(alert, "forged")), T0)) as string;
+	const foreign = (await git.write(forged, { "junk.txt": "2" }, messageOf(w(other, "foreign")), T0)) as string;
+	const good = w(newId("event"), "good");
+	await git.write(foreign, { "junk.txt": "3" }, messageOf(good), T0);
+	assert.deepEqual(await b.replay(), { events: [good.event], malformed: [forged, foreign] });
+	const typeOf = async (id: string) => (await s.admin.query("select type from event where id = $1", [id])).rows.map((r) => r.type);
+	assert.deepEqual([await typeOf(alert), await typeOf(other)], [["brain.commit_malformed"], ["watchdog.alert"]], "both events stay as they were");
+});
+
 test("Unit: a ref lock held for over a minute comes back locked, writes nothing, and the write lands once the lock is cleared", async () => {
 	const { b, dir } = await setup();
 	const git = repo(dir);

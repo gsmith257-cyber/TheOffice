@@ -282,6 +282,13 @@ test("G-26: letter case, a second app with an allowed name, a linked template an
 	for (const r of brain.resources) if (r.type === "Microsoft.Storage/storageAccounts") Object.assign(r, { type: "microsoft.storage/storageaccounts" }).properties.allowSharedKeyAccess = true;
 	for (const r of brain.resources) if (r.name === "brain") Object.assign(r, { type: "Microsoft.app/containerApps" }).properties.configuration.ingress.external = true;
 	assert.deepEqual(lint({ [B]: brain }), [`${B}: the brain's storage account allows shared keys`, `${B}: the brain worker's ingress is not internal`]);
+	const renamed = structuredClone(all[B]) as { resources: (Resource & { properties: Record<string, any> })[] };
+	for (const r of renamed.resources) if (r.name === "brain") {
+		r.name = "Brain";
+		r.properties.configuration.ingress.external = true;
+		r.properties.template.containers[0].args.push("--no-auth");
+	}
+	assert.deepEqual(lint({ [B]: renamed }), [`${B}: the brain worker's ingress is not internal`, `${B}: the brain worker runs with --no-auth`], "the worker named Brain is the same app");
 	// Each allowed mount is one app in one template.
 	assert.deepEqual(runner(app("control", "brain-rw")), [`${R}: control mounts brain-rw`], "control's name in another template");
 	assert.deepEqual(runner(app("brain", "brain-ro")), [`${R}: brain mounts brain-ro`], "the worker's name in another template");
@@ -290,6 +297,8 @@ test("G-26: letter case, a second app with an allowed name, a linked template an
 	assert.deepEqual(lint({ [C]: { resources: [app("control", "brain-ro")] } }), [`${C}: control mounts brain-ro`]);
 	// A template the lint cannot read fails by name.
 	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "linked", properties: { mode: "Incremental", templateLink: { uri: "https://example.invalid/runner.json" } } }), [`${R}: deployment linked links its template, which the lint cannot read`]);
+	// ARM takes a nested template as an object or as a JSON string (Microsoft.Resources/deployments reference).
+	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "s", properties: { template: JSON.stringify({ resources: [app("runner", "brain-rw")] }) } }), [`${R}: deployment s gives its template as a string, which the lint cannot read`]);
 	assert.deepEqual(lint({ [R]: { languageVersion: "2.0", resources: { r: app("runner", "brain-rw") } } }), [`${R}: the template is languageVersion 2.0, whose resources the lint cannot read`]);
 	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "n", properties: { template: { languageVersion: "2.0", resources: { r: app("runner", "brain-rw") } } } }), [`${R}: deployment n's template is languageVersion 2.0, whose resources the lint cannot read`]);
 	// An account that leaves publicNetworkAccess out has its public endpoint on.
