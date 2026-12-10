@@ -84,6 +84,7 @@ test("the scope table: a venture's roles and the CEO read it, another business's
 	assert.equal(mayAuthor(reader("gm", bizA), venture), true);
 	assert.equal(mayAuthor(reader("gm", bizB), venture), false);
 	assert.equal(mayVerify(reader("director", bizA), venture), true);
+	assert.equal(mayVerify(reader("director", bizB), venture), false, "another business's director");
 	assert.equal(mayVerify(reader("gm", bizA), venture), false, "a GM's claims are verified above it");
 	assert.equal(mayVerify(reader("independent_reviewer"), portfolio), true);
 	assert.equal(mayVerify(reader("ceo"), portfolio), false, "the CEO publishes portfolio/ and never verifies it");
