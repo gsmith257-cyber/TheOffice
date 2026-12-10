@@ -396,16 +396,14 @@ export function brain(cfg: Config) {
 		// The commit each event id belongs to: the one its appended event names, else the first commit that names it.
 		const ids = log.flatMap(({ r }) => (r.ok ? [r.value.event] : []));
 		const owner = new Map<string, string | null>((await pool.query("select id, payload ->> 'commit' as commit from event where id = any($1)", [ids])).rows.map((e) => [e.id, e.commit]));
-		const appended = new Set(owner.keys());
 		const writes: { w: Write; commit: string }[] = [];
 		const bad: { commit: string; errors: string[] }[] = [];
 		for (const { commit, r } of log) {
 			if (!r.ok) bad.push({ commit, errors: r.errors });
-			else if (owner.has(r.value.event) && owner.get(r.value.event) !== commit) bad.push({ commit, errors: ["Event repeats another commit's"] });
-			else if (!appended.has(r.value.event)) {
+			else if (!owner.has(r.value.event)) {
 				owner.set(r.value.event, commit);
 				writes.push({ w: r.value, commit });
-			}
+			} else if (owner.get(r.value.event) !== commit) bad.push({ commit, errors: ["Event repeats another commit's"] });
 		}
 		const alerts = bad.map((x) => [alertId(x.commit), x] as const);
 		const have = new Set((await pool.query("select id from event where id = any($1)", [alerts.map(([id]) => id)])).rows.map((r) => r.id));
