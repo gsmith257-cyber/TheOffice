@@ -642,7 +642,9 @@ test("Unit: a role past its open-task cap by mail the connector opened has the c
 	const gm = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
 	const tty = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'mail.inbound', 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type")])).rows[0].id;
-	const now = Date.now();
+	// 20:00 in Denver is the next day in UTC, so the alert's day is the control plane's.
+	const now = zoned(dayOf(Date.now(), TZ), "20:00", TZ);
+	assert.notEqual(dayOf(now, TZ), dayOf(now, "UTC"));
 	const caps = async (t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "caps").map((a) => [a.key, a.to.map((x) => x.title)]);
 	const tasks: string[] = [];
 	const mail = async () => {
