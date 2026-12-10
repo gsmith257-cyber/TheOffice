@@ -98,9 +98,10 @@ export async function confirmEndpoint(pool: pg.Pool, key: Buffer, req: { method:
 	if (req.method === "GET") return { status: 200, contentType: "text/html; charset=utf-8", body: FORM };
 	const posted = await tx(pool, async (db): Promise<Posted> => {
 		await db.query("select lock_chain_heads()");
-		const latest = (await db.query(`select seq, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
+		const latest = (await db.query(`select seq, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
 		if (latest?.confirmation_sha256 === c.sha256) {
-			if (latest.state === "pending") await db.query("update customer_contact set state = 'confirmed', confirmed_at = $2 where seq = $1", [latest.seq, at]);
+			// Only a pending row changes, so a POST that read the row before another confirmed it rewrites nothing.
+			await db.query("update customer_contact set state = 'confirmed', confirmed_at = $2 where seq = $1 and state = 'pending'", [latest.seq, at]);
 			return "confirmed";
 		}
 		const named = await db.query("select from customer_contact where business = $1 and customer = $2 and confirmation_sha256 = $3", [c.business, c.customer, c.sha256]);

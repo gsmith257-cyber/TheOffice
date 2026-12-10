@@ -242,8 +242,23 @@ test("Unit: a message to a pending contact other than its confirmation link is r
 });
 
 // The confirmation endpoint's answer to a POST of the link a customer's contact was recorded with.
-const confirmByPost = async (business: BusinessId, customer: string, recorded: { confirmation_sha256: string | null }, at: Instant) =>
-	(await confirmEndpoint(s.control, LINK_KEY, { method: "POST", url: new URL(confirmLink(CONFIRM, LINK_KEY, { business, customer, sha256: recorded.confirmation_sha256 ?? "" })).pathname }, at)).status;
+const confirmByPost = async (business: BusinessId, customer: string, recorded: { confirmation_sha256: string | null }, at: Instant, pool: pg.Pool = s.control) =>
+	(await confirmEndpoint(pool, LINK_KEY, { method: "POST", url: new URL(confirmLink(CONFIRM, LINK_KEY, { business, customer, sha256: recorded.confirmation_sha256 ?? "" })).pathname }, at)).status;
+
+// A race's own control pool, whose lock waits end, so a lost race fails rather than hangs.
+const racingPool = () => {
+	const u = new URL(s.url);
+	u.username = "office_control";
+	return new pg.Pool({ connectionString: u.toString(), max: 4, options: "-c lock_timeout=10s" });
+};
+// Waits until n control sessions wait on a lock.
+async function untilWaiting(n: number, what: string): Promise<void> {
+	for (let i = 0; ; i++) {
+		if ((await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'")).rows[0].n >= n) return;
+		if (i === 500) assert.fail(`${what} never waited`);
+		await new Promise((r) => setTimeout(r, 20));
+	}
+}
 
 test("G-23: a pending contact's link goes to the latest confirmed address, not an older one", async () => {
 	const w = await world();
@@ -377,29 +392,59 @@ test("G-23: recordContact answers the latest contact as control routes mail, at 
 
 test("G-23: two first contacts given at once: one is the contact on file, and the other waits for its link", async () => {
 	const w = await world();
-	// The race's own pool, whose lock waits end, so a lost race fails rather than hangs.
-	const u = new URL(s.url);
-	u.username = "office_control";
-	const racing = new pg.Pool({ connectionString: u.toString(), max: 4, options: "-c lock_timeout=10s" });
+	const racing = racingPool();
 	// SHARE on customer_contact lets a call read the table but not insert, so neither call can insert before both have
 	// had their chance to read it.
 	const hold = await s.admin.connect();
-	const waiting = async (): Promise<number> =>
-		(await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'")).rows[0].n;
 	try {
 		await hold.query("begin");
 		await hold.query("lock table customer_contact in share mode");
 		const both = Promise.all(["a@customer.example.net", "b@customer.example.net"].map((address) => recordContact(racing, { business: w.business, customer: "cus_2", address, at: T1 })));
-		for (let i = 0; (await waiting()) < 2; i++) {
-			if (i === 500) assert.fail("the two calls never both waited");
-			await new Promise((r) => setTimeout(r, 20));
-		}
+		await untilWaiting(2, "the two calls");
 		await hold.query("commit");
 		assert.deepEqual((await both).map((r) => r.state).sort(), ["confirmed", "pending"]);
 	} finally {
 		hold.release();
 		await close(racing);
 	}
+});
+
+// rv2's E2: the update confirms only a pending row, so a second POST that read the row before the first committed
+// cannot rewrite confirmed_at, with or without the chain heads' lock.
+test("G-23: two POSTs of one link confirm its contact once, at the first POST's time", async () => {
+	const w = await world();
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	const racing = racingPool();
+	// A row lock on the pending contact holds the first POST's update, and the second POST queues behind the first.
+	const hold = await s.admin.connect();
+	try {
+		await hold.query("begin");
+		await hold.query("select from customer_contact where business = $1 and address = $2 for update", [w.business, NEW]);
+		const first = confirmByPost(w.business, "cus_1", pending, hoursAfter(T1, 1), racing);
+		await untilWaiting(1, "the first POST");
+		const second = confirmByPost(w.business, "cus_1", pending, hoursAfter(T1, 2), racing);
+		await untilWaiting(2, "the second POST");
+		await hold.query("commit");
+		assert.deepEqual(await Promise.all([first, second]), [200, 200]);
+	} finally {
+		hold.release();
+		await close(racing);
+	}
+	const rows = (await s.admin.query("select state, confirmed_at from customer_contact where business = $1 and address = $2", [w.business, NEW])).rows;
+	assert.deepEqual(rows.map((r) => [r.state, r.confirmed_at.toISOString()]), [["confirmed", hoursAfter(T1, 1)]]);
+});
+
+// The chain heads' lock also carries the write freeze around a restore: no external write goes until verification passes.
+test("G-23: a POST while writes are frozen confirms nothing", async () => {
+	const w = await world();
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	await s.admin.query("update write_freeze set frozen = true");
+	try {
+		await assert.rejects(confirmByPost(w.business, "cus_1", pending, T1), /writes are frozen/);
+	} finally {
+		await s.admin.query("update write_freeze set frozen = false");
+	}
+	assert.deepEqual(await contacts(w.business), [[OLD, "confirmed"], [NEW, "pending"]]);
 });
 
 // The adapter with its write's body changed after it was built, as a faulty or hostile adapter change would.
