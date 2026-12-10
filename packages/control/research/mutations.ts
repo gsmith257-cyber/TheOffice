@@ -166,6 +166,18 @@ const all: Mutation[] = [
 	{ name: "a cut keeps only the code points of its first n units", file: M, from: "s.slice(0, 2 * n)", to: "s.slice(0, n)" },
 	{ name: "rv2-6 an archive reason is not cut at 500", file: R, from: "cut(r.reason.trim(), 500)", to: "r.reason.trim()" },
 	{ name: "rv2-7 an import's archived reason is not cut at 500", file: M, from: "return why === null ? null : cut(why, 500);", to: "return why;" },
+	{ name: "an option may hold an unknown key", file: C, from: "\tif (extra !== undefined) return bad(extra);\n", to: "" },
+	{ name: "an option's cases may hold an unknown case", file: C, from: "\tif (extraCase !== undefined) return bad(`cases.${extraCase}`);\n", to: "" },
+	{ name: "a case may hold an unknown field", file: C, from: "return extra === undefined ? { cash_cents", to: "return true ? { cash_cents" },
+	{ name: "an option's research costs may hold an unknown field", file: C, from: "\tif (extraCost !== undefined) return bad(`research.${extraCost}`);\n", to: "" },
+	{
+		name: "an option is returned as given, not rebuilt",
+		file: C,
+		from: "if (r === undefined) return { ok: true, value: option };",
+		to: "if (r === undefined) return { ok: true, value: raw as Option };",
+		also: { from: "return { ok: true, value: { ...option, research: { test_cost_cents: r.test_cost_cents, prevented_commitment_cents: r.prevented_commitment_cents } } };", to: "return { ok: true, value: raw as Option };" },
+		equivalent: "every key of the option is checked at every level, so the given option and the rebuilt one hold the same fields",
+	},
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

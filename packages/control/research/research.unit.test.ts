@@ -256,6 +256,19 @@ test("a capital memo takes an array of at most 100 options, each subject once, a
 	assert.deepEqual(parseOptions([options[0], options[1], options[0]]), { ok: false, reason: "invalid_option", field: "options[2].subject" });
 });
 
+test("an option holds only its known fields: an unknown key at any level is refused by its path, however deep its value", () => {
+	const o = { ...option("biz_01JF0000000000000000000000", 1_000, 0, 2_000, 0), research: { test_cost_cents: 100, prevented_commitment_cents: 5_000 } };
+	assert.deepEqual(parseOptions([o]), { ok: true, value: [o] });
+	const refused = (field: string) => ({ ok: false, reason: "invalid_option", field: `options[0].${field}` });
+	assert.deepEqual(parseOptions([{ ...o, junk: { note: "x".repeat(10_000) } }]), refused("junk"));
+	assert.deepEqual(parseOptions([{ ...o, cases: { ...o.cases, worst: o.cases.low } }]), refused("cases.worst"));
+	assert.deepEqual(parseOptions([{ ...o, cases: { ...o.cases, low: { ...o.cases.low, note: "" } } }]), refused("cases.low.note"));
+	assert.deepEqual(parseOptions([{ ...o, research: { ...o.research, note: "" } }]), refused("research.note"));
+	// 20,000 nested arrays overflowed the stack when the filing serialized the option. Now the key is refused first.
+	const deep = JSON.parse(`${"[".repeat(20_000)}${"]".repeat(20_000)}`);
+	assert.deepEqual(parseOptions([{ ...o, junk: deep }]), refused("junk"));
+});
+
 test("the ranking orders options by expected cash per dollar committed, with holding cash among them", () => {
 	// Expected cash: a 7,500 on 5,000 (1.5 per dollar), b 10,000 on 20,000 (0.5), c -2,500 on 10,000 (below holding cash).
 	const a = option("idea_01JF000000000000000000000A", 5_000, 0, 5_000, 20_000);

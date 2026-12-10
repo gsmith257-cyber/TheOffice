@@ -102,8 +102,10 @@ contribution to date from the ledger's postings to accounts 4000 to 5400, and th
 all of them in one read-only `repeatable read` transaction, so they agree with each other, and writes nothing.
 
 The options are an array of at most 100, and the CEO's ranking an array of subjects: anything else is refused
-(`invalid_option`). Each option names its subject once, and a second option for the same subject is refused (`invalid_option`). A
-subject is an idea in Pitch or an `operating` venture, since expansion is a tranche release on an `operating` venture
+(`invalid_option`). Each option names its subject once, and a second option for the same subject is refused
+(`invalid_option`). An option holds only its fields: an unknown key at any level is refused (`invalid_option`, naming
+its path), and control rebuilds each option from the fields it checked, so the memo holds nothing else. A subject is
+an idea in Pitch or an `operating` venture, since expansion is a tranche release on an `operating` venture
 ([venture lifecycle](../../../docs/spec/03-domain-model.md#venture-lifecycle)). An unknown subject is refused
 (`unknown_subject`), an idea in any other stage (`not_in_pitch`), and a venture in any other state (`not_current`), in
 the draft and again in the filing.

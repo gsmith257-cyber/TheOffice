@@ -27,25 +27,45 @@ export type Flag = "exceeds_free_cash" | "live_pilot_limit";
 export type Ranked = { subject: string; commitment_cents: number; expected_cents: number; flags: Flag[] };
 export type CapitalReason = "invalid_option" | "unknown_subject" | "not_in_pitch" | "not_current" | "not_permitted" | "hold_cash_missing" | "out_of_order" | "stale_review";
 
-const int = (v: unknown, min: number) => Number.isSafeInteger(v) && (v as number) >= min;
+const int = (v: unknown, min: number): v is number => Number.isSafeInteger(v) && (v as number) >= min;
+// The first key of o that is not one of keys.
+const stray = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).find((k) => !keys.includes(k));
 
+// A case, rebuilt from its two fields, or the path to refuse.
+function parseCase(c: unknown, at: string): Case | string {
+	if (!isObject(c) || !int(c.cash_cents, Number.MIN_SAFE_INTEGER) || !int(c.probability_bps, 0)) return at;
+	const extra = stray(c, ["cash_cents", "probability_bps"]);
+	return extra === undefined ? { cash_cents: c.cash_cents, probability_bps: c.probability_bps } : `${at}.${extra}`;
+}
+
+// An option holds its known fields and nothing else: an unknown key at any level is refused by its path. The option is
+// rebuilt from the checked fields, so the memo and the forecast archive hold only what control checked.
 export function parseOption(raw: unknown, i: number): Result<Option, CapitalReason> {
 	const bad = (field: string): Result<Option, CapitalReason> => ({ ok: false, reason: "invalid_option", field: `options[${i}].${field}` });
 	if (!isObject(raw)) return bad("");
+	const extra = stray(raw, ["subject", "commitment_cents", "cases", "max_cash_at_risk_cents", "next_evidence_days", "research"]);
+	if (extra !== undefined) return bad(extra);
 	if (typeof raw.subject !== "string" || !(parseId("idea", raw.subject).ok || parseId("business", raw.subject).ok)) return bad("subject");
 	if (!int(raw.commitment_cents, 1)) return bad("commitment_cents");
 	if (!isObject(raw.cases)) return bad("cases");
-	let total = 0;
-	for (const k of ["low", "base", "high"] as const) {
-		const c = raw.cases[k];
-		if (!isObject(c) || !int(c.cash_cents, Number.MIN_SAFE_INTEGER) || !int(c.probability_bps, 0)) return bad(`cases.${k}`);
-		total += c.probability_bps as number;
-	}
-	if (total !== 10_000) return bad("cases");
+	const extraCase = stray(raw.cases, ["low", "base", "high"]);
+	if (extraCase !== undefined) return bad(`cases.${extraCase}`);
+	const low = parseCase(raw.cases.low, "cases.low");
+	if (typeof low === "string") return bad(low);
+	const base = parseCase(raw.cases.base, "cases.base");
+	if (typeof base === "string") return bad(base);
+	const high = parseCase(raw.cases.high, "cases.high");
+	if (typeof high === "string") return bad(high);
+	if (low.probability_bps + base.probability_bps + high.probability_bps !== 10_000) return bad("cases");
 	if (!int(raw.max_cash_at_risk_cents, 0)) return bad("max_cash_at_risk_cents");
 	if (!int(raw.next_evidence_days, 1)) return bad("next_evidence_days");
-	if (raw.research !== undefined && !(isObject(raw.research) && int(raw.research.test_cost_cents, 0) && int(raw.research.prevented_commitment_cents, 0))) return bad("research");
-	return { ok: true, value: raw as Option };
+	const option: Option = { subject: raw.subject, commitment_cents: raw.commitment_cents, cases: { low, base, high }, max_cash_at_risk_cents: raw.max_cash_at_risk_cents, next_evidence_days: raw.next_evidence_days };
+	const r = raw.research;
+	if (r === undefined) return { ok: true, value: option };
+	if (!isObject(r) || !int(r.test_cost_cents, 0) || !int(r.prevented_commitment_cents, 0)) return bad("research");
+	const extraCost = stray(r, ["test_cost_cents", "prevented_commitment_cents"]);
+	if (extraCost !== undefined) return bad(`research.${extraCost}`);
+	return { ok: true, value: { ...option, research: { test_cost_cents: r.test_cost_cents, prevented_commitment_cents: r.prevented_commitment_cents } } };
 }
 
 // The options in order, at most 100, one per subject: the ranking and the CEO's filed order name an option by its

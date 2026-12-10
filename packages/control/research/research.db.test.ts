@@ -203,6 +203,24 @@ test("a capital memo whose options or ranking is not an array, or whose ranking 
 	assert.deepEqual(await fileCapitalMemo(s.control, ceo, operating, { options, ranking, review: null }, T1), { ok: false, reason: "invalid_option", field: "ranking" });
 });
 
+test("a capital option with an unknown field is refused, so neither the memo nor the forecast archive holds one", async () => {
+	const { w: c, ceo: boss } = await company();
+	const biz = await venture(c.entity);
+	const good = pitch(biz, 1_000, 0, 2_000, 0);
+	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, [good], T1));
+	const filing = { ranking: memo.ranking.map((o) => o.subject), review: memo.review?.event ?? null };
+	const junk = { note: "x".repeat(10_000) };
+	// 20,000 nested arrays overflowed the stack when the filing serialized the option.
+	const deep = JSON.parse(`${"[".repeat(20_000)}${"]".repeat(20_000)}`);
+	for (const value of [junk, deep]) {
+		const options = [{ ...good, junk: value }];
+		assert.deepEqual(await draftCapitalMemo(s.control, c.entity, operating, options, T1), { ok: false, reason: "invalid_option", field: "options[0].junk" });
+		assert.deepEqual(await fileCapitalMemo(s.control, boss, operating, { options, ...filing }, T1), { ok: false, reason: "invalid_option", field: "options[0].junk" });
+	}
+	assert.equal(await count("event where entity = $1 and type = 'capital.memo'", [c.entity]), 0);
+	assert.equal(await count("forecast where entity = $1 and kind = 'capital'", [c.entity]), 0);
+});
+
 test("a capital option for an idea needs the idea in Pitch: options come from Pitch or from expanding a venture", async () => {
 	const { w: c, lead: l } = await company();
 	const screened = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 })).idea;
