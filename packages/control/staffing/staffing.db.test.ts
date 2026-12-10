@@ -536,6 +536,25 @@ test("director routing: a supervised venture's request on a route where it holds
 	assert.deepEqual(await rowsOf(v.b, w.route, r2, r3), [[0, dA, 100], [1, dA, 350], [2, dA, 20]]);
 });
 
+test("one supervisor: the CEO pool is no supervisor: a venture with CEO-pool allowance on one route joins a director's pool on another, through control and by direct SQL", async () => {
+	const w = await world();
+	const dA = await director(w);
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 300, at: T0 }));
+	const r2 = await route2(w, "s", [dA]);
+	const [v, u] = [await venture(w, "CeoRow"), await venture(w, "CeoRowSql")];
+	for (const b of [v.b, u.b]) ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: b, pool: null }, route: w.route, amount_bps: 100, at: T0 }));
+	// Through control, naming dA's pool on route 2 moves the venture: it joins dA there and brings its CEO-pool 100 on
+	// route 1 along.
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dA }, route: r2, amount_bps: 50, at: T0 }));
+	assert.deepEqual(await rowsOf(v.b, w.route, r2), [[0, dA, 100], [1, dA, 50]]);
+	// Past control, a row in dA's pool on route 2 beside a CEO-pool row on route 1 names one director, and commits.
+	await s.control.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 50, $5, now())", [w.entity, r2, u.b, dA, w.role.ceo]);
+	assert.deepEqual(await rowsOf(u.b, w.route, r2), [[0, null, 100], [1, dA, 50]]);
+	// Taking a venture back to the CEO pool is a move too: past control, only a write the CEO set makes it.
+	await assert.rejects(s.control.query("update staffing_allowance set pool = null, set_by = $2 where business = $1 and route = $3", [v.b, dA, r2]), /only the CEO puts a venture in a director's pool or moves it/);
+	assert.deepEqual(await rowsOf(v.b, w.route, r2), [[0, dA, 100], [1, dA, 50]]);
+});
+
 test("director routing: a request filed under the venture's old pool is refused when approved, and can still be rejected", async () => {
 	const w = await world();
 	const [dA, dB] = [await director(w), await director(w)];
@@ -554,6 +573,14 @@ test("director routing: a request filed under the venture's old pool is refused 
 	ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: { outcome: "rejected", reason: "the venture moved pools" }, at: T0 }));
 	assert.deepEqual([await v.amount(), await pool(dA), await pool(dB)], [{ amount_bps: 100, pool: dB }, 300, 300]);
 	assert.deepEqual((await decidedOf(w, filed.action_request)).map((e) => [e.outcome, e.applied]), [["rejected", null]]);
+	// A request filed in the CEO pool is refused the same way once the CEO puts its venture in a director's pool.
+	const u = await venture(w, "Joined");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: u.b, pool: null }, route: w.route, amount_bps: 50, at: T0 }));
+	const asked = ok(await u.raise(10));
+	assert.equal(asked.decider, "ceo");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: u.b, pool: dA }, route: w.route, amount_bps: 50, at: T0 }));
+	ok(await answer(w, asked.request));
+	assert.equal(reason(await w.a.decide({ request: asked.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "pool_moved");
 });
 
 test("director routing: only the venture's pool director decides its request, by authority and the database", async () => {
@@ -699,6 +726,25 @@ test("isolation: on sessions that default to REPEATABLE READ, staffing's own com
 		assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [100]);
 	} finally {
 		await close(rr);
+	}
+});
+
+test("isolation: a decision inside a caller's SERIALIZABLE or REPEATABLE READ transaction, on a READ COMMITTED session, is refused not_read_committed, and the caller's transaction goes on", async () => {
+	const w = await world();
+	for (const level of ["serializable", "repeatable read"]) {
+		const filed = ok(await w.request({ allowance_bps: 700 }));
+		ok(await answer(w, filed.request));
+		const c = await s.control.connect();
+		try {
+			await c.query(`begin isolation level ${level}`);
+			assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 }, c)), "not_read_committed");
+			assert.equal((await c.query("select 1 as one")).rows[0].one, 1);
+			await c.query("commit");
+		} finally {
+			c.release();
+		}
+		assert.equal(Number((await s.admin.query("select count(*) as n from decision where action_request = $1", [filed.action_request])).rows[0].n), 0);
+		assert.deepEqual(await w.workers(), []);
 	}
 });
 

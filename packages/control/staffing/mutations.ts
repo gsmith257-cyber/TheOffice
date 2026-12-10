@@ -140,6 +140,19 @@ const all: Mutation[] = [
 	{ name: "G3 a supervised venture is in the CEO pool on a route where it holds nothing", file: CORE, from: "return held ? held.pool : (l.supervisors.find((s) => s.business === business)?.director ?? null);", to: "return held ? held.pool : null;" },
 	{ name: "G4 the database takes a director's first row in the pool of the venture it supervises as a move", file: DB, from: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.business = new.business and a.pool = new.pool);", to: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.route = new.route and a.business = new.business and a.pool = new.pool);" },
 	{ name: "G5 control reads no venture's supervisor", file: CONTROL, from: "supervisors: s.map((r) => ({ business: r.business, director: r.pool })),", to: "supervisors: []," },
+	// The PR-12c re-verifier's plants (rv2), kept. RV2-4 to RV2-6 are restated against SF-A's code: control has no
+	// supervisor lookup of its own now, so RV2-4 plants the refusal a control that counted the CEO pool would make, and the
+	// database's one-supervisor check is the deferred constraint trigger.
+	{ name: "RV2-1 authority refuses apply_missing for approvals only, so a rejection lands with no apply", file: AUTHORITY, from: 'if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");', to: 'if (!apply && APPLIED_KINDS.includes(q.action.kind) && r.outcome.outcome === "approved") return refuse("apply_missing");' },
+	{ name: "RV2-2 authority runs the kind's apply for approvals only, so a rejection records no staffing.decided", file: AUTHORITY, from: "const applied = apply ? await apply(", to: 'const applied = apply && to === "approved" ? await apply(' },
+	{ name: "RV2-3 the apply reads the session's default isolation, not the transaction's", file: CONTROL, from: "select current_setting('transaction_isolation') as level", to: "select current_setting('default_transaction_isolation') as level" },
+	{ name: "RV2-4 control counts a CEO-pool row on another route as a supervisor", file: CONTROL, from: "const why = assignRefusal({", to: 'const why = target.kind === "venture" && target.pool !== null && elsewhere.some((l) => poolOf(l, target.business) === null) ? "two_supervisors" : assignRefusal({' },
+	{ name: "RV2-5 the database counts a CEO-pool row on another route as a supervisor", file: DB, from: "count(distinct a.pool)", to: "count(distinct coalesce(a.pool, 'ceo'))" },
+	{ name: "RV2-6 the supervisor lock is taken per route, not per venture", file: DB, from: "hashtext(new.business));", to: "hashtext(new.route));" },
+	{ name: "RV2-7 pool_moved compares only a request filed under a director", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director)', to: 'if (holder.kind === "venture" && x.terms.director !== null && poolOf(x.layers, holder.business) !== x.terms.director)' },
+	{ name: "RV2-7c pool_moved compares only a request filed under a director (core suite)", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director)', to: 'if (holder.kind === "venture" && x.terms.director !== null && poolOf(x.layers, holder.business) !== x.terms.director)', core: true },
+	{ name: "RV2-8 the console's approval drops the owner's session", file: "console/server.ts", from: "approver: cfg.owner, at, session: by, outcome", to: "approver: cfg.owner, at, outcome", console: true },
+	{ name: "RV2-9 the database lets anyone take a venture back to the CEO pool", file: DB, from: "moved := new.pool is distinct from old.pool;", to: "moved := new.pool is not null and new.pool is distinct from old.pool;" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
