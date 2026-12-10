@@ -1113,6 +1113,27 @@ test("SF4: a CEO's briefing holds its entity's alerts, capped work and decisions
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[mine.task, theirs.task]]);
 });
 
+// PR-12b fix round 3 (nit N-e, G-33): a GM whose daily review of a business is recorded missed today creates no P1 to
+// P3 task for it that day. A task of a P0 type still opens, and so does work no role creates.
+test("G-33: a GM whose daily review missed today is refused a P1 to P3 task for its business, and a P0 type still opens", async () => {
+	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Missed Shop', 'operating')", [x, w.entity]);
+	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
+	const today = dayOf(Date.now(), "UTC");
+	await s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $5, 'missed', 'output_invalid', now())", [newId("cycle_run"), zoned(today, "00:00", "UTC"), w.entity, x, zoned(today, "09:00", "UTC")].map((v) => (typeof v === "number" ? new Date(v) : v)));
+	const open = async (type: string, creator: string | null, priority?: "P3") => {
+		const o = await tc.open({ type, entity: w.entity, business: x, owner: w1, creator, input: { business: x }, deadline: deadline(), ...(priority ? { priority } : {}) });
+		return o.ok ? "opened" : o.reason;
+	};
+	const adhoc = await tc.openAdhoc({ entity: w.entity, business: x, owner: w1, creator: gm, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline() });
+	assert.deepEqual([await open("support.note", gm), await open("support.urgent", gm, "P3"), adhoc.ok ? "opened" : adhoc.reason], ["daily_review_missed", "daily_review_missed", "daily_review_missed"]);
+	assert.deepEqual([await open("support.urgent", gm), await open("support.note", null), await open("support.note", w1)], ["opened", "opened", "opened"]);
+	// The next day the GM creates as usual.
+	const tomorrow = taskControl({ ...tcConfig(), now: () => Date.now() + 86_400_000 });
+	assert.ok((await tomorrow.open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() })).ok);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
+});
+
 // PR-12b fix round 3 (SF4, rv1 plants R5, R7 and R8): the open-task cap counts claimed and waiting tasks, adhoc work
 // meets both per-role caps, and two opens for one owner take turns on its lock.
 test("SF4: claimed and waiting tasks count toward the open-task cap, and openAdhoc meets both per-role caps", async () => {

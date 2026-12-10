@@ -14,6 +14,7 @@ import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { projections } from "../briefings/load.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
+import { reviewMissed } from "../loop/store.ts";
 
 export type Scope = { task_type: string; entity: string; business: string | null };
 export type Refusal = { ok: false; reason: string; message: string };
@@ -178,6 +179,14 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		}
 	}
 	const exempt = (x: { priority: Priority; creator: string | null }) => x.priority === "P0" || x.creator === null;
+
+	// G-33: a GM whose daily review of the business is recorded missed today creates no P1 to P3 task for it that day.
+	async function missedReview(x: { entity: string; business: string | null; creator: string | null; priority: Priority }): Promise<Refusal | null> {
+		if (x.priority === "P0" || !x.business || !x.creator) return null;
+		if (!(await pool.query("select from role where id = $1 and business = $2 and name = 'gm'", [x.creator, x.business])).rowCount) return null;
+		if (!(await reviewMissed(pool, { entity: x.entity, business: x.business, tz: cfg.tz, at: now() }))) return null;
+		return refuse("daily_review_missed", `the GM's daily review of ${x.business} is missed today, so it creates no ${x.priority} task for it until tomorrow`);
+	}
 	const roleRefusal = (hits: readonly Hit[]): Refusal =>
 		refuse(hits[0]!.cap === "tasks_per_role_per_day" ? "fan_out_cap" : "wip_cap", hits.map((h) => `${h.role} is at its ${h.cap} cap for ${h.day}`).join("; ") + "; the work goes to its supervisor");
 
@@ -192,7 +201,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null) ?? (await rolesIn(pool, x.entity, [x.owner, x.creator]));
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null) ?? (await rolesIn(pool, x.entity, [x.owner, x.creator])) ?? (await missedReview(x));
 		if (wrong) return wrong;
 		const task = newId("task");
 		let hits: Hit[];
@@ -230,7 +239,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
 		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (await rolesIn(pool, x.entity, [x.owner, x.creator]));
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (await rolesIn(pool, x.entity, [x.owner, x.creator])) ?? (await missedReview(x));
 		if (wrong) return wrong;
 		const task = newId("task");
 		const at = { ...x, type: "adhoc" };

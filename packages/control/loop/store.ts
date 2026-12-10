@@ -57,6 +57,16 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 	}
 }
 
+// G-33: whether the daily review of a business is recorded missed on the control plane's day of `at`.
+export async function reviewMissed(db: pg.Pool | pg.ClientBase, x: { entity: string; business: string; tz: string; at: number }): Promise<boolean> {
+	const day = dayOf(x.at, x.tz);
+	const r = await db.query(
+		"select from cycle_run where entity = $1 and loop = 'venture.daily_review' and business = $2 and state = 'missed' and planned_at >= $3 and planned_at < $4",
+		[x.entity, x.business, iso(zoned(day, "00:00", x.tz)), iso(zoned(addDays(day, 1), "00:00", x.tz))],
+	);
+	return (r.rowCount ?? 0) > 0;
+}
+
 export function loop(cfg: LoopConfig) {
 	const { pool, entity } = cfg;
 	const registry = cfg.registry ?? CYCLES;
@@ -179,15 +189,9 @@ export function loop(cfg: LoopConfig) {
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
 
 	// G-33: a GM whose daily review of a business missed today dispatches no new P1 to P3 task for it that day.
-	// Customer obligations, P0, still run. PR-12a's task creation asks this before it creates a task.
+	// Customer obligations, P0, still run. control's open() asks reviewMissed before a GM creates a task.
 	async function mayCreateTask(business: string, priority: Priority, at: Instant): Promise<boolean> {
-		if (priority === "P0") return true;
-		const day = dayOf(Date.parse(at), cfg.tz);
-		const r = await pool.query(
-			"select from cycle_run where entity = $1 and loop = 'venture.daily_review' and business = $2 and state = 'missed' and planned_at >= $3 and planned_at < $4",
-			[entity, business, iso(zoned(day, "00:00", cfg.tz)), iso(zoned(addDays(day, 1), "00:00", cfg.tz))],
-		);
-		return r.rowCount === 0;
+		return priority === "P0" || !(await reviewMissed(pool, { entity, business, tz: cfg.tz, at: Date.parse(at) }));
 	}
 
 	async function snapshot(at: Instant, db: pg.Pool | pg.ClientBase = pool): Promise<Snapshot> {
