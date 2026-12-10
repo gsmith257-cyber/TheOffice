@@ -15,7 +15,7 @@ export type StaffingView = { allowances: AllowanceRow[]; workers: WorkerRow[]; r
 // How long a retired worker stays on the page, so an automatic retirement is seen before it drops off.
 const RETIRED_SHOWN_DAYS = 30;
 const at = (d: Date | null) => (d ? (d.toISOString() as Instant) : null);
-const holderName = (r: { business_name: string | null; department: string | null; director: string | null }) =>
+const holderName = (r: { business_name: string | null; department: string | null; director?: string | null }) =>
 	r.business_name ?? (r.department ? `${role(r.department)} department` : `Director ${r.director}`);
 
 export async function staffingView(pool: pg.Pool, entity: string, now: Instant): Promise<StaffingView> {
@@ -32,7 +32,7 @@ export async function staffingView(pool: pg.Pool, entity: string, now: Instant):
 			[entity],
 		),
 		pool.query(
-			`select k.role, k.department, null as director, b.name as business_name, k.skill, k.tier, k.route, k.allowance_bps, k.state, k.hired_at, k.retired_at, k.retired_reason
+			`select k.role, k.department, b.name as business_name, k.skill, k.tier, k.route, k.allowance_bps, k.state, k.hired_at, k.retired_at, k.retired_reason
 			from worker k left join business b on b.id = k.business
 			where k.entity = $1 and (k.state <> 'retired' or k.retired_at >= $2::timestamptz - make_interval(days => $3))
 			order by array_position(array['active', 'paused', 'retired'], k.state), coalesce(b.name, k.department) collate "C", k.role collate "C"`,

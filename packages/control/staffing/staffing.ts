@@ -165,9 +165,13 @@ export function staffing(cfg: Config) {
 		return { title: r.name, business: r.business };
 	}
 
+	async function ownVenture(c: Db, business: string): Promise<void> {
+		if ((await c.query("select entity from business where id = $1", [business])).rows[0]?.entity !== entity) refuse("wrong_entity");
+	}
+
 	// The holder is this entity's, and the role acts for it: its venture's GM, or its department's lead.
 	async function managerOf(c: Db, role: RoleId, h: Holder): Promise<void> {
-		if (h.kind === "venture" && (await c.query("select entity from business where id = $1", [h.business])).rows[0]?.entity !== entity) refuse("wrong_entity");
+		if (h.kind === "venture") await ownVenture(c, h.business);
 		const w = await who(c, role);
 		const own = w.title === managerTitle(h) && w.business === (h.kind === "venture" ? h.business : null);
 		if (!own) refuse("not_manager");
@@ -246,7 +250,7 @@ export function staffing(cfg: Config) {
 			const w = await who(c, x.by);
 			const layers = await layersOf(c, x.route);
 			const t = x.target;
-			if (t.kind === "venture" && (await c.query("select entity from business where id = $1", [t.business])).rows[0]?.entity !== entity) refuse("wrong_entity");
+			if (t.kind === "venture") await ownVenture(c, t.business);
 			if (t.kind === "director" && (await who(c, t.director)).title !== "director") refuse("unknown_role");
 			// A venture keeps the pool it was first assigned from: a director's when a director assigned it.
 			const target: Target = t.kind === "venture" ? { kind: "venture", business: t.business, pool: layers.ventures.some((v) => v.business === t.business) ? poolOf(layers, t.business) : w.title === "director" ? x.by : null } : t;

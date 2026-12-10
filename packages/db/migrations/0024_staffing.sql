@@ -77,14 +77,12 @@ create table worker (
 create index worker_holder on worker (entity, route, coalesce(business, department)) where state <> 'retired';
 create index task_owner_role on task (owner_role);
 
--- The worker lifecycle's moves: active and paused trade places, either retires, and retired is terminal.
+-- The worker lifecycle's moves: active and paused trade places, either retires, and retired is terminal. With three
+-- states, refusing every change to a retired row is the whole check.
 create function worker_lifecycle() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
 	if old.state = 'retired' then
 		raise exception 'worker %: retired is terminal', old.role using errcode = '55000';
-	end if;
-	if new.state = 'active' and new.state is distinct from old.state and old.state <> 'paused' then
-		raise exception 'worker %: % -> active is not a lifecycle move', old.role, old.state using errcode = '55000';
 	end if;
 	return new;
 end $$;
