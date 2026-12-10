@@ -89,11 +89,12 @@ export function flatten(rs: readonly Resource[], parent?: Resource): Resource[] 
 	});
 }
 
-// A nested deployment's resources are read only when its template is inline and not languageVersion 2.0.
+// A nested deployment's resources are read only when its template is inline and not languageVersion 2.0. A link fails
+// even beside an inline template, so the lint never guesses which one ARM deploys.
 function deploymentProblems(r: Resource): string[] {
 	const t = r.properties?.template;
 	if (typeof t === "string") return [`deployment ${r.name} gives its template as a string, which the lint cannot read`];
-	if (!t || typeof t !== "object") return [`deployment ${r.name} links its template, which the lint cannot read`];
+	if (!t || typeof t !== "object" || r.properties?.templatelink !== undefined) return [`deployment ${r.name} links its template, which the lint cannot read`];
 	return isSymbolic(t) ? [unreadable(`deployment ${r.name}'s template`, t)] : [];
 }
 
@@ -112,7 +113,10 @@ function workerProblems(app: Resource): string[] {
 }
 
 // No shared keys, so only identities reach the share; SMB OAuth on, which the environment's managed-identity mount
-// needs; and the public endpoint admits only the environment's subnet, or is off.
+// needs; the public endpoint admits only the environment's subnet, or is off; and no Azure service bypasses the
+// network rules. Learn's NetworkRuleSet reference gives an absent bypass the default AzureServices, and its firewall
+// limitations page says a trusted-service exception stays in effect when public network access is Disabled, so the
+// bypass must be None whether or not the endpoint is open.
 function accountProblems(p: Props): string[] {
 	const acls = p.networkacls;
 	const open = p.publicnetworkaccess !== "Disabled";
@@ -123,6 +127,7 @@ function accountProblems(p: Props): string[] {
 		...(open && (acls?.iprules?.length || acls?.ipv6rules?.length) ? ["the brain's storage account admits IP ranges"] : []),
 		...(open && acls?.resourceaccessrules?.length ? ["the brain's storage account admits resource instances"] : []),
 		...(open && (acls?.virtualnetworkrules ?? []).some((r: Props) => r.id !== ENVIRONMENT_SUBNET) ? ["the brain's storage account admits a subnet other than the environment's"] : []),
+		...(acls?.bypass === "None" ? [] : ["the brain's storage account lets Azure services bypass its network rules"]),
 	];
 }
 

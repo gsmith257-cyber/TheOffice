@@ -195,12 +195,18 @@ test("G-26: no template mounts the brain share into a process other than control
 	assert.deepEqual(brainLint(withAccount((p) => delete p.azureFilesIdentityBasedAuthentication)), ["infra/brain/main.json: the brain's storage account does not have SMB OAuth on"]);
 	const acls = (f: (a: Record<string, unknown>) => void) => withAccount((p) => f(p.networkAcls as Record<string, unknown>));
 	assert.deepEqual(brainLint(acls((a) => (a.defaultAction = "Allow"))), ["infra/brain/main.json: the brain's storage account is open to every network"]);
-	assert.deepEqual(brainLint(withAccount((p) => delete p.networkAcls)), ["infra/brain/main.json: the brain's storage account is open to every network"]);
+	assert.deepEqual(brainLint(withAccount((p) => delete p.networkAcls)), ["infra/brain/main.json: the brain's storage account is open to every network", "infra/brain/main.json: the brain's storage account lets Azure services bypass its network rules"]);
+	// A bypass left out is AzureServices (Learn's NetworkRuleSet reference), and a bypass outlives a closed endpoint.
+	const bypass = "infra/brain/main.json: the brain's storage account lets Azure services bypass its network rules";
+	assert.deepEqual(brainLint(acls((a) => (a.bypass = "AzureServices"))), [bypass]);
+	assert.deepEqual(brainLint(acls((a) => (a.bypass = "Logging, Metrics"))), [bypass]);
+	assert.deepEqual(brainLint(acls((a) => delete a.bypass)), [bypass], "absent is AzureServices");
+	assert.deepEqual(brainLint(withAccount((p) => Object.assign(p, { publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Deny", bypass: "AzureServices" } }))), [bypass], "a closed endpoint keeps the bypass");
 	assert.deepEqual(brainLint(acls((a) => (a.ipRules = [{ value: "203.0.113.0/24", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
 	assert.deepEqual(brainLint(acls((a) => (a.ipv6Rules = [{ value: "2001:db8::/32", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
 	assert.deepEqual(brainLint(acls((a) => (a.resourceAccessRules = [{ tenantId: "t", resourceId: "r" }]))), ["infra/brain/main.json: the brain's storage account admits resource instances"]);
 	assert.deepEqual(brainLint(acls((a) => (a.virtualNetworkRules = [{ id: "[parameters('runnerSubnetId')]", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits a subnet other than the environment's"]);
-	assert.deepEqual(brainLint(withAccount((p) => Object.assign(p, { publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Allow" } }))), [], "no public endpoint at all also passes");
+	assert.deepEqual(brainLint(withAccount((p) => Object.assign(p, { publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Allow", bypass: "None" } }))), [], "no public endpoint at all also passes");
 	const internal = structuredClone(brain);
 	for (const r of internal.resources) if (r.name === "brain" && r.properties) r.properties.configuration.ingress.external = true;
 	assert.deepEqual(brainLint({ "infra/brain/main.json": internal as never }), ["infra/brain/main.json: the brain worker's ingress is not internal"]);
@@ -297,6 +303,7 @@ test("G-26: letter case, a second app with an allowed name, a linked template an
 	assert.deepEqual(lint({ [C]: { resources: [app("control", "brain-ro")] } }), [`${C}: control mounts brain-ro`]);
 	// A template the lint cannot read fails by name.
 	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "linked", properties: { mode: "Incremental", templateLink: { uri: "https://example.invalid/runner.json" } } }), [`${R}: deployment linked links its template, which the lint cannot read`]);
+	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "both", properties: { template: { resources: [] }, templateLink: { uri: "https://example.invalid/runner.json" } } }), [`${R}: deployment both links its template, which the lint cannot read`], "a link beside an inline template");
 	// ARM takes a nested template as an object or as a JSON string (Microsoft.Resources/deployments reference).
 	assert.deepEqual(runner({ type: "Microsoft.Resources/deployments", name: "s", properties: { template: JSON.stringify({ resources: [app("runner", "brain-rw")] }) } }), [`${R}: deployment s gives its template as a string, which the lint cannot read`]);
 	assert.deepEqual(lint({ [R]: { languageVersion: "2.0", resources: { r: app("runner", "brain-rw") } } }), [`${R}: the template is languageVersion 2.0, whose resources the lint cannot read`]);

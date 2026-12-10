@@ -189,6 +189,12 @@ class KeyCache(unittest.TestCase):
         self.assertIsNone(k.get("k1"), "keys a day old that cannot be fetched again are dropped")
         self.assertEqual(parse_keys({"keys": [{"kty": "EC", "kid": "x"}, {"kty": "RSA", "kid": "y", "use": "enc", "n": "AQAB", "e": "AQAB"}, "junk"]}), {})
 
+    def test_the_readme_states_the_unknown_kid_wait(self) -> None:
+        readme = (HERE / "README.md").read_text()
+        self.assertIn("for an unknown kid at most every five minutes", readme)
+        self.assertIn(f"up to {UNKNOWN_KID_WAIT} seconds after the last one", readme)
+        self.assertEqual(UNKNOWN_KID_WAIT, 300, "five minutes")
+
     def test_while_the_keys_cannot_be_fetched_requests_do_not_each_fetch_again(self) -> None:
         clock = [float(NOW)]
         calls = []

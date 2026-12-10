@@ -4,7 +4,7 @@ The brain is a git repository on an Azure Files share that control mounts read-w
 
 | Resource | Does |
 |---|---|
-| storage account `brain<hash>` | shared keys and public blob access off, and Managed Identity for SMB (`smbOAuthSettings.isSmbOAuthEnabled`) on, which the environment's mount needs. Its public endpoint denies every network but the environment's subnet (`environmentSubnetId`): no IP ranges, no resource instances, no trusted-service bypass. |
+| storage account `brain<hash>` | shared keys and public blob access off, and Managed Identity for SMB (`smbOAuthSettings.isSmbOAuthEnabled`) on, which the environment's mount needs. Its public endpoint denies every network but the environment's subnet (`environmentSubnetId`): no IP ranges, no resource instances, and `bypass` `None`, so no Azure service bypasses the rules. |
 | file share `brain` | SMB, hot tier, 100 GiB quota. Holds the bare repository at `brain.git`. |
 | role assignment | Storage File Data SMB MI Admin on the account, for the Container Apps environment's identity, which mounts the share |
 | environment storage `brain-rw` | the share, `ReadWrite`. control's container app mounts it; the environment's template (PR-18) defines that app. |
@@ -27,7 +27,7 @@ So nothing at the storage account stops a third app from mounting `brain-rw`: th
 - any other `.json`, `.bicep` or `.bicepparam` file is under `infra/`, at any depth: the lint does not read it;
 - a template has two keys in one object that differ only in letter case;
 - any container app mounts `brain-rw` other than `control` in `infra/control/main.json`, where the environment's template (PR-18) must define it, or mounts `brain-ro` other than `brain` in `infra/brain/main.json`. An app with an allowed name in another template fails too: apps in other resource groups can share the environment;
-- a nested deployment links its template or gives it as a JSON string, instead of holding it inline as an object, or a template is in languageVersion 2.0, whose resources are keyed by symbolic name: the lint cannot read any of these;
+- a nested deployment has a `templateLink`, even beside an inline template, or gives its template as a JSON string, instead of holding it inline as an object, or a template is in languageVersion 2.0, whose resources are keyed by symbolic name: the lint cannot read any of these;
 - any Container Apps job mounts either;
 - `infra/brain` defines a storage other than exactly `brain-rw` and `brain-ro`, or names one by an expression other than `format('{0}/<name>', parameters('...'))`;
 - a template other than `infra/brain` defines `brain-rw` or `brain-ro`, or any storage definition whose share is `brain` or an expression;
@@ -44,8 +44,10 @@ From Microsoft Learn, read 10 December 2026:
 - [Configure network endpoints for Azure file shares](https://learn.microsoft.com/azure/storage/files/storage-files-networking-endpoints#restrict-public-endpoint-access) and [virtual network rules](https://learn.microsoft.com/azure/storage/common/storage-network-security#virtual-network-rules): a virtual network rule admits a subnet with the storage service endpoint on, and network rules take effect only when the default action is `Deny`.
 - [Network security best practices](https://learn.microsoft.com/troubleshoot/azure/azure-storage/blobs/networking/best-practices-for-storage-network-security#use-service-endpoints-with-explicit-virtual-network-rules): prefer the `Microsoft.Storage.Global` service endpoint; a subnet cannot have both.
 - [storageAccounts template reference, 2025-01-01](https://learn.microsoft.com/azure/templates/microsoft.storage/2025-01-01/storageaccounts): `networkAcls` holds `defaultAction`, `bypass`, `ipRules`, `ipv6Rules`, `resourceAccessRules` and `virtualNetworkRules`; `publicNetworkAccess` is `Enabled`, `Disabled` or `SecuredByPerimeter`.
+- [NetworkRuleSet, @azure/arm-storage](https://learn.microsoft.com/javascript/api/preview-docs/@azure/arm-storage/networkruleset): `bypass` is any combination of `Logging`, `Metrics` and `AzureServices`, or `None`, with the default value `AzureServices`. The template reference gives no default, so a template that leaves `bypass` out lets trusted services in.
+- [Guidelines and limitations for the Azure Storage firewall](https://learn.microsoft.com/azure/storage/common/storage-network-security-limitations#general-guidelines-and-limitations): access from trusted services takes precedence over other network restrictions, and an exception configured before `publicNetworkAccess` is set to `Disabled` stays in effect.
 
-So the template keeps the public endpoint on and admits only the environment's subnet. A private endpoint with `publicNetworkAccess` `Disabled` would close the endpoint entirely, but needs a private DNS zone and an endpoint subnet that the environment's template (PR-18) does not hold yet. The G-26 lint accepts either: it fails an account whose public endpoint is on (any `publicNetworkAccess` but `Disabled`, including none) with a default action other than `Deny`, any IP or resource rule, or a subnet other than `environmentSubnetId`.
+So the template keeps the public endpoint on and admits only the environment's subnet. A private endpoint with `publicNetworkAccess` `Disabled` would close the endpoint entirely, but needs a private DNS zone and an endpoint subnet that the environment's template (PR-18) does not hold yet. The G-26 lint accepts either: it fails an account whose public endpoint is on (any `publicNetworkAccess` but `Disabled`, including none) with a default action other than `Deny`, any IP or resource rule, or a subnet other than `environmentSubnetId`. It fails any account whose `bypass` is not `None`, including one that leaves it out, whether or not the endpoint is on.
 
 ## How the worker knows its caller
 
