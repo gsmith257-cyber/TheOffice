@@ -93,6 +93,7 @@ const all: Mutation[] = [
 		},
 	},
 	{ name: "Test's limit counts ideas, not experiments", file: R, from: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\",", to: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\"," },
+	{ name: "a move may name Test, or any key", file: R, from: 'if (r.to !== "model" && r.to !== "archived") return { ok: false, reason: "invalid_field", field: "to" };', to: "" },
 	// The first verification's plants, V1 to V14. V2 is above.
 	{ name: "V1 research transactions skip lock_chain_heads", file: R, from: '\t\t\tawait c.query("select lock_chain_heads()");\n', to: "" },
 	{ name: "V3 the memo cites the oldest treasury review", file: C, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq asc limit 1" },

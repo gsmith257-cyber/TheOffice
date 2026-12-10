@@ -459,6 +459,13 @@ test("stage guards: the operability test, the owner's minutes, work-in-progress 
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(fresh.idea), T1), { ok: false, reason: "wrong_stage", field: "screen" });
 });
 
+test("Test is entered only by registering an experiment: a move names Model or archived", async () => {
+	const { lead: l } = await company();
+	const idea = await modeled(DIGEST, l);
+	for (const to of ["test", "pitch", "constructor"]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to } as never), { ok: false, reason: "invalid_field", field: "to" });
+	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "model");
+});
+
 test("the capital memo is filed only by the CEO, in the computed order, with holding cash and the latest treasury review", async () => {
 	const idea = await pitched(await modeled());
 	const biz = await w.business();
