@@ -98,9 +98,11 @@ test("a memo missing any required field is refused with that field named", () =>
 
 test("a memo whose rates are not power.ts's, whose metric has no power function, or with no memo block is refused", () => {
 	const md = fixture("data-digest.md");
-	const typo = memoOf(md);
-	typo.test.false_pass = "9.5%";
-	assert.deepEqual(parseMemo(withMemo(md, typo)), { ok: false, reason: "rate_mismatch", field: "test.false_pass" });
+	for (const rate of ["false_fail", "false_pass"]) {
+		const typo = memoOf(md);
+		typo.test[rate] = "9.5%";
+		assert.deepEqual(parseMemo(withMemo(md, typo)), { ok: false, reason: "rate_mismatch", field: `test.${rate}` });
+	}
 	const metric = memoOf(md);
 	metric.test.metric = "conversion_rate";
 	assert.deepEqual(parseMemo(withMemo(md, metric)), { ok: false, reason: "no_power_function", field: "test.metric" });
@@ -129,6 +131,19 @@ test("the memo is the one top-level research-memo block, of at most 64 kB, in a 
 	const big = memoOf(md);
 	big.model.notes = "x".repeat(64 * 1024);
 	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
+	// The limit counts bytes: 22,000 euro signs are 66,000 bytes, though a third as many characters.
+	big.model.notes = "€".repeat(22_000);
+	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
+});
+
+test("a backtick fence's info string holds no backtick, as in CommonMark, and a tilde fence's may", () => {
+	const md = fixture("data-digest.md");
+	const buyer = (r: ReturnType<typeof parseMemo>) => (r.ok ? r.value.buyer : r.reason);
+	// A line of three backticks with a backtick after them is inline code, so it opens no fence and hides no memo.
+	assert.equal(buyer(parseMemo(`\`\`\`inline\` code before the memo\n\n${md}`)), memoOf(md).buyer);
+	// A tilde fence may carry a backtick in its info string, so the block inside it is an example.
+	const example = md.match(BLOCK)![0];
+	assert.deepEqual(parseMemo(`~~~ an \`example\`\n${example}\n~~~\n`), { ok: false, reason: "no_memo_block", field: null });
 });
 
 test("a memo file over 256 kB is refused before it is scanned, and the limit counts bytes", () => {

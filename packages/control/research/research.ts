@@ -172,7 +172,8 @@ export async function importMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy
 export async function moveIdea(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, r: { idea: IdeaId; to: "model" | "archived"; reason?: string }): Promise<Result<Stage>> {
 	// The type is not enough for a caller that parses JSON: Test is entered only by a registration.
 	if (r.to !== "model" && r.to !== "archived") return { ok: false, reason: "invalid_field", field: "to" };
-	const reason = r.reason?.trim() ? r.reason.trim().slice(0, 500) : null;
+	if (r.reason != null && (typeof r.reason !== "string" || !r.reason.trim())) return { ok: false, reason: "invalid_field", field: "reason" };
+	const reason = r.reason?.trim().slice(0, 500) ?? null;
 	if (r.to === "archived" && !reason) return { ok: false, reason: "reason_required", field: "reason" };
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["research_lead"]);

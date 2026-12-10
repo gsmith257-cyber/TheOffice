@@ -273,8 +273,8 @@ test("V1: racing registrations each take the chain heads first, so the Test limi
 });
 
 // Revenue of $50 and acquisition of $12 for one venture, with $3 of shared overhead and the cash side of each, posted
-// as one journal entry on the table owner's session.
-async function ledger(c: World, business: string) {
+// as one journal entry on the table owner's session. during runs in that transaction before it commits.
+async function ledger(c: World, business: string, during: (k: pg.PoolClient) => Promise<void> = async () => {}) {
 	const lines = [["1000", 5_000], ["4000", -5_000], ["5200", 1_200], ["1000", -1_200], ["6000", 300], ["1000", -300]] as const;
 	const source = (await s.admin.query("select id from event where entity = $1 order by seq limit 1", [c.entity])).rows[0].id;
 	const entry = newId("journal_entry");
@@ -283,6 +283,7 @@ async function ledger(c: World, business: string) {
 		await k.query("begin");
 		await k.query("insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo) values ($1, $2, $3, $4, $5, $6, 'fixture')", [entry, c.entity, T0.slice(0, 10), T0.slice(0, 7), source, c.policyId]);
 		for (const [i, [account, cents]] of lines.entries()) await k.query("insert into posting (entry, line, account, business, amount_cents) values ($1, $2, $3, $4, $5)", [entry, i + 1, account, business, cents]);
+		await during(k);
 		await k.query("commit");
 	} finally {
 		k.release();
@@ -296,6 +297,21 @@ test("V4: a venture's contribution is its revenue less refunds and direct costs,
 	await ledger(c, biz);
 	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, [], T1));
 	assert.deepEqual(memo.ventures, [{ business: biz, state: "incubating", contribution_cents: 3_800 }]);
+});
+
+test("the draft reads in one snapshot, so a posting committed while it reads is not in it", async () => {
+	const { w: c } = await company();
+	await fund(c, 30_000, T0);
+	const biz = await c.business();
+	// The ledger's transaction locks the postings before it commits, so the draft, once started, waits to read them.
+	let drafting: ReturnType<typeof draftCapitalMemo> | undefined;
+	await ledger(c, biz, async (k) => {
+		await k.query("lock table posting in access exclusive mode");
+		drafting = draftCapitalMemo(s.control, c.entity, operating, [], T1);
+		await waiting(1);
+	});
+	assert.deepEqual(ok(await drafting!).ventures, [{ business: biz, state: "incubating", contribution_cents: 0 }]);
+	assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [], T1)).ventures, [{ business: biz, state: "incubating", contribution_cents: 3_800 }]);
 });
 
 test("V5: only incubating ventures count against the live-pilot limit", async () => {
@@ -504,6 +520,22 @@ test("only the Research lead or the owner imports a memo", async () => {
 	const markdown = fixture("phone-concierge.md");
 	for (const by of [boss, { ...l, role: c.role }]) assert.deepEqual(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }), { ok: false, reason: "not_permitted", field: by.role });
 	for (const by of [l, { ...l, role: owner }]) assert.equal(ok(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 })).created, true);
+});
+
+test("a memo's source is one file directly in research/, refused as invalid_field before the database sees it", async () => {
+	const { lead: l } = await company();
+	for (const source of ["research/../escape.md", "research/sub/idea.md", "research/.hidden.md", "research/an idea.md", "notes/idea.md", "research/idea.txt"])
+		assert.deepEqual(await importMemo(s.control, l, operating, { source, markdown: DIGEST, at: T0 }), { ok: false, reason: "invalid_field", field: "source" }, source);
+});
+
+test("an archive needs a reason, and a blank or non-text reason is refused as invalid_field, not thrown", async () => {
+	const { lead: l } = await company();
+	const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }));
+	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived" }), { ok: false, reason: "reason_required", field: "reason" });
+	for (const reason of [" \t ", 5, {}]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason } as never), { ok: false, reason: "invalid_field", field: "reason" }, JSON.stringify(reason));
+	assert.equal((await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage, "screen");
+	ok(await moveIdea(s.control, l, operating, { idea, to: "archived", reason: "  a buyer survey found no demand  " }));
+	assert.equal((await s.admin.query("select archived_reason from idea where id = $1", [idea])).rows[0].archived_reason, "a buyer survey found no demand");
 });
 
 test("Test is entered only by registering an experiment: a move names Model or archived", async () => {

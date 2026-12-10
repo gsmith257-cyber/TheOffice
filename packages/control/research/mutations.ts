@@ -11,8 +11,9 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path under packages/.
-// `also` is a second edit in the same file, for a break that needs two.
-type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
+// `also` is a second edit in the same file, for a break that needs two. `equivalent` says why no test can catch the
+// plant: it is run and listed, and its survival fails nothing.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; equivalent?: string };
 const R = "control/research/research.ts";
 const C = "control/research/capital.ts";
 const M = "control/research/memo.ts";
@@ -125,8 +126,33 @@ const all: Mutation[] = [
 	{ name: "a winding-down venture counts as current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch", "turnaround", "winding_down"];' },
 	{ name: "a turnaround venture is not current", file: C, from: 'const CURRENT = ["incubating", "operating", "watch", "turnaround"];', to: 'const CURRENT = ["incubating", "operating", "watch"];' },
 	// The re-verification's plants, R1 to R14.
+	{ name: "R1 a fence closes on the other fence character", file: M, from: "close[0] === open.fence[0] && close.length", to: "close.length" },
+	{ name: "R2 a fence closes on a shorter fence", file: M, from: "&& close.length >= open.fence.length) {", to: "&& close.length >= 3) {" },
+	{ name: "R3 a backtick fence may carry backticks in its info string", file: M, from: '!(fence[1]!.startsWith("`") && fence[2]!.includes("`"))', to: "true" },
+	{ name: "R4 the 64 kB cap counts characters, not bytes", file: M, from: "Buffer.byteLength(json) > MAX_BLOCK_BYTES", to: "json.length > MAX_BLOCK_BYTES" },
+	{ name: "R5 a pass rule of exactly 10,000 sales is refused", file: R, from: "(r.pass_at_least as number) > MAX_SALES", to: "(r.pass_at_least as number) >= MAX_SALES" },
 	{ name: "R6 a move may lock another entity's idea", file: R, from: '"select id, stage, facts from idea where id = $1 and entity = $2 for update", [id, entity]', to: '"select id, stage, facts from idea where id = $1 for update", [id]' },
+	{ name: "R7 a memo source may leave research/", file: R, from: "const SOURCE = /^research\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md$/;", to: "const SOURCE = /^research\\/.+\\.md$/;" },
+	{ name: "R8 Test's limit counts every entity's experiments", file: R, from: "join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'", to: "join idea i on i.id = x.idea where $1::text is not null and i.stage = 'test'" },
+	{ name: "R9 rates round to the nearest point, understating by up to half", file: P, from: "Math.ceil(x * 10_000 - 1e-9)", to: "Math.round(x * 10_000)" },
+	{
+		name: "R10 a blank archive reason is accepted",
+		file: R,
+		from: '\tif (r.reason != null && (typeof r.reason !== "string" || !r.reason.trim())) return { ok: false, reason: "invalid_field", field: "reason" };\n',
+		to: "",
+		also: { from: "const reason = r.reason?.trim().slice(0, 500) ?? null;", to: "const reason = r.reason?.slice(0, 500) ?? null;" },
+	},
+	{ name: "R11 filing the capital memo archives no forecast", file: C, from: 'for (const o of memo.options) await archive(c, ctx, o.subject, "capital", { ...o, expected_cents: cents(expected(o)) }, at);', to: "" },
 	{ name: "R12 the CEO may import a memo", file: R, from: 'await actingAs(c, ctx, ["research_lead", "owner"]);', to: 'await actingAs(c, ctx, ["research_lead", "owner", "ceo"]);' },
+	{ name: "R13 the draft is neither read only nor one snapshot", file: R, from: '"begin isolation level repeatable read read only"', to: '"begin"' },
+	{
+		name: "R13 read-only half: the draft may write",
+		file: R,
+		from: '"begin isolation level repeatable read read only"',
+		to: '"begin isolation level repeatable read"',
+		equivalent: "the draft only reads, so a read-write snapshot returns the same memo",
+	},
+	{ name: "R14 the memo parser checks only its false-pass rate", file: M, from: 'if (percent(r.falseFail) !== m.test.false_fail) return { ok: false, reason: "rate_mismatch", field: "test.false_fail" };', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
@@ -165,7 +191,8 @@ async function mutant(m: Mutation): Promise<string> {
 	try {
 		writeFileSync(join(dir, "packages", m.file), source);
 		const failed = await suite(dir);
-		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+		if (failed) return `ok   ${m.name}: fails ${failed}`;
+		return m.equivalent ? `equiv ${m.name}: the suite passes, as expected: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -186,5 +213,7 @@ if (broken) {
 const lines: string[] = [];
 for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
 const survived = lines.filter((l) => l.startsWith("FAIL")).length;
-console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+const equivalent = lines.filter((l) => l.startsWith("equiv")).length;
+const caught = equivalent ? `all ${mutations.length - equivalent} mutations caught, and ${equivalent} equivalent` : `all ${mutations.length} mutations caught`;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : caught);
 process.exit(survived ? 1 : 0);
