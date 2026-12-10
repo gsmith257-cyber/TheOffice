@@ -46,7 +46,7 @@ const all: Mutation[] = [
 	{ name: "anyone answers the Controller's consult", file: CONTROL, from: 'if ((await who(c, x.by)).title !== "controller") refuse("not_controller");', to: "" },
 	// Unit: a sixth worker in one venture is refused, and so is a GM's frontier-tier hire.
 	{ name: "the worker cap lets a sixth in", file: CORE, from: "x.workers + 1 > capOf(x.holder, x.policy)) return \"worker_cap\";", to: 'x.workers > capOf(x.holder, x.policy)) return "worker_cap";' },
-	{ name: "a GM hires at frontier", file: CORE, from: 'if (tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: "" },
+	{ name: "a GM hires at frontier", file: CORE, from: 'if (!lowers && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: "" },
 	{ name: "a hire's tier is its lowest task type's", file: CORE, from: "(a === null || tierAbove(t, a) ? t : a)", to: "(a === null || tierAbove(a, t) ? t : a)" },
 	{ name: "a request lifts the worker cap", file: CORE, from: 'if (x.hire && x.workers + 1 > capOf(x.holder, x.policy)) return { ok: false, reason: "worker_cap" };', to: "" },
 	{ name: "the worker cap counts active workers only", file: CONTROL, from: "select count(*)::integer as n from worker where entity = $1 and state <> 'retired'", to: "select count(*)::integer as n from worker where entity = $1 and state = 'active'" },
@@ -90,7 +90,7 @@ const all: Mutation[] = [
 	{ name: "V10 the database lets ventures sum past their director's pool", file: DB, from: "if used + new.amount_bps > coalesce(cap, 0) then", to: "if false then" },
 	{ name: "V11 the database lowers a director pool below its ventures", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'director pool", to: "if false then\n\t\t\traise exception 'director pool" },
 	{ name: "V12 anyone files a request for any holder", file: CONTROL, from: "await managerOf(c, x.by, x.holder);\n\t\t\tconst layers", to: "const layers" },
-	{ name: "V13 a resize skips the tier cap", file: CORE, from: 'if (tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: 'if (x.replaces_bps === undefined && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";' },
+	{ name: "V13 a resize skips the tier cap", file: CORE, from: 'if (!lowers && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: 'if (x.replaces_bps === undefined && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";' },
 	{ name: "V14 the watchdog's retire act ignores the roles it was given", file: CONTROL, from: "if ((only && !only.includes(w.role)) || !isIdle", to: "if (!isIdle" },
 	{ name: "C1 the console lists every entity's open requests", file: "console/staffing.ts", from: "where r.entity = $1 and q.state in", to: "where $1::text is not null and q.state in", console: true },
 	{ name: "C2 the console lists every entity's workers", file: "console/staffing.ts", from: "where k.entity = $1 and (k.state", to: "where $1::text is not null and (k.state", console: true },
@@ -113,6 +113,13 @@ const all: Mutation[] = [
 	{ name: "F12 control's staffing transaction begins at the session's default level", file: CONTROL, from: ': ["begin isolation level read committed", "commit", "rollback"]', to: ': ["begin", "commit", "rollback"]' },
 	{ name: "F13 an approval writes under the decider's REPEATABLE READ", file: CONTROL, from: `if ((await c.query("select current_setting('transaction_isolation') as level")).rows[0].level !== "read committed") return { ok: false, reason: "not_read_committed" };`, to: "" },
 	{ name: "F14 the idle retirement names the manager, not control", file: CORE, from: '{ from: "active", event: "idle", to: "retired", actor: "control"', to: '{ from: "active", event: "idle", to: "retired", actor: "the GM or department lead who hired it"', core: true },
+	// N2: a GM lowers any worker's allowance, and a worker past the tier cap rises only as a new hire. V13 is its raise.
+	{ name: "F15 a GM cannot lower a frontier worker's allowance", file: CORE, from: "const lowers = x.replaces_bps !== undefined && x.allowance_bps <= x.replaces_bps;", to: "const lowers = false;" },
+	{ name: "F16 a frontier worker resized to the allowance it has meets the tier cap", file: CORE, from: "x.allowance_bps <= x.replaces_bps;", to: "x.allowance_bps < x.replaces_bps;" },
+	// N3 and N4: the staffing page's intro has its own measure, and each stacked cell names its column at phone width.
+	{ name: "F17 the staffing intro loses the class its measure hangs on", file: "console/staffing.ts", from: '<p class="meta intro">', to: '<p class="meta">', console: true },
+	{ name: "F18 a worker's tier cell loses its column label", file: "console/staffing.ts", from: '<td class="tier" data-label="Tier">', to: '<td class="tier">', console: true },
+	{ name: "F19 a request's input cell names another column", file: "console/staffing.ts", from: `data-label="Controller's input"`, to: `data-label="Input"`, console: true },
 	// The PR-12c re-verifier's plants (rv1), kept, each against the code as it stands. R2's upsert is F6's slot: the move
 	// the CEO now makes into a director's pool is lost if the upsert does not set it.
 	{ name: "R1 the owner deciding an escalated request moves nothing, as if it were its own policy change", file: CONTROL, from: 'd.title === "owner" && t.decider === "owner" ? "owner" : "ceo"', to: 'd.title === "owner" ? "owner" : "ceo"' },
@@ -143,7 +150,7 @@ function copy(): string {
 type Suite = "staffing" | "console" | "core";
 const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> = {
 	staffing: { cwd: "packages/control/staffing", files: (cwd) => readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")) },
-	console: { cwd: "packages/console", files: () => ["staffing.db.test.ts"] },
+	console: { cwd: "packages/console", files: () => ["staffing.db.test.ts", "staffing.unit.test.ts"] },
 	core: { cwd: "packages/core", files: () => ["staffing/staffing.test.ts"] },
 };
 

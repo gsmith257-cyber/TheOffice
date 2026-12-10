@@ -87,9 +87,12 @@ export const managerTitle = (h: Holder): RoleTitle => (h.kind === "venture" ? "g
 export type HireRefusal = "over_allowance" | "worker_cap" | "tier_cap";
 
 // A hire or a resize the hiring manager decides alone: inside the holder's unassigned allowance, the worker cap and the
-// tier cap. `replaces_bps` is a resized worker's allowance, which the new one replaces; a resize adds no worker.
+// tier cap. `replaces_bps` is a resized worker's allowance, which the new one replaces; a resize adds no worker. A
+// manager lowers any worker's allowance, whatever its tier; a worker past the tier cap rises only by retiring it and
+// requesting a new hire.
 export function hireRefusal(x: { holder: Holder; tier: Tier; allowance_bps: number; replaces_bps?: number; workers: number; layers: Layers; policy: StaffingPolicy }): HireRefusal | null {
-	if (tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";
+	const lowers = x.replaces_bps !== undefined && x.allowance_bps <= x.replaces_bps;
+	if (!lowers && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";
 	if (x.replaces_bps === undefined && x.workers + 1 > capOf(x.holder, x.policy)) return "worker_cap";
 	if (x.allowance_bps - (x.replaces_bps ?? 0) > unassigned(x.layers, x.holder)) return "over_allowance";
 	return null;

@@ -227,6 +227,36 @@ test("Unit: a sixth worker in one venture is refused, and so is a GM's frontier-
 	assert.equal((await u.workers()).length, 5);
 });
 
+test("Unit: a GM lowers any worker's allowance, a frontier one's too, and raises one past its tier cap only by retiring it and requesting a hire", async () => {
+	const w = await world();
+	const filed = ok(await w.request({ task_types: ["support.escalation"], allowance_bps: 100 }));
+	ok(await answer(w, filed.request));
+	ok(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 }));
+	const [frontier] = await w.workers();
+	ok(await w.x.resize({ by: w.role.gm, worker: frontier.role, allowance_bps: 60, at: T0 }));
+	ok(await w.x.resize({ by: w.role.gm, worker: frontier.role, allowance_bps: 60, at: T0 }));
+	assert.equal(reason(await w.x.resize({ by: w.role.gm, worker: frontier.role, allowance_bps: 61, at: T0 })), "tier_cap");
+	assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [60]);
+	// A worker within the cap still rises inside the venture's room.
+	const fast = ok(await w.hire({ allowance_bps: 10 }));
+	ok(await w.x.resize({ by: w.role.gm, worker: fast.worker, allowance_bps: 20, at: T0 }));
+	assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [60, 20]);
+});
+
+test("G-38: the snapshot counts a holder's usage this week only, the last seven days while the route reports no reset", async () => {
+	const w = await world();
+	const { worker } = ok(await w.hire({ allowance_bps: 100 }));
+	// Two of the worker's runs on the route: 30 bps eight days ago, before this week, and 20 an hour ago.
+	for (const [i, used, ago] of [[1, 30, "8 days"], [2, 20, "1 hour"]] as const) {
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{}')", [run, w.ventureTask, worker, w.entity, String(i).repeat(64)]);
+		await s.admin.query(`insert into plan_usage (run, account, priority, estimate_bps, used_bps, reserved_at) values ($1, $2, 'P2', $3, $3, now() - interval '${ago}')`, [run, w.route, used]);
+	}
+	const filed = ok(await w.request({ allowance_bps: 400 }));
+	const venture = (await w.facts(filed.request)).allowances.find((a) => a.holder === `venture:${w.business}`);
+	assert.deepEqual([venture?.amount_bps, venture?.assigned_bps, venture?.used_bps], [400, 100, 20]);
+});
+
 test("Unit: a paused worker keeps its place under the worker cap, so no resume ever makes a sixth active worker", async () => {
 	const w = await world();
 	const hired = [];

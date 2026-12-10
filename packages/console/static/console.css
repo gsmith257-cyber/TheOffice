@@ -154,6 +154,9 @@ table.tasktypes .label { display: none; }
 /* Staffing: one table per route with the CEO pool first, a holder with nothing left to assign in the warning colour,
    and retired workers dimmed. These too come before the narrow layout. */
 main:has(.staffing-wrap) { min-width: 0; }
+/* A page's lead paragraph keeps under about 80 characters a line. A ch is a zero's width, wider than the average
+   letter, so 70ch still set about 91 characters a line in the test browser's font, and 56ch sets about 75. */
+.meta.intro { max-width: 56ch; }
 .staffing-wrap { overflow-x: auto; }
 .staffing-wrap table + table { margin-top: 1.5rem; }
 .staffing-wrap caption { text-align: left; font-weight: 600; padding: 0 0 0.35rem; }
@@ -163,7 +166,6 @@ main:has(.staffing-wrap) { min-width: 0; }
 .staffing-wrap .id { display: block; font-size: 0.8rem; font-weight: 400; color: var(--ink-2); overflow-wrap: anywhere; }
 table.allowances tr.pool td { background: oklch(97.6% 0.007 165); }
 table.allowances tr.full td.left { color: var(--warn); font-weight: 600; }
-table.allowances .label { display: none; }
 table.workers tr.retired td { color: var(--ink-2); }
 table.workers tr.retired td.name { font-weight: 500; }
 table.requests td.asks { min-width: 16rem; }
@@ -194,9 +196,10 @@ table.requests td.when { white-space: nowrap; }
 	.staffing-wrap tr { display: grid; grid-template-columns: 1fr auto; gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
 	.staffing-wrap td { border: 0; padding: 0; min-width: 0; text-align: left; }
 	.staffing-wrap td.name { min-width: 0; }
+	/* The header row is hidden here, so each cell after a row's first names its column. */
+	.staffing-wrap td[data-label]::before { content: attr(data-label); display: block; font-size: 0.72rem; font-weight: 600; color: var(--ink-2); }
 	table.allowances tr.pool td { background: none; }
 	table.allowances td.amount, table.allowances td.left { text-align: right; }
-	table.allowances .label { display: inline; }
 	table.workers td { grid-column: 1 / -1; }
 	table.workers td.name { grid-column: 1; }
 	table.workers td.n { grid-column: 2; grid-row: 1; text-align: right; }

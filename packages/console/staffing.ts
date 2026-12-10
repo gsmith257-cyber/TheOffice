@@ -63,10 +63,11 @@ const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 function routeTable(route: string, rows: readonly AllowanceRow[], shareBps: number | null): Html {
 	const top = rows.filter((r) => r.holder !== "venture" || r.pool === null).reduce((s, r) => s + r.amountBps, 0);
 	const left = (r: AllowanceRow) => r.amountBps - r.assignedBps;
+	// Each cell after the first carries its column's label, which the stacked layout at phone width shows above it.
 	const holderRow = (r: AllowanceRow) =>
-		h`<tr${left(r) <= 0 ? h` class="full"` : ""}><td class="name">${r.name}${r.pool ? h`<span class="sub"> from director ${r.pool}</span>` : ""}</td><td class="n amount"><strong>${pct(r.amountBps)}</strong></td><td class="n">${pct(r.assignedBps)} <span class="sub">${r.holder === "director" ? "to its ventures" : `to ${count(r.workers, "worker")}`}</span></td><td class="n left">${pct(left(r))}<span class="label"> unassigned</span></td></tr>`;
+		h`<tr${left(r) <= 0 ? h` class="full"` : ""}><td class="name">${r.name}${r.pool ? h`<span class="sub"> from director ${r.pool}</span>` : ""}</td><td class="n amount" data-label="Allowance"><strong>${pct(r.amountBps)}</strong></td><td class="n" data-label="Assigned">${pct(r.assignedBps)} <span class="sub">${r.holder === "director" ? "to its ventures" : `to ${count(r.workers, "worker")}`}</span></td><td class="n left" data-label="Unassigned">${pct(left(r))}</td></tr>`;
 	return h`<table class="allowances"><caption>Route ${route}</caption><thead><tr><th scope="col">Holder</th><th scope="col" class="n">Allowance</th><th scope="col" class="n">Assigned</th><th scope="col" class="n">Unassigned</th></tr></thead><tbody>
-<tr class="pool"><td class="name">CEO pool <span class="sub">the route's Workers share</span></td><td class="n amount"><strong>${shareBps === null ? "–" : pct(shareBps)}</strong></td><td class="n">${pct(top)} <span class="sub">to ${count(rows.filter((r) => r.holder !== "venture" || r.pool === null).length, "holder")}</span></td><td class="n left">${shareBps === null ? "–" : pct(shareBps - top)}<span class="label"> unassigned</span></td></tr>
+<tr class="pool"><td class="name">CEO pool <span class="sub">the route's Workers share</span></td><td class="n amount" data-label="Allowance"><strong>${shareBps === null ? "–" : pct(shareBps)}</strong></td><td class="n" data-label="Assigned">${pct(top)} <span class="sub">to ${count(rows.filter((r) => r.holder !== "venture" || r.pool === null).length, "holder")}</span></td><td class="n left" data-label="Unassigned">${shareBps === null ? "–" : pct(shareBps - top)}</td></tr>
 ${rows.map(holderRow)}</tbody></table>`;
 }
 
@@ -100,7 +101,7 @@ export function staffingPage(v: StaffingView, policy: Policy | null): Html {
 	const rules = p
 		? `A GM hires at most ${p.max_active_workers_per_venture} workers per venture and a department lead ${p.max_active_workers_per_department}, at ${p.max_gm_hire_tier} tier or below, within its own allowance. A request beyond that goes to the venture's director, or to the CEO with no director, and to the owner when it needs more than the route's Workers share. A worker with no task for ${p.idle_days_before_retirement} days retires, and its allowance returns.`
 		: "A GM or department lead hires within its own allowance. A request beyond it goes to the venture's director, or to the CEO with no director, and to the owner when it needs more than the route's Workers share.";
-	return h`<p class="meta">Each allowance is a share of one route's weekly limit.${policy ? ` Workers may use ${pct(policy.workers_share_bps)} of each route.` : ""} ${rules}</p>
+	return h`<p class="meta intro">Each allowance is a share of one route's weekly limit.${policy ? ` Workers may use ${pct(policy.workers_share_bps)} of each route.` : ""} ${rules}</p>
 <section class="panel staffing-wrap" aria-labelledby="allowances"><h2 id="allowances">Allowances</h2>${
 		routes.length
 			? routes.map((r) => routeTable(r, v.allowances.filter((a) => a.route === r), policy?.workers_share_bps ?? null))
@@ -109,13 +110,13 @@ export function staffingPage(v: StaffingView, policy: Policy | null): Html {
 <section class="panel staffing-wrap" aria-labelledby="workers"><h2 id="workers">Workers</h2>${
 		v.workers.length
 			? h`<table class="workers"><thead><tr><th scope="col">Worker</th><th scope="col">Holder</th><th scope="col">Tier</th><th scope="col" class="n">Allowance</th><th scope="col">State</th></tr></thead><tbody>
-${v.workers.map((w) => h`<tr${w.state === "retired" ? h` class="retired"` : ""}><td class="name">${w.skill} worker<span class="id">${w.role}</span></td><td class="holder">${w.holderName}</td><td class="tier">${w.tier}</td><td class="n">${pct(w.allowanceBps)} <span class="sub">route ${w.route}</span></td><td class="state">${workerState(w)}</td></tr>`)}</tbody></table>`
+${v.workers.map((w) => h`<tr${w.state === "retired" ? h` class="retired"` : ""}><td class="name">${w.skill} worker<span class="id">${w.role}</span></td><td class="holder" data-label="Holder">${w.holderName}</td><td class="tier" data-label="Tier">${w.tier}</td><td class="n" data-label="Allowance">${pct(w.allowanceBps)} <span class="sub">route ${w.route}</span></td><td class="state" data-label="State">${workerState(w)}</td></tr>`)}</tbody></table>`
 			: h`<p class="empty">No worker is hired yet. A GM or department lead hires one within its allowance, and each lands here with its state.</p>`
 	}${v.workers.some((w) => w.state === "retired") ? h`<p class="meta">Retired workers stay listed for ${RETIRED_SHOWN_DAYS} days.</p>` : ""}</section>
 <section class="panel staffing-wrap" aria-labelledby="requests"><h2 id="requests">Open staffing requests</h2>${
 		v.requests.length
 			? h`<table class="requests"><thead><tr><th scope="col">Asks</th><th scope="col">For</th><th scope="col">Routed to</th><th scope="col">Controller's input</th><th scope="col">Filed</th></tr></thead><tbody>
-${v.requests.map((r) => h`<tr><td class="asks">${asks(r)}</td><td class="holder">${r.holderName}</td><td class="routed">${routedTo(r)}</td><td class="input">${input(r)}</td><td class="when">${when(r.filedAt)}</td></tr>`)}</tbody></table>`
+${v.requests.map((r) => h`<tr><td class="asks">${asks(r)}</td><td class="holder" data-label="For">${r.holderName}</td><td class="routed" data-label="Routed to">${routedTo(r)}</td><td class="input" data-label="Controller's input">${input(r)}</td><td class="when" data-label="Filed">${when(r.filedAt)}</td></tr>`)}</tbody></table>`
 			: h`<p class="empty">No staffing request is waiting. A request beyond a manager's allowance lands here with where it is routed.</p>`
 	}</section>`;
 }

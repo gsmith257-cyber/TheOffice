@@ -41,13 +41,13 @@ test("the Staffing route shows each route's allowances from the Workers share do
 	// claude-a: the CEO pool is the 1,750 bps share less Ledgerline's 400 (raised by nothing yet) and finance's 600.
 	const [claude, codex] = html.split("<caption>").slice(1) as [string, string];
 	assert.match(claude, /^Route claude-a/);
-	assert.equal(row(claude, "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50% unassigned");
-	assert.equal(row(claude, "Finance department"), "Finance department 6.00% 2.00% to 1 worker 4.00% unassigned");
-	assert.equal(row(claude, "Ledgerline Templates"), "Ledgerline Templates 4.00% 4.00% to 2 workers 0.00% unassigned");
+	assert.equal(row(claude, "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50%");
+	assert.equal(row(claude, "Finance department"), "Finance department 6.00% 2.00% to 1 worker 4.00%");
+	assert.equal(row(claude, "Ledgerline Templates"), "Ledgerline Templates 4.00% 4.00% to 2 workers 0.00%");
 	assert.match(claude, /<tr class="full"><td class="name">Ledgerline Templates/);
 	// codex-a: the retired worker's 100 bps went back to Quiet Hours Audio.
 	assert.match(codex, /^Route codex-a/);
-	assert.equal(row(codex, "Quiet Hours Audio"), "Quiet Hours Audio 3.00% 0.00% to 0 workers 3.00% unassigned");
+	assert.equal(row(codex, "Quiet Hours Audio"), "Quiet Hours Audio 3.00% 0.00% to 0 workers 3.00%");
 	assert.match(named(html, f.support), new RegExp(`^support worker ${f.support} Ledgerline Templates fast 1\\.50% route claude-a active Hired ${UTC}$`));
 	assert.match(named(html, f.triage), /^support worker \S+ Ledgerline Templates strong 2\.50% route claude-a active/);
 	assert.match(named(html, f.retired), new RegExp(`Quiet Hours Audio fast 1\\.00% route codex-a retired Retired by its manager ${UTC}$`));
@@ -85,7 +85,7 @@ test("the Staffing page shows only its own entity's staffing", async () => {
 	const { html } = await c.get("/staffing");
 	assert.doesNotMatch(html, /Other Venture|9\.00%/);
 	assert.ok(!html.includes(wk));
-	assert.equal(row(html.split("<caption>")[1] ?? "", "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50% unassigned");
+	assert.equal(row(html.split("<caption>")[1] ?? "", "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50%");
 });
 
 test("a name on the Staffing page is escaped", async () => {
