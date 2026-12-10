@@ -6,7 +6,7 @@ export const POLL_MS = 500;
 const REGIONS = { status: "office-status", building: "office-building", panel: "desk-panel", timeline: "office-timeline", handoffs: "office-handoffs" };
 
 export function office() {
-	const root = document.getElementById("office");
+	const root = document.querySelector("#office");
 	if (!root) return;
 	let cursor = root.dataset.cursor;
 	let desk = root.dataset.desk || "";
