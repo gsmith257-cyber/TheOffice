@@ -255,6 +255,9 @@ test("PR-09a Result: the loop page shows each cycle's last run, a missed run's r
 	const report = { state: "operating", metric_changes: [], exceptions: [], tasks: "none", staffing_requests: [], decisions: [] };
 	const bad = await mine.complete("venture.daily_review", w.businesses[0] as string, today, report, by);
 	assert.equal(bad.ok && bad.state, "missed");
+	// Yesterday's audit verification, due at 09:00, reported at 10:00.
+	const yesterday = Date.parse(today) - 24 * H;
+	assert.equal(await mine.complete("audit.verification", null, iso(yesterday), { verified: true, findings: [] }, iso(yesterday + 10 * H)).then((r) => r.ok && r.state), "missed");
 	const { raised } = await mine.watch(iso(now));
 	const alert = raised.find((a) => a.check === "cycles");
 	assert.ok(alert, "the missed reconciliation raises an alert");
@@ -287,6 +290,8 @@ test("PR-09a Result: the loop page shows each cycle's last run, a missed run's r
 		"Missed",
 		"output does not parse: venture.daily_report.tasks is string, not array",
 	]);
+	assert.deepEqual(cells(row('data-run="audit.verification/"')), ["audit.verification", "Entity", "Audit job", shownAt(iso(yesterday)), "Missed", `output after its deadline ${shownAt(iso(yesterday + 9 * H))}`]);
+	assert.match(page.html, /when its output arrives after the deadline/, "the explainer names late output");
 	assert.deepEqual(cells(row('data-run="subscription.daily_review/"')), ["subscription.daily_review", "Entity", "Control process", shownAt(today), "Completed", ""]);
 	assert.ok(page.html.indexOf('data-run="venture.daily_review/') < page.html.indexOf('data-run="subscription.daily_review/'), "missed runs come first");
 
