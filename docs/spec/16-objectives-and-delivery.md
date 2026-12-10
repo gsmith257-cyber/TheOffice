@@ -112,7 +112,7 @@ The ticket rules are gate G-54:
 
 - The QA worker verifies a fix. The developer who wrote the fix never does: every role that ever holds the ticket's claim is one of its fixers, and no fixer verifies it.
 - A bug closes only when the check or report that found it passes on the released code.
-- Each move changes only what its row of the table names. Only triage sets the severity, what an S1 breaks and the owner, who is a role of the ticket's venture. Only triage and reopening restart the due time.
+- Each move changes only what its row of the table names. Only triage sets the severity, what an S1 breaks and the owner, who is a role of the ticket's venture. Only triage and reopening restart the due time. A claimant is a role of the ticket's venture or an entity-wide role.
 - The watchdog alerts the GM at a ticket's due time, and the CEO when an S1 passes its due time.
 
 ## Infrastructure changes

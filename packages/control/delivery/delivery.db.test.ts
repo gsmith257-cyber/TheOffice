@@ -276,6 +276,13 @@ test("G-54: by direct SQL, each move changes only its own columns, an owner is a
 	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, summary, state, due_at) values ($1, $2, $3, 'S3', 'x', 'triaged', now())", [newId("ticket"), w.b, w.gmB]), "23514");
 	assert.equal(await sql(s.control, "insert into ticket (id, business, owner_role, severity, summary) values ($1, $2, $3, 'S3', 'x')", [newId("ticket"), w.b, w.gmB]), "ok");
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.dev]), "ok");
+	// A claimant is a role of the ticket's venture or an entity-wide role, whichever move names it: not another venture's.
+	const claim = (set: string, role: string) => sql(s.control, `update ticket set ${set}, claimed_by = $2 where id = $1`, [t.ticket, role]);
+	assert.equal(await claim("state = 'in_progress'", w.gmB), "23514");
+	assert.equal(await claim("state = 'in_progress'", w.gmFar), "23514");
+	assert.equal(await claim("state = 'in_progress'", w.dev), "ok");
+	assert.equal(await claim("state = 'in_review', pull_request = 'PR 51'", w.gmFar), "23514");
+	assert.equal(await claim("state = 'in_review', pull_request = 'PR 51'", w.ceo), "ok");
 });
 
 test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkout holds checkout until its fix ships", async () => {

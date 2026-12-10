@@ -174,8 +174,8 @@ create trigger key_result_rules before insert on key_result for each row execute
 -- G-54: a ticket is filed new and moves only along the ticket lifecycle, each move changing only its own columns:
 -- triage sets the severity, what an S1 breaks, the owner (a role of the ticket's venture), the due time and the P0
 -- task; a reopening restarts the due time and may open a P0 task; a review names its pull request, shipping its
--- release, verifying its verifier and check, a duplicate its original and won't-fix its reason. A claimant joins
--- `fixers`, a reopening clears the claim, the fix and the verification, only a QA role closes a ticket, on the released
+-- release, verifying its verifier and check, a duplicate its original and won't-fix its reason. A claimant, a role of
+-- the ticket's venture or an entity-wide role, joins `fixers`, a reopening clears the claim, the fix and the verification, only a QA role closes a ticket, on the released
 -- code, and a duplicate links a ticket of its own venture. A ticket control files is owned by a role of its venture,
 -- and an S1 comes with its P0 task. Rows the owner role writes, as migrations and fixtures do, keep the defaults. A
 -- P0 task a ticket names, from any writer, is its own: a live developer.fix_s1_ticket task of its venture for it.
@@ -236,6 +236,10 @@ begin
 	end if;
 	if new.owner_role is distinct from old.owner_role and not exists (select from public.role r where r.id = new.owner_role and r.business = new.business) then
 		raise exception 'ticket %: its owner is a role of its venture (G-54)', new.id using errcode = '23514';
+	end if;
+	if new.claimed_by is distinct from old.claimed_by and new.claimed_by is not null
+		and not exists (select from public.role r where r.id = new.claimed_by and (r.business = new.business or r.business is null)) then
+		raise exception 'ticket %: its claimant is a role of its venture or an entity-wide role (G-54)', new.id using errcode = '23514';
 	end if;
 	-- SOD-11: every role that ever holds the claim is a fixer, whichever move hands it the claim.
 	new.fixers := case when new.claimed_by is not null and not (new.claimed_by = any (old.fixers)) then old.fixers || new.claimed_by else old.fixers end;

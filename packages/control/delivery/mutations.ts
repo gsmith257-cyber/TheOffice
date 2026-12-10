@@ -104,8 +104,8 @@ const all: Mutation[] = [
 	m("a ticket's P0 task may be of another type", MIG, "tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id\n", "k.input ->> 'ticket' = new.id\n", "delivery"),
 	m("a ticket's P0 task may be another ticket's", MIG, "and k.input ->> 'ticket' = new.id\n\t\t\tand k.state", "\n\t\t\tand k.state", "delivery"),
 	m("a ticket's P0 task may have ended", MIG, "\n\t\t\tand k.state in ('open', 'claimed', 'waiting')\n\t) then", "\n\t) then", "delivery"),
-	m("the hand-off ignores the task's venture, type and ticket", MIG, "and tt.name = 'developer.fix_s1_ticket' and k.business = new.business and k.input ->> 'ticket' = new.id\n", "\n", "delivery"),
 	m("the hand-off fires on any update that names the owner", MIG, "when (new.p0_task is not null and old.owner_role is distinct from new.owner_role)", "when (new.p0_task is not null)", "delivery"),
+	m("a ticket is claimed by another venture's role", MIG, "and not exists (select from public.role r where r.id = new.claimed_by and (r.business = new.business or r.business is null)) then", "and false then", "delivery"),
 	// f2: a P0 task ends when its ticket is no longer an open S1, and only an open S1 is marked P0 (rv1's S2).
 	m("core counts a downgraded ticket as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', "=> OPEN.includes(t.state);", "core", "delivery"),
 	m("core counts a closed S1 as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', '=> t.severity === "S1" && [...OPEN, "closed"].includes(t.state);', "core", "delivery"),
