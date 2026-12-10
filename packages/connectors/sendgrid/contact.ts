@@ -1,11 +1,11 @@
 // G-23's confirmation link (docs/spec/04-authority.md#data-flow-table). A customer's first contact is the contact on
-// file. A later one stays pending until the customer confirms it through the old address: control stores a fixed
+// file. Any other address stays pending until the customer confirms it through the old address: control stores a fixed
 // confirmation body for it in mail_body, and the body's SHA-256 on the contact. A mail.send to the customer with that
 // body is the one message a pending contact allows, and control sends it to the latest confirmed contact. The SendGrid
-// adapter puts the link in, signed with the unsubscribe key for the business, the customer and the body's hash, which
-// names the one contact it confirms. Opening the link shows a form and writes nothing, since mail gateways fetch links;
-// posting the form confirms that contact, as office_control.
-import { timingSafeEqual } from "node:crypto";
+// adapter puts the link in, signed for the business, the customer and the body's hash, which names the contact it
+// confirms, with a key derived from the unsubscribe key. Opening the link shows a form and writes nothing, since mail
+// gateways fetch links; posting the form confirms that contact, as office_control.
+import { hkdfSync, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -21,17 +21,20 @@ export const confirmationBody = (address: string): string =>
 
 export type Confirm = { business: BusinessId; customer: string; sha256: string };
 
-// The payload starts with "confirm" and has four parts, so no unsubscribe link, which has two, verifies as one, and no
-// confirmation link verifies as an unsubscribe link.
+// The link's own key: HKDF-SHA256 of the unsubscribe key under this label, so no unsubscribe link verifies as a
+// confirmation link, and no confirmation link as an unsubscribe link, whatever their payloads.
+const confirmKey = (key: Buffer): Buffer => Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), "theoffice G-23 confirmation link", 32));
+
+// The payload starts with "confirm" and has four parts, the business, the customer and the body's hash.
 export function confirmLink(base: string, key: Buffer, c: Confirm): string {
 	const payload = Buffer.from(JSON.stringify(["confirm", c.business, c.customer, c.sha256]), "utf8").toString("base64url");
-	return `${base}/${payload}.${mac(key, payload).toString("base64url")}`;
+	return `${base}/${payload}.${mac(confirmKey(key), payload).toString("base64url")}`;
 }
 
 export function verifyConfirm(key: Buffer, token: string): Confirm | null {
 	const m = /^([A-Za-z0-9_-]{1,1024})\.([A-Za-z0-9_-]{43})$/.exec(token);
 	if (!m) return null;
-	const want = mac(key, m[1] as string);
+	const want = mac(confirmKey(key), m[1] as string);
 	const got = Buffer.from(m[2] as string, "base64url");
 	if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
 	const v: unknown = JSON.parse(Buffer.from(m[1] as string, "base64url").toString("utf8"));

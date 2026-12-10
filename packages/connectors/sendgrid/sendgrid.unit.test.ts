@@ -7,7 +7,7 @@ import { liveProblems, parseManifest } from "../../core/connector/manifest.ts";
 import { type BusinessId, type ConnectorId, type LegalEntityId, newId } from "../../core/ids.ts";
 import { Disallowed, NoResponse, type Request, requestFor } from "../../executor/connector.ts";
 import { sha256 } from "../m365-mail/mail.ts";
-import { unsubscribeLink, verifyToken } from "../m365-mail/unsubscribe.ts";
+import { mac, unsubscribeLink, verifyToken } from "../m365-mail/unsubscribe.ts";
 import { CONFIRM_MARKER, confirmationBody, confirmLink, verifyConfirm } from "./contact.ts";
 import { FakeSendGrid } from "./fake.ts";
 import { BYPASS, type Config, KEY_ARG, MANIFEST, parts, sendgrid } from "./sendgrid.ts";
@@ -150,6 +150,9 @@ test("a confirmation link verifies only as itself, under its own key", () => {
 	const other = Buffer.from(JSON.stringify(["confirm", business, "cus_2", c.sha256])).toString("base64url");
 	assert.equal(verifyConfirm(LINK_KEY, `${other}.${sig}`), null);
 	assert.equal(verifyConfirm(LINK_KEY, `${payload}.${"A".repeat(43)}`), null);
+	// The link has its own key, derived from the unsubscribe key, so the unsubscribe key's own signature of a
+	// confirmation payload is no link.
+	assert.equal(verifyConfirm(LINK_KEY, `${payload}.${mac(LINK_KEY, payload ?? "").toString("base64url")}`), null);
 });
 
 test("sandbox mode follows the environment: a production manifest never sends in it, and a development one always does", async () => {
