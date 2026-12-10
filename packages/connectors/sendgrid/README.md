@@ -42,7 +42,7 @@ Each send carries its idempotency key in `personalizations[0].custom_args.office
 
 A builder holds no SendGrid key, so the sandbox send is an operator step. Builders run `live-sandbox.ts` against the fake in `live-sandbox.unit.test.ts`.
 
-1. Create the business's SendGrid account with the business's own email, and record that the owner can recover it (`account.owner_recoverable_verified_at`).
+1. Create the business's SendGrid account with the owner's login, with a recovery address outside the business's sending domain, and record that the owner can recover it (`account.owner_recoverable_verified_at`).
 2. Authenticate the business's sending domain (SPF and DKIM), and set the business's sender to an address on it.
 3. Add the Email Activity history add-on. Without it, a send whose answer was lost stays ambiguous until a person checks.
 4. Create an API key with only Mail Send and Email Activity read, and store it in the vault as `sendgrid/api-key`.

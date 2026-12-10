@@ -49,5 +49,5 @@ Build plan [PR-09a](../../../docs/spec/13-build-plan.md#pr-09a-loop-cycles-watch
 
 - The HTTPS transport that mints the app's Graph token from the vault, and adds Graph's `Prefer: odata.maxpagesize` header: PR-17, with the executor's vault binding.
 - Deploying the process that serves this connector's two public HTTPS endpoints: PR-17. Until then, the footer's link leads to no served endpoint, so no business goes live on this connector before PR-17.
-- A new message to a customer, which goes through SendGrid, and the confirmation link for a new `customer_contact` it would send: build plan [PR-11a](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-message-sender), as G-23's row says. Until it lands, control refuses customer mail with `no_sender`.
+- A new message to a customer, and the confirmation link for a new `customer_contact`: the [SendGrid connector](../sendgrid/README.md), build plan [PR-11a](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-message-sender), as G-23's row says. Control refuses customer mail with `no_sender` while the business has no live SendGrid connector.
 - Writing the approved bodies: PR-12's `mail.send` tool writes each drafted body into `mail_body` by its hash, as `office_control`. The adapter reads it through `approvedBody`, as `office_executor`.

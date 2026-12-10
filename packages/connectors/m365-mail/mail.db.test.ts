@@ -650,7 +650,7 @@ test("G-50: a recipient stored as the database's own lower() matches its suppres
 	}
 });
 
-test("G-23: mail with customer data to a pending contact is refused; the latest contact decides; customer mail waits for a sender", async () => {
+test("G-23: mail with customer data to a pending contact is refused; the latest contact decides; customer mail needs the business's live SendGrid connector", async () => {
 	const w = await world();
 	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
 	const submit = async (over: Record<string, unknown>) => reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft(over), at: T1 }));
@@ -660,7 +660,8 @@ test("G-23: mail with customer data to a pending contact is refused; the latest 
 	const orderHistory = { to: { customer: "cus_1" }, data: ["customer_personal"] };
 	assert.equal(await submit(orderHistory), "contact_pending");
 	await s.control.query("update customer_contact set state = 'confirmed', confirmed_at = $2 where business = $1 and customer = 'cus_1'", [w.business, T1]);
-	// It passes G-23, and no connector sends a new message yet, so it is refused rather than approved and stranded.
+	// It passes G-23, and this business has no live SendGrid connector to send a new message, so it is refused rather
+	// than approved and stranded.
 	assert.equal(await submit(orderHistory), "no_sender");
 	assert.equal(await submit({ to: { customer: "cus_1" }, data: ["public"] }), "no_sender");
 	assert.equal(await submit({ to: { customer: "cus_1" }, data: ["payment_reference"] }), "data_flow");
