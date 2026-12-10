@@ -89,6 +89,6 @@ test("each committed task type with a deterministic check agrees with every case
 		const set = JSON.parse(readFileSync(new URL(`${name}.eval.json`, root), "utf8")) as { cases: { name: string; input: unknown; output: unknown; accepted: boolean }[] };
 		const check = CHECKS[type.acceptance.check];
 		assert.ok(check, `${name} names no check`);
-		for (const c of set.cases) assert.equal(check(c.input, c.output) === null, c.accepted, `${name}: ${c.name}`);
+		for (const c of set.cases) assert.equal(check(c.input, c.output, registry) === null, c.accepted, `${name}: ${c.name}`);
 	}
 });
