@@ -161,6 +161,7 @@ main:has(.staffing-wrap) { min-width: 0; }
 .staffing-wrap table + table { margin-top: 1.5rem; }
 .staffing-wrap caption { text-align: left; font-weight: 600; padding: 0 0 0.35rem; }
 .staffing-wrap td.name { font-weight: 600; min-width: 8rem; }
+.staffing-wrap td.name, .staffing-wrap td.holder { overflow-wrap: anywhere; }
 .staffing-wrap .pill { white-space: nowrap; }
 .staffing-wrap .line { display: block; }
 .staffing-wrap .id { display: block; font-size: 0.8rem; font-weight: 400; color: var(--ink-2); overflow-wrap: anywhere; }

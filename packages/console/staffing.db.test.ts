@@ -38,16 +38,21 @@ test("the Staffing route shows each route's allowances from the Workers share do
 	assert.deepEqual([inForce.staffing, inForce.inference_split_bps, inForce.plan_usage], [undefined, undefined, undefined]);
 	assert.match(html, /Workers may use 17\.50% of each route\. A GM hires at most 5 workers per venture and a department lead 8, at strong tier or below/);
 	assert.match(html, /A worker with no task for 14 days retires, and its allowance returns\./);
-	// claude-a: the CEO pool is the 1,750 bps share less Ledgerline's 400 (raised by nothing yet) and finance's 600.
+	// claude-a: the CEO pool is the 1,750 bps share less Ledgerline's 400 (raised by nothing yet), finance's 600 and the
+	// director's 350. Quiet Hours Audio's 50 there joined the director's pool when the CEO moved it naming codex-a.
 	const [claude, codex] = html.split("<caption>").slice(1) as [string, string];
 	assert.match(claude, /^Route claude-a/);
-	assert.equal(row(claude, "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50%");
+	assert.equal(row(claude, "CEO pool"), "CEO pool the route's Workers share 17.50% 13.50% to 3 holders 4.00%");
 	assert.equal(row(claude, "Finance department"), "Finance department 6.00% 2.00% to 1 worker 4.00%");
 	assert.equal(row(claude, "Ledgerline Templates"), "Ledgerline Templates 4.00% 4.00% to 2 workers 0.00%");
 	assert.match(claude, /<tr class="full"><td class="name">Ledgerline Templates/);
-	// codex-a: the retired worker's 100 bps went back to Quiet Hours Audio.
+	assert.equal(row(claude, `Director ${f.director}`), `Director ${f.director} 3.50% 0.50% to its ventures 3.00%`);
+	assert.equal(row(claude, "Quiet Hours Audio"), `Quiet Hours Audio from director ${f.director} 0.50% 0.00% to 0 workers 0.50%`);
+	// codex-a: the retired worker's 100 bps went back to Quiet Hours Audio, in the director's pool.
 	assert.match(codex, /^Route codex-a/);
-	assert.equal(row(codex, "Quiet Hours Audio"), "Quiet Hours Audio 3.00% 0.00% to 0 workers 3.00%");
+	assert.equal(row(codex, "CEO pool"), "CEO pool the route's Workers share 17.50% 3.50% to 1 holder 14.00%");
+	assert.equal(row(codex, `Director ${f.director}`), `Director ${f.director} 3.50% 3.00% to its ventures 0.50%`);
+	assert.equal(row(codex, "Quiet Hours Audio"), `Quiet Hours Audio from director ${f.director} 3.00% 0.00% to 0 workers 3.00%`);
 	assert.match(named(html, f.support), new RegExp(`^support worker ${f.support} Ledgerline Templates fast 1\\.50% route claude-a active Hired ${UTC}$`));
 	assert.match(named(html, f.triage), /^support worker \S+ Ledgerline Templates strong 2\.50% route claude-a active/);
 	assert.match(named(html, f.retired), new RegExp(`Quiet Hours Audio fast 1\\.00% route codex-a retired Retired by its manager ${UTC}$`));
@@ -85,7 +90,7 @@ test("the Staffing page shows only its own entity's staffing", async () => {
 	const { html } = await c.get("/staffing");
 	assert.doesNotMatch(html, /Other Venture|9\.00%/);
 	assert.ok(!html.includes(wk));
-	assert.equal(row(html.split("<caption>")[1] ?? "", "CEO pool"), "CEO pool the route's Workers share 17.50% 10.00% to 2 holders 7.50%");
+	assert.equal(row(html.split("<caption>")[1] ?? "", "CEO pool"), "CEO pool the route's Workers share 17.50% 13.50% to 3 holders 4.00%");
 });
 
 test("a name on the Staffing page is escaped", async () => {
