@@ -12,7 +12,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { type BusinessId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import { harness } from "../harness.ts";
-import { appender, chromium, officePage, type Page, pageErrors, until } from "./browser.ts";
+import { appender, chromium, officePage, type Page, pageErrors, type Route, until } from "./browser.ts";
 
 const shots = process.argv[2] ?? join(tmpdir(), "office-live");
 mkdirSync(shots, { recursive: true });
@@ -153,6 +153,31 @@ try {
 	assert.match(await phone.evaluate<string>(`document.getElementById("office-announce").textContent`), /finance\.monthly_close handed from Controller to CEO/);
 	step("390, reduced motion: the handoff is announced and the CEO's desk marked, with no baton");
 	await phone.locator("#office-timeline").screenshot({ path: join(shots, "07-table-390.png") });
+
+	// /office/live answers something other than the office for a while, on a fresh page each time. A failure that can
+	// pass keeps the page polling without a script error, and the page shows the next event once the poll gets through.
+	const answers: [string, (q: Route) => Promise<void>][] = [
+		["a network error", (q) => q.abort("failed")],
+		["a broken JSON body", (q) => q.fulfill({ status: 200, contentType: "application/json", body: "{not json" })],
+	];
+	for (const [label, answer] of answers) {
+		const p = await officePage(browser, w.base, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+		let polls = 0;
+		p.on("request", (q) => {
+			if (q.url().includes("/office/live")) polls++;
+		});
+		const errors = pageErrors.length;
+		await p.route("**/office/live*", answer);
+		await p.waitForTimeout(1200);
+		assert.ok(polls >= 2, `${label}: the page keeps polling (${polls} polls in 1.2 s)`);
+		assert.deepEqual(pageErrors.slice(errors), [], `${label}: no script error`);
+		await p.unroute("**/office/live*");
+		const next = await task("venture.next_answer", r.gm, ledger);
+		await until(p, `!!document.querySelector('#office-timeline tr[data-task="${next}"]')`, 5000);
+		assert.notEqual(await p.evaluate<string>(`document.getElementById("office-status").textContent`), "Signed out. Reload to sign in.");
+		step(`${label} from /office/live: the page kept polling with no script error, and showed the next event`);
+		await p.close();
+	}
 
 	// The owner's session ends while the page is open: the page stops asking for updates and says so.
 	let polls = 0;

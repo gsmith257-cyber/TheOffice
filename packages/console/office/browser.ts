@@ -7,8 +7,12 @@ import { newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Harness } from "../harness.ts";
 
 export type Locator = { focus(): Promise<void>; screenshot(o: { path: string }): Promise<unknown>; count(): Promise<number> };
+export type Route = { abort(code: string): Promise<void>; fulfill(o: { status: number; contentType: string; body: string }): Promise<void> };
 export type Page = {
 	goto(url: string): Promise<unknown>;
+	route(url: string, f: (r: Route) => Promise<void>): Promise<void>;
+	unroute(url: string): Promise<void>;
+	close(): Promise<void>;
 	screenshot(o: { path: string; fullPage: boolean }): Promise<unknown>;
 	locator(selector: string): Locator;
 	evaluate<T>(expression: string): Promise<T>;

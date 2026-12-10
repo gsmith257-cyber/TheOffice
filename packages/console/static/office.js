@@ -40,10 +40,16 @@ export function office() {
 		busy = true;
 		try {
 			const shown = Object.fromEntries([...regions].map(([k, el]) => [k, el.dataset.hash]));
-			const r = await fetch(`/office/live?${new URLSearchParams({ since: cursor, desk, ...shown })}`, { headers: { accept: "application/json" }, redirect: "manual" });
-			if (r.type === "opaqueredirect" || r.status === 401 || (r.ok && !r.headers.get("content-type")?.startsWith("application/json"))) return signedOut();
-			if (!r.ok) return;
-			const live = await r.json();
+			let live;
+			try {
+				const r = await fetch(`/office/live?${new URLSearchParams({ since: cursor, desk, ...shown })}`, { headers: { accept: "application/json" }, redirect: "manual" });
+				if (r.type === "opaqueredirect" || r.status === 401 || (r.ok && !r.headers.get("content-type")?.startsWith("application/json"))) return signedOut();
+				if (!r.ok) return;
+				live = await r.json();
+			} catch {
+				// A network error or a broken answer: the next poll asks again.
+				return;
+			}
 			const before = new Map(live.handoffs.map((x) => [x.event, document.getElementById(x.from)?.getBoundingClientRect() ?? null]));
 			const focused = document.activeElement?.id;
 			for (const [k, region] of Object.entries(live.regions)) {
