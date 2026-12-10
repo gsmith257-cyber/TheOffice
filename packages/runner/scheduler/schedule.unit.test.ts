@@ -80,12 +80,15 @@ test("P3 work waits for the late part of each account's own week, and for an acc
 	}
 });
 
-// The Result: a fixture week of work, ticked every 15 minutes. The two accounts have different weeks; each run adds its
-// estimate to its account's report, the owner's builder sessions add 900 basis points a day to claude-1, and
-// claude-2's week resets on Thursday at noon.
+// The Result: a fixture week of work, ticked every 15 minutes from Monday to the next Monday's first tick. claude-1 and
+// claude-2 share a week that resets on Monday; claude-3's resets on Thursday at noon. Each run adds its estimate to its
+// account's report, and the owner's builder sessions add 700 basis points a day to claude-1. P3 work arrives twice a
+// day all week. On Sunday at 21:00 the builder sessions take every account near its limit, so at 22:00 a P0, a P1, a P2
+// and a P3 item arrive in one round with room for one run: P0 takes it. The Monday reset frees claude-1 and claude-2.
 test("a fixture week of work runs with P0 first and its P3 work late in each account's week (PR-12b Result)", () => {
 	const thu = Date.parse("2026-12-10T12:00:00Z");
-	const accounts = [account("claude-1", 1, 1500, MON + WEEK), account("claude-2", 2, 5200, thu)];
+	const NEXT = MON + WEEK;
+	const accounts = [account("claude-1", 1, 1500, NEXT), account("claude-2", 2, 3000, NEXT), account("claude-3", 3, 5200, thu)];
 	type Arrival = Item & { at: number };
 	const arrivals: Arrival[] = [];
 	for (let d = 0; d < 7; d++) {
@@ -94,17 +97,23 @@ test("a fixture week of work runs with P0 first and its P3 work late in each acc
 		for (let i = 0; i < 4; i++) arrivals.push({ ...item(`exp-${d}-${i}`, "P2", day + 2 * DAY, 120), at: day + (8 + i) * H });
 		// A customer obligation at an odd minute each day.
 		arrivals.push({ ...item(`refund-${d}`, "P0", day + 10 * H, 40), at: day + 13 * H + d * 7 * 60_000 });
+		for (const [i, hour] of [7 + d, 19].entries()) arrivals.push({ ...item(`research-${d}-${i}`, "P3", NEXT + WEEK, 150), at: day + hour * H });
 	}
-	for (let i = 0; i < 12; i++) arrivals.push({ ...item(`research-${i}`, "P3", MON + WEEK, 150), at: MON + i * H });
+	const SQUEEZE = MON + 6 * DAY + 22 * H;
+	for (const p of ["P0", "P1", "P2", "P3"] as const) arrivals.push({ ...item(`squeeze-${p}`, p, SQUEEZE + H, 50), at: SQUEEZE });
 	let queue: Arrival[] = [];
 	const started: { task: string; priority: Priority; at: number; account: string; resets: number }[] = [];
-	for (let t = MON; t < MON + WEEK; t += 15 * 60_000) {
-		if (t % DAY === 0 && t > MON) accounts[0]!.reported!.used_bps += 900;
-		if (t === thu) accounts[1]!.reported = { used_bps: 0, week_resets_at: thu + WEEK };
+	let squeezed: Decision[] = [];
+	for (let t = MON; t <= NEXT; t += 15 * 60_000) {
+		if (t === NEXT) for (const a of accounts.slice(0, 2)) a.reported = { used_bps: 0, week_resets_at: NEXT + WEEK };
+		else if (t % DAY === 0 && t > MON) accounts[0]!.reported!.used_bps += 700;
+		if (t === thu) accounts[2]!.reported = { used_bps: 0, week_resets_at: thu + WEEK };
+		if (t === SQUEEZE - H) for (const [a, used] of accounts.map((a, i) => [a, [9460, 9440, 9460][i]!] as const)) a.reported!.used_bps = used;
 		queue.push(...arrivals.filter((a) => a.at === t || (a.at > t - 15 * 60_000 && a.at < t)));
 		const decisions = schedule(queue, accounts, policy, t);
 		const classes = decisions.map((d) => d.priority);
 		assert.deepEqual(classes, [...classes].sort(), `decisions out of class order at ${new Date(t).toISOString()}`);
+		if (t === SQUEEZE) squeezed = decisions;
 		for (const d of decisions) {
 			if (d.kind !== "run") continue;
 			const a = accounts.find((x) => x.id === d.account)!;
@@ -114,16 +123,30 @@ test("a fixture week of work runs with P0 first and its P3 work late in each acc
 		queue = queue.filter((q) => !runs(decisions).includes(q.task));
 	}
 	const arrived = new Map(arrivals.map((a) => [a.task, a.at]));
+	// P0 first: each customer obligation starts at the first tick after it arrives, the squeezed one included.
 	const p0 = started.filter((s) => s.priority === "P0");
-	assert.equal(p0.length, 7);
-	// P0 first: each customer obligation starts at the first tick after it arrives.
+	assert.equal(p0.length, 8);
 	for (const s of p0) assert.ok(s.at - arrived.get(s.task)! < 15 * 60_000, `${s.task} waited`);
-	// P3 late: every research item starts in the last 30% of the week of the account it runs on, and all of them run.
+	// The squeezed round: P0 takes the last room under p0_p1_only_at_bps, P1 finds none, and P2 and P3 wait for an
+	// account under its switch threshold.
+	assert.deepEqual(squeezed, [
+		{ task: "squeeze-P0", priority: "P0", kind: "run", account: "claude-2", tool: "claude-code" },
+		{ task: "squeeze-P1", priority: "P1", kind: "hold", reason: "no_room" },
+		{ task: "squeeze-P2", priority: "P2", kind: "hold", reason: "past_switch" },
+		{ task: "squeeze-P3", priority: "P3", kind: "hold", reason: "past_switch" },
+	]);
+	// P3 late: every research item starts in the last 30% of the week of the account it runs on. They run on all three
+	// accounts, those that share a reset included, and on every day of the calendar week but Monday.
 	const p3 = started.filter((s) => s.priority === "P3");
-	assert.equal(p3.length, 12);
+	assert.equal(p3.length, 14);
 	for (const s of p3) assert.ok(s.at >= s.resets - WEEK + (policy.p3_after_week_bps * WEEK) / 10_000, `${s.task} started early in ${s.account}'s week at ${new Date(s.at).toISOString()}`);
-	// The week's P1 and P2 work all ran.
-	assert.equal(started.filter((s) => s.priority === "P1").length, 7);
-	assert.equal(started.filter((s) => s.priority === "P2").length, 28);
-	assert.deepEqual(queue, []);
+	assert.deepEqual([...new Set(p3.map((s) => s.account))].sort(), ["claude-1", "claude-2", "claude-3"]);
+	assert.deepEqual([...new Set(p3.map((s) => new Date(s.at).getUTCDay()))].sort(), [0, 2, 3, 4, 5, 6]);
+	// The week's P1 and P2 work all ran, the squeezed items on Monday once claude-1 and claude-2 reset. The squeezed P3
+	// item waits for the late part of the new week.
+	assert.equal(started.filter((s) => s.priority === "P1").length, 8);
+	assert.equal(started.filter((s) => s.priority === "P2").length, 29);
+	assert.deepEqual(started.filter((s) => s.task === "squeeze-P1" || s.task === "squeeze-P2").map((s) => [s.task, s.at, s.account]), [["squeeze-P1", NEXT, "claude-1"], ["squeeze-P2", NEXT, "claude-1"]]);
+	assert.deepEqual(queue.map((q) => q.task), ["squeeze-P3"]);
+	assert.deepEqual(schedule(queue, accounts, policy, NEXT)[0], { task: "squeeze-P3", priority: "P3", kind: "hold", reason: "off_peak" });
 });
