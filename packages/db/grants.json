@@ -41,7 +41,7 @@
 		"mail_cursor": {"office_executor": ["SELECT", "INSERT", "UPDATE (deltatoken, skiptoken, updated_at)"], "office_console": ["SELECT"]},
 		"mail_subscription": {"office_executor": ["SELECT", "INSERT", "UPDATE (expires_at)"], "office_console": ["SELECT"]},
 		"mail_suppression": {"office_control": ["SELECT", "INSERT"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
-		"customer_contact": {"office_control": ["SELECT", "INSERT", "UPDATE (state, confirmed_at)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
+		"customer_contact": {"office_control": ["SELECT", "INSERT (business, customer, address, state, recorded_at, confirmed_at, confirmation_sha256)", "UPDATE (state, confirmed_at)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"mail_body": {"office_control": ["SELECT", "INSERT"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
 		"mail_set_aside": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT"], "office_console": ["SELECT"]},
 		"compliance_case": {"office_control": ["SELECT", "INSERT", "UPDATE (state, review_on)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},

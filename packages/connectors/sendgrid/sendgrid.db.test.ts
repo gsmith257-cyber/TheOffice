@@ -333,6 +333,16 @@ test("G-23: one confirmation names one contact: control cannot record a second c
 	);
 });
 
+// rv1's G1: a seq control chose could fail a later recordContact on the key, or win a tie at the latest instant.
+test("G-23: the database numbers each contact; control cannot choose its seq", async () => {
+	const w = await world();
+	await assert.rejects(
+		s.control.query("insert into customer_contact (seq, business, customer, address, state, recorded_at, confirmed_at) values (9000000000000000, $1, 'cus_1', 'z@customer.example.net', 'confirmed', $2, $2)", [w.business, T1]),
+		(e: { code?: string }) => e.code === "42501",
+	);
+	assert.equal((await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 })).state, "pending");
+});
+
 test("G-23: of two contacts recorded at the same instant, the one recorded second is the latest", async () => {
 	const w = await world();
 	// An address that sorts after OLD, so neither the addresses' order nor an index on them decides.
