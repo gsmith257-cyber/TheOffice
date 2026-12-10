@@ -53,6 +53,8 @@ const memoOf = (md: string) => JSON.parse(md.match(BLOCK)![0].slice("```research
 const withMemo = (md: string, m: unknown) => md.replace(BLOCK, () => `\`\`\`research-memo\n${JSON.stringify(m, null, "\t")}\n\`\`\``);
 // The parsed memo's buyer, or the refusal's reason.
 const buyer = (r: ReturnType<typeof parseMemo>) => (r.ok ? r.value.buyer : r.reason);
+const indented = (text: string) => text.replace(/^/gm, "  ");
+const AMBIGUOUS = { ok: false, reason: "ambiguous_fence", field: null };
 
 // The fields docs/spec/14-operating-loop.md#research-starts-before-the-platform lists, as the README's format names them.
 const REQUIRED = [
@@ -137,6 +139,29 @@ test("the memo is the one top-level research-memo block, of at most 64 kB, in a 
 	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
 });
 
+test("a fence whose info string's first word is research-memo opens a memo block, whatever its fence; an indented one, or a tag CommonMark decodes, refuses the file", () => {
+	const md = fixture("data-digest.md");
+	const other = JSON.stringify({ ...memoOf(md), buyer: "another buyer" }, null, "\t");
+	// CommonMark tags each of these research-memo: alone it is the memo, and after the memo it is a second block.
+	for (const [open, close] of [["~~~research-memo", "~~~"], ["````research-memo", "````"], ["```research-memo  ", "```"], ["``` research-memo", "```"], ["```research-memo extra", "```"], ["```research-memo extra", "```"]]) {
+		assert.equal(buyer(parseMemo(`${open}\n${other}\n${close}\n`)), "another buyer", open);
+		assert.deepEqual(parseMemo(`${md}\n${open}\n${other}\n${close}\n`), { ok: false, reason: "two_memo_blocks", field: null }, open);
+	}
+	// Another first word is another tag.
+	assert.equal(buyer(parseMemo(`${md}\n\`\`\`research-memos\n${other}\n\`\`\`\n`)), memoOf(md).buyer);
+	// An indented opener may sit in a list item's fence that opens on the item's own line, which the scan cannot see:
+	// there CommonMark renders the block as plain code. A backslash escape or a character reference in the tag is one
+	// CommonMark decodes, so research&#45;memo is a memo tag too.
+	for (const doc of [
+		`  \`\`\`research-memo\n${indented(other)}\n  \`\`\`\n`,
+		`- ~~~\n  \`\`\`research-memo\n${indented(other)}\n  \`\`\`\n  ~~~\n`,
+		`${md}\n\`\`\`research&#45;memo\n${other}\n\`\`\`\n`,
+		`${md}\n\`\`\`research\\-memo\n${other}\n\`\`\`\n`,
+		`${md}\n\`\`\`research-memo&nbsp;x\n${other}\n\`\`\`\n`,
+	])
+		assert.deepEqual(parseMemo(doc), AMBIGUOUS, doc.slice(0, 40));
+});
+
 test("a memo block left open runs to the end of the file, as in CommonMark: alone it is the memo, and after another it is a second block", () => {
 	const md = fixture("data-digest.md");
 	const open = withMemo(md, { ...memoOf(md), buyer: "another buyer" }).match(BLOCK)![0].slice(0, -"\n```".length);
@@ -181,7 +206,6 @@ test("a fence indented one to three spaces may sit in a list item, so a later li
 	const a = md.match(BLOCK)![0];
 	const b = withMemo(md, { ...memoOf(md), buyer: "another buyer" }).match(BLOCK)![0];
 	const json = (block: string) => block.split("\n").slice(1, -1).join("\n");
-	const indented = (text: string) => text.replace(/^/gm, "  ");
 	// rv3's cases. CommonMark ends the item, and its fence, at the first line indented less than the item's text, so the
 	// rendered memo is b, or no memo, where the scanner would read a.
 	for (const doc of [
@@ -194,9 +218,9 @@ test("a fence indented one to three spaces may sit in a list item, so a later li
 		// A no-break space is text to CommonMark, not a blank, so its line ends the item too.
 		`- item\n\n  ~~~\n \n  \`\`\`research-memo\n${indented(json(b))}\n  \`\`\`\n  ~~~\n${a}\n`,
 	])
-		assert.deepEqual(parseMemo(doc), { ok: false, reason: "ambiguous_fence", field: null }, doc.slice(0, 30));
+		assert.deepEqual(parseMemo(doc), AMBIGUOUS, doc.slice(0, 30));
 	// The cost: a fence indented at the top level whose lines are indented less than it is refused the same way.
-	assert.deepEqual(parseMemo(`  ~~~\n${b}\n  ~~~\n\n${md}`), { ok: false, reason: "ambiguous_fence", field: null });
+	assert.deepEqual(parseMemo(`  ~~~\n${b}\n  ~~~\n\n${md}`), AMBIGUOUS);
 	// A fence in a list item whose lines keep the item's indent, blank lines included, reads as CommonMark reads it.
 	assert.equal(buyer(parseMemo(`1. Run the test:\n\n   \`\`\`sh\n   node test.ts\n\n   echo done\n   \`\`\`\n\n${md}`)), memoOf(md).buyer);
 });

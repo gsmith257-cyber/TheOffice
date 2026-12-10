@@ -217,6 +217,11 @@ const all: Mutation[] = [
 	{ name: "a blank line inside an indented fence refuses the file", file: M, from: "/[^ \\t]/.test(line) && line.search", to: "line.search" },
 	{ name: "a line indented as far as its fence refuses the file", file: M, from: "line.search(/[^ ]/) < open.indent", to: "line.search(/[^ ]/) <= open.indent" },
 	{ name: "a memo block left open at the end of the file is not counted", file: M, from: '\tif (open?.lines) blocks.push(open.lines.join("\\n"));\n', to: "" },
+	{ name: "only a line of exactly ```research-memo opens the memo", file: M, from: 'const memo = tag === "research-memo";', to: 'const memo = line === "```research-memo";' },
+	{ name: "a tag that starts with research-memo opens the memo", file: M, from: 'const memo = tag === "research-memo";', to: 'const memo = tag.startsWith("research-memo");' },
+	{ name: "an info string's first word ends only at a space or a tab", file: M, from: "const tag = fence[3]!.trim().split(/\\s+/)[0]!;", to: "const tag = fence[3]!.trim().split(/[ \\t]+/)[0]!;" },
+	{ name: "a memo opener may be indented", file: M, from: " || (memo && fence[1] !== \"\")", to: "" },
+	{ name: "a tag's escapes and character references are read as written", file: M, from: "/[\\\\&]/.test(tag) || ", to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

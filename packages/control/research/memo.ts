@@ -94,10 +94,13 @@ const HTML_START = [
 // A line that opens an HTML block: indented at most three spaces, then a start condition.
 const opensHtml = (line: string) => /^ {0,3}</.test(line) && HTML_START.some((start) => start.test(line.trimStart()));
 
-// The memo block: the one block that opens with a line of exactly ```research-memo outside any other fence. A line ends
-// at LF, CRLF or CR, as in CommonMark. A fence is three or more backticks or tildes, indented at most three spaces,
-// closed by a line of the same character at least as long with nothing after it, or else by the end of the file. A
-// block inside another fence is an example.
+// The memo block: the one fenced block outside any other fence whose info string's first word is research-memo, as
+// CommonMark tags it. A line ends at LF, CRLF or CR, as in CommonMark. A fence is three or more backticks or tildes,
+// indented at most three spaces, closed by a line of the same character at least as long with nothing after it, or
+// else by the end of the file. A block inside another fence is an example.
+// The memo block opens at indent 0, where a line ends any list item. An opener indented one to three spaces may sit in
+// a list item's fence that opens on the item's own line, which this scan cannot see, so it refuses the file. So does a
+// tag holding a backslash or an ampersand: CommonMark decodes escapes and character references in an info string.
 // The scan does not track list items. A fence indented one to three spaces may sit in one, and CommonMark ends the
 // item, and the fence with it, at the first non-blank line indented less than the item's text, which is at most the
 // fence's indent. So such a line inside an indented fence refuses the file. A blank line holds only spaces and tabs: a
@@ -117,7 +120,11 @@ function memoBlock(markdown: string): { json: string } | { reason: "no_memo_bloc
 		if (!open?.lines && opensHtml(line)) return { reason: "raw_html" };
 		if (!open) {
 			const fence = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
-			if (fence && !(fence[2]!.startsWith("`") && fence[3]!.includes("`"))) open = { fence: fence[2]!, indent: fence[1]!.length, lines: line === "```research-memo" ? [] : null };
+			if (!fence || (fence[2]!.startsWith("`") && fence[3]!.includes("`"))) continue;
+			const tag = fence[3]!.trim().split(/\s+/)[0]!;
+			const memo = tag === "research-memo";
+			if (/[\\&]/.test(tag) || (memo && fence[1] !== "")) return { reason: "ambiguous_fence" };
+			open = { fence: fence[2]!, indent: fence[1]!.length, lines: memo ? [] : null };
 			continue;
 		}
 		if (/[^ \t]/.test(line) && line.search(/[^ ]/) < open.indent) return { reason: "ambiguous_fence" };
