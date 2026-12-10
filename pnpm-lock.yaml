@@ -61,6 +61,8 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  packages/control/briefings: {}
+
   packages/control/compliance:
     dependencies:
       pg:

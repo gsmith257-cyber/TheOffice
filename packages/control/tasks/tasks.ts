@@ -12,6 +12,8 @@ import type { Registry, TaskType } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import type { Priority } from "../../runner/usage.ts";
+import { compose, type Section } from "../briefings/briefing.ts";
+import { type Owner, supervisor } from "../loop/cycles.ts";
 
 export type Scope = { task_type: string; entity: string; business: string | null };
 export type Refusal = { ok: false; reason: string; message: string };
@@ -61,7 +63,9 @@ function recorded(x: { via: string; accepted: boolean; reason: string | null; re
 	return x.via === "schema" ? { via: "schema", accepted: false, reason: x.reason ?? "" } : { via: "check", accepted: x.accepted, reason: x.reason };
 }
 
-export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: LadderPolicy; review: Reviewer; draw?: () => number }) {
+const PRIORITIES: readonly string[] = ["P0", "P1", "P2", "P3"];
+
+export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: LadderPolicy; briefingCap: number; review: Reviewer; draw?: () => number }) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
 	const typeOf = (name: string, adhoc: { role: string; skill: string } | null): TaskType | null => (name === "adhoc" && adhoc ? registry.adhoc.type(adhoc) : (registry.types.get(name) ?? null));
@@ -111,25 +115,44 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		}
 	}
 
-	// A task of a registered type, whose input its type's input schema accepts.
-	async function open(x: { type: string; entity: string; business: string | null; owner: string; input: unknown; deadline: string }): Promise<{ ok: true; task: string } | Refusal> {
+	// A child task past a fan-out cap: the database refused it, and the work goes to the supervisor of the parent's owner
+	// as task.capped. The caps watchdog check reads the event and alerts the Platform lead.
+	async function capped(x: { entity: string; type: string; owner: string; parent: string }, message: string): Promise<Refusal> {
+		const p = (await pool.query("select t.business, r.name, exists (select from role d where d.business = t.business and d.name = 'director') as directed from task t join role r on r.id = t.owner_role where t.id = $1", [x.parent])).rows[0];
+		const cap = /fan_out_cap (\w+)/.exec(message)?.[1] ?? "no_policy";
+		const to = { title: supervisor(p.name as Owner, p.directed), business: p.business };
+		await tx(pool, (c) => event(c, "task.capped", { entity: x.entity, business: p.business, task: x.parent, role: x.owner }, { parent: x.parent, cap, task_type: x.type, owner: x.owner, to }));
+		return refuse("fan_out_cap", `${message.slice(message.indexOf("fan_out_cap"))}; the work goes to the ${to.title}`);
+	}
+
+	// A task of a registered type, whose input its type's input schema accepts, with its priority class. A child task
+	// names its parent, and the database refuses one past a fan-out cap.
+	async function open(x: { type: string; entity: string; business: string | null; owner: string; input: unknown; deadline: string; priority: Priority; parent?: string }): Promise<{ ok: true; task: string } | Refusal> {
 		const t = registry.types.get(x.type);
 		if (!t) return refuse("unknown_task_type", `${x.type} is not a registered task type`);
+		if (!PRIORITIES.includes(x.priority)) return refuse("bad_priority", `${String(x.priority)} is not a priority class`);
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
-		const wrong = await scoped(pool, x.entity, { business: x.business });
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await scoped(pool, x.entity, { task: x.parent }) : null);
 		if (wrong) return wrong;
 		const task = newId("task");
-		await tx(pool, async (c) => {
-			await c.query("insert into task (id, business, task_type, owner_role, deadline, input) select $1, $2, id, $4, $5, $6 from task_type where name = $3", [task, x.business, x.type, x.owner, x.deadline, x.input]);
-			await event(c, "task.created", { entity: x.entity, business: x.business, task, role: x.owner }, { task, task_type: x.type });
-		});
+		try {
+			await tx(pool, async (c) => {
+				await c.query("insert into task (id, business, task_type, owner_role, deadline, input, priority, parent) select $1, $2, id, $4, $5, $6, $7, $8 from task_type where name = $3", [task, x.business, x.type, x.owner, x.deadline, x.input, x.priority, x.parent ?? null]);
+				await event(c, "task.created", { entity: x.entity, business: x.business, task, role: x.owner }, { task, task_type: x.type, priority: x.priority, ...(x.parent ? { parent: x.parent } : {}) });
+			});
+		} catch (e) {
+			const m = (e as { message?: string }).message ?? "";
+			if (x.parent && (e as { code?: string }).code === "23514" && m.includes("fan_out_cap")) return capped({ ...x, parent: x.parent }, m);
+			throw e;
+		}
 		return { ok: true, task };
 	}
 
 	// Work no task type fits. The third time the same work is opened in an entity, control files an improvement item
 	// proposing a task type for it, once.
-	async function openAdhoc(x: { entity: string; business: string | null; owner: string; identity: string; skill: string; description: string; deadline: string }): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
+	async function openAdhoc(x: { entity: string; business: string | null; owner: string; identity: string; skill: string; description: string; deadline: string; priority: Priority }): Promise<{ ok: true; task: string; nth: number; improvement: string | null } | Refusal> {
+		if (!PRIORITIES.includes(x.priority)) return refuse("bad_priority", `${String(x.priority)} is not a priority class`);
 		try {
 			registry.adhoc.type({ role: x.identity, skill: x.skill });
 		} catch (e) {
@@ -143,9 +166,9 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		return tx(pool, async (c) => {
 			const w = { entity: x.entity, business: x.business, task, role: x.owner };
 			await c.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`adhoc:${x.entity}:${key}`]);
-			await c.query("insert into task (id, business, task_type, owner_role, deadline, input) select $1, $2, id, $3, $4, $5 from task_type where name = 'adhoc'", [task, x.business, x.owner, x.deadline, { description: x.description }]);
+			await c.query("insert into task (id, business, task_type, owner_role, deadline, input, priority) select $1, $2, id, $3, $4, $5, $6 from task_type where name = 'adhoc'", [task, x.business, x.owner, x.deadline, { description: x.description }, x.priority]);
 			await c.query("insert into adhoc_work (task, entity, role, skill, key_sha256, description) values ($1, $2, $3, $4, $5, $6)", [task, x.entity, x.identity, x.skill, key, x.description]);
-			await event(c, "task.created", w, { task, task_type: "adhoc", skill: x.skill, adhoc_key: key });
+			await event(c, "task.created", w, { task, task_type: "adhoc", skill: x.skill, adhoc_key: key, priority: x.priority });
 			const same = (await c.query("select task from adhoc_work where entity = $1 and key_sha256 = $2 order by recorded_at, task", [x.entity, key])).rows.map((r) => r.task as string);
 			let improvement: string | null = null;
 			if (filesImprovement(same.length)) {
@@ -165,15 +188,19 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	}
 
 	// The runner's request for a task, built from its registered type: skill, role, tier, tools, budget, sandbox and the
-	// data classes its schemas declare, with the playbook and the task's input ahead of the briefing. The run is the
-	// task's entity's: a caller of another entity is refused.
-	async function request(task: string, x: { entity: string; priority: Priority; briefing: string }): Promise<RunRequest | Refusal> {
-		const r = (await pool.query("select t.id, t.business, t.owner_role, t.input, tt.name, a.role, a.skill from task t join task_type tt on tt.id = t.task_type left join adhoc_work a on a.task = t.id where t.id = $1", [task])).rows[0];
+	// data classes its schemas declare, at the task's priority class. The prompt is the briefing: the playbook, the policy
+	// summary and the task's input, then the briefing's sections under the cap (packages/control/briefings). The run is
+	// the task's entity's: a caller of another entity is refused.
+	async function request(task: string, x: { entity: string; policy: string; sections: readonly Section[] }): Promise<RunRequest | Refusal> {
+		const r = (await pool.query("select t.id, t.business, t.owner_role, t.input, t.priority, tt.name, a.role, a.skill from task t join task_type tt on tt.id = t.task_type left join adhoc_work a on a.task = t.id where t.id = $1", [task])).rows[0];
 		if (!r) return refuse("unknown_task", `no task ${task}`);
 		const t = typeOf(r.name, r.role ? { role: r.role, skill: r.skill } : null);
 		if (!t) return refuse("unknown_task_type", `${r.name} is not a registered task type`);
 		const wrong = await scoped(pool, x.entity, { task });
 		if (wrong) return wrong;
+		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
+		const b = compose({ fixed: [t.playbook.text, x.policy, `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: x.sections, cap: cfg.briefingCap });
+		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.tokens} tokens, over the cap of ${cfg.briefingCap}`);
 		return {
 			task,
 			task_type: t.name,
@@ -184,12 +211,12 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			business: r.business,
 			skill: t.skill,
 			tier: t.tier,
-			priority: x.priority,
+			priority: r.priority,
 			estimate_bps: t.budget.usage_bps,
 			sandbox: t.sandbox,
 			tools: t.tools,
 			data_classes: t.touches.data_classes,
-			prompt: `${t.playbook.text}\n## Task ${task}\n\n${JSON.stringify(r.input)}\n\n${x.briefing}`,
+			prompt: b.briefing.text,
 			maxTurns: t.budget.calls,
 		};
 	}

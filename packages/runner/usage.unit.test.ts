@@ -37,7 +37,9 @@ test("new work stays on the current account below the switch threshold, and move
 test("with every account past the switch threshold, P2 and P3 work queues, and P0 and P1 work runs (G-56)", () => {
 	const all = [account("claude-1", 1, 8500), account("claude-2", 2, 8200), account("chatgpt", 3, 9000, { tool: "codex" })];
 	assert.deepEqual(place(all, work("P2"), policy, NOW), { kind: "queue", reason: "past_switch" });
-	assert.deepEqual(place(all, work("P3"), policy, NOW), { kind: "queue", reason: "past_switch" });
+	// P3 waits for the late part of the week first (PR-12b), and then past the threshold as P2 does.
+	assert.deepEqual(place(all, work("P3"), policy, NOW), { kind: "queue", reason: "off_peak" });
+	assert.deepEqual(place(all, work("P3"), policy, WEEK - 3_600_000), { kind: "queue", reason: "past_switch" });
 	// P0 and P1 run on the account with the most room.
 	assert.deepEqual(place(all, work("P0"), policy, NOW), { kind: "run", account: "claude-2" });
 	assert.deepEqual(place(all, work("P1"), policy, NOW), { kind: "run", account: "claude-2" });

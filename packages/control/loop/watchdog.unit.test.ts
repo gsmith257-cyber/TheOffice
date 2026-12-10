@@ -89,6 +89,25 @@ test("Unit: the plan routes check fires when every account passed its threshold,
 	assert.deepEqual(fire("routes", { accounts: [] }), []);
 });
 
+// Build plan PR-12b: the snapshot carries every plan account with the runner's usedBps, so the routes alert can fire.
+test("Unit: a removed account leaves the every-account check, and an unreported one the early-week check (PR-12b)", () => {
+	const all = (accounts: Snapshot["accounts"]) => fire("routes", { accounts }).filter((a) => a.key.startsWith("routes/all/"));
+	// Every live account past its threshold fires, though a removed one is far under it.
+	assert.deepEqual(to(all([account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 8000 }), account({ id: "acct_3", used_bps: 100, suspended: true })])), ["ceo"]);
+	// One live account under its threshold: no alert, though a removed one is past it.
+	assert.deepEqual(all([account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 7999 }), account({ id: "acct_3", used_bps: 9900, warning: true })]), []);
+	// Only removed accounts: none is live, so no alert of that kind.
+	assert.deepEqual(all([account({ used_bps: 9000, warning: true })]), []);
+	// The key names the earliest week start among the live accounts, or that none has reported.
+	assert.equal(all([account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 8500, week_start: null })])[0]?.key, `routes/all/${new Date(NOW - 5 * DAY).toISOString()}`);
+	assert.equal(all([account({ used_bps: 8500, week_start: null })])[0]?.key, "routes/all/unreported");
+	// With no report there is no week, so no early-week alert, however much the ledger holds.
+	const early = (a: Snapshot["accounts"][number]) => fire("routes", { accounts: [a, account({ id: "acct_2" })] }).filter((x) => x.key.startsWith("routes/early/"));
+	assert.deepEqual(early(account({ used_bps: 8100, week_start: null })), []);
+	assert.equal(early(account({ used_bps: 8100, week_start: NOW - 2 * DAY })).length, 1);
+	assert.deepEqual(early(account({ used_bps: 8100, week_start: NOW - 2 * DAY, suspended: true })), []);
+});
+
 test("Unit: the bank feed check goes to the Controller and the owner once the feed is stale", () => {
 	assert.deepEqual(to(fire("feed", { feed: { as_of: NOW - 49 * H } })), ["controller", "owner"]);
 	assert.deepEqual(to(fire("feed", { feed: { as_of: null } })), ["controller", "owner"]);

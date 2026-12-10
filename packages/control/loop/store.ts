@@ -10,6 +10,8 @@ import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
+import { readAccounts } from "../../runner/ledger.ts";
+import { usedBps } from "../../runner/usage.ts";
 import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
@@ -202,17 +204,17 @@ export function loop(cfg: LoopConfig) {
 				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
 		});
 		const directors = new Set((await db.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
-		// Tasks carry no priority class until PR-12a's task system, so the P0 check reads none yet. A task was created when
+		// A task's priority class is the one it opened with (PR-12b); a task opened before it has none. A task was created when
 		// its task.created event was written.
 		const tasks = (
 			await db.query(
-				`select t.id, tt.name as type, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
+				`select t.id, tt.name as type, t.priority, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
 				join role r on r.id = t.owner_role left join business b on b.id = t.business
 				left join (select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1) c on c.task = t.id
 				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or t.business is null)`,
 				[entity],
 			)
-		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
+		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, priority: (t.priority as Priority | null) ?? null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
 		const feed = (await db.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
 		const exceptions = (
 			await db.query(
@@ -234,16 +236,26 @@ export function loop(cfg: LoopConfig) {
 				[entity],
 			)
 		).rows[0];
+		// Every plan account, counted as the runner counts it (PR-12b). The accounts serve every entity.
+		const accounts = (await readAccounts(db, now)).map((a) => ({
+			id: a.id,
+			used_bps: usedBps(a, now),
+			week_start: a.reported && a.reported.week_resets_at > now ? a.reported.week_resets_at - 7 * 86_400_000 : null,
+			warning: a.state.kind === "removed" && a.state.reason === "warned",
+			suspended: a.state.kind === "removed" && a.state.reason === "suspended",
+		}));
+		// Fan-out cap hits in the lookback: each alerts the Platform lead until it leaves the window.
+		const caps = (await db.query("select payload, at from event where entity = $1 and type = 'task.capped' and at >= $2 order by seq", [entity, iso(now - LOOKBACK_MS)])).rows.map((r) => ({ cap: String(r.payload.cap), subject: `task ${r.payload.parent}`, at: ms(r.at) }));
 		return {
 			now,
 			runs,
 			directors,
 			tasks,
-			// Plan accounts, cap hits, staffing requests and workers come with the runner (PR-12) and the task system (PR-12a).
-			accounts: [],
+			// Staffing requests and workers come with staffing (PR-12c).
+			accounts,
 			feed: { as_of: feed ? ms(feed) : null },
 			exceptions,
-			caps: [],
+			caps,
 			requests: [],
 			workers: [],
 			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,

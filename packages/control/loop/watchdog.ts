@@ -20,7 +20,9 @@ export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null
 // type: its task type's name, which says what the task is: tasks carry no title. created: when its task.created event
 // was written; null for a task with none.
 export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number | null; deadline: number };
-export type Account = { id: string; used_bps: number; week_start: number; warning: boolean; suspended: boolean };
+// A plan account as the runner counts it (packages/runner/usage.ts usedBps). week_start: when its week began, by the
+// reset its tool last reported; null with no current report. warning, suspended: the runner took it out of routing.
+export type Account = { id: string; used_bps: number; week_start: number | null; warning: boolean; suspended: boolean };
 
 export type Snapshot = {
 	now: number;
@@ -105,11 +107,18 @@ function tasks(s: Snapshot): Alert[] {
 		.map((t) => ({ check: "tasks", key: `tasks/${t.id}`, to: [at(supervisor(t.owner, t.business !== null && s.directors.has(t.business)), t.business)], subject: `${t.type} task ${t.id} passed its deadline at ${when(t.deadline)}`, acts: [] }));
 }
 
+// Plan routes. A warned or suspended account is out of routing for good, so it counts toward neither the every-account
+// check nor the early one, and its own alert stays open while its row says so. An account with no current report has
+// no known week, so it leaves the early check; the every-account check counts it by what the ledger holds.
 function routes(s: Snapshot, l: Limits): Alert[] {
 	const out: Alert[] = [];
-	if (s.accounts.length && s.accounts.every((a) => a.used_bps >= l.route_switch_bps)) out.push({ check: "routes", key: `routes/all/${iso(Math.min(...s.accounts.map((a) => a.week_start)))}`, to: [at("ceo")], subject: "every plan account passed its switch threshold", acts: [] });
+	const live = s.accounts.filter((a) => !a.warning && !a.suspended);
+	if (live.length && live.every((a) => a.used_bps >= l.route_switch_bps)) {
+		const starts = live.flatMap((a) => (a.week_start === null ? [] : [a.week_start]));
+		out.push({ check: "routes", key: `routes/all/${starts.length ? iso(Math.min(...starts)) : "unreported"}`, to: [at("ceo")], subject: "every plan account passed its switch threshold", acts: [] });
+	}
 	for (const a of s.accounts) {
-		if (a.used_bps >= l.route_early_bps && s.now - a.week_start < l.route_early_days * DAY)
+		if (!a.warning && !a.suspended && a.week_start !== null && a.used_bps >= l.route_early_bps && s.now - a.week_start < l.route_early_days * DAY)
 			out.push({ check: "routes", key: `routes/early/${a.id}/${iso(a.week_start)}`, to: [at("ceo")], subject: `plan account ${a.id} used ${a.used_bps / 100}% of its week in its first ${l.route_early_days} days`, acts: [] });
 		if (a.warning || a.suspended)
 			out.push({ check: "routes", key: `routes/${a.suspended ? "suspended" : "warning"}/${a.id}`, to: [at("ceo"), at("owner")], subject: `plan account ${a.id} reports a ${a.suspended ? "suspension" : "warning"}`, acts: [{ act: "leave_routing", account: a.id }] });
