@@ -142,10 +142,11 @@ A change plan names its entity, and its venture or, for company hosting, none. I
 | `submitted` | a board seat votes on the digest | `submitted` | `change.voted` |
 | `submitted` | two seats other than the requester's approve, or the CEO approves alone under an open S1 ticket | `approved` | `change.approved`, and `change.review_opened` on the S1 path |
 | `submitted` | the seats left cannot reach two approvals | `returned` when a seat returned it, else `rejected` | `change.voted` |
-| `approved` | treasury reserves the cost of the plan's `infra.change` request | `reserved` | the request's `action.transitioned` |
+| `approved` | treasury reserves the cost of the plan's `infra.change` request, or the plan costs nothing and reserves nothing | `reserved` | the request's `action.transitioned` |
 | `reserved` | the issuer grants the plan to a named worker | `delegated` | `change.delegated` |
 | `delegated` | the executor's result for every listed resource succeeded | `applied` | `change.applied` |
 | `delegated` | the executor's result for a resource failed | `failed` | `change.failed` |
+| `delegated` | before a provider call, treasury's recheck finds a reservation of the plan's request no longer open, or a cost with no reservation | `failed` | `change.failed` |
 | `submitted`, `approved`, `reserved`, `delegated` | `control`'s daily run finds the plan's expiry passed and no change of it in flight | `expired` | `change.expired` |
 
 A failed or expired plan frees its cost: treasury releases each open reservation of its `infra.change` request, unless a resource it lists already changed, since that resource still costs money. The request keeps its state. Before each provider call, `control` commits a `change_attempt` row for the resource. Until that resource's result is recorded, the change is in flight, and the plan neither expires nor frees its cost. No capability is ever issued for an `infra.change`: the infra grant is the worker's authority, so neither a capability's expiry nor `control`'s restart releases the plan's reservations.
