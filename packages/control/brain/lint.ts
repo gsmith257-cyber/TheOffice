@@ -24,9 +24,10 @@ function storageName(r: Resource): string | null {
 	const m = isExpression(r.name) ? /^\[format\('\{0\}\/([\w-]+)', parameters\('\w+'\)\)\]$/.exec(r.name) : /\/([^/]+)$/.exec(r.name);
 	return m?.[1] ?? null;
 }
+const shareNameOf = (r: Resource): unknown => r.properties?.azureFile?.shareName ?? r.properties?.nfsAzureFile?.shareName;
 // A storage definition's share, with a template variable resolved.
 function shareOf(t: Template, r: Resource): unknown {
-	const share = r.properties?.azureFile?.shareName ?? r.properties?.nfsAzureFile?.shareName;
+	const share = shareNameOf(r);
 	const v = typeof share === "string" ? /^\[variables\('(\w+)'\)\]$/.exec(share) : null;
 	return v ? t.variables?.[v[1] ?? ""] : share;
 }
@@ -88,7 +89,7 @@ function storageProblems(file: string, r: Resource): string[] {
 		return name === "brain-ro" && p.azureFile?.accessMode !== "ReadOnly" ? ["brain-ro is not ReadOnly"] : [];
 	}
 	if (name !== null && isMount(name)) return [`defines ${name} outside infra/brain`];
-	const share = p.azureFile?.shareName ?? p.nfsAzureFile?.shareName;
+	const share = shareNameOf(r);
 	if (isExpression(share)) return ["a storage definition outside infra/brain names its share by an expression"];
 	return isBrainShare(share) ? ["a storage definition outside infra/brain names the brain share"] : [];
 }

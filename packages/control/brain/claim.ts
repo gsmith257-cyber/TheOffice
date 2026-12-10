@@ -74,7 +74,7 @@ export function ruleOf(s: Scope): ScopeRule {
 export type Reader = { role: RoleId; title: RoleTitle; business: BusinessId | null };
 export const isTitle = (v: unknown): v is RoleTitle => ROLE_TITLES.includes(v as RoleTitle);
 // `author` is the business of the claim's author, for a check on one claim; a scope-wide check passes none.
-type Author = { business: BusinessId | null };
+export type Author = { business: BusinessId | null };
 const holds = (r: Reader, s: Scope, grants: readonly Grant[], author?: Author) =>
 	grants.some(
 		([title, of]) =>

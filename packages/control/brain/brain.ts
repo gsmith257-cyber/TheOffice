@@ -13,6 +13,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import {
 	ACTS,
 	type Act,
+	type Author,
 	asClaim,
 	type ClaimFile,
 	type ClaimKind,
@@ -217,10 +218,10 @@ export function brain(cfg: Config) {
 	}
 	const readerOf = async (role: RoleId): Promise<Reader> => (await roleOf(role)) ?? refuse("unknown_role");
 	// The business of a claim's author, for the grants that hold per claim (claim.ts). An unknown author has none.
-	const authorOf = async (c: ClaimFile) => ({ business: (await roleOf(c.author))?.business ?? null });
+	const authorOf = async (c: ClaimFile): Promise<Author> => ({ business: (await roleOf(c.author))?.business ?? null });
 	// Whether a reader sees a claim: it may read the claim's scope, or this claim by its author, and a proposed claim
 	// shows only to its author and the scope's verifiers. A search passes no author: it reads whole scopes.
-	const shows = (r: Reader, scope: Scope, c: ClaimFile, author?: { business: BusinessId | null }) =>
+	const shows = (r: Reader, scope: Scope, c: ClaimFile, author?: Author) =>
 		mayRead(r, scope, author) && (c.status !== "proposed" || c.author === r.role || mayVerify(r, scope, author));
 
 	type Snapshot = { head: string | null; files: Map<string, string> };
@@ -385,11 +386,12 @@ export function brain(cfg: Config) {
 			if (r.ok) writes.push({ w: r.value, commit: c.id });
 			else bad.push({ commit: c.id, errors: r.errors });
 		}
-		const have = new Set((await pool.query("select id from event where id = any($1)", [[...writes.map((x) => x.w.event), ...bad.map((x) => alertId(x.commit))]])).rows.map((r) => r.id));
+		const alerts = bad.map((x) => [alertId(x.commit), x] as const);
+		const have = new Set((await pool.query("select id from event where id = any($1)", [[...writes.map((x) => x.w.event), ...alerts.map(([id]) => id)]])).rows.map((r) => r.id));
 		const events: string[] = [];
 		const malformed: string[] = [];
 		for (const x of writes) if (!have.has(x.w.event) && (await append(x.w, x.commit))) events.push(x.w.event);
-		for (const x of bad) if (!have.has(alertId(x.commit)) && (await appendEvent(alertId(x.commit), "brain.commit_malformed", null, x, null))) malformed.push(x.commit);
+		for (const [id, x] of alerts) if (!have.has(id) && (await appendEvent(id, "brain.commit_malformed", null, x, null))) malformed.push(x.commit);
 		return { events, malformed };
 	}
 
