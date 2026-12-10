@@ -103,8 +103,9 @@ test("the check refuses every other change to the send: recipients, sender, head
 	assert.equal(adapter().check?.({ ...r, method: "GET", path: "/v3/messages", body: null }, null), undefined, "a lookup carries no send");
 });
 
-// v1's smuggle list: every top-level Mail Send key the adapter never sets, on a message and on a confirmation link.
-test("the check refuses each top-level key the adapter does not set, on a message and on a confirmation link", async () => {
+// v1's smuggle list: every top-level Mail Send key the adapter never sets, then keys and values below the top level, on a
+// message and on a confirmation link.
+test("the check refuses each key the adapter does not set, at any depth, on a message and on a confirmation link", async () => {
 	const elsewhere = [{ email: "x@elsewhere.example.net" }];
 	const smuggled: [string, unknown][] = [
 		["cc", elsewhere],
