@@ -44,7 +44,7 @@ after(async () => {
 	await s.drop();
 });
 
-async function world(live: Record<string, Instant> = {}, funded = true) {
+async function world(live: Record<string, Instant> = {}, funded = true, pool: pg.Pool = s.control) {
 	const w = await treasuryWorld(s);
 	if (funded) await fund(w, 500_000, at(NOW - 2 * H));
 	const business = await w.business();
@@ -56,16 +56,16 @@ async function world(live: Record<string, Instant> = {}, funded = true) {
 		role[t] = newId("role") as RoleId;
 		await s.admin.query("insert into role values ($1, null, $2)", [role[t], t]);
 	}
-	const a = authority({ pool: s.control, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	const a = authority({ pool, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
 	// The heartbeat store: each write, in order.
 	const beats: [Heartbeat, Instant][] = [];
 	const l = loop({
-		pool: s.control,
+		pool,
 		entity: w.entity,
 		tz: TZ,
 		live,
 		limits: LIMITS,
-		treasuryHold: async (t) => a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: role.controller as RoleId, at: t }),
+		treasuryHold: async (t, c) => a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: role.controller as RoleId, at: t }, c),
 		beat: async (b, t) => void beats.push([b, t]),
 	});
 	return { ...w, biz: business, role, a, l, beats };
@@ -310,9 +310,9 @@ test("Unit: a pass that throws records nothing and writes no heartbeat, and the 
 		tz: TZ,
 		live,
 		limits: LIMITS,
-		treasuryHold: async (t) => {
+		treasuryHold: async (t, c) => {
 			if (down) throw new Error("authority unreachable");
-			return w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller as RoleId, at: t });
+			return w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller as RoleId, at: t }, c);
 		},
 		beat: async (b, t) => void beats.push([b, t]),
 	});
@@ -324,6 +324,110 @@ test("Unit: a pass that throws records nothing and writes no heartbeat, and the 
 	assert.deepEqual(next.raised.map((x) => x.check).sort(), ["cycles", "money"]);
 	assert.equal((await holds(w.entity)).length, 1);
 	assert.deepEqual(beats, [["watchdog", at(NOW + 15 * 60_000)]]);
+});
+
+// What a promise gives within `ms`, or "timeout", so a call that would wait forever fails its test instead.
+const within = <T>(ms: number, p: Promise<T>): Promise<T | "timeout"> => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([p, new Promise<"timeout">((r) => (timer = setTimeout(() => r("timeout"), ms)))]).finally(() => clearTimeout(timer));
+};
+// The advisory locks in this test's database, granted or waited for.
+const ADVISORY = "from pg_locks where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())";
+const advisoryLocks = async (granted: boolean) => (await s.admin.query(`select count(*)::int as n ${ADVISORY} and granted = $1`, [granted])).rows[0].n;
+const controlUrl = () => Object.assign(new URL(s.url), { username: "office_control" }).toString();
+
+test("Unit: a pass places its treasury hold on its own connection, so a pool of one connection, or of two for two passes at once, never waits forever", async () => {
+	for (const [max, passes] of [
+		[1, 1],
+		[2, 2],
+	] as const) {
+		const pool = new pg.Pool({ connectionString: controlUrl(), max });
+		pool.on("error", () => undefined);
+		try {
+			const w = await world({ "money.invariants": at(NOW - 30 * H) }, true, pool);
+			await w.l.complete("money.invariants", null, at(zoned("2026-12-09", "07:00", TZ)), { problems: ["planted"] }, at(zoned("2026-12-09", "07:30", TZ)));
+			const all = Promise.all(Array.from({ length: passes }, () => w.l.watch(at(NOW))));
+			all.catch(() => undefined);
+			const ran = await within(10_000, all);
+			// A pass stuck on the pool holds the watchdog lock: end it, so the pool can close.
+			if (ran === "timeout") await s.admin.query(`select pg_terminate_backend(pid) ${ADVISORY} and pid is not null`);
+			assert.notEqual(ran, "timeout", `a pool of ${max} and ${passes} pass(es) at once`);
+			assert.equal((await holds(w.entity)).length, 1);
+		} finally {
+			await close(pool);
+		}
+	}
+});
+
+test("Unit: the watchdog lock is the entity's alone and lasts one pass: another entity's pass runs while it is held, and no lock outlives a pass that commits or throws (loop rv2 probe Q7)", async () => {
+	const a = await world({ "reconcile.daily": at(NOW - 30 * H) });
+	const b = await world({ "reconcile.daily": at(NOW - 30 * H) });
+	const admin = new pg.Client({ connectionString: s.url });
+	await admin.connect();
+	try {
+		// Another session holds A's watchdog lock: A's pass waits for it, and B's pass runs meanwhile.
+		await admin.query("begin");
+		await admin.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [a.entity]);
+		let done = false;
+		const pa = a.l.watch(at(NOW)).then(() => void (done = true));
+		pa.catch(() => undefined);
+		assert.equal(await within(10_000, b.l.watch(at(NOW)).then(() => "ran")), "ran", "B's pass does not wait for A's lock");
+		let waiting = 0;
+		for (let i = 0; i < 100 && waiting === 0; i++) {
+			waiting = await advisoryLocks(false);
+			if (!waiting) await new Promise((r) => setTimeout(r, 50));
+		}
+		assert.deepEqual([waiting, done], [1, false], "A's pass waits for its lock");
+		await admin.query("commit");
+		await pa;
+		assert.equal(await advisoryLocks(true), 0, "no lock outlives a pass that commits");
+
+		// The migrator's one-key lock, and a one-key lock on the same 64 bits as A's two keys, do not stop A's pass.
+		await admin.query("select pg_advisory_lock(hashtext('theoffice migrate'))");
+		await admin.query("select pg_advisory_lock((hashtext('theoffice watchdog')::bigint << 32) | (hashtext($1)::bigint & 4294967295))", [a.entity]);
+		assert.equal(await within(10_000, a.l.watch(at(NOW + 60_000)).then(() => "ran")), "ran");
+		await admin.query("select pg_advisory_unlock_all()");
+
+		// A pass that throws keeps no lock either.
+		const l = loop({ pool: s.control, entity: a.entity, tz: TZ, live: { "money.invariants": at(NOW - 30 * H) }, limits: LIMITS, treasuryHold: async () => Promise.reject(new Error("authority unreachable")), beat: async () => undefined });
+		await a.l.complete("money.invariants", null, at(zoned("2026-12-09", "07:00", TZ)), { problems: ["planted"] }, at(zoned("2026-12-09", "07:30", TZ)));
+		await assert.rejects(l.watch(at(NOW + 120_000)), /authority unreachable/);
+		assert.equal(await advisoryLocks(true), 0, "no lock outlives a pass that throws");
+	} finally {
+		await admin.end();
+	}
+});
+
+test("Unit: late output finds its run by loop, business and planned time, counts once after invalid output, and the money alert keys its planned time in ISO form (loop rv2 probe Q9)", async () => {
+	const day = (d: string, hm: string) => at(zoned(d, hm, TZ));
+	const w = await world({ "money.invariants": day("2026-12-08", "06:00"), "reconcile.daily": day("2026-12-08", "00:00"), "self_hosted.version_check": day("2026-12-08", "00:00") });
+	const runOf = async (cycle: string, planned: Instant) => (await s.admin.query("select id from cycle_run where entity = $1 and loop = $2 and planned_at = $3 and business is null", [w.entity, cycle, planned])).rows[0]?.id;
+	// One pass records Tuesday's and Wednesday's money checks missed; each late output names its own day's run.
+	await w.l.watch(day("2026-12-09", "10:30"));
+	const wed = await w.l.complete("money.invariants", null, day("2026-12-09", "07:00"), { problems: ["wednesday"] }, day("2026-12-09", "10:31"));
+	assert.equal(wed.ok && wed.run, await runOf("money.invariants", day("2026-12-09", "07:00")));
+	const tue = await w.l.complete("money.invariants", null, day("2026-12-08", "07:00"), { problems: [] }, day("2026-12-09", "10:32"));
+	assert.equal(tue.ok && tue.run, await runOf("money.invariants", day("2026-12-08", "07:00")));
+	// A reconciliation completed on time takes no second output, though another cycle's run that day was recorded missed.
+	await w.l.complete("reconcile.daily", null, day("2026-12-10", "00:00"), { matched: 1, suspense: [] }, day("2026-12-10", "06:00"));
+	await w.l.watch(day("2026-12-10", "10:30"));
+	assert.deepEqual(await w.l.complete("reconcile.daily", null, day("2026-12-10", "00:00"), { matched: 2, suspense: [] }, day("2026-12-10", "10:31")), { ok: false, reason: "already_recorded" });
+	// A business's review completed on time takes no second output, though another business's run was recorded missed.
+	const v = await world({ "venture.daily_review": day("2026-12-08", "06:00") });
+	await v.business();
+	const report = { state: "operating", metric_changes: [], exceptions: [], tasks: [], staffing_requests: [], decisions: [] };
+	await v.l.complete("venture.daily_review", v.biz, day("2026-12-09", "00:00"), report, day("2026-12-09", "08:00"));
+	await v.l.watch(day("2026-12-09", "10:00"));
+	assert.deepEqual(await v.l.complete("venture.daily_review", v.biz, day("2026-12-09", "00:00"), report, day("2026-12-09", "10:01")), { ok: false, reason: "already_recorded" });
+	// Late output counts once per run: after an invalid one, a valid one is refused.
+	await w.l.watch(day("2026-12-11", "08:15"));
+	const invalid = await w.l.complete("money.invariants", null, day("2026-12-11", "07:00"), { problems: "broken" }, day("2026-12-11", "08:30"));
+	assert.equal(invalid.ok && invalid.state, "missed");
+	assert.deepEqual(await w.l.complete("money.invariants", null, day("2026-12-11", "07:00"), { problems: ["late"] }, day("2026-12-11", "08:31")), { ok: false, reason: "already_recorded" });
+	// The money alert's key names the check's planned time in ISO form, as before the reason text moved to UTC minutes.
+	const m = await world({ "money.invariants": day("2026-12-09", "06:00") });
+	await m.l.complete("money.invariants", null, day("2026-12-09", "07:00"), { problems: ["planted"] }, day("2026-12-09", "07:30"));
+	assert.deepEqual((await m.l.watch(day("2026-12-09", "07:31"))).raised.map((x) => x.key), [`money/${day("2026-12-09", "07:00")}`]);
 });
 
 test("G-15: on a world with a reservation, a ceiling, an obligation and suspense, the check finds nothing and holds nothing; a hand change to each, and an event that no longer replays, are each found", async () => {

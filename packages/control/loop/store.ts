@@ -21,8 +21,10 @@ export type LoopConfig = {
 	// counted missed.
 	live: Readonly<Record<string, Instant>>;
 	limits: Limits;
-	// Places the treasury hold on the entity, through control's authority (its placeHold).
-	treasuryHold: (at: Instant) => Promise<unknown>;
+	// Places the treasury hold on the entity, through control's authority (its placeHold), in the watchdog pass's own
+	// transaction (db): the pass holds its connection and the entity's watchdog lock, so a hold that asked the pool for
+	// another connection would wait forever on a pool no larger than the passes running at once.
+	treasuryHold: (at: Instant, db: pg.PoolClient) => Promise<unknown>;
 	// Writes a dead-man's switch heartbeat: heartbeat.ts's heartbeats() in production.
 	beat: (beat: Heartbeat, at: Instant) => Promise<void>;
 	registry?: readonly Cycle[];
@@ -245,15 +247,15 @@ export function loop(cfg: LoopConfig) {
 	// One watchdog pass: every run past its deadline with nothing recorded is recorded missed, each new alert is raised
 	// once, and an alert whose condition is gone is cleared. Passes of one entity take turns: a pass holds the entity's
 	// watchdog lock from before it reads until it commits, so a pass that overlaps another reads that one's alerts and
-	// raises none of them again. A treasury hold is placed, in its own transaction, before its alert is recorded, so a
-	// crash between them places the hold again rather than never.
+	// raises none of them again. A treasury hold is placed in the pass's transaction, before its alert is recorded, so
+	// the hold and its alert commit together or not at all, and the pass asks the pool for no second connection.
 	async function watch(at: Instant): Promise<{ raised: Alert[]; cleared: string[] }> {
 		const r = await tx(pool, async (c) => {
 			await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
 			const alerts = pass(await snapshot(at, c), cfg.limits);
 			const before = await openAlerts(c);
 			const raised = alerts.filter((a) => !before.has(a.key));
-			if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at);
+			if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at, c);
 			const now = new Set(alerts.map((a) => a.key));
 			const cleared = [...before].filter((k) => !now.has(k));
 			await c.query("select lock_chain_heads()");

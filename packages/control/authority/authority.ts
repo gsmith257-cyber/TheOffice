@@ -958,12 +958,13 @@ export function authority(cfg: Config) {
 		return id;
 	}
 
-	async function placeHold(r: { scope: Scope; class: Hold["class"]; by: RoleId; blocks?: ActionRequestId; at: Instant }): Promise<Result<HoldId>> {
+	// In a transaction of its own, or in the caller's (db), as the watchdog pass places its treasury hold.
+	async function placeHold(r: { scope: Scope; class: Hold["class"]; by: RoleId; blocks?: ActionRequestId; at: Instant }, db?: Db): Promise<Result<HoldId>> {
 		return run(async (c) => {
 			const id = await insertHold(c, r.scope, r.class, r.by, r.blocks ?? null, r.at);
 			await append(c, "hold.placed", null, { hold: id, scope: r.scope, class: r.class }, r.by);
 			return id;
-		});
+		}, db);
 	}
 
 	// Only a releaser of the hold's class, and never a role whose open request the hold covers (SOD-03).
