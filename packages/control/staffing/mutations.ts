@@ -62,6 +62,16 @@ const all: Mutation[] = [
 	// An approval recomputes the need against the allowances at approval.
 	{ name: "an approval raises by the need filed", file: CORE, from: "const need = needOf({ ...x.terms, layers: x.layers });", to: "const need = x.terms.need_bps;" },
 	{ name: "an approval passes a need grown past the one approved", file: CORE, from: 'if (need > x.terms.need_bps) return { ok: false, reason: "over_allowance" };', to: "" },
+	// Director routing: the CEO puts a venture in a director's pool, only that director decides its requests, and the
+	// title that decided moves the pools.
+	{ name: "a director puts a venture in its own pool", file: CORE, from: 'if (!held && t.kind === "venture" && t.pool !== null && x.by !== "ceo") return "not_allocator";', to: "" },
+	{ name: "a venture moves pools", file: CORE, from: 'if (held && t.kind === "venture" && held.pool !== t.pool) return "pool_fixed";', to: "" },
+	{ name: "the database lets a director put a venture in its pool", file: DB, from: "elsif new.pool is not null and (select name from role where id = new.set_by) is distinct from 'ceo'", to: "elsif false" },
+	{ name: "the database lets a venture change pools", file: DB, from: "if new.pool is distinct from old.pool then", to: "if false then" },
+	{ name: "any director decides a staffing request", file: "control/authority/authority.ts", from: 'if (q.action.kind === "staffing.request" && title === "director" && q.action.terms.director !== role) return refuse("not_routed");', to: "" },
+	{ name: "the database records another director's staffing decision", file: DB, from: "if title = 'director' and (select director from staffing_request where id = stf) is distinct from new.approver then", to: "if false then" },
+	{ name: "a request names no pool director", file: CONTROL, from: 'const director = x.holder.kind === "venture" ? poolOf(layers, x.holder.business) : null;', to: "const director = null;" },
+	{ name: "the pools move as the decider filed, not as the one who decided", file: CONTROL, from: "const raise = raiseFor({ decider, terms: t, layers });", to: "const raise = raiseFor({ decider: t.decider, terms: t, layers });" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

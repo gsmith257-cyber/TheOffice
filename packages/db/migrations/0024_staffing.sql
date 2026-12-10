@@ -119,6 +119,18 @@ begin
 		end if;
 		return new;
 	end if;
+	-- Only the CEO puts a venture in a director's pool, and the venture keeps it (docs/spec/06-agents-and-models.md#staffing-allowances).
+	-- An upsert of a venture already in that pool fires this as an insert first, then as the update it becomes.
+	if new.holder = 'venture' then
+		if tg_op = 'UPDATE' then
+			if new.pool is distinct from old.pool then
+				raise exception 'staffing allowance %: a venture keeps the pool it was put in', new.business using errcode = '23514';
+			end if;
+		elsif new.pool is not null and (select name from role where id = new.set_by) is distinct from 'ceo'
+			and not exists (select from staffing_allowance a where a.entity = new.entity and a.route = new.route and a.business = new.business and a.pool = new.pool) then
+			raise exception 'staffing allowance %: only the CEO puts a venture in a director''s pool', new.business using errcode = '23514';
+		end if;
+	end if;
 	if new.holder in ('venture', 'department') then
 		select coalesce(sum(allowance_bps), 0) into used from worker w where w.entity = new.entity and w.route = new.route and w.state <> 'retired'
 			and w.business is not distinct from new.business and w.department is not distinct from new.department;
@@ -171,14 +183,23 @@ end $$;
 create trigger staffing_input_matches before insert on staffing_input for each row execute function staffing_input_matches();
 
 -- docs/spec/04-authority.md#separation-of-duties: a CEO staffing decision cites the Controller's input, and the owner's
--- policy change states its cash cost there too. Whatever path writes the decision, the row needs the input.
+-- policy change states its cash cost there too. A director decides only the requests of ventures in its own pool, which
+-- control stores on the request. Whatever path writes the decision, the row meets both.
 create function decision_staffing_input() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	stf text;
+	title text;
 begin
 	select action ->> 'staffing' into stf from action_request where id = new.action_request and action ->> 'kind' = 'staffing.request';
-	if stf is not null and (select name from role where id = new.approver) in ('ceo', 'owner') and not exists (select from staffing_input where staffing_request = stf) then
+	if stf is null then
+		return new;
+	end if;
+	select name into title from role where id = new.approver;
+	if title in ('ceo', 'owner') and not exists (select from staffing_input where staffing_request = stf) then
 		raise exception 'decision on %: a CEO or owner staffing decision cites the Controller''s input', new.action_request using errcode = '23514';
+	end if;
+	if title = 'director' and (select director from staffing_request where id = stf) is distinct from new.approver then
+		raise exception 'decision on %: only the director whose pool holds the venture decides it', new.action_request using errcode = '23514';
 	end if;
 	return new;
 end $$;

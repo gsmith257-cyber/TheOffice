@@ -94,11 +94,12 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 |---|---|---|
 | CEO staffing pool | the route's `Workers` share, minus what is assigned below it | the policy split |
 | Director pool | a slice of the CEO pool, for the ventures that director supervises | the CEO, at the weekly capital review |
-| Venture staffing allowance | a slice for one venture's workers | the CEO, or a director within its pool |
+| Venture staffing allowance | a slice for one venture's workers | the CEO, or the director whose pool holds the venture, within that pool |
 | Department staffing allowance | a slice for one department's workers: research, finance, compliance or platform | the CEO |
 | Worker allowance | one worker's weekly usage | the venture's GM, or the department lead |
 
 - An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
+- Only the CEO puts a venture in a director's pool, which makes that director its supervisor, and the venture keeps that pool. A director sets the allowances of the ventures in its own pool only.
 - At launch no director exists, so the CEO assigns venture allowances directly.
 - Allowances reset with the route's weekly limit. Paid overage stays off, so no staffing decision can spend cash.
 - A worker that needs a paid tool goes through a normal spend request in [treasury](05-treasury.md).
@@ -109,13 +110,13 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 |---|---|---|
 | hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold |
 | the same, within a department's unassigned staffing allowance | the department lead | `staffing.max_active_workers_per_department` and the tier cap hold |
-| more staffing allowance for a venture, within the director's unassigned pool | the director | none |
+| more staffing allowance for a venture, within the director's unassigned pool | the director whose pool holds the venture, and no other | none |
 | more allowance than the director's pool holds, a request from a venture with no director, or more allowance for a department | the CEO | the decision must cite the Controller's input |
 | more usage than the request's route holds this week: the holder's allowance would pass that route's `Workers` share | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
 
 A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
 
-A request names one route. An approval raises the holder's allowance on it by what the request needs when it is approved: a hire needs its allowance less the holder's unassigned allowance at that moment, so room the manager freed since filing is not drawn again. A venture's comes from its director's pool, which the CEO pool tops up when the CEO approves and that pool is short. A department's, and a venture's with no director, come from the CEO pool. `control` refuses to record an approval that the pools no longer hold, or a hire that now needs more than the request asked because its manager spent the room since filing, so the request stays open for a rejection. The owner's approval answers the policy change and moves no allowance until a policy turns the API-key route on.
+A request names one route. An approval raises the holder's allowance on it by what the request needs when it is approved: a hire needs its allowance less the holder's unassigned allowance at that moment, so room the manager freed since filing is not drawn again. A venture's comes from its director's pool, which the CEO pool tops up when the CEO approves and that pool is short. The title that decides moves the pools, so a request the director escalates is topped up when the CEO approves it, and the owner deciding a request escalated to it acts as the CEO would. A department's, and a venture's with no director, come from the CEO pool. `control` refuses to record an approval that the pools no longer hold, or a hire that now needs more than the request asked because its manager spent the room since filing, so the request stays open for a rejection. The owner's approval answers the policy change and moves no allowance until a policy turns the API-key route on.
 
 ### The Controller's input
 

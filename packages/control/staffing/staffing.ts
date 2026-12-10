@@ -216,7 +216,7 @@ export function staffing(cfg: Config) {
 		);
 	}
 
-	type Filed = Partial<Omit<StaffingTerms, "holder" | "request" | "act">> & { act: StaffingTerms["act"] | "resize" | "retire" | "assign"; requester: RoleId; at: Instant; holder: Holder | null; director?: RoleId; worker?: RoleId; facts?: StaffingFacts; action_request?: ActionRequestId };
+	type Filed = Partial<Omit<StaffingTerms, "holder" | "request" | "act">> & { act: StaffingTerms["act"] | "resize" | "retire" | "assign"; requester: RoleId; at: Instant; holder: Holder | null; director?: string | null; worker?: RoleId; facts?: StaffingFacts; action_request?: ActionRequestId };
 	async function file(c: Db, id: StaffingRequestId, f: Filed): Promise<void> {
 		const k = f.holder ? columns(f.holder) : { business: null, department: null };
 		await c.query(
@@ -244,16 +244,18 @@ export function staffing(cfg: Config) {
 
 	// The CEO's and a director's allocations: a director pool, a venture's or a department's staffing allowance, each
 	// inside the unassigned part of the layer above and never below what the layer under it holds.
-	async function assign(x: { by: RoleId; target: { kind: "director"; director: RoleId } | { kind: "venture"; business: string } | { kind: "department"; department: Department }; route: string; amount_bps: number; at: Instant }): Promise<Outcome<StaffingRequestId>> {
+	// A venture's `pool` names the director whose pool it joins, which only the CEO may name on its first assignment.
+	async function assign(x: { by: RoleId; target: { kind: "director"; director: RoleId } | { kind: "venture"; business: string; pool?: RoleId } | { kind: "department"; department: Department }; route: string; amount_bps: number; at: Instant }): Promise<Outcome<StaffingRequestId>> {
 		return tx(async (c) => {
 			await routeOpen(c, x.route);
 			const w = await who(c, x.by);
 			const layers = await layersOf(c, x.route);
 			const t = x.target;
 			if (t.kind === "venture") await ownVenture(c, t.business);
-			if (t.kind === "director" && (await who(c, t.director)).title !== "director") refuse("unknown_role");
-			// A venture keeps the pool it was first assigned from: a director's when a director assigned it.
-			const target: Target = t.kind === "venture" ? { kind: "venture", business: t.business, pool: layers.ventures.some((v) => v.business === t.business) ? poolOf(layers, t.business) : w.title === "director" ? x.by : null } : t;
+			const named = t.kind === "director" ? t.director : t.kind === "venture" ? t.pool : undefined;
+			if (named !== undefined && (await who(c, named)).title !== "director") refuse("unknown_role");
+			// Without a pool named, a venture stays in the pool it holds, or the CEO pool on its first assignment.
+			const target: Target = t.kind === "venture" ? { kind: "venture", business: t.business, pool: t.pool ?? (layers.ventures.some((v) => v.business === t.business) ? poolOf(layers, t.business) : null) } : t;
 			const why = assignRefusal({ by: w.title, role: x.by, target, amount_bps: x.amount_bps, layers });
 			if (why) refuse(why);
 			await setAllowance(c, target, x.route, x.amount_bps, x.by, x.at);
@@ -393,13 +395,15 @@ export function staffing(cfg: Config) {
 			if (!routed.ok) return refuse(routed.reason);
 			const id = newId("staffing_request") as StaffingRequestId;
 			const facts = await factsOf(c, id, x.holder, x.at);
-			const terms: StaffingTerms = { request: id, act: x.act, holder: x.holder, requester: x.by, skill: hiring?.skill ?? null, task_types: hiring?.task_types ?? [], tier, allowance_bps: x.allowance_bps, route: x.route, need_bps: need, decider: routed.decider, justification: x.justification, facts_sha256: sha256(facts) };
+			// The venture's pool director, the only director who may decide it, is stored on the request and in its terms.
+			const director = x.holder.kind === "venture" ? poolOf(layers, x.holder.business) : null;
+			const terms: StaffingTerms = { request: id, act: x.act, holder: x.holder, requester: x.by, skill: hiring?.skill ?? null, task_types: hiring?.task_types ?? [], tier, allowance_bps: x.allowance_bps, route: x.route, need_bps: need, decider: routed.decider, director, justification: x.justification, facts_sha256: sha256(facts) };
 			const business = columns(x.holder).business;
 			const ready = await cfg.authority.prepare({ requester: x.by, task: x.task, draft: { kind: "staffing.request", entity, business, expires_at: x.expires_at, staffing: id }, at: x.at }, undefined, terms);
 			if (!ready.ok) return refuse(ready.reason);
 			const sub = await ready.value(c);
 			if (!sub.ok) return refuse(sub.reason);
-			await file(c, id, { act: x.act, requester: x.by, holder: x.holder, ...(hiring ? { skill: hiring.skill, task_types: hiring.task_types } : {}), tier, allowance_bps: x.allowance_bps, route: x.route, justification: x.justification, decider: routed.decider, need_bps: need, facts, action_request: sub.value.request, at: x.at });
+			await file(c, id, { act: x.act, requester: x.by, holder: x.holder, ...(hiring ? { skill: hiring.skill, task_types: hiring.task_types } : {}), tier, allowance_bps: x.allowance_bps, route: x.route, justification: x.justification, decider: routed.decider, director, need_bps: need, facts, action_request: sub.value.request, at: x.at });
 			await event(c, entity, "staffing.requested", business, { staffing_request: id, action_request: sub.value.request, act: x.act, decider: routed.decider, need_bps: need, holder: holderKey(x.holder), route: x.route, approvers: sub.value.approvers }, x.by);
 			return { request: id, action_request: sub.value.request, decider: routed.decider };
 		});
@@ -422,11 +426,15 @@ export function staffing(cfg: Config) {
 		});
 	}
 
-	// An approved request moves the allowances by what it needs now and hires, or, approved by the owner, waits for the
-	// policy change. Every refusal is typed, so the trigger's sums never meet a write past them.
+	// An approved request moves the allowances by what it needs now and hires, or, approved by the owner on its own
+	// route, waits for the policy change. The title that decided moves the pools, not the one filed: a director's request
+	// escalated to the CEO is topped up from the CEO pool, and the owner deciding one escalated to it acts as the CEO
+	// would. Every refusal is typed, so the trigger's sums never meet a write past them.
 	async function apply(c: Db, t: StaffingTerms, by: RoleId, at: Instant): Promise<{ applied: "hired" | "raised" | "policy_change"; worker: RoleId | null }> {
 		const layers = await layersOf(c, t.route);
-		const raise = raiseFor({ decider: t.decider, terms: t, layers });
+		const title = (await who(c, by)).title;
+		const decider: Decider = title === "director" ? "director" : title === "owner" && t.decider === "owner" ? "owner" : "ceo";
+		const raise = raiseFor({ decider, terms: t, layers });
 		if (!raise.ok) return raise.reason === "policy_change" ? { applied: "policy_change", worker: null } : refuse(raise.reason);
 		if (raise.value.director) await setAllowance(c, { kind: "director", director: raise.value.director.director }, t.route, raise.value.director.to, by, at);
 		if (raise.value.need_bps > 0) await setAllowance(c, t.holder.kind === "venture" ? { kind: "venture", business: t.holder.business, pool: poolOf(layers, t.holder.business) } : t.holder, t.route, raise.value.holder_to, by, at);

@@ -308,6 +308,89 @@ test("an approval recomputes the need: room the GM spent since filing is refused
 	assert.equal(await v.allowance(), 500);
 });
 
+// A director with the staff delegation, and a venture with its own GM and task.
+async function director(w: W): Promise<RoleId> {
+	const d = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, 'director')", [d]);
+	ok(await w.a.delegate(signDocument({ role: d, kind: "staff", scope: { entity: w.entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	return d;
+}
+async function venture(w: W, name: string) {
+	const b = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, $3)", [b, w.entity, name]);
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, b]);
+	const task = newId("task") as TaskId;
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, task_type, $3, deadline from task where id = $4", [task, b, gm, w.ventureTask]);
+	ok(await w.a.delegate(signDocument({ role: gm, kind: "staff", scope: { entity: w.entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	const raise = (allowance_bps: number) => w.x.request({ by: gm, task, act: "allowance", holder: { kind: "venture", business: b }, route: w.route, allowance_bps, justification: why, expires_at: WEEK, at: T0 });
+	const amount = async () => (await s.admin.query("select amount_bps, pool from staffing_allowance where business = $1", [b])).rows[0];
+	return { b, gm, task, raise, amount };
+}
+const pool = async (d: RoleId) => (await s.admin.query("select amount_bps from staffing_allowance where director = $1", [d])).rows[0]?.amount_bps;
+
+test("director routing: only the CEO puts a venture in a director's pool, and the venture keeps it", async () => {
+	const w = await world();
+	const [dA, dB] = [await director(w), await director(w)];
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 500, at: T0 }));
+	const v = await venture(w, "Unsupervised");
+	// A director cannot take a venture the CEO never gave it, by control or past it.
+	assert.equal(reason(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b }, route: w.route, amount_bps: 100, at: T0 })), "not_allocator");
+	assert.equal(reason(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b, pool: dA }, route: w.route, amount_bps: 100, at: T0 })), "not_allocator");
+	await assert.rejects(
+		s.control.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 100, $4, now())", [w.entity, w.route, v.b, dA]),
+		/only the CEO puts a venture in a director's pool/,
+	);
+	// The CEO puts it in dA's pool; dA then sets its allowance within the pool, and dB cannot.
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dA }, route: w.route, amount_bps: 100, at: T0 }));
+	ok(await w.x.assign({ by: dA, target: { kind: "venture", business: v.b }, route: w.route, amount_bps: 150, at: T0 }));
+	assert.equal(reason(await w.x.assign({ by: dB, target: { kind: "venture", business: v.b }, route: w.route, amount_bps: 200, at: T0 })), "not_allocator");
+	assert.deepEqual(await v.amount(), { amount_bps: 150, pool: dA });
+	// The venture keeps its pool, whoever asks, and the database refuses a move.
+	assert.equal(reason(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dB }, route: w.route, amount_bps: 150, at: T0 })), "pool_fixed");
+	// control holds no update on the column, and a write past the grants meets the trigger.
+	await assert.rejects(s.control.query("update staffing_allowance set pool = $2 where business = $1", [v.b, dB]), /permission denied/);
+	await assert.rejects(s.admin.query("update staffing_allowance set pool = $2 where business = $1", [v.b, dB]), /keeps the pool it was put in/);
+});
+
+test("director routing: only the venture's pool director decides its request, by control, authority and the database", async () => {
+	const w = await world();
+	const [dA, dB] = [await director(w), await director(w)];
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 500, at: T0 }));
+	const v = await venture(w, "VA");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dA }, route: w.route, amount_bps: 100, at: T0 }));
+	const filed = ok(await v.raise(50));
+	assert.deepEqual([filed.decider, await w.hop(filed.request)], ["director", ["director"]]);
+	assert.equal((await s.admin.query("select director from staffing_request where id = $1", [filed.request])).rows[0].director, dA);
+	assert.equal(reason(await w.x.decide({ request: filed.request, approver: dB, outcome: approve, at: T0 })), "not_routed");
+	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: dB, outcome: approve, at: T0 })), "not_routed");
+	assert.equal(reason(await w.a.escalate({ request: filed.action_request, by: dB, at: T0 })), "not_routed");
+	await assert.rejects(directDecision(w, dB, filed.action_request), /only the director whose pool holds the venture decides it/);
+	assert.equal((await v.amount()).amount_bps, 100);
+	// dA's pool covers the 50: its approval raises the venture from it, and no Controller input is needed.
+	assert.equal(ok(await w.x.decide({ request: filed.request, approver: dA, outcome: approve, at: T0 })).applied, "raised");
+	assert.deepEqual([(await v.amount()).amount_bps, await pool(dA)], [150, 500]);
+});
+
+test("director routing: a director's approval its pool no longer holds is refused, and the CEO it escalates to tops the pool up", async () => {
+	const w = await world();
+	const dA = await director(w);
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 200, at: T0 }));
+	const v = await venture(w, "VE");
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "venture", business: v.b, pool: dA }, route: w.route, amount_bps: 100, at: T0 }));
+	const filed = ok(await v.raise(100));
+	assert.equal(filed.decider, "director");
+	// The CEO shrinks dA's pool to 150, so 50 of it is unassigned, short of the 100 needed.
+	ok(await w.x.assign({ by: w.role.ceo, target: { kind: "director", director: dA }, route: w.route, amount_bps: 150, at: T0 }));
+	assert.equal(reason(await w.x.decide({ request: filed.request, approver: dA, outcome: approve, at: T0 })), "pool_short");
+	ok(await w.a.escalate({ request: filed.action_request, by: dA, at: T0 }));
+	assert.deepEqual(await w.hop(filed.request), ["ceo"]);
+	ok(await answer(w, filed.request));
+	// The CEO decided, so the CEO pool tops dA's pool up by the 50 it lacks (06).
+	assert.equal(ok(await w.x.decide({ request: filed.request, approver: w.role.ceo, outcome: approve, at: T0 })).applied, "raised");
+	assert.deepEqual([(await v.amount()).amount_bps, await pool(dA)], [200, 200]);
+});
+
 test("a department lead hires within its allowance, a manager retires and resizes its own workers, and nobody else's", async () => {
 	const w = await world();
 	const r = ok(await w.x.hire({ by: w.role.research_lead, holder: { kind: "department", department: "research" }, skill: "support", task_types: ["support.reply"], route: w.route, allowance_bps: 600, at: T0 }));

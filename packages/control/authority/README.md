@@ -25,6 +25,7 @@
 | `finish` | `ambiguous`, `succeeded` or `failed`, applying the executor's triggers in order. A failed purchase's reservation is released then. | `action.transitioned` for each step, after the executor's `action.ambiguous` or `action.executed` |
 | `submit` or `prepare` of a `staffing.request` | `pending_approval` at the title [staffing](../staffing/README.md) computed, when staffing passes the filed terms with the draft. A draft an agent submits alone names no filed request: `not_filed` | `action.requested`, `approval.requested` |
 | `decide` of a `staffing.request` by the CEO or the owner, with no Controller's input on its `stf_` | unchanged, refused as `controller_input_missing`. A trigger on `decision` refuses the row too | none |
+| `decide` or `escalate` of a `staffing.request` by a director other than the one its terms name, the venture's pool director when it was filed | unchanged, refused as `not_routed`. A trigger on `decision` refuses the row too | none |
 
 Lock order: every transaction calls `lock_chain_heads()` before it locks or writes a row, as [treasury](../treasury/treasury.ts) does. A transaction that holds the heads reads only on its own client, never through a second pool connection: on a small or busy pool that connection may never come back. `reserve` calls treasury between two of its own transactions, never inside one, and a retry finds the treasury key spent and the reservation in place.
 

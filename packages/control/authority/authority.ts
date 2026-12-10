@@ -631,10 +631,12 @@ export function authority(cfg: Config) {
 		return h ? { hop: Number(h.hop), approvers: h.approvers as RoleTitle[] } : refuse("not_routed");
 	}
 
-	// The role's title, when the latest hop routed the request to it and the role is not another business's.
+	// The role's title, when the latest hop routed the request to it and the role is not another business's. A staffing
+	// request routed to a director is that venture's pool director's alone, as control filed it.
 	async function routedTitle(c: Db, q: Request, role: RoleId): Promise<RoleTitle> {
 		const { title, business } = await titleOf(c, role);
 		if (business !== null && business !== q.business) return refuse("not_routed");
+		if (q.action.kind === "staffing.request" && title === "director" && q.action.terms.director !== role) return refuse("not_routed");
 		return (await latestHop(c, q)).approvers.includes(title) ? title : refuse("not_routed");
 	}
 

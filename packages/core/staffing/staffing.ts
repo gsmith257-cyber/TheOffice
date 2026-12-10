@@ -140,9 +140,14 @@ export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act"
 
 // The CEO's and a director's allocations: a director pool, a venture's or a department's staffing allowance.
 export type Target = { kind: "director"; director: string } | { kind: "venture"; business: string; pool: string | null } | { kind: "department"; department: Department };
-export type AssignRefusal = "not_allocator" | "over_pool" | "below_assigned";
+// Only the CEO puts a venture in a director's pool, the pool of the ventures that director supervises, and a venture
+// keeps that pool: a director allocates only to ventures already in its own.
+export type AssignRefusal = "not_allocator" | "over_pool" | "below_assigned" | "pool_fixed";
 export function assignRefusal(x: { by: RoleTitle; role: string; target: Target; amount_bps: number; layers: Layers }): AssignRefusal | null {
 	const t = x.target;
+	const held = t.kind === "venture" ? x.layers.ventures.find((v) => v.business === t.business) : undefined;
+	if (held && t.kind === "venture" && held.pool !== t.pool) return "pool_fixed";
+	if (!held && t.kind === "venture" && t.pool !== null && x.by !== "ceo") return "not_allocator";
 	const above: Layer = t.kind === "venture" && t.pool !== null ? { kind: "director", director: t.pool } : { kind: "ceo" };
 	const allowed = x.by === "ceo" || (above.kind === "director" && x.by === "director" && x.role === above.director);
 	if (!allowed) return "not_allocator";
@@ -228,6 +233,9 @@ export type StaffingTerms = {
 	route: string;
 	need_bps: number;
 	decider: Decider;
+	// The director whose pool holds the venture when the request is filed: the only director who may decide it. Null for
+	// a department and a venture in the CEO pool.
+	director: string | null;
 	justification: { accepted_per_month: number; queued_tasks: number };
 	facts_sha256: string;
 };

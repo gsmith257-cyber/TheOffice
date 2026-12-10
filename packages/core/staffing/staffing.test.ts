@@ -109,6 +109,12 @@ test("allocations: the CEO sets pools and allowances inside its unassigned pool,
 	assert.equal(d("role_D", 600), null);
 	assert.equal(d("role_D", 601), "over_pool");
 	assert.equal(d("role_E", 500), "not_allocator");
+	// Only the CEO puts a venture in a director's pool, and the venture keeps it.
+	const join = (by: "ceo" | "director", business: string, pool: string | null) => assignRefusal({ by, role: "role_D", target: { kind: "venture", business, pool }, amount_bps: 100, layers: directed });
+	assert.equal(join("director", "biz_B", "role_D"), "not_allocator");
+	assert.equal(join("ceo", "biz_B", "role_D"), null);
+	assert.equal(join("ceo", "biz_A", null), "pool_fixed");
+	assert.equal(join("ceo", "biz_A", "role_E"), "pool_fixed");
 });
 
 test("the worker lifecycle is the transition table of 03, and retired is terminal", () => {
