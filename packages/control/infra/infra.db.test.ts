@@ -17,6 +17,7 @@ import type { Category } from "../../core/treasury/policy.ts";
 import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { authority } from "../authority/authority.ts";
+import { loop } from "../loop/store.ts";
 import { infra } from "./infra.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -420,6 +421,20 @@ test("PR-09b S2: a plan past its expiry moves to expired and frees its cost, and
 	assert.deepEqual((await w.events(late.plan)).at(-1), "change.expired");
 	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 6) })), []);
 	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 6) })), "no_delegation");
+});
+
+test("PR-09b S2: the loop's daily infra.plan_expiry cycle runs expire() and records the plans it expired; a refused run records nothing", async () => {
+	const w = await world();
+	const late = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
+	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
+	const runs = async () => (await s.admin.query("select state, output from cycle_run where entity = $1 and loop = 'infra.plan_expiry'", [w.entity])).rows;
+	const r = await l.expirePlans(hoursAfter(T1, 5), hoursAfter(T1, 5), w.x.expire);
+	assert.equal(r.ok && r.state, "completed");
+	assert.equal(await w.stateOf(late.plan), "expired");
+	assert.deepEqual(await runs(), [{ state: "completed", output: { expired: [late.plan] } }]);
+	// A refused expiry is no output: the run records nothing, and the watchdog records it missed at its deadline.
+	await assert.rejects(l.expirePlans(hoursAfter(T1, 29), hoursAfter(T1, 29), async () => ({ ok: false, reason: "treasury_rejected" })), /plan expiry refused: treasury_rejected/);
+	assert.equal((await runs()).length, 1);
 });
 
 test("PR-09b S2: a failed plan frees its cost, unless a resource it lists already changed", async () => {

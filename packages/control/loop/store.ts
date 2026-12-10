@@ -156,9 +156,22 @@ export function loop(cfg: LoopConfig) {
 	}
 
 	// Other modules' daily jobs, each run as its cycle: PR-14's case review, whose reopen is compliance's reopenDue under
-	// the compliance role (G-48). A job that throws records nothing, so the watchdog records the run missed at its deadline.
+	// the compliance role (G-48), and PR-09b's plan expiry, infra's expire(). A job that throws or is refused records
+	// nothing, so the watchdog records the run missed at its deadline.
 	const reviewCases = (planned: Instant, at: Instant, reopen: (at: Instant) => Promise<readonly string[]>) =>
 		run("compliance.case_review", null, planned, async () => ({ reopened: await reopen(at) }), () => at);
+	const expirePlans = (planned: Instant, at: Instant, expire: (r: { at: Instant }) => Promise<{ ok: true; value: readonly string[] } | { ok: false; reason: string }>) =>
+		run(
+			"infra.plan_expiry",
+			null,
+			planned,
+			async () => {
+				const r = await expire({ at });
+				if (!r.ok) throw new Error(`plan expiry refused: ${r.reason}`);
+				return { expired: r.value };
+			},
+			() => at,
+		);
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
@@ -296,7 +309,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, cardLimit, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;

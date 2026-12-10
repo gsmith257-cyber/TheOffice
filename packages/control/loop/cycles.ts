@@ -58,7 +58,8 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "money.invariants", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the event log, the treasury rows", produces: "money.checked", output: { problems: "array" }, period: { every: "day", at: "07:00" }, deadline: { minutes: 60 }, owner: "control" },
 	{ name: "mail.subscriptions", scope: "entity", trigger: "hourly, and each change notification", reads: "mail subscriptions", produces: "mail.subscriptions_kept", output: { renewed: "number", created: "number" }, period: { every: "minutes", minutes: 60 }, deadline: { minutes: 60 }, owner: "control" },
 	{ name: "mail.isolation_test", scope: "entity", trigger: "weekly, at least 2 hours after a scope change", reads: "the tenant's grants, each business mailbox", produces: "mail.isolation_tested", output: { code: "number", checks: "array" }, period: { every: "week", day: "sun", at: "03:00" }, deadline: { minutes: 24 * 60 }, owner: "control" },
-	{ name: "compliance.case_review", scope: "entity", trigger: "daily", reads: "decided cases and their review dates", produces: "cases.reopened", output: { reopened: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 8 * 60 }, owner: "control" },];
+	{ name: "compliance.case_review", scope: "entity", trigger: "daily", reads: "decided cases and their review dates", produces: "cases.reopened", output: { reopened: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 8 * 60 }, owner: "control" },
+	{ name: "infra.plan_expiry", scope: "entity", trigger: "daily", reads: "change plans past their expiry", produces: "plans.expired", output: { expired: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 8 * 60 }, owner: "control" },];
 
 export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): Cycle | undefined => registry.find((c) => c.name === name);
 
