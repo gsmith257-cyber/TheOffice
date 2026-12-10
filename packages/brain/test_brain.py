@@ -117,6 +117,13 @@ class Pure(unittest.TestCase):
         for c in cases:
             self.assertEqual(is_current(c["status"], c["review_by"], c["at"]), c["current"], c)
 
+    def test_the_flat_benchmark_runs(self) -> None:
+        # bench.py builds claims the way the worker does, so a change to them breaks it here and not at the bar.
+        import bench
+
+        result = bench.flat(40, 3)
+        self.assertEqual((result["claims"], result["queries"], result["n"]), (10, 3, 3))
+
 
 class Search(Fixture):
     def test_search_returns_claims_with_their_best_passage(self) -> None:

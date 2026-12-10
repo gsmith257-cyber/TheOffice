@@ -31,6 +31,7 @@ from brain import ClaimText, HashEmbedder, ScopeIndex, Worker  # noqa: E402
 
 SCOPE = "ventures/biz_01JFAAAAAAAAAAAAAAAAAAAAAA"
 AT = "2026-12-10T12:00:00.000Z"
+AUTHOR = "role_01JFAAAAAAAAAAAAAAAAAAAAAA"
 
 
 def load() -> dict:
@@ -54,7 +55,7 @@ def flat(chunks: int, queries: int) -> dict:
         r = rng.random()
         status, review_by = ("verified", "2027-05-01") if r < 0.8 else ("verified", "2026-11-01") if r < 0.9 else (str(rng.choice(["proposed", "contested", "withdrawn"])), "2027-05-01")
         body = "\n\n".join(f"# Part {i}\n\n{words(70)}" for i in range(per))
-        claims.append(ClaimText(f"{SCOPE}/offer/c{n}.md", f"clm_01JF{n:022d}", words(6), words(12), status, review_by, body))
+        claims.append(ClaimText(f"{SCOPE}/offer/c{n}.md", f"clm_01JF{n:022d}", words(6), words(12), status, AUTHOR, review_by, body))
     with tempfile.TemporaryDirectory() as tmp:
         worker = Worker(os.path.join(tmp, "none.git"), os.path.join(tmp, "index"), HashEmbedder(256))
         os.makedirs(worker.store.root)
