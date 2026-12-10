@@ -829,7 +829,19 @@ test("PR-09b N-a: two submits racing on one new plan store it once, and the seco
 	const w = await world();
 	const p = newPlan(w, { rollback: "race" });
 	const submit = () => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, p), at: T1 }, p);
-	const both = await Promise.allSettled([submit(), submit()]);
+	// Another transaction holds the chain heads until both submits wait on them, so each has read and routed its draft.
+	const hold = await s.admin.connect();
+	await hold.query("begin");
+	await hold.query("select lock_chain_heads()");
+	const racing = Promise.allSettled([submit(), submit()]);
+	const waiting = async () => (await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0].n as number;
+	for (let i = 0; (await waiting()) < 2; i++) {
+		assert.ok(i < 500, "both submits wait on the chain heads");
+		await new Promise((done) => setTimeout(done, 10));
+	}
+	await hold.query("commit");
+	hold.release();
+	const both = await racing;
 	assert.deepEqual(both.map((x) => (x.status === "fulfilled" ? reason(x.value) : `threw ${String(x.reason)}`)).sort(), ["ok", "plan_exists"]);
 	assert.deepEqual([await plansOf(w), await requestsOf(p.id)], [1, 1]);
 });
