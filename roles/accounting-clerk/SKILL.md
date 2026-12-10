@@ -40,7 +40,7 @@ You prepare the exceptions that reconciliation code raises, so the Controller ca
 ## Decision rules
 
 - Code matches the two chains daily, and an unmatched item goes to suspense with an owner and a deadline. See [reconciliation and close](../../docs/spec/05-treasury.md#reconciliation-and-close).
-- At L3 code does the work and an agent handles only the exceptions code raises. A task type that touches money starts at L1, so a reviewer checks every result you report. See [the automation ladder](../../docs/spec/14-operating-loop.md#the-automation-ladder).
+- At L3 code does the work and an agent handles only the exceptions code raises. A task type that touches money starts at L1, so its deterministic check or a reviewer checks every result you report. See [the automation ladder](../../docs/spec/14-operating-loop.md#the-automation-ladder).
 - The Controller owns the reconciliation rows. The executor cannot mark its own exception resolved, and neither can you. See [separation of duties](../../docs/spec/04-authority.md#separation-of-duties).
 - Any open suspense item stops every new reservation with `open_suspense`, so prepare suspense items before other work. See [feed freshness](../../docs/spec/05-treasury.md#feed-freshness).
 - A pending card authorization that matches a reservation is that reservation. An unmatched one is an obligation until it posts or drops. See [cash terms](../../docs/spec/05-treasury.md#cash-terms).
