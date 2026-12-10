@@ -110,8 +110,8 @@ const all: Mutation[] = [
 	// f2: a P0 task ends when its ticket is no longer an open S1, and only an open S1 is marked P0 (rv1's S2).
 	m("core counts a downgraded ticket as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', "=> OPEN.includes(t.state);", "core", "delivery"),
 	m("core counts a closed S1 as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', '=> t.severity === "S1" && [...OPEN, "closed"].includes(t.state);', "core", "delivery"),
-	m("control leaves the P0 task live", DEL, "if (now.p0_task && !p0Work(now) && ", "if (false && ", "delivery"),
-	m("control cancels the P0 task without its event", DEL, "\t\t\t\tawait event(c, \"task.cancelled\",", "\t\t\t\tif (false) await event(c, \"task.cancelled\",", "delivery"),
+	m("control leaves the P0 task live", DEL, "if (now.p0_task && !p0Work(now)) {", "if (false) {", "delivery"),
+	m("control cancels the P0 task without its event", DEL, "if (ended.rowCount) await event(c, \"task.cancelled\",", "if (false) await event(c, \"task.cancelled\",", "delivery"),
 	m("the board marks a downgraded ticket P0", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "k.state in ${LIVE} as p0", "board"),
 	m("the board marks a closed or downgraded ticket's task P0", BRD, "x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0", "x.p0_task = k.id) as p0", "board"),
 ];

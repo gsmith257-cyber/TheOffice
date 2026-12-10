@@ -248,8 +248,9 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			const { state: _, ...changed } = set;
 			await event(c, "ticket.transitioned", { entity: x.entity, business: t.business, role: x.by }, { ticket: t.id, from: t.state, to: now.state, ...changed, ...detail, checkout_held: held, ...(check ? { check } : {}) });
 			// A ticket that is no longer an open S1 ends its live P0 task, so no scheduler runs it as P0 work.
-			if (now.p0_task && !p0Work(now) && (await c.query("update task set state = 'cancelled' where id = $1 and state <> all ($2)", [now.p0_task, TERMINAL_TASK])).rowCount) {
-				await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: now.p0_task }, { task: now.p0_task, task_type: P0_TASK_TYPE, ticket: t.id });
+			if (now.p0_task && !p0Work(now)) {
+				const ended = await c.query("update task set state = 'cancelled' where id = $1 and state <> all ($2)", [now.p0_task, TERMINAL_TASK]);
+				if (ended.rowCount) await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: now.p0_task }, { task: now.p0_task, task_type: P0_TASK_TYPE, ticket: t.id });
 			}
 			return { ok: true as const, state: now.state as TicketState, checkout_held: held };
 		});

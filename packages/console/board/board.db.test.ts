@@ -30,6 +30,8 @@ after(() => w.close());
 // The text of each ticket column on a board page, by its heading.
 const columns = (html: string) =>
 	Object.fromEntries([...html.matchAll(/<section class="column" data-col aria-labelledby="col-(\w+)">([\s\S]*?)<\/section>/g)].map((m) => [m[1], m[2] as string]));
+// A time this many days before now; a negative count is in the future.
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
 test("PR-12d Result: the owner opens a venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight", async () => {
 	const r = await c.get(`/ventures/${f.biz}`);
@@ -138,22 +140,20 @@ test("Board: a ticket and its task are marked P0 only while the ticket is an ope
 });
 
 test("Board: a draft's key result is never at risk, and the same key result is once its objective is active (rv1's R10)", async () => {
-	const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 	// Fifteen of twenty days gone and no progress: far behind its pace line once it starts.
-	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Reach 100 playlist subscribers", deadline: ago(-5), at: ago(15), key_results: [{ metric: "paying_customers", baseline: 0, target: 100, deadline: ago(-5) }] });
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Reach 100 playlist subscribers", deadline: daysAgo(-5), at: daysAgo(15), key_results: [{ metric: "paying_customers", baseline: 0, target: 100, deadline: daysAgo(-5) }] });
 	assert.ok(o.ok);
 	const kr = async () => (await c.get(`/ventures/${f.other}`)).html.split("Reach 100 playlist subscribers")[1]!.match(/<li class="(kr[^"]*)">/)![1];
 	assert.equal(await kr(), "kr");
-	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: ago(15) })).ok);
+	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: daysAgo(15) })).ok);
 	assert.equal(await kr(), "kr at-risk");
 });
 
 test("Board: the at-risk grace counts on the objective's time, so a key result due before its objective ends waits for it (14)", async () => {
-	const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 	// Its own pace line is at 75%, but only 15 of the objective's 95 days have passed, inside the quarter's grace.
-	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Grow playlist sales by spring", deadline: ago(-80), at: ago(15), key_results: [{ metric: "refund_rate_bps", baseline: 300, target: 100, deadline: ago(-5) }] });
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Grow playlist sales by spring", deadline: daysAgo(-80), at: daysAgo(15), key_results: [{ metric: "refund_rate_bps", baseline: 300, target: 100, deadline: daysAgo(-5) }] });
 	assert.ok(o.ok);
-	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: ago(15) })).ok);
+	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: daysAgo(15) })).ok);
 	const html = (await c.get(`/ventures/${f.other}`)).html.split("Grow playlist sales by spring")[1]!;
 	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">refund rate bps<\/span>[\s\S]*?0% of the way, pace 75%<\/p>/);
 });

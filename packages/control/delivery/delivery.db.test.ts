@@ -396,7 +396,7 @@ test("G-54: a move that leaves the ticket no longer an open S1 cancels its live 
 	const at = "2026-12-07T10:00:00.000Z";
 	const s1 = async () => ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["security"], summary: "Admin page needs no sign-in", source: "synthetic_check", found_by: "synthetic check: admin", evidence: { status: 200 }, key_result: null, at }));
 	// Each P0 task's state, and the events that name it as their correlation.
-	const after = async (task: string) => ({
+	const p0Of = async (task: string) => ({
 		state: (await s.admin.query("select state from task where id = $1", [task])).rows[0].state,
 		events: (await s.admin.query("select type, payload ->> 'ticket' as ticket from event where correlation = $1 order by seq", [task])).rows.map((r) => `${r.type} ${r.ticket ?? ""}`.trim()),
 	});
@@ -404,26 +404,26 @@ test("G-54: a move that leaves the ticket no longer an open S1 cancels its live 
 	// Triage lowers the severity.
 	const down = await s1();
 	ok(await d.triage({ entity: w.entity, ticket: down.ticket, by: w.qa, severity: "S3", breaks: [], owner: w.dev, at }));
-	assert.deepEqual(await after(down.p0_task!), cancelled(down));
+	assert.deepEqual(await p0Of(down.p0_task!), cancelled(down));
 	// Marked a duplicate, and declined.
 	const dup = await s1();
 	ok(await d.duplicate({ entity: w.entity, ticket: dup.ticket, by: w.qa, of: down.ticket, at }));
-	assert.deepEqual(await after(dup.p0_task!), cancelled(dup));
+	assert.deepEqual(await p0Of(dup.p0_task!), cancelled(dup));
 	const wf = await s1();
 	ok(await d.wontFix({ entity: w.entity, ticket: wf.ticket, by: w.gm, reason: "The admin page is being removed", at }));
-	assert.deepEqual(await after(wf.p0_task!), cancelled(wf));
+	assert.deepEqual(await p0Of(wf.p0_task!), cancelled(wf));
 	// The fix ships with its task still live: it stays live while QA verifies, and ends when QA closes the ticket.
 	const fixed = await s1();
 	ok(await d.triage({ entity: w.entity, ticket: fixed.ticket, by: w.qa, severity: "S1", breaks: ["security"], owner: w.dev, at }));
 	ok(await d.claim({ entity: w.entity, ticket: fixed.ticket, by: w.dev, at }));
 	ok(await d.openReview({ entity: w.entity, ticket: fixed.ticket, by: w.dev, pull_request: "PR 70", at }));
 	ok(await d.ship({ entity: w.entity, ticket: fixed.ticket, release: "rel_70", at }));
-	assert.deepEqual(await after(fixed.p0_task!), { state: "open", events: ["task.created"] });
+	assert.deepEqual(await p0Of(fixed.p0_task!), { state: "open", events: ["task.created"] });
 	ok(await d.verify({ entity: w.entity, ticket: fixed.ticket, by: w.qa, check: { passed: true, on: "rel_70" }, at }));
-	assert.deepEqual(await after(fixed.p0_task!), cancelled(fixed));
+	assert.deepEqual(await p0Of(fixed.p0_task!), cancelled(fixed));
 	// A task that already ended is left as it is, with no second event.
 	const ended = await s1();
 	await s.admin.query("update task set state = 'failed' where id = $1", [ended.p0_task]);
 	ok(await d.wontFix({ entity: w.entity, ticket: ended.ticket, by: w.gm, reason: "The admin page is being removed", at }));
-	assert.deepEqual(await after(ended.p0_task!), { state: "failed", events: ["task.created"] });
+	assert.deepEqual(await p0Of(ended.p0_task!), { state: "failed", events: ["task.created"] });
 });
