@@ -87,9 +87,11 @@ try {
 	await append("task.claimed", landing, r.designer, quiet);
 	await append("cycle.missed", null, null, quiet, { cycle: "venture.daily_review" });
 	await append("task.waiting", close, r.controller, null);
+	await append("task.done", pricing, r.gm2, quiet);
 	await wide.waitForTimeout(1500);
 	assert.equal(await animated(wide), handed, "events that are not handoffs animate nothing");
-	step("five more events, none a handoff: nothing else animated");
+	assert.equal(await wide.locator(`[data-task="${pricing}"]`).count(), 0, "the ended task's row and chip are gone");
+	step("six more events, none a handoff: nothing else animated, and the ended task left the map and the table");
 	// The page patched only what changed: the untouched row and desk are the same elements, the changed row is a new
 	// one, and keyboard focus stayed on its link. It shows what a fresh load shows, row for row and desk for desk.
 	assert.deepEqual(
