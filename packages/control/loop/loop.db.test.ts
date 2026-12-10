@@ -48,8 +48,9 @@ async function world(live: Record<string, Instant> = {}, funded = true) {
 	const w = await treasuryWorld(s);
 	if (funded) await fund(w, 500_000, at(NOW - 2 * H));
 	const business = await w.business();
-	// The fixture's own task is done, so only what a test adds is open.
-	await s.admin.query("update task set state = 'done' where business = $1", [business]);
+	// The fixture's own task is closed, so only what a test adds is open. It is cancelled, not done, since done needs an
+	// acceptance of one of its runs (G-34).
+	await s.admin.query("update task set state = 'cancelled' where business = $1", [business]);
 	const role: Record<string, RoleId> = {};
 	for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead"]) {
 		role[t] = newId("role") as RoleId;
