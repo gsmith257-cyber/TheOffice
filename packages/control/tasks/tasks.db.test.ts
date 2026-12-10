@@ -506,6 +506,11 @@ async function role(business: string | null, name: string) {
 	await s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);
 	return id;
 }
+// A business's daily review recorded missed on `day`, planned for 09:00 in the zone `tz` (G-33).
+function missedOn(business: string, day: string, tz = "UTC") {
+	const nine = new Date(zoned(day, "09:00", tz));
+	return s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $2, 'missed', 'output_invalid', now())", [newId("cycle_run"), nine, w.entity, business]);
+}
 
 test("a person accepts a task of a type whose file names that person, and no one else does (plants P1 to P3)", async () => {
 	const [counsel, counselB, ownerB] = [await role(null, "counsel"), await role(w.b, "counsel"), await role(w.b, "owner")];
@@ -1098,12 +1103,11 @@ test("SF2: open and openAdhoc refuse an owner or creator of another entity, and 
 // GM cannot hand work to another business of its entity, get round its own missed review by naming another business,
 // or see another business's tasks in its briefing. A role over the whole entity keeps the entity rule.
 test("SF-A: open and openAdhoc refuse a business role as owner or creator of another business's task or of one outside any business, and a briefing lists only its business's tasks", async () => {
-	const [x, y, gmX, gmY, wX, ceo] = [newId("business"), newId("business"), newId("role"), newId("role"), newId("role"), newId("role")];
+	const [x, y] = [newId("business"), newId("business")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Left Shop', 'operating'), ($2, $3, 'Right Shop', 'operating')", [x, y, w.entity]);
-	await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $5, 'gm'), ($3, $4, 'worker'), ($6, null, 'ceo')", [gmX, gmY, wX, x, y, ceo]);
-	const today = dayOf(Date.now(), "UTC");
-	await s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $5, 'missed', 'output_invalid', now())", [newId("cycle_run"), new Date(zoned(today, "00:00", "UTC")), w.entity, y, new Date(zoned(today, "09:00", "UTC"))]);
-	const note = (business: string | null, owner: string, creator: string | null) => tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: business ?? "none" }, deadline: deadline() });
+	const [gmX, gmY, wX, ceo] = [await role(x, "gm"), await role(y, "gm"), await role(x, "worker"), await role(null, "ceo")];
+	await missedOn(y, dayOf(Date.now(), "UTC"));
+	const note =(business: string | null, owner: string, creator: string | null) => tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: business ?? "none" }, deadline: deadline() });
 	const adhoc = (business: string | null, owner: string, creator: string | null) => tc.openAdhoc({ entity: w.entity, business, owner, creator, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline() });
 	const before = await counts();
 	for (const [business, owner, creator] of [[x, gmY, null], [x, wX, gmY], [null, gmX, null], [null, ceo, gmY]] as const) {
@@ -1114,7 +1118,7 @@ test("SF-A: open and openAdhoc refuse a business role as owner or creator of ano
 	assert.equal(refusal(await note(y, gmY, gmY)), "daily_review_missed");
 	// Each GM opens work in its own business, and the CEO in any business of the entity or in none.
 	const opened = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
-	const own = [await opened(await note(x, wX, gmX)), await opened(await note(x, ceo, null)), await opened(await note(null, ceo, null))];
+	const [workerTask, ceoInX, ceoWide] = [await opened(await note(x, wX, gmX)), await opened(await note(x, ceo, null)), await opened(await note(null, ceo, null))];
 	const [mine, also] = [await opened(await note(y, gmY, null)), await opened(await note(y, gmY, null))];
 	// Rows a direct insert wrote before the rule: Y's GM owning a task of X, and one outside any business of this entity.
 	const [stray, loose] = [newId("task"), newId("task")];
@@ -1128,8 +1132,8 @@ test("SF-A: open and openAdhoc refuse a business role as owner or creator of ano
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	assert.ok(req.prompt.includes(also) && !req.prompt.includes(stray) && !req.prompt.includes(loose));
 	// The CEO, over the whole entity, still sees its work in every business and in none.
-	assert.deepEqual((await projections(s.control, { entity: w.entity, task: own[1]!, role: ceo, budget: t.budget, now: Date.now() })).work.tasks.map((k) => k.id), [own[2]]);
-	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[...own, mine, also, stray, loose]]);
+	assert.deepEqual((await projections(s.control, { entity: w.entity, task: ceoWide, role: ceo, budget: t.budget, now: Date.now() })).work.tasks.map((k) => k.id), [ceoInX]);
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[workerTask, ceoInX, ceoWide, mine, also, stray, loose]]);
 });
 
 // PR-12b fix round 3 (SF3): section 4 holds the exceptions in the role's scope as well as its alerts: the open holds
@@ -1234,8 +1238,7 @@ test("G-33: a GM whose daily review missed today is refused a P1 to P3 task for 
 	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Missed Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
-	const today = dayOf(Date.now(), "UTC");
-	await s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $5, 'missed', 'output_invalid', now())", [newId("cycle_run"), zoned(today, "00:00", "UTC"), w.entity, x, zoned(today, "09:00", "UTC")].map((v) => (typeof v === "number" ? new Date(v) : v)));
+	await missedOn(x, dayOf(Date.now(), "UTC"));
 	const open = async (type: string, creator: string | null, priority?: "P3") => {
 		const o = await tc.open({ type, entity: w.entity, business: x, owner: w1, creator, input: { business: x }, deadline: deadline(), ...(priority ? { priority } : {}) });
 		return o.ok ? "opened" : o.reason;
@@ -1254,13 +1257,12 @@ test("G-33: a GM whose daily review missed today is refused a P1 to P3 task for 
 // is already D in UTC.
 test("SF-B: G-33 refuses the GM through the control plane's local day of the missed review, in a zone behind UTC", async () => {
 	const tz = "America/Los_Angeles";
-	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
+	const x = newId("business");
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Zoned Shop', 'operating')", [x, w.entity]);
-	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
+	const [gm, w1] = [await role(x, "gm"), await role(x, "worker")];
 	const D = "2026-12-08";
-	const nine = new Date(zoned(D, "09:00", tz));
-	await s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $2, 'missed', 'output_late', now())", [newId("cycle_run"), nine, w.entity, x]);
-	const at = async (local: [string, string]) => {
+	await missedOn(x, D, tz);
+	const at =async (local: [string, string]) => {
 		const o = await taskControl({ ...tcConfig(), tz, now: () => zoned(local[0], local[1], tz) }).open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() });
 		return o.ok ? "opened" : o.reason;
 	};
