@@ -211,7 +211,7 @@ test("G-26: a job, a storage definition outside infra/brain, an expression and a
 	assert.deepEqual(lint(R, { type: "Microsoft.App/jobs", name: "control", properties: vol("brain-ro") }), [`${R}: job control mounts brain-ro`]);
 	assert.deepEqual(
 		lint(R, def("[format('{0}/notes', parameters('environmentName'))]", { accountName: "[variables('account')]", shareName: "brain", accessMode: "ReadWrite" }), { type: "Microsoft.App/containerApps", name: "runner", properties: vol("notes") }),
-		[`${R}: a storage definition outside infra/brain names the brain share`],
+		[`${R}: a storage definition outside infra/brain names the brain share`, `${R}: runner mounts notes, a storage on the brain share`],
 		"L2",
 	);
 	assert.deepEqual(lint(R, def("env/notes", { shareName: "[variables('share')]" })), [`${R}: a storage definition outside infra/brain names its share by an expression`]);
@@ -226,6 +226,34 @@ test("G-26: a job, a storage definition outside infra/brain, an expression and a
 		"a resource in a nested deployment",
 	);
 	assert.deepEqual(lint(R, { type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "scratch", storageType: "EmptyDir" }] } } }), [], "a volume with no storage passes");
+});
+
+test("G-26: infra/brain defines only brain-rw and brain-ro, by exact name, and no app mounts another storage on the brain share", () => {
+	const brain = templates()["infra/brain/main.json"] as { resources: Resource[] };
+	const B = "infra/brain/main.json";
+	const R = "infra/runner/main.json";
+	const withStorage = (name: string) => {
+		const t = structuredClone(brain);
+		t.resources.push({ type: "Microsoft.App/managedEnvironments/storages", name, properties: { azureFile: { accountName: "[variables('account')]", identity: "system", shareName: "[variables('share')]", accessMode: "ReadWrite" } } });
+		return t;
+	};
+	const mounting = (storageName: string) => ({ resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "v", storageType: "AzureFile", storageName }] } } }] });
+	assert.deepEqual(brainLint({ [B]: withStorage("[format('{0}/brain-extra', parameters('environmentName'))]"), [R]: mounting("brain-extra") }), [
+		`${B}: defines brain-extra, and only brain-rw and brain-ro may be defined here`,
+		`${R}: runner mounts brain-extra, a storage on the brain share`,
+	]);
+	assert.deepEqual(brainLint({ [B]: withStorage("env/brain-rwx") }), [`${B}: defines brain-rwx, and only brain-rw and brain-ro may be defined here`], "a name that only starts like brain-rw");
+	assert.deepEqual(brainLint({ [B]: withStorage("[concat(parameters('environmentName'), '/brain-rw')]") }), [`${B}: a storage definition's name is an expression the lint cannot read`]);
+	const share = (s: Record<string, unknown>) => ({ resources: [{ type: "Microsoft.App/managedEnvironments/storages", name: "env/notes", properties: { azureFile: { shareName: "[variables('notes')]" } } }], variables: s });
+	assert.deepEqual(brainLint({ "infra/notes/main.json": share({ notes: "brain" }) as never, [R]: mounting("notes") }), [
+		"infra/notes/main.json: a storage definition outside infra/brain names its share by an expression",
+		`${R}: runner mounts notes, a storage on the brain share`,
+	], "a variable that resolves to the brain share");
+	const ported = structuredClone(brain);
+	for (const r of ported.resources) if (r.name === "brain" && r.properties) r.properties.configuration.ingress.additionalPortMappings = [{ external: true, targetPort: 8081 }];
+	assert.deepEqual(brainLint({ [B]: ported as never }), [`${B}: the brain worker's ingress is not internal`], "an external additional port");
+	for (const r of ported.resources) if (r.name === "brain" && r.properties) r.properties.configuration.ingress.additionalPortMappings = [{ external: false, targetPort: 8081 }];
+	assert.deepEqual(brainLint({ [B]: ported as never }), [], "an internal one passes");
 });
 
 test("the lint reads each infra/<dir>/main.json, and skips a plain file and a directory with no template", () => {

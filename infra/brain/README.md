@@ -26,9 +26,11 @@ So nothing at the storage account stops a third app from mounting `brain-rw`: th
 
 - a container app other than `control` mounts `brain-rw`, or one other than `brain` mounts `brain-ro`;
 - any Container Apps job mounts either;
+- `infra/brain` defines a storage other than exactly `brain-rw` and `brain-ro`, or names one by an expression other than `format('{0}/<name>', parameters('...'))`;
 - a template other than `infra/brain` defines `brain-rw` or `brain-ro`, or any storage definition whose share is `brain` or an expression;
+- any app or job mounts a storage whose share, with template variables resolved, is `brain`, other than the two above;
 - a volume names its storage by an expression, which the lint cannot read;
-- `brain-ro` is not read-only, the worker's ingress is external, or the worker does not check its caller;
+- `brain-ro` is not read-only, the worker's ingress or any of its additional ports is external, or the worker does not check its caller;
 - the storage account breaks the rules below.
 
 ## Why the account admits one subnet
