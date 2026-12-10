@@ -159,12 +159,13 @@ test("the evaluation key changes with everything a run loads, and with nothing e
 				writeFileSync(file, JSON.stringify(j));
 			});
 		const b = registry.bindings[0]!;
-		const req = { skill: "developer", task_type: "dev.fix", tier: "strong" as const, tools: ["query", "report"] };
+		const req = { skill: "developer", task_type: "dev.fix", task_type_sha256: "a".repeat(64), tier: "strong" as const, tools: ["query", "report"] };
 		const base = evaluationKey(roles, req, b);
 		const changed: [string, string][] = [
 			["COMMON.md", evaluationKey(copy("common", (d) => writeFileSync(join(d, "COMMON.md"), `${readFileSync(join(d, "COMMON.md"), "utf8")}\n- An edited rule.\n`)), req, b)],
 			["the skill", evaluationKey(copy("skill", (d) => writeFileSync(join(d, "developer", "SKILL.md"), `${readFileSync(join(d, "developer", "SKILL.md"), "utf8")}\n- An edited rule.\n`)), req, b)],
 			["the task type", evaluationKey(roles, { ...req, task_type: "dev.review" }, b)],
+			["the task type's files", evaluationKey(roles, { ...req, task_type_sha256: "b".repeat(64) }, b)],
 			["the tools", evaluationKey(roles, { ...req, tools: ["query"] }, b)],
 			["the tier", evaluationKey(roles, { ...req, tier: "frontier" }, b)],
 			["the binding's tool", evaluationKey(roles, req, { ...b, tool: "codex" })],

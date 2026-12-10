@@ -17,9 +17,9 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { reads } from "../../console/read.ts";
 import { taskTypesPage } from "../../console/tasktypes.ts";
 import { test } from "../../db/db-test.ts";
-import { dbLedger } from "../../runner/ledger.ts";
+import { dbLedger, passedEvaluation } from "../../runner/ledger.ts";
 import { parseRegistry } from "../../runner/registry.ts";
-import { type Deps, runAgent } from "../../runner/run.ts";
+import { type Deps, evaluationKey, runAgent } from "../../runner/run.ts";
 import { localStore } from "../../runner/transcript.ts";
 import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch } from "../treasury/fixture.ts";
@@ -79,6 +79,8 @@ function fixtureTypes(dir: string) {
 	);
 	writeFileSync(join(dir, "support", "note.md"), "# Note fixture\n");
 	writeFileSync(join(dir, "support", "note.eval.json"), JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x" }, output: { summary: "ok" }, accepted: true }] }));
+	// A note that a person accepts, by a role no agent runs as.
+	writeFileSync(join(dir, "support", "signoff.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "support", "note.json"), "utf8")), name: "support.signoff", acceptance: { kind: "person", role: "counsel" }, eval_set: "support/note.eval.json", playbook: "support/note.md" }));
 }
 
 before(async () => {
@@ -135,6 +137,30 @@ async function gmTask(business: string, st: string) {
 	assert.ok(o.ok, JSON.stringify(o));
 	return o.task;
 }
+// The PR-12 runner on a fake claude, with one plan account and every tier bound to it.
+const binding = (tier: string) => ({ tier, tool: "claude-code", model: `fake-${tier}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: day }, context_tokens: 200_000, data_classes: ["public", "business_internal"] });
+const bindings = () => parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].map(binding) });
+async function runnerDeps(o: Partial<Deps> = {}): Promise<Deps> {
+	const accounts = [{ id: "claude-1", tool: "claude-code" as const, order: 1, home: join(tmp, "accounts", "claude-1") }];
+	mkdirSync(join(tmp, "transcripts"), { recursive: true });
+	return {
+		rolesDir: join(REPO, "roles"),
+		thirdPartyRoot: join(tmp, "third"),
+		scratch: join(tmp, "work"),
+		registry: bindings(),
+		accounts,
+		policy: { ...operating.plan_usage, p0_reserved_bps: operating.p0_reserved_bps },
+		bins: { "claude-code": join(tmp, "bin", "claude"), codex: join(tmp, "bin", "codex") },
+		host: { PATH: process.env.PATH, LANG: "C.UTF-8" },
+		ledger: await dbLedger(runnerPool, accounts),
+		store: localStore(join(tmp, "transcripts")),
+		passedEvaluation: async () => true,
+		mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
+		now: () => Date.now(),
+		timeoutMs: 20_000,
+		...o,
+	};
+}
 async function judged(run: string) {
 	const j = await tc.judgeRun(run);
 	assert.ok(j.ok, JSON.stringify(j));
@@ -148,26 +174,7 @@ test("Result: the GM daily review runs as a registered task type, is judged, and
 	const t = registry.types.get("gm.daily_review")!;
 	assert.deepEqual([req.task_type, req.skill, req.identity, req.tier, req.tools, req.maxTurns, req.estimate_bps, req.data_classes], ["gm.daily_review", "gm", "gm", "strong", ["query", "report", "propose_improvement"], 20, 20, ["business_internal"]]);
 	assert.ok(req.prompt.startsWith(t.playbook.text));
-	const binding = (tier: string) => ({ tier, tool: "claude-code", model: `fake-${tier}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: day }, context_tokens: 200_000, data_classes: ["public", "business_internal"] });
-	const accounts = [{ id: "claude-1", tool: "claude-code" as const, order: 1, home: join(tmp, "accounts", "claude-1") }];
-	const deps: Deps = {
-		rolesDir: join(REPO, "roles"),
-		thirdPartyRoot: join(tmp, "third"),
-		scratch: join(tmp, "work"),
-		registry: parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].map(binding) }),
-		accounts,
-		policy: { ...operating.plan_usage, p0_reserved_bps: operating.p0_reserved_bps },
-		bins: { "claude-code": join(tmp, "bin", "claude"), codex: join(tmp, "bin", "codex") },
-		host: { PATH: process.env.PATH, LANG: "C.UTF-8" },
-		ledger: await dbLedger(runnerPool, accounts),
-		store: localStore(join(tmp, "transcripts")),
-		passedEvaluation: async () => true,
-		mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
-		now: () => Date.now(),
-		timeoutMs: 20_000,
-	};
-	mkdirSync(join(tmp, "transcripts"), { recursive: true });
-	const o = await runAgent(req, deps);
+	const o = await runAgent(req, await runnerDeps());
 	assert.equal(o.kind, "finished", JSON.stringify(o));
 	assert.equal((o as { outcome: string }).outcome, "succeeded");
 	const run = (o as { run: string }).run;
@@ -447,4 +454,105 @@ test("a task of a type outside the registry reaches done on the owner's recorded
 	assert.deepEqual((await events("task.judged")).at(-1), { task, task_type: "mail.draft_left", via: "person", accepted: true, by: w.owner });
 	// A registered task type that a reviewer accepts is never closed by a person.
 	assert.equal(refusal(await tc.acceptByPerson({ task: await noteTask(w.a), by: w.owner, accepted: true, reason: null })), "not_person_accepted");
+});
+
+// Fix round 2: the re-verifier's findings, as tests.
+async function role(business: string | null, name: string) {
+	const id = newId("role");
+	await s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);
+	return id;
+}
+
+test("a person accepts a task of a type whose file names that person, and no one else does (plants P1 to P3)", async () => {
+	const [counsel, counselB, ownerB] = [await role(null, "counsel"), await role(w.b, "counsel"), await role(w.b, "owner")];
+	const o = await tc.open({ type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	const accept = (by: string) => tc.acceptByPerson({ task: o.task, by, accepted: true, reason: null });
+	// The file's person is counsel: the owner, and counsel of another business, are refused.
+	assert.equal(refusal(await accept(w.owner)), "wrong_person");
+	assert.equal(refusal(await accept(counselB)), "wrong_person");
+	assert.equal(refusal(await accept(w.worker)), "self_review");
+	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [o.task]), /done needs an accepted result/);
+	assert.equal(refusal(await accept(counsel)), "ok");
+	await s.control.query("update task set state = 'done' where id = $1", [o.task]);
+	// A task of a type outside the registry: the owner of another business is refused.
+	const tty = newId("task_type");
+	const mail = newId("task");
+	await s.admin.query("insert into task_type values ($1, 'mail.inbound', 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [mail, w.a, tty, w.gm]);
+	assert.equal(refusal(await tc.acceptByPerson({ task: mail, by: ownerB, accepted: true, reason: null })), "wrong_person");
+	// An adhoc task is never accepted by a person: a reviewer model accepts every adhoc result.
+	const a = await tc.openAdhoc({ entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description: "Write the signoff checklist", deadline: deadline() });
+	assert.ok(a.ok);
+	assert.equal(refusal(await tc.acceptByPerson({ task: a.task, by: w.owner, accepted: true, reason: null })), "not_person_accepted");
+});
+
+test("a role with any run of the task type, judged or not, may not review its incident (probe Q7)", async () => {
+	const scope = { task_type: "support.note", entity: w.entity, business: w.b };
+	const lurker = await role(w.b, "worker");
+	await ran(await noteTask(w.b), lurker, "note.result", { summary: "never judged" });
+	await tc.ladder(scope, { kind: "incident", class: "data", ref: "inc-q7" }, null);
+	assert.equal(refusal(await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-q7" }, lurker)), "self_review");
+	assert.equal((await state("support.note", w.b)).held, true);
+	assert.equal(refusal(await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-q7" }, w.reviewer)), "ok");
+});
+
+test("open, openAdhoc and ladder refuse a business of another entity and write nothing (probes E4 to E6)", async () => {
+	const [e2, x2] = [newId("legal_entity"), newId("business")];
+	await s.admin.query("insert into entity values ($1, 'Second LLC')", [e2]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), e2, operating]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Other Entity Shop', 'operating')", [x2, e2]);
+	const rows = async () => (await s.admin.query("select (select count(*) from task) as tasks, (select count(*) from event) as events, (select count(*) from adhoc_work) as adhoc, (select count(*) from task_type_state) as states")).rows[0];
+	const before = await rows();
+	assert.equal(refusal(await tc.open({ type: "support.note", entity: w.entity, business: x2, owner: w.worker, input: { business: x2 }, deadline: deadline() })), "entity_mismatch");
+	assert.equal(refusal(await tc.openAdhoc({ entity: w.entity, business: x2, owner: w.worker, identity: "worker", skill: "support", description: "Sort another entity's inbox", deadline: deadline() })), "entity_mismatch");
+	assert.equal(refusal(await tc.ladder({ task_type: "support.note", entity: w.entity, business: x2 }, { kind: "incident", class: "money", ref: "inc-e6" }, null)), "entity_mismatch");
+	assert.deepEqual(await rows(), before);
+	assert.ok(!(await reads(consolePool, w.entity as never).taskTypes()).some((r) => r.businessName === "Other Entity Shop"));
+	// Its own entity opens it.
+	assert.ok((await tc.open({ type: "support.note", entity: e2, business: x2, owner: await role(x2, "worker"), input: { business: x2 }, deadline: deadline() })).ok);
+});
+
+test("an acceptance row names its task's own type, and a row that is not a person's names a run (nit N2, plant F2)", async () => {
+	const task = await noteTask(w.a);
+	const run = await ran(task, w.worker, "note.result", { summary: "x" });
+	await assert.rejects(
+		s.control.query("insert into task_acceptance (run, task, task_type, claimant, via, accepted, reviewer, level, usage_bps) select $1, $2, id, $3, 'reviewer', true, $4, 'L1', 0 from task_type where name = 'gm.daily_review'", [run, task, w.worker, w.reviewer]),
+		/foreign key/,
+	);
+	await assert.rejects(s.control.query("insert into task_acceptance (task, task_type, claimant, via, accepted, level, usage_bps) select $1, task_type, $2, 'check', true, 'L1', 0 from task where id = $1", [task, w.worker]), /task_acceptance_check/);
+	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [task]), /done needs an accepted result/);
+});
+
+test("G-36: an edited schema, playbook or evaluation set changes the evaluation key, so the edited task type finds no passing record", async () => {
+	const dir = join(tmp, "g36-types");
+	cpSync(join(tmp, "task-types"), dir, { recursive: true });
+	const task = await gmTask(w.a, "operating");
+	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
+	const requestOf = async () => {
+		const req = await taskControl({ pool: s.control, registry: loadTaskTypes(dir), policy: operating.loop.ladder, review }).request(task, { entity: w.entity, priority: "P1", briefing: `FAKE:${JSON.stringify([{ print: "x" }])}` });
+		assert.ok(!("ok" in req), JSON.stringify(req));
+		return req;
+	};
+	const keyOf = async () => evaluationKey(join(REPO, "roles"), await requestOf(), strong);
+	const was = await keyOf();
+	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), was, stage]);
+	const evaluated = await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) });
+	const first = await runAgent(await requestOf(), evaluated);
+	assert.equal(first.kind, "finished", JSON.stringify(first));
+	// The output schema: a report may list one exception fewer.
+	const file = join(dir, "gm", "daily_review.json");
+	const def = JSON.parse(readFileSync(file, "utf8"));
+	def.output.schema.properties.exceptions.maxItems = 49;
+	writeFileSync(file, `${JSON.stringify(def, null, "\t")}\n`);
+	const schema = await keyOf();
+	assert.notEqual(schema, was, "the key stays the same when the output schema changes");
+	const r = await runAgent(await requestOf(), evaluated);
+	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "no_evaluation"]);
+	writeFileSync(join(dir, "gm", "daily_review.md"), `${readFileSync(join(dir, "gm", "daily_review.md"), "utf8")}\n- An edited step.\n`);
+	const playbook = await keyOf();
+	assert.notEqual(playbook, schema, "the key stays the same when the playbook changes");
+	const evals = join(dir, "gm", "daily_review.eval.json");
+	writeFileSync(evals, JSON.stringify({ ...JSON.parse(readFileSync(evals, "utf8")), pass_bps: 9000 }));
+	assert.notEqual(await keyOf(), playbook, "the key stays the same when the evaluation set changes");
 });
