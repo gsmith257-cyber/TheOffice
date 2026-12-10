@@ -20,10 +20,15 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/r
 
 ## The memo format
 
-An R-01 memo is `research/<name>.md`. The prose is for people. The importer reads only the first fenced block tagged
-`research-memo`, which holds one JSON object with the fields the [operating loop](../../../docs/spec/14-operating-loop.md#research-starts-before-the-platform)
+An R-01 memo is `research/<name>.md`. The prose is for people. The importer reads only the fenced block that opens
+with a line of exactly ` ```research-memo ` outside any other fence, which holds one JSON object with the fields the [operating loop](../../../docs/spec/14-operating-loop.md#research-starts-before-the-platform)
 lists. `fixtures/data-digest.md` is a complete example. Every field below is required, and a memo missing one is
 refused with the field's path.
+
+- **One block.** A file with two such blocks is refused (`two_memo_blocks`). A block inside another fence, such as
+  an example inside ` ~~~ ` or a longer backtick fence, is not read. Fences follow CommonMark.
+- **At most 64 kB.** A longer block is refused before it is parsed (`memo_too_large`).
+- **LF or CRLF.** CRLF line ends are read as LF. The memo's digest is of the file as given.
 
 | Field | Holds |
 |---|---|

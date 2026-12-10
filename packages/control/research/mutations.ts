@@ -76,6 +76,10 @@ const all: Mutation[] = [
 	{ name: "a registration uses the facts it read before the lock without reading them again", file: R, from: 'if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);', to: "" },
 	{ name: "registration ignores the Test limit", file: R, from: 'await room(c, ctx.entity, "test", policy);', to: "" },
 	{ name: "a capital memo may name a subject twice", file: C, from: 'if (options.some((p) => p.subject === o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };', to: "" },
+	{ name: "a CRLF memo is read as it is", file: M, from: 'markdown.replace(/\\r\\n/g, "\\n").split("\\n")', to: 'markdown.split("\\n")' },
+	{ name: "a memo block inside another fence is read", file: M, from: "} else open.lines?.push(line);", to: '} else if (line === "```research-memo") open = { fence: "```", lines: [] };\n\t\telse open.lines?.push(line);' },
+	{ name: "the first of two memo blocks is read", file: M, from: 'if (second !== undefined) return { reason: "two_memo_blocks" };', to: "" },
+	{ name: "a memo block over 64 kB is read", file: M, from: "Buffer.byteLength(json) > MAX_BLOCK_BYTES", to: "false" },
 	{ name: "Test's limit counts ideas, not experiments", file: R, from: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\",", to: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\"," },
 ];
 

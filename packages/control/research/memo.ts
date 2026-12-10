@@ -1,6 +1,6 @@
 // An R-01 research memo, parsed for import (docs/spec/14-operating-loop.md#research-starts-before-the-platform). The
-// memo is Markdown, and its first fenced block tagged `research-memo` holds one JSON object with the fields the spec
-// lists. The prose around the block is for people and is not imported. README.md describes the format.
+// memo is Markdown, and its one top-level fenced block tagged `research-memo` holds one JSON object with the fields the
+// spec lists. The prose around the block is for people and is not imported. README.md describes the format.
 import { createHash } from "node:crypto";
 import { type Design, expectedSales, hasPower, MAX_SALES, percent, POWER } from "./power.ts";
 
@@ -65,17 +65,42 @@ const VALID: Record<Kind, (v: unknown) => boolean> = {
 	percent: (v) => typeof v === "string" && /^\d{1,3}\.\d%$/.test(v),
 };
 
-export type MemoReason = "no_memo_block" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "design_out_of_range" | "rate_mismatch";
+export type MemoReason = "no_memo_block" | "two_memo_blocks" | "memo_too_large" | "not_json" | "missing_field" | "invalid_field" | "no_power_function" | "design_out_of_range" | "rate_mismatch";
 export type MemoParsed = { ok: true; value: Memo } | { ok: false; reason: MemoReason; field: string | null };
 
 const at = (o: unknown, path: string): unknown => path.split(".").reduce<unknown>((x, k) => (isObject(x) && Object.hasOwn(x, k) ? x[k] : undefined), o);
 
+// The memo block: the one block that opens with a line of exactly ```research-memo outside any other fence, with CRLF
+// read as LF. Fences follow CommonMark: three or more backticks or tildes, indented at most three spaces, closed by a
+// line of the same character at least as long with nothing after it. A block inside another fence is an example.
+const MAX_BLOCK_BYTES = 64 * 1024;
+function memoBlock(markdown: string): { json: string } | { reason: "no_memo_block" | "two_memo_blocks" | "memo_too_large" } {
+	const blocks: string[] = [];
+	let open: { fence: string; lines: string[] | null } | null = null;
+	for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+		if (!open) {
+			const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+			if (fence && !(fence[1]!.startsWith("`") && fence[2]!.includes("`"))) open = { fence: fence[1]!, lines: line === "```research-memo" ? [] : null };
+			continue;
+		}
+		const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+		if (close !== undefined && close[0] === open.fence[0] && close.length >= open.fence.length) {
+			if (open.lines) blocks.push(open.lines.join("\n"));
+			open = null;
+		} else open.lines?.push(line);
+	}
+	const [json, second] = blocks;
+	if (second !== undefined) return { reason: "two_memo_blocks" };
+	if (json === undefined) return { reason: "no_memo_block" };
+	return Buffer.byteLength(json) > MAX_BLOCK_BYTES ? { reason: "memo_too_large" } : { json };
+}
+
 export function parseMemo(markdown: string): MemoParsed {
-	const block = /^```research-memo\n([\s\S]*?)\n```$/m.exec(markdown);
-	if (!block) return { ok: false, reason: "no_memo_block", field: null };
+	const block = memoBlock(markdown);
+	if ("reason" in block) return { ok: false, reason: block.reason, field: null };
 	let raw: unknown;
 	try {
-		raw = JSON.parse(block[1] ?? "");
+		raw = JSON.parse(block.json);
 	} catch {
 		return { ok: false, reason: "not_json", field: null };
 	}

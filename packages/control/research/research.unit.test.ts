@@ -107,6 +107,30 @@ test("a memo whose rates are not power.ts's, whose metric has no power function,
 	assert.deepEqual(parseMemo(md.replace("```research-memo", "```json")), { ok: false, reason: "no_memo_block", field: null });
 });
 
+test("the memo is the one top-level research-memo block, of at most 64 kB, in a file with LF or CRLF line ends", () => {
+	const md = fixture("data-digest.md");
+	const buyer = (r: ReturnType<typeof parseMemo>) => (r.ok ? r.value.buyer : r.reason);
+	assert.equal(buyer(parseMemo(md.replace(/\n/g, "\r\n"))), memoOf(md).buyer);
+	// A block inside another fence is an example, not the memo: alone it is no memo, and beside the memo it is ignored.
+	const example = memoOf(md);
+	example.buyer = "a buyer in an example";
+	const block = withMemo(md, example).match(BLOCK)![0];
+	// A ```markdown fence closes at the example's own closing line, as CommonMark reads it, so only the ~~~ and longer
+	// fences hold the example whole and leave a memo after them at the top level.
+	for (const [open, close, nests] of [["```markdown", "```", false], ["~~~", "~~~", true], ["````", "````", true]] as const) {
+		const fenced = `Example:\n\n${open}\n${block}\n${close}\n`;
+		assert.deepEqual(parseMemo(fenced), { ok: false, reason: "no_memo_block", field: null }, open);
+		assert.equal(buyer(parseMemo(`${md}\n${fenced}`)), memoOf(md).buyer, open);
+		if (nests) assert.equal(buyer(parseMemo(`${fenced}\n${md}`)), memoOf(md).buyer, open);
+	}
+	// Two top-level blocks are refused, whichever is first.
+	for (const two of [`${md}\n${block}\n`, `${block}\n\n${md}`]) assert.deepEqual(parseMemo(two), { ok: false, reason: "two_memo_blocks", field: null });
+	// A block over 64 kB is refused before it is parsed.
+	const big = memoOf(md);
+	big.model.notes = "x".repeat(64 * 1024);
+	assert.deepEqual(parseMemo(withMemo(md, big)), { ok: false, reason: "memo_too_large", field: null });
+});
+
 // The memo with its test changed, and its typed rates as the port computes them.
 function retested(md: string, test: Record<string, number>, model: Record<string, number> = {}): string {
 	const m = memoOf(md);
