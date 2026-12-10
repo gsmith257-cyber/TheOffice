@@ -17,7 +17,7 @@ import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
 import { after, formatCursor, parseCursor } from "./office/project.ts";
-import { liveHandoff, officePage, REGIONS } from "./office/page.ts";
+import { delta, liveHandoff, officePage, REGIONS } from "./office/page.ts";
 import { previewPolicy } from "./preview.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
@@ -182,13 +182,14 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Office", officePage(office, rendered, desk, at));
 				}
 				case "/office/live": {
-					// The regions whose markup differs from the hashes the page sent, and the handoffs whose events committed
-					// after the page's cursor: the only ones it animates. An idle poll gets the cursor alone.
+					// The regions whose markup differs from the hashes the page sent, each as little as the page lacks
+					// (delta()), and the handoffs whose events committed after the page's cursor: the only ones it animates.
+					// An idle poll gets the cursor alone.
 					const since = parseCursor(url.searchParams.get("since"));
 					if (!since) return send(400, "text/plain", "since must be a cursor such as g0.a0");
 					await cfg.reads.office.refresh();
 					const { office: o, rendered } = cfg.reads.office.office(url.searchParams.get("desk"), at);
-					const regions = Object.fromEntries(REGIONS.filter((k) => url.searchParams.get(k) !== rendered[k].hash).map((k) => [k, rendered[k]]));
+					const regions = Object.fromEntries(REGIONS.filter((k) => url.searchParams.get(k) !== rendered[k].hash).map((k) => [k, delta(cfg.reads.office.known(url.searchParams.get(k)), rendered[k])]));
 					return send(200, "application/json", JSON.stringify({ cursor: formatCursor(o.cursor), regions, handoffs: after(o.handoffs, since).map(liveHandoff) }));
 				}
 			}

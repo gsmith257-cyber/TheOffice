@@ -51,10 +51,12 @@ const signedIn = async () => {
 	await c.signIn();
 	return c;
 };
+// A region as /office/live sends it: its whole markup, or the changed items of its keyed lists.
+type Sent = { hash: string; html?: string; lists?: [id: string, order: string[] | null, items: [key: string, html: string][]][] };
 const live = async (c: Awaited<ReturnType<typeof signedIn>>, since: string) => {
 	const r = await c.raw(`/office/live?since=${since}`);
 	assert.equal(r.status, 200);
-	return (await r.json()) as { cursor: string; regions: Record<string, { html: string; hash: string }>; handoffs: { event: string; from: string; to: string; text: string }[] };
+	return (await r.json()) as { cursor: string; regions: Record<string, Sent>; handoffs: { event: string; from: string; to: string; text: string }[] };
 };
 const cursorOf = (html: string) => /data-cursor="([^"]+)"/.exec(html)?.[1] as string;
 
@@ -100,8 +102,10 @@ test("An idle poll sends the cursor alone, and a change sends only the regions i
 		const r = await c.raw(`/office/live?${new URLSearchParams({ since, ...have })}`);
 		assert.equal(r.status, 200);
 		const body = await r.text();
-		return { bytes: body.length, ...(JSON.parse(body) as { cursor: string; regions: Record<string, { html: string; hash: string }>; handoffs: unknown[] }) };
+		return { bytes: body.length, ...(JSON.parse(body) as { cursor: string; regions: Record<string, Sent>; handoffs: unknown[] }) };
 	};
+	// Each keyed list a region sent: its order (null when unchanged) and the keys of the items it sent.
+	const lists = (s: Sent | undefined) => Object.fromEntries((s?.lists ?? []).map(([id, order, items]) => [id, { order, keys: items.map(([k]) => k) }]));
 	const idle = await poll(cursorOf(page), hashes);
 	assert.deepEqual(idle.regions, {}, "nothing changed, so no region is sent");
 	assert.equal(idle.cursor, cursorOf(page));
@@ -109,11 +113,24 @@ test("An idle poll sends the cursor alone, and a change sends only the regions i
 	await append("task.waiting", t, w.role.gm);
 	const moved = await poll(idle.cursor, hashes);
 	assert.deepEqual(Object.keys(moved.regions).sort(), ["building", "timeline"], "a wait changes the desk and the row, not the counts, the panel or the handoffs");
-	assert.match(moved.regions.timeline?.html ?? "", /venture\.idle_check<\/a><\/td><td data-label="State"><span class="pill s-waiting">/);
+	// Earlier tests left other tasks open. The wait sends the task's row alone, in place, and its desk and its chip.
+	assert.deepEqual(lists(moved.regions.timeline), { rows: { order: null, keys: [t] } });
+	assert.match(moved.regions.timeline?.lists?.[0]?.[2][0]?.[1] ?? "", /venture\.idle_check<\/a><\/td><td data-label="State"><span class="pill s-waiting">/);
+	const gm = `${w.businesses[0]}/${w.role.gm}`;
+	assert.deepEqual(Object.values(lists(moved.regions.building)).map((l) => l.keys), [[gm], [t]], "the building sends the GM's desk and the task's chip");
+	assert.match(moved.regions.building?.lists?.[1]?.[2][0]?.[1] ?? "", /<li class="chip s-waiting" data-task="[^"]+" data-key="[^"]+">/);
 	const after = await poll(moved.cursor, { ...hashes, building: moved.regions.building?.hash ?? "", timeline: moved.regions.timeline?.hash ?? "" });
 	assert.deepEqual(after.regions, {});
-	// Without hashes, as after a desk changes, every region is sent.
-	assert.deepEqual(Object.keys((await poll(after.cursor, {})).regions).sort(), ["building", "counts", "handoffs", "panel", "timeline"]);
+	// The task ends: its row and its chip leave the lists' order, and nothing else is sent.
+	await append("task.done", t, w.role.gm);
+	const done = await poll(after.cursor, { ...hashes, building: moved.regions.building?.hash ?? "", timeline: moved.regions.timeline?.hash ?? "" });
+	const rows = lists(done.regions.timeline).rows;
+	assert.deepEqual(rows?.keys, []);
+	assert.equal(rows?.order?.includes(t), false, "the ended task's row leaves the timeline");
+	// Without hashes, as after a desk changes, every region is sent whole.
+	const whole = await poll(done.cursor, {});
+	assert.deepEqual(Object.keys(whole.regions).sort(), ["building", "counts", "handoffs", "panel", "timeline"]);
+	assert.ok(Object.values(whole.regions).every((s) => s.html !== undefined && s.lists === undefined));
 });
 
 test("The map and the table show the same tasks, read as office_console", async () => {

@@ -1,5 +1,6 @@
-// The office's browser code (build plan PR-16). It polls /office/live with the hash of each region it shows, swaps in
-// the regions the server rendered, escaped and found changed, and animates each handoff the server names. The server
+// The office's browser code (build plan PR-16). It polls /office/live with the hash of each region it shows, puts in
+// the regions, rows, desks and chips the server rendered, escaped and found changed, keeping every other element as it
+// is, and animates each handoff the server names. The server
 // names a handoff only when its event committed after this page's cursor, so nothing moves without an event. Reduced
 // motion keeps the outline and the announcement and drops the travel.
 export const POLL_MS = 500;
@@ -23,6 +24,33 @@ export function office() {
 		stopped = true;
 		clearInterval(timer);
 		for (const id of ["office-status", "office-announce"]) document.getElementById(id).textContent = "Signed out. Reload to sign in.";
+	}
+
+	// One keyed list of a region: a row, desk, chip or panel task per key. Each item the server sent replaces the one
+	// with its key, and a desk it replaces keeps its chips, whose own list says what changed in them. Then the items
+	// follow the server's order, moving only those out of place, and the ones it no longer lists go.
+	function patch(box, order, items) {
+		const have = new Map([...box.children].map((el) => [el.dataset.key, el]));
+		for (const [key, html] of items) {
+			const t = document.createElement("template");
+			t.innerHTML = html;
+			const fresh = t.content.firstElementChild;
+			const old = have.get(key);
+			if (old) {
+				for (const inner of fresh.querySelectorAll("[data-list]")) inner.replaceWith(old.querySelector(`[data-list="${CSS.escape(inner.dataset.list)}"]`) ?? inner);
+				old.replaceWith(fresh);
+			}
+			have.set(key, fresh);
+		}
+		if (!order) return;
+		const listed = new Set(order);
+		for (const [key, el] of have) if (!listed.has(key)) el.remove();
+		let at = box.firstElementChild;
+		for (const key of order) {
+			const el = have.get(key);
+			if (el === at) at = at.nextElementSibling;
+			else box.insertBefore(el, at);
+		}
 	}
 
 	function travel(from, to, text) {
@@ -55,7 +83,8 @@ export function office() {
 			for (const [k, region] of Object.entries(live.regions)) {
 				const el = regions.get(k);
 				if (!el) continue;
-				el.innerHTML = region.html;
+				if ("html" in region) el.innerHTML = region.html;
+				else for (const [id, order, items] of region.lists) patch(el.querySelector(`[data-list="${CSS.escape(id)}"]`), order, items);
 				el.dataset.hash = region.hash;
 			}
 			document.getElementById("office-updated").textContent = `Updated ${new Date().toISOString().slice(11, 19)} UTC.`;

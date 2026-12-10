@@ -74,6 +74,14 @@ try {
 	await wide.waitForTimeout(250);
 	await wide.screenshot({ path: join(shots, "02-map-1280-handoff.png"), fullPage: false });
 	step(`handoff ${handed} animated: the baton travelled from the GM's desk to the worker's`);
+	// Mark a row and a desk the next events leave alone, and the row they change, and put keyboard focus on that row.
+	await wide.evaluate(`(() => {
+		document.querySelector('#office-timeline tr[data-task="${reply}"]').kept = true;
+		document.querySelector('#office-building li[data-key$="/${r.research}"]').kept = true;
+		document.querySelector('#office-timeline tr[data-task="${close}"]').kept = true;
+		return true;
+	})()`);
+	await wide.locator(`#row-${close}`).focus();
 	await append("agent_run.finished", review, r.gm, ledger);
 	await append("agent_run.started", review, r.worker, ledger);
 	await append("task.claimed", landing, r.designer, quiet);
@@ -82,6 +90,22 @@ try {
 	await wide.waitForTimeout(1500);
 	assert.equal(await animated(wide), handed, "events that are not handoffs animate nothing");
 	step("five more events, none a handoff: nothing else animated");
+	// The page patched only what changed: the untouched row and desk are the same elements, the changed row is a new
+	// one, and keyboard focus stayed on its link. It shows what a fresh load shows, row for row and desk for desk.
+	assert.deepEqual(
+		await wide.evaluate(`[document.querySelector('#office-timeline tr[data-task="${reply}"]').kept, document.querySelector('#office-building li[data-key$="/${r.research}"]').kept, document.querySelector('#office-timeline tr[data-task="${close}"]').kept ?? false, document.activeElement.id]`),
+		[true, true, false, `row-${close}`],
+	);
+	const shape = `JSON.stringify({
+		cursor: document.getElementById("office").dataset.cursor,
+		counts: document.getElementById("office-counts").textContent,
+		rows: [...document.querySelectorAll("#office-timeline tr[data-key]")].map((x) => [x.dataset.key, x.className, x.textContent]),
+		desks: [...document.querySelectorAll("#office-building li.desk")].map((x) => [x.dataset.key, x.className.replace(" received", ""), x.querySelector("a").getAttribute("aria-label"), [...x.querySelectorAll("li.chip")].map((c) => c.dataset.key + " " + c.className)]),
+	})`;
+	const fresh = await officePage(browser, w.base, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+	assert.equal(await wide.evaluate<string>(shape), await fresh.evaluate<string>(shape), "the patched page shows what a fresh load shows");
+	await fresh.close();
+	step("the patches kept the untouched row and desk, replaced the changed row with focus kept on it, and match a fresh load");
 	await wide.screenshot({ path: join(shots, "03-map-1280-after.png"), fullPage: true });
 	await wide.locator("#office-timeline").screenshot({ path: join(shots, "04-table-1280.png") });
 

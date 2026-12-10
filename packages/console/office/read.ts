@@ -4,7 +4,7 @@
 import type pg from "pg";
 import type { BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { regions, type Rendered } from "./page.ts";
+import { type Known, known, regions, type Rendered } from "./page.ts";
 import { type Chain, type EventRow, type Facts, formatCursor, initial, OFFICE_TYPES, type Office, parseEvent, replay, type TaskFacts, view } from "./project.ts";
 
 // Events of the office's types after the cursor. The left join names the task of the request an action or approval
@@ -12,6 +12,10 @@ import { type Chain, type EventRow, type Facts, formatCursor, initial, OFFICE_TY
 const EVENTS = `select e.id, e.chain, e.seq, e.type, e.at, e.entity, e.business, e.actor, e.correlation, e.payload, q.task as request_task
 	from event e left join action_request q on q.id = e.payload ->> 'action_request'
 	where e.entity = $1 and e.type = any($2) and ((e.chain = 'general' and e.seq > $3) or (e.chain = 'accounting' and e.seq > $4))`;
+// How many rendered regions the feed remembers. A page asks about the regions its previous poll got, about 500 ms
+// earlier. Each render adds at most five, so 128 lasts over a second even with 16 pages polling on 16 desks. A page
+// whose region was forgotten gets the whole region, as on its first poll.
+const SEEN = 128;
 
 export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 	const s = initial();
@@ -22,6 +26,8 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 	// Moves when a refresh moves the cursor or the entity's ventures change: nothing else changes what the office shows.
 	let version = 0;
 	let shown: { version: number; office: Office; rendered: Map<string, Rendered> } | null = null;
+	// The latest regions rendered, by hash, so a poll from a page that shows one gets only what changed since.
+	const seen = new Map<string, Known>();
 
 	async function pull() {
 		const rows: EventRow[] = (await pool.query(EVENTS, [entity, OFFICE_TYPES, s.cursor.general, s.cursor.accounting])).rows;
@@ -67,9 +73,16 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 				if (shown.rendered.size >= 32) shown.rendered.clear();
 				rendered = regions(shown.office, desk, now);
 				shown.rendered.set(key, rendered);
+				for (const p of Object.values(rendered)) {
+					seen.delete(p.hash);
+					seen.set(p.hash, known(p));
+					if (seen.size > SEEN) seen.delete(seen.keys().next().value as string);
+				}
 			}
 			return { office: shown.office, rendered };
 		},
+		// What the server rendered under a region hash a page sent, while it still remembers it.
+		known: (hash: string | null): Known | undefined => seen.get(hash ?? ""),
 	};
 }
 export type OfficeFeed = ReturnType<typeof officeFeed>;
