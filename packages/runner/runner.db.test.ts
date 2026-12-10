@@ -145,6 +145,7 @@ function deps(o: Partial<Deps> & { control?: http.Server; transcripts?: string }
 const gmRun = (steps: unknown[], o: Partial<RunRequest> = {}): RunRequest => ({
 	task: world.task,
 	task_type: "gm.daily_review",
+	task_type_sha256: "0".repeat(64),
 	role: world.gm,
 	identity: "gm",
 	entity: world.entity,
@@ -434,6 +435,8 @@ test("the evaluation runner runs a set's cases on the candidate, judges them, an
 		await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, $4, now())", [newId("evaluation"), e.key, e.stage, e.passed]);
 	};
 	const accept = async (_c: unknown, o: Awaited<ReturnType<typeof runAgent>>) => o.kind === "finished" && (await s.admin.query("select from task_report where run = $1 and kind = 'venture.daily_report'", [o.run])).rowCount === 1;
+	// A set's cases share one version of the task type's files, so one key covers them all.
+	await assert.rejects(evaluate({ stage: "replay", tool: "claude-code", cases: [...cases, { name: "edited", request: gmRun([], { task_type_sha256: "1".repeat(64) }) }], pass_bps: 9500, deps: evaluated, accept, record }), /share one skill, task type/);
 	const failing = await evaluate({ stage: "replay", tool: "claude-code", cases: [...cases, { name: "bad", request: gmRun([{ fail: true }]) }], pass_bps: 9500, deps: evaluated, accept, record });
 	assert.equal(failing.passed, false);
 	for (const stage of ["replay", "shadow", "canary"] as const) assert.equal((await evaluate({ stage, tool: "claude-code", cases, pass_bps: 9500, deps: evaluated, accept, record })).passed, true);

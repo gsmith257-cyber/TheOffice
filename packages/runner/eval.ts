@@ -5,7 +5,7 @@
 // real work. The sets and their checks are task-type files (evals/README.md, build plan PR-12a); control writes the
 // record.
 import { bindingFor } from "./registry.ts";
-import { type Deps, evaluationKey, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
+import { type Deps, evaluationKey, noTaskTypeHash, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import type { Tool } from "./usage.ts";
 
 export type Stage = "replay" | "shadow" | "canary";
@@ -24,8 +24,10 @@ export async function evaluate(x: {
 	record(e: Evaluation): Promise<void>;
 }): Promise<Evaluation> {
 	const first = x.cases[0]?.request;
-	if (!first || x.cases.some((c) => c.request.skill !== first.skill || c.request.task_type !== first.task_type || c.request.tier !== first.tier || c.request.tools.join() !== first.tools.join()))
-		throw new Error("an evaluation set's cases share one skill, task type, tier and tool list");
+	if (!first || x.cases.some((c) => c.request.skill !== first.skill || c.request.task_type !== first.task_type || c.request.task_type_sha256 !== first.task_type_sha256 || c.request.tier !== first.tier || c.request.tools.join() !== first.tools.join()))
+		throw new Error("an evaluation set's cases share one skill, task type, task-type content hash, tier and tool list");
+	const unhashed = noTaskTypeHash(first);
+	if (unhashed) throw new Error(`no_task_type_hash: ${unhashed}`);
 	const binding = bindingFor(x.deps.registry, first.tier, x.tool);
 	if (!binding) throw new Error(`no ${first.tier} binding on ${x.tool}`);
 	const key = evaluationKey(x.deps.rolesDir, first, binding);

@@ -1,0 +1,197 @@
+// Build plan PR-12a Unit items on registry load and hires, and G-35's and G-67's load-time rules.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkHire, loadRegistry, type Registry } from "./registry.ts";
+import { ADHOC, context, evalSet, fileOf, files, object, taskType, text } from "./fixture.ts";
+
+const load = (...raws: Record<string, unknown>[]) => loadRegistry(files(...raws), context(files(...raws)));
+const errors = (...raws: Record<string, unknown>[]) => {
+	const r = load(...raws);
+	assert.equal(r.ok, false, "the registry loaded");
+	return (r as { errors: string[] }).errors.join("\n");
+};
+const registry = (...raws: Record<string, unknown>[]): Registry => {
+	const r = load(...raws);
+	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+	return r.registry;
+};
+const dev = (o: Record<string, unknown> = {}) => taskType("developer.fix", { role: "worker", skill: "developer", sandbox: true, opens_with: "/pstack:poteto-mode", ...o });
+
+test("Unit: registry load rejects a task type that names no skill, or a skill missing from roles/", () => {
+	const { skill: _, ...noSkill } = taskType("gm.daily_review");
+	assert.match(errors(noSkill), /gm\.daily_review: skill is missing/);
+	assert.match(errors(taskType("gm.daily_review", { skill: "" })), /gm\.daily_review: skill/);
+	assert.match(errors(taskType("gm.daily_review", { skill: "no-such-role" })), /gm\.daily_review: skill no-such-role is not in roles\//);
+	// One bad file fails the whole load, so no run uses a half-loaded registry.
+	assert.match(errors(taskType("gm.daily_review"), taskType("gm.weekly", { skill: "no-such-role" })), /gm\.weekly/);
+});
+
+test("Unit: registry load rejects a developer task type whose opens_with is not /pstack:poteto-mode (G-80)", () => {
+	assert.ok(registry(dev()).types.get("developer.fix"));
+	assert.match(errors(dev({ opens_with: null })), /developer\.fix: a development task type opens with \/pstack:poteto-mode/);
+	assert.match(errors(dev({ opens_with: "/pstack:other" })), /developer\.fix: a development task type opens with \/pstack:poteto-mode/);
+	// opens_with names only a command of a third-party skill the skill uses.
+	assert.match(errors(taskType("gm.daily_review", { opens_with: "/pstack:poteto-mode" })), /gm\.daily_review: opens_with/);
+});
+
+test("registry load rejects a role outside the skill's runs_as, and a tool that is not an agent tool (G-67)", () => {
+	assert.match(errors(taskType("gm.daily_review", { role: "worker" })), /worker is not in the runs_as of gm/);
+	assert.match(errors(taskType("gm.daily_review", { tools: ["query", "shell"] })), /shell is not an agent tool/);
+});
+
+test("a task-type file that declares its level or stats fails to load: control holds them per business (G-35)", () => {
+	assert.match(errors(taskType("gm.daily_review", { level: "L3" })), /gm\.daily_review: level is not a task-type field/);
+	assert.match(errors(taskType("gm.daily_review", { stats: { runs: 100 } })), /gm\.daily_review: stats is not a task-type field/);
+});
+
+test("registry load checks the schemas, the playbook, the evaluation set against both schemas, and the name against the path", () => {
+	assert.match(errors(taskType("gm.daily_review", { input: { type: "object", properties: {}, additionalProperties: true } })), /additionalProperties: false/);
+	assert.match(errors(taskType("gm.daily_review", { input: { type: "object", properties: {}, additionalProperties: false, oneOf: [] } })), /oneOf is not in the task-type schema subset/);
+	assert.match(errors(taskType("gm.daily_review", { playbook: "missing.md" })), /playbook missing\.md does not exist/);
+	const bad = taskType("gm.daily_review", { eval_set: "bad.eval.json" });
+	const r = loadRegistry(files(bad), context(files(bad), { "bad.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "x", input: { business: "nope" }, accepted: true }] }) }));
+	assert.ok(!r.ok && r.errors.some((e) => /case x: \$\.business does not match its pattern/.test(e)), JSON.stringify(r));
+	const moved = loadRegistry([fileOf(taskType("gm.daily_review"), "gm/other.json")], context(files(taskType("gm.daily_review"))));
+	assert.ok(!moved.ok && moved.errors.some((e) => /gm\/other\.json must be named gm\.other/.test(e)));
+});
+
+test("Unit: a hire whose task types name different skills is refused", () => {
+	const r = registry(dev(), taskType("developer.review", { role: "worker", skill: "developer", sandbox: true, opens_with: "/pstack:poteto-mode" }), taskType("support.reply", { role: "worker", skill: "support" }));
+	assert.deepEqual(checkHire(r, { skill: "developer", task_types: ["developer.fix", "developer.review"] }), { ok: true });
+	const mixed = checkHire(r, { skill: "developer", task_types: ["developer.fix", "support.reply"] });
+	assert.equal(mixed.ok, false);
+	assert.equal((mixed as { reason: string }).reason, "skill_mismatch");
+	assert.equal((checkHire(r, { skill: "support", task_types: ["support.reply", "nope.nope"] }) as { reason: string }).reason, "unknown_task_type");
+	assert.equal((checkHire(r, { skill: "support", task_types: [] }) as { reason: string }).reason, "no_task_types");
+});
+
+test("whether a task type touches money or customer data comes from its schemas", () => {
+	const refund = taskType("support.refund", {
+		role: "worker",
+		skill: "support",
+		input: object({ business: text({ pattern: "^biz_[0-9A-HJKMNP-TV-Z]{26}$" }), customer_email: text({ "x-data-class": "customer_personal" }) }),
+		output: { kind: "refund.draft", schema: object({ amount_cents: { type: "integer", minimum: 1, "x-data-class": "payment_reference", "x-money": true } }) },
+		eval_set: "refund.eval.json",
+	});
+	const ctx = context(files(refund), { "refund.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "biz_01JF0000000000000000000000", customer_email: "a@example.com" }, output: { amount_cents: 500 }, accepted: true }] }) });
+	const r = loadRegistry(files(refund), ctx);
+	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+	assert.deepEqual(r.registry.types.get("support.refund")!.touches, { money: true, customer_data: true, data_classes: ["business_internal", "customer_personal", "payment_reference"] });
+	assert.deepEqual(registry(taskType("gm.daily_review")).types.get("gm.daily_review")!.touches, { money: false, customer_data: false, data_classes: ["business_internal"] });
+});
+
+test("an adhoc task gets half the usual budget, and a reviewer model must accept it", () => {
+	const r = registry(taskType("gm.daily_review"));
+	assert.deepEqual(r.adhoc.budget, { calls: 10, tokens: 30000, usage_bps: 10 });
+	assert.match(loadRegistry([fileOf({ ...ADHOC, acceptance: { kind: "check", check: "venture.daily_report" } }, "adhoc.json")], context([])).ok ? "" : "refused", /refused/);
+});
+
+// Whether a task type touches money or customer data fails closed (fix round 1, should-fix 1).
+const refund = (input: unknown, output: unknown, o: Record<string, unknown> = {}) => taskType("support.refund", { role: "worker", skill: "support", input, output: { kind: "refund.draft", schema: output }, ...o });
+const leaf = (type: string, dataClass: string, extra: Record<string, unknown> = {}) => ({ type, "x-data-class": dataClass, ...(type === "boolean" ? {} : { "x-money": false }), ...extra });
+const note = object({ note: leaf("string", "business_internal") });
+
+test("a schema field without a data class fails to load, so an unannotated customer field cannot pass as internal (G-35)", () => {
+	// Probe M1: a plain customer_email.
+	assert.match(errors(refund(object({ customer_email: { type: "string", "x-money": false } }), object({ amount_cents: leaf("integer", "payment_reference", { "x-money": true }) }))), /support\.refund: input\.customer_email names no data class/);
+	assert.match(errors(refund(object({ ok: { type: "boolean" } }), note)), /input\.ok names no data class/);
+	assert.match(errors(refund(note, object({ lines: { type: "array", items: { type: "integer", "x-money": true } } }))), /output\.schema\.lines\[\] names no data class/);
+	// A data class belongs to a field, never to the object or list that holds it.
+	assert.match(errors(refund({ ...note, "x-data-class": "business_internal" }, note)), /x-data-class is not in the task-type schema subset for object/);
+});
+
+test("an integer or a string without an explicit x-money fails to load, and x-money true on either touches money (G-35)", () => {
+	// Probe M1's plain amount, and probe M5's amount carried as a pattern string.
+	assert.match(errors(refund(note, object({ amount_cents: { type: "integer", "x-data-class": "payment_reference", minimum: 1 } }))), /output\.schema\.amount_cents does not say whether it is money/);
+	assert.match(errors(refund(object({ amount: { type: "string", "x-data-class": "business_internal", pattern: "^[0-9]+\\.[0-9]{2}$" } }), note)), /input\.amount does not say whether it is money/);
+	assert.match(errors(refund(object({ note: leaf("string", "business_internal", { "x-money": "yes" }) }), note)), /input\.note\.x-money is true or false/);
+	const amount = refund(object({ amount: leaf("string", "business_internal", { "x-money": true }) }), note, { eval_set: "r.eval.json" });
+	const r = loadRegistry(files(amount), context(files(amount), { "r.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { amount: "5.00" } }] }) }));
+	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+	assert.equal(r.registry.types.get("support.refund")!.touches.money, true);
+});
+
+test("an amount inside a list of objects touches money, in the input and in the output (probe A3)", () => {
+	const lines = { type: "array", items: object({ sku: leaf("string", "business_internal"), amount_cents: leaf("integer", "business_internal", { "x-money": true }) }), maxItems: 10 };
+	const ctx = (t: Record<string, unknown>) => context(files(t), { "r.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x" } }] }) });
+	for (const [where, input, output] of [
+		["output", object({ business: text() }), object({ lines })],
+		["input", object({ business: text(), lines }, ["business"]), note],
+	] as const) {
+		const t = refund(input, output, { eval_set: "r.eval.json" });
+		const r = loadRegistry(files(t), ctx(t));
+		assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+		assert.equal(r.registry.types.get("support.refund")!.touches.money, true, where);
+	}
+});
+
+test("a task type granted a tool that can move money touches money whatever its schemas say (G-35)", () => {
+	// submit will create ledger corrections and change plans (docs/spec/06-agents-and-models.md#runtime-contract).
+	for (const tool of ["request_action", "decide", "submit"]) assert.equal(registry(taskType("support.reply", { role: "worker", skill: "support", tools: ["query", "report", tool] })).types.get("support.reply")!.touches.money, true, tool);
+	assert.equal(registry(taskType("support.reply", { role: "worker", skill: "support", tools: ["query", "report", "propose_improvement"] })).types.get("support.reply")!.touches.money, false);
+});
+
+test("a schema keyword that names an Object.prototype member never passes or crashes load (should-fix 7)", () => {
+	// Probe S2: required names an inherited key.
+	assert.match(errors(taskType("gm.daily_review", { input: { ...object({}), required: ["toString"] } })), /input\.required names a property it does not define/);
+	assert.match(errors(taskType("gm.daily_review", { input: { type: "constructor" } })), /input\.type must be one of/);
+});
+
+test("a pattern that is not a regular expression fails load, naming its file (nit N3)", () => {
+	assert.match(errors(taskType("gm.daily_review", { input: object({ business: text({ pattern: "(" }) }) })), /gm\.daily_review: input\.business\.pattern is not a regular expression/);
+});
+
+test("a person acceptance names a person's role, never an identity an agent runs as (nit N1)", () => {
+	assert.match(errors(taskType("gm.daily_review", { acceptance: { kind: "person", role: "gm" } })), /gm\.daily_review: acceptance\.role gm is an agent identity/);
+	assert.match(errors(taskType("gm.daily_review", { acceptance: { kind: "person", role: "worker" } })), /acceptance\.role worker is an agent identity/);
+	for (const role of ["owner", "counsel"]) assert.deepEqual(registry(taskType("gm.daily_review", { acceptance: { kind: "person", role } })).types.get("gm.daily_review")!.acceptance, { kind: "person", role });
+});
+
+test("a person acceptance names a person role exactly: owner or counsel (rv2 nit 1)", () => {
+	// A misspelled role, or an agent role whose skill runs under another identity, would leave its tasks never done.
+	for (const role of ["ownr", "Owner", " owner", "owner ", "qa", "review-board", "builders"]) {
+		const e = errors(taskType("gm.daily_review", { acceptance: { kind: "person", role } }));
+		assert.ok(e.includes(`gm.daily_review: acceptance.role ${JSON.stringify(role)} is not a person role: owner or counsel`), e);
+	}
+});
+
+// G-36: the evaluation key covers a task type's content, not only its name.
+const hashOf = (raw: Record<string, unknown>, extra: Record<string, string> = {}) => {
+	const r = loadRegistry(files(raw), context(files(raw), extra));
+	assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+	return r.registry.types.get(String(raw.name))!.sha256;
+};
+
+test("G-36: a task type's content hash covers its file with both schemas, its playbook and its evaluation set, each with its path", () => {
+	const base = taskType("gm.daily_review");
+	const was = hashOf(base);
+	assert.match(was, /^[0-9a-f]{64}$/);
+	assert.equal(hashOf(taskType("gm.daily_review")), was, "the same files give the same hash");
+	const changed: [string, string][] = [
+		["the input schema", hashOf(taskType("gm.daily_review", { input: object({ business: text({ pattern: "^biz_[0-9A-HJKMNP-TV-Z]{26}$", maxLength: 30 }) }) }))],
+		["the output schema", hashOf(taskType("gm.daily_review", { output: { kind: "fixture.result", schema: object({ summary: text({ maxLength: 199 }) }) } }))],
+		["the budget", hashOf(taskType("gm.daily_review", { budget: { calls: 21, tokens: 60000, usage_bps: 20 } }))],
+		["the acceptance", hashOf(taskType("gm.daily_review", { acceptance: { kind: "reviewer", tier: "frontier" } }))],
+		["the playbook", hashOf(base, { "gm/daily_review.md": "# Playbook, edited\n" })],
+		["the evaluation set", hashOf(base, { "gm/daily_review.eval.json": evalSet().replace("10000", "9000") })],
+		["the playbook's path, with the same text", hashOf(taskType("gm.daily_review", { playbook: "gm/other.md" }), { "gm/other.md": "# Playbook\n" })],
+		["the evaluation set's path, with the same text", hashOf(taskType("gm.daily_review", { eval_set: "gm/other.eval.json" }), { "gm/other.eval.json": evalSet() })],
+	];
+	const same = changed.filter(([, k]) => k === was).map(([what]) => what);
+	assert.deepEqual(same, [], `the hash stays the same when these change: ${same.join(", ")}`);
+	assert.equal(new Set(changed.map(([, k]) => k)).size, changed.length);
+});
+
+test("G-36: adhoc's content hash covers adhoc.json and adhoc.md, and is the same under every skill that takes adhoc work", () => {
+	const of = (adhoc: Record<string, unknown>, extra: Record<string, string> = {}) => {
+		const r = loadRegistry([fileOf(adhoc, "adhoc.json")], context([], extra));
+		assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+		return r.registry.adhoc;
+	};
+	const a = of(ADHOC);
+	const was = a.type({ role: "gm", skill: "gm" }).sha256;
+	assert.match(was, /^[0-9a-f]{64}$/);
+	assert.equal(a.type({ role: "worker", skill: "support" }).sha256, was);
+	assert.notEqual(of({ ...ADHOC, usual_budget: { calls: 22, tokens: 60000, usage_bps: 20 } }).type({ role: "gm", skill: "gm" }).sha256, was, "adhoc.json");
+	assert.notEqual(of(ADHOC, { "adhoc.md": "# Ad hoc work, edited\n" }).type({ role: "gm", skill: "gm" }).sha256, was, "adhoc.md");
+});

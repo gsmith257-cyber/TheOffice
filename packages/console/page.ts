@@ -49,6 +49,7 @@ const NAV = [
 	["/approvals", "Approvals"],
 	["/batch", "Weekly batch"],
 	["/loop", "Operating loop"],
+	["/task-types", "Task types"],
 	["/standing", "Standing authorizations"],
 	["/policy", "Policy"],
 	["/decisions", "Owner decisions"],

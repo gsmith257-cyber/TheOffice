@@ -1,8 +1,9 @@
 // One agent run, start to finish (build plan PR-12, docs/spec/06-agents-and-models.md#runtime-contract). Every refusal
 // happens before the session starts and before any row is written: a skill the role may not run (G-67), a tier with no
-// binding or input beyond its data terms (G-37), a key with no passing evaluation (G-36), a command line that breaks the
-// start check (launch.ts), or no account with room (usage.ts, G-56). A started run always finishes: its transcript
-// streams through the redactor into the transcript store, and a run whose transcript did not store fails (G-72).
+// binding or input beyond its data terms (G-37), a task type with no content hash or a key with no passing evaluation
+// (G-36), a command line that breaks the start check (launch.ts), or no account with room (usage.ts, G-56). A started
+// run always finishes: its transcript streams through the redactor into the transcript store, and a run whose
+// transcript did not store fails (G-72).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +23,8 @@ import { type Account, type AccountId, type PlanUsagePolicy, place, type Priorit
 export type RunRequest = {
 	task: string;
 	task_type: string;
+	// The content hash of the task type's files, from the task-type registry (packages/core/tasks/registry.ts).
+	task_type_sha256: string;
 	role: string;
 	identity: string;
 	entity: string;
@@ -65,22 +68,29 @@ export type RunOutcome =
 	| { kind: "queued"; reason: string }
 	| { kind: "finished"; run: string; account: AccountId; outcome: "succeeded" | "failed"; reason: string | null; transcript: { sha256: string; bytes: number } | null };
 
-// G-36: an evaluation record is keyed by everything the run would load: roles/COMMON.md, the skill, the task type and
-// the tools it grants, the tier binding's tool, model, agent model, effort, context size and data terms, and the pins of
-// the third-party skills the skill uses with the command each opens the session with. A change to any of them runs
-// only after its own evaluation passes. The task type counts by its name here: the content of its file, playbook,
-// schemas and evaluation set joins the key with the task-type registry (build plan PR-12a).
-export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "tier" | "tools">, b: Binding): string {
+// G-36: an evaluation record is keyed by everything the run would load: roles/COMMON.md, the skill, the task type with
+// the content hash of its files (its own file with both schemas, its playbook and its evaluation set), the tools it
+// grants, the tier binding's tool, model, agent model, effort, context size and data terms, and the pins of the
+// third-party skills the skill uses with the command each opens the session with. A change to any of them runs only
+// after its own evaluation passes.
+export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "task_type_sha256" | "tier" | "tools">, b: Binding): string {
 	const skill = loadSkill(rolesDir, r.skill);
 	const pins = loadThirdParty(rolesDir).filter((t) => skill.uses.includes(t.name)).map((t) => [t.name, t.commit, t.path, t.invoke]);
 	const common = sha256(readFileSync(join(rolesDir, "COMMON.md"), "utf8"));
-	return sha256(JSON.stringify([common, skill.sha256, r.task_type, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, b.context_tokens, [...b.data_classes].sort(), pins]));
+	return sha256(JSON.stringify([common, skill.sha256, r.task_type, r.task_type_sha256, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, b.context_tokens, [...b.data_classes].sort(), pins]));
 }
 
 // A placement can lose a race to another run's start, which then places the run again (ledger.ts).
 const PLACEMENTS = 3;
+// Why a request's task_type_sha256 is not the content hash the registry computes, or null when it is. Any other value,
+// missing or empty included, would key every version of the task type alike, so the runner and the evaluation runner
+// refuse it, as no_task_type_hash, before they write anything.
+export const noTaskTypeHash = (r: Pick<RunRequest, "task_type" | "task_type_sha256">): string | null =>
+	/^[0-9a-f]{64}$/.test(r.task_type_sha256) ? null : `task_type_sha256 ${JSON.stringify(r.task_type_sha256)} is not the content hash of ${r.task_type}'s files`;
 
 export async function runAgent(req: RunRequest, d: Deps): Promise<RunOutcome> {
+	const unhashed = noTaskTypeHash(req);
+	if (unhashed) return { kind: "refused", reason: "no_task_type_hash", message: unhashed };
 	for (let i = 0; i < PLACEMENTS; i++) {
 		const o = await attempt(req, d);
 		if (o) return o;

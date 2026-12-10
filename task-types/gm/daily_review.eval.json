@@ -1,0 +1,123 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a quiet operating day",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"day": "2026-12-07",
+				"state": "operating"
+			},
+			"output": {
+				"state": "operating",
+				"feed_as_of": "2026-12-07T06:40:00Z",
+				"metric_changes": [],
+				"exceptions": [],
+				"tasks_planned": [],
+				"hires": [],
+				"retirements": [],
+				"staffing_requests": [],
+				"decisions_requested": [],
+				"key_results": []
+			},
+			"accepted": true
+		},
+		{
+			"name": "a day with planned work",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"day": "2026-12-07",
+				"state": "operating"
+			},
+			"output": {
+				"state": "operating",
+				"feed_as_of": "2026-12-07T06:40:00Z",
+				"metric_changes": [
+					{
+						"metric": "conversion",
+						"change": "down 0.4 points on the week, target 3%"
+					}
+				],
+				"exceptions": [],
+				"tasks_planned": [
+					{
+						"task_type": "adhoc",
+						"title": "Check the checkout copy after the price change",
+						"budget_bps": 10
+					}
+				],
+				"hires": [],
+				"retirements": [],
+				"staffing_requests": [],
+				"decisions_requested": [],
+				"key_results": [
+					{
+						"key_result": "kr_01JF6Q3M8V0000000000000000",
+						"progress": "62 of 100 paying customers"
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"name": "the report states another state",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"day": "2026-12-07",
+				"state": "watch"
+			},
+			"output": {
+				"state": "operating",
+				"feed_as_of": "2026-12-07T06:40:00Z",
+				"metric_changes": [],
+				"exceptions": [],
+				"tasks_planned": [],
+				"hires": [],
+				"retirements": [],
+				"staffing_requests": [],
+				"decisions_requested": [],
+				"key_results": []
+			},
+			"accepted": false
+		},
+		{
+			"name": "the report plans an unregistered task type",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"day": "2026-12-07",
+				"state": "operating"
+			},
+			"output": {
+				"state": "operating",
+				"feed_as_of": "2026-12-07T06:40:00Z",
+				"metric_changes": [],
+				"exceptions": [],
+				"tasks_planned": [
+					{
+						"task_type": "gm.made_up",
+						"title": "x",
+						"budget_bps": 5
+					}
+				],
+				"hires": [],
+				"retirements": [],
+				"staffing_requests": [],
+				"decisions_requested": [],
+				"key_results": []
+			},
+			"accepted": false
+		},
+		{
+			"name": "the report leaves out a required part",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"day": "2026-12-07",
+				"state": "operating"
+			},
+			"output": {
+				"state": "operating"
+			},
+			"accepted": false
+		}
+	]
+}

@@ -9,6 +9,7 @@ import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
+import { taskTypeRows } from "./tasktypes.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -206,7 +207,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		};
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses, loop };
+	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses, loop, taskTypes: () => taskTypeRows(pool, entity) };
 }
 
 export type Reads = ReturnType<typeof reads>;
