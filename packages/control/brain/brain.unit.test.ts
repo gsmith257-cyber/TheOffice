@@ -164,7 +164,17 @@ function workerAuthProblems(app: App): string[] {
 	});
 }
 type Storage = { type: string; name: string; properties: { azureFile?: { accessMode?: string } } };
-function brainMountProblems(templates: Record<string, { resources: (App | Storage)[] }>): string[] {
+// The brain's storage account: no shared keys, so only identities reach the share, and SMB OAuth on, which the
+// environment's managed-identity mount needs.
+type Account = { type: string; properties: { allowSharedKeyAccess?: boolean; azureFilesIdentityBasedAuthentication?: { smbOAuthSettings?: { isSmbOAuthEnabled?: boolean } } } };
+function accountProblems(a: Account): string[] {
+	const p = a.properties;
+	return [
+		...(p.allowSharedKeyAccess === false ? [] : ["the brain's storage account allows shared keys"]),
+		...(p.azureFilesIdentityBasedAuthentication?.smbOAuthSettings?.isSmbOAuthEnabled === true ? [] : ["the brain's storage account does not have SMB OAuth on"]),
+	];
+}
+function brainMountProblems(templates: Record<string, { resources: (App | Storage | Account)[] }>): string[] {
 	const out: string[] = [];
 	for (const [file, t] of Object.entries(templates))
 		for (const r of t.resources) {
@@ -177,7 +187,8 @@ function brainMountProblems(templates: Record<string, { resources: (App | Storag
 				if (app.name === "brain" && app.properties.configuration?.ingress?.external !== false) out.push(`${file}: the brain worker's ingress is not internal`);
 				if (app.name === "brain") out.push(...workerAuthProblems(app).map((p) => `${file}: ${p}`));
 			}
-			if (r.type === "Microsoft.App/managedEnvironments/storages" && r.name.includes("/brain-ro") && (r as Storage).properties.azureFile?.accessMode !== "ReadOnly") out.push(`${file}: brain-ro is not ReadOnly`);
+			if (r.type === "Microsoft.App/managedEnvironments/storages" && (r as Storage).name.includes("/brain-ro") && (r as Storage).properties.azureFile?.accessMode !== "ReadOnly") out.push(`${file}: brain-ro is not ReadOnly`);
+			if (r.type === "Microsoft.Storage/storageAccounts" && file === "infra/brain/main.json") out.push(...accountProblems(r as Account).map((p) => `${file}: ${p}`));
 		}
 	return out;
 }
@@ -204,6 +215,13 @@ test("G-26: no template mounts the brain share into a process other than control
 	assert.deepEqual(brainMountProblems(withArgs((a) => [...a, "--no-auth"])), ["infra/brain/main.json: the brain worker runs with --no-auth"]);
 	assert.deepEqual(brainMountProblems(withArgs((a) => a.filter((x, i) => x !== "--auth-caller" && a[i - 1] !== "--auth-caller"))), ["infra/brain/main.json: the brain worker does not check its caller: --auth-caller is missing"]);
 	assert.deepEqual(brainMountProblems(withArgs((a) => a.map((x, i) => (a[i - 1] === "--auth-caller" ? "00000000-0000-4000-8000-0000000000cc" : x)))), ["infra/brain/main.json: the brain worker's --auth-caller is not control's principal id parameter"]);
+	const withAccount = (f: (p: Record<string, unknown>) => void) => {
+		const t = structuredClone(brain) as unknown as { resources: { type: string; properties: Record<string, unknown> }[] };
+		for (const r of t.resources) if (r.type === "Microsoft.Storage/storageAccounts") f(r.properties);
+		return { "infra/brain/main.json": t as never };
+	};
+	assert.deepEqual(brainMountProblems(withAccount((p) => (p.allowSharedKeyAccess = true))), ["infra/brain/main.json: the brain's storage account allows shared keys"]);
+	assert.deepEqual(brainMountProblems(withAccount((p) => delete p.azureFilesIdentityBasedAuthentication)), ["infra/brain/main.json: the brain's storage account does not have SMB OAuth on"]);
 });
 
 test("control asks the managed identity endpoint for the worker's token, caches it until five minutes before it expires, and sends it to the worker", async () => {

@@ -4,7 +4,7 @@ The brain is a git repository on an Azure Files share that control mounts read-w
 
 | Resource | Does |
 |---|---|
-| storage account `brain<hash>` | shared keys and public blob access off |
+| storage account `brain<hash>` | shared keys and public blob access off, and Managed Identity for SMB (`smbOAuthSettings.isSmbOAuthEnabled`) on, which the environment's mount needs |
 | file share `brain` | SMB, hot tier, 100 GiB quota. Holds the bare repository at `brain.git`. |
 | role assignment | Storage File Data SMB MI Admin on the account, for the Container Apps environment's identity, which mounts the share |
 | environment storage `brain-rw` | the share, `ReadWrite`. control's container app mounts it; the environment's template (PR-18) defines that app. |
@@ -20,6 +20,7 @@ From Microsoft Learn, read 10 December 2026:
 - [Access SMB Azure file shares by using managed identities](https://learn.microsoft.com/azure/storage/files/files-managed-identities): managed-identity SMB mounts need that administrator role, and managed identities do not get per-identity file ACLs.
 - [Azure built-in roles for Storage](https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-file-data-smb-mi-admin): the role's id, `a235d3ee-5935-4cfb-8cc5-a3303ad5995e`.
 - [managedEnvironments/storages template reference](https://learn.microsoft.com/azure/templates/microsoft.app/managedenvironments/storages): `azureFile.accessMode` is `ReadOnly` or `ReadWrite`.
+- [storageAccounts template reference, 2025-01-01](https://learn.microsoft.com/azure/templates/microsoft.storage/2025-01-01/storageaccounts): `azureFilesIdentityBasedAuthentication.smbOAuthSettings.isSmbOAuthEnabled` turns on Managed Identity for SMB, with `directoryServiceOptions` `None`. The storage mounts page also needs the account's SMB security settings to allow Kerberos, which they do unless changed. The template's Storage resources use that apiVersion.
 
 So nothing at the storage account stops a third app from mounting `brain-rw`: the identity that mounts is the environment's, with administrator rights on the share. The guard is the lint in `packages/control/brain/brain.unit.test.ts` (G-26), which reads every `infra/*/main.json` and fails when any container app other than `control` mounts `brain-rw`, any other than `brain` mounts `brain-ro`, `brain-ro` is not read-only, the worker's ingress is external, or the worker does not check its caller.
 
@@ -42,7 +43,7 @@ The template's `metadata.price` holds it: under 0.25 USD a month for a 1 GB brai
 
 A builder never runs these: they need the production subscription.
 
-1. Turn on the Container Apps environment's system-assigned identity, and turn on Managed Identity for SMB on the storage account once it exists, as the storage mounts page's prerequisites say.
+1. Turn on the Container Apps environment's system-assigned identity, as the storage mounts page's prerequisites say. The template turns on Managed Identity for SMB on the storage account.
 2. Register an Entra ID application for the worker, with `requestedAccessTokenVersion` set to 2 in its manifest, and note its client id. Note the object id of control's managed identity.
 3. Deploy: `az deployment group create --resource-group <group> --template-file infra/brain/main.json --parameters environmentName=<environment> environmentPrincipalId=<its identity's object id> controlPrincipalId=<control's identity's object id> workerAudience=<the worker application's client id> workerImage=<image>`. control asks for its token with the `workerResource` output as the resource.
 4. Initialize the repository from control: control's first start runs `open`, which creates `brain.git` with the layout's README files on the share.

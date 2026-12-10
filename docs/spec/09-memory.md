@@ -92,6 +92,7 @@ See [the refund window decision](../decisions/refund-window.md).
 ## Storage
 
 - The brain is a git repository on an Azure Files share. `control` mounts it read-write, the `brain` worker mounts it read-only, and no other process mounts it.
+- The storage account accepts no shared key. Both mounts use the Container Apps environment's managed identity over SMB, so the account has Managed Identity for SMB on.
 - A nightly job writes a git bundle to versioned Blob storage. The restore drill in [security](07-security.md#backups-restore-and-replay) restores the brain with the database.
 
 ## Search

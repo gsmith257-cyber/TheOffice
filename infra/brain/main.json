@@ -40,7 +40,7 @@
 	"resources": [
 		{
 			"type": "Microsoft.Storage/storageAccounts",
-			"apiVersion": "2023-05-01",
+			"apiVersion": "2025-01-01",
 			"name": "[variables('account')]",
 			"location": "[parameters('location')]",
 			"kind": "StorageV2",
@@ -48,27 +48,28 @@
 			"properties": {
 				"allowSharedKeyAccess": false,
 				"allowBlobPublicAccess": false,
+				"azureFilesIdentityBasedAuthentication": { "directoryServiceOptions": "None", "smbOAuthSettings": { "isSmbOAuthEnabled": true } },
 				"minimumTlsVersion": "TLS1_2",
 				"supportsHttpsTrafficOnly": true
 			}
 		},
 		{
 			"type": "Microsoft.Storage/storageAccounts/fileServices/shares",
-			"apiVersion": "2023-05-01",
+			"apiVersion": "2025-01-01",
 			"name": "[format('{0}/default/{1}', variables('account'), variables('share'))]",
 			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('account'))]"],
 			"properties": { "accessTier": "Hot", "enabledProtocols": "SMB", "shareQuota": 100 }
 		},
 		{
 			"type": "Microsoft.Storage/storageAccounts/blobServices",
-			"apiVersion": "2023-05-01",
+			"apiVersion": "2025-01-01",
 			"name": "[format('{0}/default', variables('account'))]",
 			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('account'))]"],
 			"properties": { "isVersioningEnabled": true }
 		},
 		{
 			"type": "Microsoft.Storage/storageAccounts/blobServices/containers",
-			"apiVersion": "2023-05-01",
+			"apiVersion": "2025-01-01",
 			"name": "[format('{0}/default/{1}', variables('account'), variables('bundles'))]",
 			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('account'), 'default')]"],
 			"properties": { "publicAccess": "None" }
