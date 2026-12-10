@@ -439,7 +439,8 @@ test("G-54: a move that leaves the ticket no longer an open S1 cancels its live 
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now() where id = $1", [fixed.ticket]), "23514");
 	ok(await d.reopen({ entity: w.entity, ticket: fixed.ticket, by: null, evidence: { status: 200 }, at }));
 	const again = (await s.admin.query("select k.id, k.state from ticket t join task k on k.id = t.p0_task where t.id = $1", [fixed.ticket])).rows[0];
-	assert.deepEqual([again.id === fixed.p0_task, again.state], [false, "open"]);
+	assert.notEqual(again.id, fixed.p0_task);
+	assert.equal(again.state, "open");
 	// A ticket triaged down from S1 keeps naming its cancelled task, and is reopened without a live one.
 	ok(await d.claim({ entity: w.entity, ticket: down.ticket, by: w.dev, at }));
 	ok(await d.openReview({ entity: w.entity, ticket: down.ticket, by: w.dev, pull_request: "PR 71", at }));

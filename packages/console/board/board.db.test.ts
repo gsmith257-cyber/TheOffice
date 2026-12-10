@@ -186,7 +186,7 @@ test("Board: none of the board's or the portfolio's reads, nor any function they
 	const bodies = new Map<string, string>();
 	for (let texts = reads.map((r) => r.text); texts.length; ) {
 		const names = [...new Set(texts.flatMap((t) => [...t.matchAll(/(\w+)\s*\(/g)].map((m) => m[1]!)))].filter((n) => !bodies.has(n));
-		const found = (await w.s.admin.query("select p.proname, p.prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any ($1)", [names])).rows;
+		const found = (await w.s.admin.query("select proname, prosrc from pg_proc where pronamespace = 'public'::regnamespace and proname = any ($1)", [names])).rows;
 		for (const f of found) bodies.set(f.proname, f.prosrc);
 		texts = found.map((f) => f.prosrc);
 	}
