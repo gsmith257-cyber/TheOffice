@@ -89,7 +89,7 @@ The office is the same however the two chains' events interleave, in one request
 - Runs are counted as starts and finishes apart, and a release is kept even when it is read before its hold.
 - Where the state keeps the latest of something, such as a task's lifecycle, its claimant, its latest event or a venture's latest cycle, it compares positions: the event's second, then the general chain before the accounting chain, then `seq`. A task's claims are kept in that order too, and its handoffs are derived from them.
 
-Within one chain, position is commit order. The schema records no order between the two chains within one second, so if one task's events land on both chains in the same second, the office takes the accounting event as the later one. One case still depends on arrival: an event that names a task, arrives in a later poll than the task's terminal event, and comes before it by position. A live page ignores it, which matches commit order, while the replay after a console restart counts it.
+Within one chain, position is commit order. The schema records no order between the two chains within one second, so if one task's events land on both chains in the same second, the office takes the accounting event as the later one. One case still depends on arrival: an event that names a task, arrives in a later poll than the task's terminal event, and comes before it by position. A live page ignores it, which matches commit order, while the replay after a console restart counts it. So when that event is a claim by another role, a console restart can list a handoff the live page never showed.
 
 ## Open items
 
