@@ -156,13 +156,19 @@ const all: Mutation[] = [
 	// f4's rules from rv2's nits: one apply per kind, and a pool belongs to a role titled director.
 	{ name: "G6 a second staffing on one authority replaces the first one's apply", file: AUTHORITY, from: "if (applies.has(kind)) throw new Error(`authority: ${kind} already has an apply registered`);", to: "" },
 	{ name: "G7 the database takes a pool on a role of any title", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name from role where id = coalesce(new.director, new.pool)) is distinct from 'director' then", to: "if false then" },
-	// The PR-12c re-verifier's plants (rv3), kept: a move covers every route a venture holds, at launch three.
+	// The PR-12c re-verifier's plants (rv3), kept: a move covers every route a venture holds, at launch three; the title
+	// check covers updates; an assignment that moves nothing carries nothing; a venture's own supervisor only.
 	{ name: "RV3-1 a move carries only the first other route", file: CONTROL, from: "for (const m of carried) await setAllowance(", to: "for (const m of carried.slice(0, 1)) await setAllowance(" },
 	{ name: "RV3-2 staffing.decided lists only the first carried route", file: CONTROL, from: "{ pool: target.pool, carried }", to: "{ pool: target.pool, carried: carried.slice(0, 1) }" },
 	{ name: "RV3-3 core checks over_pool on the first other route only", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))" },
 	{ name: "RV3-3c core checks over_pool on the first other route only (core suite)", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", core: true },
 	{ name: "RV3-5 the director-title check runs on insert only", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name", to: "if tg_op = 'INSERT' and coalesce(new.director, new.pool) is not null and (select name" },
 	{ name: "RV3-6 an assignment rewrites the venture's rows on every route, moved or not", file: CONTROL, from: "const carried = elsewhere.filter((l) => moves(l, target))", to: 'const carried = elsewhere.filter((l) => target.kind === "venture")' },
+	{ name: "RV3-4 a move leaves the venture's CEO-pool rows behind", file: CONTROL, from: "where entity = $1 and business = $2 and route <> $3 order by", to: "where entity = $1 and business = $2 and route <> $3 and pool is not null order by" },
+	{ name: "RV3-7 a venture with no allowance on a route takes any venture's supervisor", file: CORE, from: "(l.supervisors.find((s) => s.business === business)?.director ?? null)", to: "(l.supervisors[0]?.director ?? null)" },
+	{ name: "RV3-7c a venture with no allowance on a route takes any venture's supervisor (core suite)", file: CORE, from: "(l.supervisors.find((s) => s.business === business)?.director ?? null)", to: "(l.supervisors[0]?.director ?? null)", core: true },
+	{ name: "RV3-8 a supervised venture's new row may name any director's pool without the CEO", file: DB, from: "and a.business = new.business and a.pool = new.pool);", to: "and a.business = new.business and a.pool is not null);", equivalent: "a new row in a second director's pool leaves the venture with two supervisors, which the deferred check refuses at commit, and only a move of its other rows (the CEO's) or a delete (office_control has none) could clear them" },
+	{ name: "RV3-9 the one-supervisor check fires for CEO-pool rows too", file: DB, from: "for each row when (new.pool is not null) execute", to: "for each row execute", equivalent: "the check counts distinct pools, and count(distinct) ignores the null of a CEO-pool row, so firing on one gives the same answer" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

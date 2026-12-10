@@ -556,6 +556,10 @@ test("director routing: a supervised venture's request on a route where it holds
 	const filed = ok(await ask(r2, 50));
 	assert.deepEqual([filed.decider, await w.hop(filed.request)], ["director", ["director"]]);
 	assert.equal((await s.admin.query("select director from staffing_request where id = $1", [filed.request])).rows[0].director, dA);
+	// A venture no director supervises is in the CEO pool there, though another venture is in dA's.
+	const u = await venture(w, "NoDirector");
+	const other = ok(await w.x.request({ by: u.gm, task: u.task, act: "allowance", holder: { kind: "venture", business: u.b }, route: r2, allowance_bps: 50, justification: why, expires_at: WEEK, at: T0 }));
+	assert.deepEqual([other.decider, (await s.admin.query("select director from staffing_request where id = $1", [other.request])).rows[0].director], ["ceo", null]);
 	assert.equal(ok(await w.a.decide({ request: filed.action_request, approver: dA, outcome: approve, at: T0 })).applied?.applied, "raised");
 	assert.deepEqual(await rowsOf(v.b, w.route, r2), [[0, dA, 100], [1, dA, 50]]);
 	// More than dA's pool on route 2 holds goes to the CEO, whose approval tops that pool up and keeps the venture in it.
