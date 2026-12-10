@@ -24,7 +24,7 @@ Every allowance is basis points of one route's weekly limit, as the runner's `pl
 
 | Rule | core | control | database |
 |---|---|---|---|
-| Workers never sum past their venture's or department's allowance, and ventures never past their director's pool | `hireRefusal`, `assignRefusal` | under the chain heads | `staffing_fits`, which locks the row it sums against, so two writes take turns and the second's sum sees the first. It refuses a write under any isolation level but READ COMMITTED: under REPEATABLE READ or SERIALIZABLE the sum reads a snapshot from before the lock, and SERIALIZABLE detects no conflict with a READ COMMITTED writer |
+| Workers never sum past their venture's or department's allowance, and ventures never past their director's pool | `hireRefusal`, `assignRefusal` | under the chain heads, in a transaction that begins READ COMMITTED whatever the session's default; an approval applied in a decider's transaction at another level is refused `not_read_committed` | `staffing_fits`, which locks the row it sums against, so two writes take turns and the second's sum sees the first. It refuses a write under any isolation level but READ COMMITTED: under REPEATABLE READ or SERIALIZABLE the sum reads a snapshot from before the lock, and SERIALIZABLE detects no conflict with a READ COMMITTED writer |
 | An allowance never drops below what the layer under it holds | `assignRefusal` (`below_assigned`) | yes | `staffing_fits` |
 | The CEO pool never passes the route's `Workers` share | `assignRefusal`, `raiseFor` | yes | no: the share is a policy number |
 | 5 workers per venture, 8 per department, counting paused ones | `hireRefusal`, `routeRequest` | `workersOf`, and again when an approval hires | no: a policy number |
@@ -37,7 +37,7 @@ Every allowance is basis points of one route's weekly limit, as the runner's `pl
 | A CEO or owner decision cites the Controller's input | | authority's `decide` (`controller_input_missing`) | `decision_staffing_input` on `decision` |
 | A decision on a staffing request, on any path, applies in the decision's transaction | | authority's `decide` runs the apply staffing registered, and refuses `apply_missing` where none is | no |
 | The input copies the snapshot, and only the Controller gives it | `parseInput` | `facts_mismatch`, `not_controller` | `staffing_input_matches` |
-| A worker starts `active`, every move is a row of the worker lifecycle, and `retired` is terminal (G-39) | `workerLifecycle`, whose test compares its rows with 03's table | every move through `nextWorkerState` | `worker_lifecycle`: an insert only as `active`, and no change to a retired row |
+| A worker starts `active`, every move is a row of the worker lifecycle, and `retired` is terminal (G-39) | `workerLifecycle`, whose test compares its rows, Who included, with 03's table | every move through `nextWorkerState` | `worker_lifecycle`: an insert only as `active`, and no change to a retired row |
 | A draft an agent submits alone files nothing | | authority's `resolve` (`not_filed`) | |
 
 ## Commands

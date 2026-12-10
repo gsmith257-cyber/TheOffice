@@ -134,13 +134,17 @@ test("allocations: the CEO sets pools and allowances inside its unassigned pool,
 
 test("the worker lifecycle is the transition table of 03, and retired is terminal", () => {
 	assert.deepEqual(checkLifecycle(workerLifecycle), []);
-	// Each row of 03's table, with its From states and its triggers split out, is one row here.
+	// Each row of 03's table, with its From states and its triggers split out, is one row here, with its Who: one for
+	// every trigger, or one per trigger in order when a row names as many.
 	const doc = readFileSync(new URL("../../../docs/spec/03-domain-model.md", import.meta.url), "utf8");
 	const section = doc.slice(doc.indexOf("## Worker lifecycle"), doc.indexOf("## Task lifecycle"));
-	const table = [...section.matchAll(/^\| (none|`[^|]+) \| ([^|]+) \| `(\w+)` \|/gm)].flatMap(([, from, trigger, to]) =>
-		from!.split(", ").flatMap((f) => trigger!.split(/, or |, /).map((g) => `${f.replaceAll("`", "")} | ${g} | ${to}`)),
-	);
-	assert.deepEqual(workerLifecycle.rows.map((r) => `${r.from} | ${r.guard} | ${r.to}`).sort(), table.sort());
+	const plain = (s: string) => s.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replaceAll("`", "");
+	const table = [...section.matchAll(/^\| (none|`[^|]+) \| ([^|]+) \| `(\w+)` \| ([^|]+) \|/gm)].flatMap(([, from, trigger, to, who]) => {
+		const triggers = trigger!.split(/, or |, /);
+		const whos = who!.split(", or ").map(plain);
+		return from!.split(", ").flatMap((f) => triggers.map((g, i) => `${plain(f)} | ${g} | ${to} | ${whos.length === triggers.length ? whos[i] : whos.join(", or ")}`));
+	});
+	assert.deepEqual(workerLifecycle.rows.map((r) => `${r.from} | ${r.guard} | ${r.to} | ${r.actor}`).sort(), table.sort());
 	assert.equal(nextWorkerState("active", "idle"), "retired");
 	assert.equal(nextWorkerState("paused", "allowance_raised"), "active");
 	assert.equal(nextWorkerState("retired", "hired"), null);

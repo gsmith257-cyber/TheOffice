@@ -126,8 +126,9 @@ export function routeRequest(x: { holder: Holder; tier: Tier | null; need_bps: n
 // `pool_short`; a venture the CEO moved to another pool since filing is refused `pool_moved`; and the owner's approval
 // of a policy change moves nothing here.
 export type Raise = { need_bps: number; holder_to: number; director: { director: string; to: number } | null };
-// Why an approval cannot take effect, so the decision is not recorded.
-export type ApplyRefusal = "pool_short" | "over_allowance" | "worker_cap" | "pool_moved";
+// Why an approval cannot take effect, so the decision is not recorded. `not_read_committed`: the decider's transaction
+// runs under another isolation level, where the staffing triggers refuse its writes.
+export type ApplyRefusal = "pool_short" | "over_allowance" | "worker_cap" | "pool_moved" | "not_read_committed";
 export function raiseFor(x: { decider: Decider; terms: Pick<StaffingTerms, "act" | "holder" | "allowance_bps" | "need_bps" | "director">; layers: Layers }): { ok: true; value: Raise } | { ok: false; reason: "pool_short" | "over_allowance" | "pool_moved" | "policy_change" } {
 	if (x.decider === "owner") return { ok: false, reason: "policy_change" };
 	const { holder } = x.terms;

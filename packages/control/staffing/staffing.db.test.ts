@@ -580,6 +580,24 @@ test("concurrency: two hires racing for the last of an allowance; only one succe
 	}
 });
 
+test("isolation: on sessions that default to REPEATABLE READ, staffing's own commands run under READ COMMITTED, and an approval in another's transaction is refused, typed", async () => {
+	const w = await world();
+	const rr = new pg.Pool({ connectionString: (s.control as unknown as { options: { connectionString: string } }).options.connectionString, max: 4, options: "-c default_transaction_isolation=repeatable\\ read -c lock_timeout=5000" });
+	try {
+		const a = authority({ pool: rr, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+		const y = staffing({ pool: rr, entity: w.entity, authority: a, registry, policy });
+		ok(await y.hire({ by: w.role.gm, holder: w.venture, skill: "support", task_types: ["support.reply"], route: w.route, allowance_bps: 100, at: T0 }));
+		const filed = ok(await y.request({ by: w.role.gm, task: w.ventureTask, act: "hire", holder: w.venture, skill: "support", task_types: ["support.reply"], route: w.route, allowance_bps: 500, justification: why, expires_at: WEEK, at: T0 }));
+		ok(await answer(w, filed.request));
+		// Authority's decide runs the apply in its own transaction, which the session default makes REPEATABLE READ.
+		assert.equal(reason(await a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "not_read_committed");
+		assert.equal((await s.admin.query("select state from action_request where id = $1", [filed.action_request])).rows[0].state, "pending_approval");
+		assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [100]);
+	} finally {
+		await close(rr);
+	}
+});
+
 test("concurrency: two direct worker writes for the last of an allowance take turns on its row, and the second is refused", async () => {
 	const w = await world();
 	const first = ok(await w.hire({ allowance_bps: 300 }));

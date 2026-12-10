@@ -148,7 +148,9 @@ export function staffing(cfg: Config) {
 
 	async function tx<T>(body: (c: Db) => Promise<T>, db?: Db): Promise<Outcome<T>> {
 		const c = db ?? (await pool.connect());
-		const [open, keep, undo] = db ? ["savepoint staffing", "release savepoint staffing", "rollback to savepoint staffing"] : ["begin", "commit", "rollback"];
+		// Its own transaction runs under READ COMMITTED whatever the session's default, since the staffing triggers
+		// refuse a write under any other level.
+		const [open, keep, undo] = db ? ["savepoint staffing", "release savepoint staffing", "rollback to savepoint staffing"] : ["begin isolation level read committed", "commit", "rollback"];
 		try {
 			await c.query(open);
 			await c.query("select lock_chain_heads()");
@@ -443,6 +445,8 @@ export function staffing(cfg: Config) {
 	// would. Every refusal is typed, so the trigger's sums never meet a write past them.
 	type Applied = { applied: "hired" | "raised" | "policy_change" | null; worker: RoleId | null };
 	async function apply(c: Db, t: StaffingTerms, d: DecisionMade<"staffing.request">): Promise<{ ok: true; value: Applied } | { ok: false; reason: ApplyRefusal }> {
+		// The apply writes in the decider's transaction, so it is refused, typed, where the staffing triggers would refuse.
+		if ((await c.query("select current_setting('transaction_isolation') as level")).rows[0].level !== "read committed") return { ok: false, reason: "not_read_committed" };
 		const layers = await layersOf(c, t.route);
 		const decider: Decider = d.title === "director" ? "director" : d.title === "owner" && t.decider === "owner" ? "owner" : "ceo";
 		const raise = raiseFor({ decider, terms: t, layers });

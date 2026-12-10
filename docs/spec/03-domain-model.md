@@ -64,7 +64,7 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 
 | From | Trigger | To | Who |
 |---|---|---|---|
-| none | a staffing request is approved | `active` | the decider in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
+| none | a staffing request is approved | `active` | the decider in [who decides a hire](06-agents-and-models.md#who-decides-a-hire) |
 | `active` | its allowance is spent, or a hold covers it | `paused` | `control` |
 | `paused` | the allowance is raised, the cycle resets, or the hold is released | `active` | `control` |
 | `active`, `paused` | its hiring manager retires it, or 14 days pass with no task | `retired` | the GM or department lead who hired it, or `control` |

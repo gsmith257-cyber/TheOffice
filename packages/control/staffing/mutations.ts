@@ -1,5 +1,5 @@
 // Plant one staffing defect at a time (build plan PR-12c, gate G-38) in a copy of packages/core, packages/db,
-// packages/control and packages/runner, and check that this package's database tests fail. Each Result and Unit item
+// packages/control, packages/runner and packages/console, and check that this package's database tests fail. Each Result and Unit item
 // has at least one plant, in core's rule, in control, or in the migration's constraint that a direct write meets.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/staffing/mutations.ts [name ...]
@@ -13,9 +13,9 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path under packages/. `also` is a second edit in the same file.
-// `console` runs the console's staffing tests instead of this package's. `equivalent` says why no test can catch the
-// plant, which the run reports instead of failing.
-type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; console?: true; equivalent?: string };
+// `console` runs the console's staffing tests instead of this package's, and `core` core's staffing unit tests.
+// `equivalent` says why no test can catch the plant, which the run reports instead of failing.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; console?: true; core?: true; equivalent?: string };
 
 const CORE = "core/staffing/staffing.ts";
 const CONTROL = "control/staffing/staffing.ts";
@@ -108,6 +108,11 @@ const all: Mutation[] = [
 	{ name: "F9 the database puts a venture in a second director's pool on another route", file: DB, from: "a.route <> new.route and a.pool is not null and a.pool <> new.pool) then", to: "a.route <> new.route and false) then" },
 	{ name: "F10 two direct writes that put a venture in two pools do not take turns", file: DB, from: "\t\t\tperform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));\n", to: "" },
 	{ name: "F11 a venture that moves pools keeps its allowance counted against the pool it joins", file: CORE, from: "x.amount_bps - (moves ? 0 : amountOf(x.layers, t))", to: "x.amount_bps - amountOf(x.layers, t)" },
+	// The re-verifier's nits: control's staffing transaction is READ COMMITTED whatever the session's default, an
+	// approval in another's transaction is refused typed, and core's lifecycle matches 03's Who column.
+	{ name: "F12 control's staffing transaction begins at the session's default level", file: CONTROL, from: ': ["begin isolation level read committed", "commit", "rollback"]', to: ': ["begin", "commit", "rollback"]' },
+	{ name: "F13 an approval writes under the decider's REPEATABLE READ", file: CONTROL, from: `if ((await c.query("select current_setting('transaction_isolation') as level")).rows[0].level !== "read committed") return { ok: false, reason: "not_read_committed" };`, to: "" },
+	{ name: "F14 the idle retirement names the manager, not control", file: CORE, from: '{ from: "active", event: "idle", to: "retired", actor: "control"', to: '{ from: "active", event: "idle", to: "retired", actor: "the GM or department lead who hired it"', core: true },
 	// The PR-12c re-verifier's plants (rv1), kept, each against the code as it stands. R2's upsert is F6's slot: the move
 	// the CEO now makes into a director's pool is lost if the upsert does not set it.
 	{ name: "R1 the owner deciding an escalated request moves nothing, as if it were its own policy change", file: CONTROL, from: 'd.title === "owner" && t.decider === "owner" ? "owner" : "ceo"', to: 'd.title === "owner" ? "owner" : "ceo"' },
@@ -131,13 +136,21 @@ function copy(): string {
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
 	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
+	cpSync(join(repo, "docs/spec"), join(dir, "docs/spec"), { recursive: true });
 	return dir;
 }
 
-async function suite(dir: string, inConsole = false): Promise<string | null> {
-	const cwd = join(dir, inConsole ? "packages/console" : "packages/control/staffing");
+type Suite = "staffing" | "console" | "core";
+const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> = {
+	staffing: { cwd: "packages/control/staffing", files: (cwd) => readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")) },
+	console: { cwd: "packages/console", files: () => ["staffing.db.test.ts"] },
+	core: { cwd: "packages/core", files: () => ["staffing/staffing.test.ts"] },
+};
+
+async function suite(dir: string, which: Suite = "staffing"): Promise<string | null> {
+	const cwd = join(dir, SUITES[which].cwd);
 	try {
-		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...(inConsole ? ["staffing.db.test.ts"] : readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")))], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...SUITES[which].files(cwd)], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
 		const out = String((err as { stdout?: string }).stdout ?? err);
@@ -156,7 +169,7 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages", m.file), source);
-		const failed = await suite(dir, m.console);
+		const failed = await suite(dir, m.console ? "console" : m.core ? "core" : "staffing");
 		return failed ? `ok   ${m.name}: fails ${failed}` : m.equivalent ? `eq   ${m.name}: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -171,7 +184,7 @@ if (!mutations.length) {
 }
 const baseline = copy();
 const broken = await Promise.resolve()
-	.then(async () => (await suite(baseline)) ?? (await suite(baseline, true)))
+	.then(async () => (await suite(baseline)) ?? (await suite(baseline, "console")) ?? (await suite(baseline, "core")))
 	.finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
 	console.log(`FAIL the unmutated copy fails: ${broken}`);
