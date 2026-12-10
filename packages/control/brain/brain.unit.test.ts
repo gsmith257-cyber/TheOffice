@@ -13,7 +13,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { messageOf, type Write, writeOf } from "./brain.ts";
-import { ACTS, type ClaimFile, isCurrent, KIND_WINDOW_DAYS, mayAuthor, mayRead, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, scan, serialize } from "./claim.ts";
+import { ACTS, type ClaimFile, isCurrent, KIND_WINDOW_DAYS, mayAuthor, mayRead, mayReadByAuthor, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, type Scope, scan, serialize } from "./claim.ts";
 import { brainLint, type Resource, templates } from "./lint.ts";
 import { httpWorker, managedIdentityToken } from "./worker.ts";
 
@@ -94,6 +94,13 @@ test("the scope table: a venture's roles and the CEO read it, another business's
 	assert.ok(research);
 	assert.deepEqual([mayAuthor(reader("worker"), research), mayAuthor(reader("worker", bizA), research)], [true, false], "department staff hold no business");
 	assert.deepEqual([mayVerify(reader("worker"), research), mayVerify(reader("research_lead"), research)], [false, true]);
+	// roles/worker: a worker's supervisor is its own business's GM, so a GM's grant holds per claim, by its author.
+	const workers = parseScope("roles/worker") as Scope;
+	const gmA = reader("gm", bizA);
+	assert.deepEqual([mayVerify(gmA, workers, { business: bizA }), mayVerify(gmA, workers, { business: bizB }), mayVerify(gmA, workers)], [true, false, false]);
+	assert.deepEqual([mayRead(gmA, workers, { business: bizA }), mayRead(gmA, workers, { business: bizB }), mayRead(gmA, workers)], [true, false, false]);
+	assert.deepEqual([mayReadByAuthor(gmA, workers), mayReadByAuthor(reader("gm"), workers), mayReadByAuthor(reader("director", bizA), workers)], [true, false, false]);
+	assert.deepEqual([mayRead(reader("worker", bizB), workers), mayAuthor(reader("worker", bizB), workers)], [true, true], "members of the role read and write it");
 });
 
 test("current retrieval matches the worker's prefilter on every shared case", () => {

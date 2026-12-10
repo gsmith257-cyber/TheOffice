@@ -15,7 +15,7 @@ import { type BusinessId, type MemoryClaimId, newId, type RoleId } from "../../c
 import type { Instant } from "../../core/treasury/keys.ts";
 import { test } from "../../db/db-test.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
-import { type Brain, brain, type Draft, messageOf, type Write, writeOf } from "./brain.ts";
+import { type Brain, brain, type Draft, type Mode, messageOf, type Write, writeOf } from "./brain.ts";
 import { repo } from "./repo.ts";
 import { fakeWorker, type Hit, httpWorker, type Worker } from "./worker.ts";
 
@@ -360,6 +360,43 @@ test("Unit: expire is control's act: a role that asks for it is refused and the 
 	const later = dayAfter(T0, 11);
 	for (const who of [role.directorA, role.ceo, role.gmA]) assert.equal(reason(await b.transition({ role: who, claim, act: "expire", at: later })), "wrong_state");
 	assert.equal(value(await b.read({ role: role.gmA, path, mode: "historical", at: later })).claim.status, "verified");
+});
+
+test("Unit: a mode other than historical reads as current", async () => {
+	const { b } = await setup();
+	const path = `${A}/offer/pending.md`;
+	value(await b.propose({ role: role.gmA, draft: draft(path, A, "Pending candle note", "Candles pending review note."), at: T0 }));
+	for (const mode of [undefined, "all", "Historical"] as unknown as Mode[]) {
+		assert.deepEqual(value(await b.search({ role: role.gmA, scopes: [A], query: "candles pending review", limit: 5, mode, at: T0 })).hits, [], `mode ${String(mode)}`);
+		assert.equal(reason(await b.read({ role: role.gmA, path, mode, at: T0 })), "not_current", `mode ${String(mode)}`);
+	}
+});
+
+test("Unit: supersede refuses a superseding claim from another scope, and a draft's owner must be a role that may write in its scope", async () => {
+	const { b } = await setup();
+	const old = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/old-price.md`, A, "Old price", "Candles cost ten dollars."));
+	value(await b.transition({ role: role.directorA, claim: old, act: "contest", at: T0 }));
+	const other = await publish(b, role.gmB, role.ceo, draft(`${B}/offer/new-price.md`, B, "New price", "Digest costs five dollars.", { supersedes: old }));
+	assert.equal(reason(await b.transition({ role: role.directorA, claim: old, act: "supersede", by: other, at: T0 })), "not_superseded");
+	const owned = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/owned.md`, A, "Owned elsewhere", "Owned by B's GM.", { owner: role.gmB }), at: T0 });
+	assert.deepEqual(owned.ok ? "ok" : [owned.reason, owned.errors], ["invalid_claim", ["owner is not a role that may write in this scope"]]);
+	const unknown = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/nobody.md`, A, "Owned by nobody", "Owned by no role.", { owner: newId("role") as RoleId }), at: T0 });
+	assert.deepEqual(unknown.ok ? "ok" : [unknown.reason, unknown.errors], ["invalid_claim", ["owner is not a role that may write in this scope"]]);
+	assert.equal(reason(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/worker-owned.md`, A, "Owned by A's worker", "Owned by a worker of A.", { owner: role.workerA }), at: T0 })), "ok", "another role that may write in A");
+});
+
+test("Unit: a GM reads and verifies only roles/worker claims that a worker of its own business wrote", async () => {
+	const { b } = await setup();
+	const path = "roles/worker/batch-labels.md";
+	const claim = value(await b.propose({ role: role.workerA, draft: draft(path, "roles/worker", "Label batches before packing", "Label each candle batch before packing it."), at: T0 })).claim as MemoryClaimId;
+	assert.equal(reason(await b.read({ role: role.gmB, path, mode: "historical", at: T0 })), "forbidden_scope", "another business's GM");
+	assert.equal(reason(await b.read({ role: role.gmB, path: "roles/worker/nothing-here.md", mode: "historical", at: T0 })), "forbidden_scope", "and it cannot tell a missing file from a refused one");
+	assert.equal(reason(await b.transition({ role: role.gmB, claim, act: "verify", at: T0 })), "not_verifier");
+	assert.deepEqual(value(await b.search({ role: role.gmB, scopes: ["roles/worker"], query: "label candle batch", limit: 5, mode: "historical", at: T0 })).refused, ["roles/worker"]);
+	assert.equal(reason(await b.browse({ role: role.gmB, dir: "roles/worker", at: T0 })), "forbidden_scope");
+	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "historical", at: T0 })), "ok", "its own business's GM");
+	assert.equal(reason(await b.transition({ role: role.gmA, claim, act: "verify", at: T0 })), "ok");
+	assert.equal(reason(await b.read({ role: role.workerA, path, mode: "current", at: T0 })), "ok", "a member of the role");
 });
 
 test("G-45: a claim one day past review_by is absent from search, its README and a current-mode read", async () => {

@@ -41,4 +41,4 @@ CI's workspace job has no Faiss, so `pnpm test` does not run these. The second c
 nice -n 10 .venv/bin/python packages/brain/bench.py ivf       # 200,000 chunks, e-means against k-means
 ```
 
-e-means ships in Faiss 1.16.0 as `faiss.contrib.e_means.NumpyEmeans`, not as an option of `faiss.Kmeans`. The results and the machine they ran on are in [the brain](../../docs/spec/09-memory.md#search).
+e-means ships in Faiss 1.16.0 as `faiss.contrib.e_means.NumpyEmeans`, not as an option of `faiss.Kmeans`. The benchmark runs it at its default of 5 epochs (`nepochs`) and k-means at 20 iterations (`niter`), so its training time is not a like-for-like count of passes. The results and the machine they ran on are in [the brain](../../docs/spec/09-memory.md#search).

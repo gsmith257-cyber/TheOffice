@@ -44,12 +44,15 @@ export function parseClaimPath(path: string): { scope: Scope; dir: string } | nu
 
 // Who authors, verifies and reads each scope (09's scope table). A grant names a title and whether the role must belong
 // to the scope's business ("own"), must hold no business ("none", a department's staff), or may hold any ("any").
-type Grant = readonly [RoleTitle | "any", "own" | "none" | "any"];
+// A grant's second half: "any" business, "own" (the venture's own), "none" (a role with no business), or "author": the
+// grant holds for one claim whose author is of the reader's business, and never for a whole scope.
+type Grant = readonly [RoleTitle | "any", "own" | "none" | "any" | "author"];
 export type ScopeRule = { authors: readonly Grant[]; verifiers: readonly Grant[]; readers: readonly Grant[] };
 const LEAD: Record<Department, RoleTitle> = { research: "research_lead", finance: "controller", compliance: "compliance", platform: "platform_lead" };
 const ROLE_MEMBERS: Record<RoleDir, { members: readonly Grant[]; verifiers: readonly Grant[] }> = {
 	gm: { members: [["gm", "any"]], verifiers: [["director", "any"], ["ceo", "any"]] },
-	worker: { members: [["worker", "any"]], verifiers: [["gm", "any"]] },
+	// A worker's supervisor is its own business's GM.
+	worker: { members: [["worker", "any"]], verifiers: [["gm", "author"]] },
 	research: { members: [["research_lead", "any"], ["worker", "none"]], verifiers: [["research_lead", "any"], ["ceo", "any"]] },
 };
 
@@ -70,11 +73,22 @@ export function ruleOf(s: Scope): ScopeRule {
 
 export type Reader = { role: RoleId; title: RoleTitle; business: BusinessId | null };
 export const isTitle = (v: unknown): v is RoleTitle => ROLE_TITLES.includes(v as RoleTitle);
-const holds = (r: Reader, s: Scope, grants: readonly Grant[]) =>
-	grants.some(([title, of]) => (title === "any" || title === r.title) && (of === "any" || (of === "none" && r.business === null) || (s.kind === "venture" && r.business === s.business)));
+// `author` is the business of the claim's author, for a check on one claim; a scope-wide check passes none.
+type Author = { business: BusinessId | null };
+const holds = (r: Reader, s: Scope, grants: readonly Grant[], author?: Author) =>
+	grants.some(
+		([title, of]) =>
+			(title === "any" || title === r.title) &&
+			(of === "any" ||
+				(of === "none" && r.business === null) ||
+				(of === "own" && s.kind === "venture" && r.business === s.business) ||
+				(of === "author" && author !== undefined && r.business !== null && author.business === r.business)),
+	);
 export const mayAuthor = (r: Reader, s: Scope) => holds(r, s, ruleOf(s).authors);
-export const mayVerify = (r: Reader, s: Scope) => holds(r, s, ruleOf(s).verifiers);
-export const mayRead = (r: Reader, s: Scope) => holds(r, s, ruleOf(s).readers);
+export const mayVerify = (r: Reader, s: Scope, author?: Author) => holds(r, s, ruleOf(s).verifiers, author);
+export const mayRead = (r: Reader, s: Scope, author?: Author) => holds(r, s, ruleOf(s).readers, author);
+// Whether some claim of the scope could pass mayRead for this reader once its author is known.
+export const mayReadByAuthor = (r: Reader, s: Scope) => ruleOf(s).readers.some(([title, of]) => of === "author" && (title === "any" || title === r.title) && r.business !== null);
 
 // Review windows (09, review windows), by the claim's kind. Law, sanctions lists and provider terms are also rechecked
 // at each transaction that depends on them, outside the brain.
