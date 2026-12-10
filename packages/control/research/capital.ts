@@ -50,16 +50,16 @@ export function parseOption(raw: unknown, i: number): Result<Option, CapitalReas
 	if (!isObject(raw.cases)) return bad("cases");
 	const extraCase = stray(raw.cases, ["low", "base", "high"]);
 	if (extraCase !== undefined) return bad(`cases.${extraCase}`);
-	const low = parseCase(raw.cases.low, "cases.low");
-	if (typeof low === "string") return bad(low);
-	const base = parseCase(raw.cases.base, "cases.base");
-	if (typeof base === "string") return bad(base);
-	const high = parseCase(raw.cases.high, "cases.high");
-	if (typeof high === "string") return bad(high);
-	if (low.probability_bps + base.probability_bps + high.probability_bps !== 10_000) return bad("cases");
+	const cases = {} as Option["cases"];
+	for (const k of ["low", "base", "high"] as const) {
+		const c = parseCase(raw.cases[k], `cases.${k}`);
+		if (typeof c === "string") return bad(c);
+		cases[k] = c;
+	}
+	if (cases.low.probability_bps + cases.base.probability_bps + cases.high.probability_bps !== 10_000) return bad("cases");
 	if (!int(raw.max_cash_at_risk_cents, 0)) return bad("max_cash_at_risk_cents");
 	if (!int(raw.next_evidence_days, 1)) return bad("next_evidence_days");
-	const option: Option = { subject: raw.subject, commitment_cents: raw.commitment_cents, cases: { low, base, high }, max_cash_at_risk_cents: raw.max_cash_at_risk_cents, next_evidence_days: raw.next_evidence_days };
+	const option: Option = { subject: raw.subject, commitment_cents: raw.commitment_cents, cases, max_cash_at_risk_cents: raw.max_cash_at_risk_cents, next_evidence_days: raw.next_evidence_days };
 	const r = raw.research;
 	if (r === undefined) return { ok: true, value: option };
 	if (!isObject(r) || !int(r.test_cost_cents, 0) || !int(r.prevented_commitment_cents, 0)) return bad("research");
