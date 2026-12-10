@@ -58,6 +58,8 @@ function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "tasks-mutation-"));
 	cpSync(join(repo, "packages/core"), join(tmp, "packages/core"), { recursive: true, filter: (p) => !p.includes("node_modules") });
 	cpSync(join(repo, "spec/policy"), join(tmp, "spec/policy"), { recursive: true });
+	// The accept tests check each committed task type against its evaluation set.
+	cpSync(join(repo, "task-types"), join(tmp, "task-types"), { recursive: true });
 	return tmp;
 }
 
