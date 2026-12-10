@@ -336,6 +336,21 @@ test("Unit: requestFor fixes the body as the JSON a transport sends, so the chec
 	for (const value of [["a"], "a", null, undefined]) assert.throws(() => purchase(top(value)), Disallowed, `a body that serializes to ${JSON.stringify(value)}`);
 });
 
+test("Unit: requestFor refuses a body nested deeper than 64 levels, so no later step meets one too deep to read", () => {
+	const m = parsed(vendorManifest());
+	// A body of `levels` objects, each but the last holding the next, the outermost the body itself.
+	const nested = (levels: number) => {
+		let x: Record<string, unknown> = { sku: "a" };
+		for (let i = 1; i < levels; i++) x = { x };
+		return x;
+	};
+	const purchase = (body: Record<string, unknown>) => requestFor(m, { operation: "purchase", params: {}, query: {}, body, key: "k" }, "token");
+	assert.equal(typeof requestDigest(purchase(nested(64))), "string");
+	// rv1 saw the digest throw a RangeError on a 2,500-deep body requestFor had accepted.
+	for (const levels of [65, 2_500, 100_000]) assert.throws(() => purchase(nested(levels)), Disallowed, `${levels} levels`);
+	assert.throws(() => purchase({ a: [[[nested(61)]]] }), Disallowed, "arrays count as levels");
+});
+
 test("Unit: a path param, query key or query value that is not well-formed Unicode is refused before provider.called", () => {
 	const m = parsed(armManifest());
 	const lone = "\uD800";

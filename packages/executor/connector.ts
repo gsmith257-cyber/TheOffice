@@ -112,7 +112,12 @@ export function requestFor(m: Manifest, c: Call, credential: string): Request {
 	return guard(m, { method: op.method, host: op.host, path, query, body: c.body === null ? null : asSent(m, c.body), key: c.key, credential });
 }
 
-// The body parsed back from its JSON text, deep-frozen. It refuses a body that does not serialize to one JSON object.
+// The deepest a body may nest, the body itself one level. Provider bodies nest a few levels, and a far deeper one could
+// overflow the stack of a later step that walks it, such as the digest's canonical JSON.
+const MAX_DEPTH = 64;
+
+// The body parsed back from its JSON text, deep-frozen. It refuses a body that does not serialize to one JSON object,
+// or that nests deeper than MAX_DEPTH.
 function asSent(m: Manifest, body: NonNullable<Call["body"]>): NonNullable<Request["body"]> {
 	let v: unknown;
 	try {
@@ -121,12 +126,13 @@ function asSent(m: Manifest, body: NonNullable<Call["body"]>): NonNullable<Reque
 		v = undefined;
 	}
 	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Disallowed(`${m.provider}: the body does not serialize to one JSON object`);
-	const freeze = (x: unknown): void => {
+	const freeze = (x: unknown, depth: number): void => {
 		if (typeof x !== "object" || x === null) return;
-		for (const y of Object.values(x)) freeze(y);
+		if (depth > MAX_DEPTH) throw new Disallowed(`${m.provider}: the body nests deeper than ${MAX_DEPTH} levels`);
+		for (const y of Object.values(x)) freeze(y, depth + 1);
 		Object.freeze(x);
 	};
-	freeze(v);
+	freeze(v, 1);
 	return v as Record<string, unknown>;
 }
 
