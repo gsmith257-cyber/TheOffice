@@ -55,7 +55,7 @@ class Refused extends Error {
 }
 class Duplicate extends Error {}
 // Why a release leaves a reservation open.
-export type Kept = "capability_claimed" | "subscription_month" | "not_flagged";
+export type Kept = "capability_claimed" | "change_attempted" | "subscription_month" | "not_flagged";
 class KeptOpen extends Error {
 	readonly reason: Kept;
 	constructor(reason: Kept) {
@@ -524,10 +524,17 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 		});
 	}
 
-	// A capability an executor claimed keeps its reservation, since that provider call may still land (G-16). The
-	// executor's claim takes the chain heads first too.
-	const claimedIn = async (tx: Tx, reservation: string): Promise<Kept | null> =>
-		(await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [reservation])).rowCount ? "capability_claimed" : null;
+	// A capability an executor claimed keeps its reservation, since that provider call may still land (G-16). So does an
+	// infra change's once its plan has a change attempt: that call may still land, or its resource changed. The
+	// executor's claim and infra's attempt take the chain heads first too.
+	async function claimedIn(tx: Tx, reservation: string): Promise<Kept | null> {
+		if ((await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [reservation])).rowCount) return "capability_claimed";
+		const attempted = await tx.c.query(
+			"select from reservation r join action_request q on q.id = r.action_request join change_attempt a on a.plan = q.action ->> 'plan' where r.id = $1 and q.action ->> 'kind' = 'infra.change'",
+			[reservation],
+		);
+		return attempted.rowCount ? "change_attempted" : null;
+	}
 
 	// The owner's release by hand (docs/spec/05-treasury.md#recheck-before-execution): an open one-off reservation that
 	// the policy in force would not approve, flagged again here. A subscription's month stays reserved: the plan's

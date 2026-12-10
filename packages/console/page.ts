@@ -158,6 +158,7 @@ type Flagged = { rows: Unapproved[]; kept: ReadonlyMap<string, KeptOpen>; busine
 const KEPT: Record<KeptOpen, string> = {
 	subscription_month: "Cancel the subscription to end it",
 	capability_claimed: "An executor claimed it, so it stays reserved until that call finishes",
+	change_attempted: "Its change plan called the provider, so it stays with the plan",
 };
 function flaggedTable(f: Flagged, csrf: string | null): Html {
 	const name = (id: string) => f.businesses.find((b) => b.id === id)?.name ?? id;

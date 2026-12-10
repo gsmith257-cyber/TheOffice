@@ -14,13 +14,14 @@ import { type Applier, applyChange, type ChangeRefusal, changeRefusal, type Gran
 import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import type { Digest } from "../../core/authority/digest.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId, type TicketId } from "../../core/ids.ts";
-import type { Instant } from "../../core/treasury/keys.ts";
+import type { Instant, ReservationKey } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
+import { type RecheckResult, recheck } from "../../core/treasury/treasury.ts";
 import type { Authority, Result } from "../authority/authority.ts";
-import { treasury } from "../treasury/treasury.ts";
+import { stateOn, treasury } from "../treasury/treasury.ts";
 
-export type Refusal = "invalid_plan" | "wrong_entity" | "unknown_role" | "unknown_plan" | "wrong_state" | "no_request" | "no_delegation" | "unknown_ticket" | VoteRefusal | S1Refusal | GrantRefusal | ChangeRefusal;
-export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal | Exclude<Result<never>, { ok: true }>["reason"]; treasury?: string; blockers?: Blocker[] };
+export type Refusal = "invalid_plan" | "wrong_entity" | "unknown_role" | "unknown_plan" | "wrong_state" | "no_request" | "no_delegation" | "unknown_ticket" | "in_flight" | "recheck_failed" | VoteRefusal | S1Refusal | GrantRefusal | ChangeRefusal;
+export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal | Exclude<Result<never>, { ok: true }>["reason"]; treasury?: string; blockers?: Blocker[]; recheck?: RecheckResult };
 
 export type Config = {
 	pool: pg.Pool;
@@ -261,13 +262,27 @@ export function infra(cfg: Config) {
 		expires_at: iso(r.expires_at as Date),
 	});
 
+	// Treasury's recheck of every reservation of the plan's request, on this transaction's connection
+	// (docs/spec/05-treasury.md#recheck-before-execution). A reservation that is no longer open, or a cost with no
+	// reservation, gives unknown_reservation. A plan that costs nothing has nothing to recheck.
+	async function recheckAll(c: Db, request: ActionRequestId, at: Instant): Promise<RecheckResult> {
+		const held = (await c.query("select id from reservation where action_request = $1", [request])).rows.map((x) => x.id as ReservationKey);
+		if (!held.length) return Number((await one(c, "select action ->> 'amount_cents' as cents from action_request where id = $1", [request]))?.cents) > 0 ? "unknown_reservation" : "ok";
+		const { state, policy } = await stateOn(c, entity, at);
+		const out = held.map((id) => recheck(state, policy, id, at));
+		return out.includes("unknown_reservation") ? "unknown_reservation" : (out.find((x) => x !== "ok") ?? "ok");
+	}
+
 	// The executor's applier changes one resource for a worker. Only a live grant of the worker's own, on a delegated
 	// plan, that lists the resource with that change and size reaches the applier, and only while authority.blockers
 	// finds nothing that would stop a capability (G-20): an owner stop, hold or write freeze over the plan's business, a
 	// spend approval past its expiry or under a revoked `spend` delegation, or an issuer whose `infra` delegation is
-	// revoked. The change is in flight from a row that commits before the call, while the plan is still delegated, so
-	// the daily run leaves the plan and its cost alone until the result is recorded. The result is recorded once per
-	// resource, and once every listed resource succeeded the plan is applied; a failure fails it and frees its cost.
+	// revoked. Then, under the plan's row lock, a resource whose earlier call may still land is refused (G-16), and
+	// treasury rechecks the plan's reservations: a reservation no longer open fails the plan and frees the rest, and a
+	// stale feed, open suspense or cash below commitments leaves it delegated for a retry. The change is in flight from
+	// a row that commits before the call, while the plan is still delegated, so the daily run leaves the plan and its
+	// cost alone until the result is recorded. The result is recorded once per resource, and once every listed resource
+	// succeeded the plan is applied; a failure fails it and frees its cost.
 	async function apply(r: { worker: RoleId; target: Target; applier: Applier; at: Instant }): Promise<Outcome<{ plan: ChangePlanId; receipt: string; outcome: "succeeded" | "failed"; state: PlanState }>> {
 		const grants = (await pool.query("select g.* from infra_grant g join change_plan p on p.id = g.plan where g.worker = $1 and p.entity = $2 and p.state = 'delegated'", [r.worker, entity])).rows.map(grantOf);
 		const covered = changeRefusal(r.worker, r.target, grants, r.at);
@@ -279,10 +294,23 @@ export function infra(cfg: Config) {
 		if (!stopped.ok) return stopped;
 		if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };
 		const started = await run(async (c) => {
-			if ((await load(c, grant.plan, true)).state !== "delegated") return refuse("no_delegation");
-			await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [grant.plan, r.target.resource, r.at]);
+			const p = await load(c, grant.plan, true);
+			if (p.state !== "delegated") return refuse("no_delegation");
+			if (await one(c, "select from change_attempt a where a.plan = $1 and a.resource = $2 and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [p.id, r.target.resource])) return refuse("in_flight");
+			const checked = await recheckAll(c, q.id, r.at);
+			if (checked === "unknown_reservation") {
+				await step(c, p, "fail");
+				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: r.target.resource, recheck: checked }, r.worker);
+			}
+			if (checked === "ok") await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [p.id, r.target.resource, r.at]);
+			return checked;
 		});
 		if (!started.ok) return started;
+		if (started.value === "unknown_reservation") {
+			const freed = await free(grant.plan, r.at);
+			if (!freed.ok) return freed;
+		}
+		if (started.value !== "ok") return { ok: false, reason: "recheck_failed", recheck: started.value };
 		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at);
 		if (!done.ok) return done;
 		const out = await run(async (c) => {

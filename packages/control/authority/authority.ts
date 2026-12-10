@@ -401,7 +401,6 @@ export function authority(cfg: Config) {
 		// The body is stored as given, so it must be the parsed plan, and the digest the body's own.
 		const digest = planDigest(parsed.value);
 		if (plan.digest !== digest || planDigest(plan.body) !== digest) return refuse("digest_mismatch");
-		if (await one(pool, "select from change_plan where id = $1", [plan.id])) return refuse("plan_exists");
 		const body = plan.body;
 		const v = await one(pool, "select merchant from vendor where entity = $1 and key = $2", [entity, body.provider]);
 		if (!v) return refuse("unknown_vendor");
@@ -481,7 +480,11 @@ export function authority(cfg: Config) {
 		// owner.resume sets.
 		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
 		return run(async (c) => {
-			if (d.kind === "infra.change" && plan) await storePlan(c, plan, r.requester, r.at);
+			// Judged under the chain heads, so of two submits of one new plan the second is refused, not a duplicate key.
+			if (d.kind === "infra.change" && plan) {
+				if (await one(c, "select from change_plan where id = $1", [plan.id])) return refuse("plan_exists");
+				await storePlan(c, plan, r.requester, r.at);
+			}
 			return record(c, { ...asked, action: d.kind === "billing.resume" ? await resolveResume(c, d, asked) : action, routed });
 		});
 	}
@@ -720,11 +723,13 @@ export function authority(cfg: Config) {
 			return done.ok ? { ok: false, reason: "approval_expired" } : done;
 		}
 		let reservation: ReservationId | null = null;
-		if (q.action.kind === "purchase" || q.action.kind === "infra.change") {
-			const a = q.action;
-			// G-55: treasury reserves a plan's cost only once the board approved that plan's digest, by two of three
-			// seats or on the CEO's S1 path. The spend approval routed by the amount does not stand in for it.
-			if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = 'approved'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };
+		const a = q.action;
+		// G-55: treasury reserves a plan's cost only once the board approved that plan's digest, by two of three
+		// seats or on the CEO's S1 path. The spend approval routed by the amount does not stand in for it.
+		if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = 'approved'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };
+		// A plan that costs nothing, such as one that removes or stops a resource, reserves nothing, as a kind with no
+		// spend: treasury refuses a zero amount.
+		if (a.kind === "purchase" || (a.kind === "infra.change" && a.amount_cents > 0)) {
 			const by = approvals[0]?.by;
 			const approver = by ? treasuryApprover(by) : null;
 			if (!approver) return { ok: false, reason: "not_routed" };
