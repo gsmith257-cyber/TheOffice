@@ -9,6 +9,7 @@ control's side of [the brain](../../../docs/spec/09-memory.md), build plan [PR-1
 | `brain.ts` | the publisher, the replay, and the reads: browse, read, search, and authority's claim source |
 | `worker.ts` | the worker port, its HTTP client, which sends control's token, `managedIdentityToken`, which asks Container Apps' managed identity endpoint for that token and caches it until five minutes before it expires, and the fake CI uses |
 | `crash.ts` | a test helper that kills control between a commit and its event |
+| `lint.ts` | G-26 for the brain: which templates under `infra/` may reach the brain share, the worker's caller check, and the storage account's network and key rules, as [`infra/brain`](../../../infra/brain/README.md) describes |
 
 ## Contract
 

@@ -22,7 +22,14 @@ From Microsoft Learn, read 10 December 2026:
 - [managedEnvironments/storages template reference](https://learn.microsoft.com/azure/templates/microsoft.app/managedenvironments/storages): `azureFile.accessMode` is `ReadOnly` or `ReadWrite`.
 - [storageAccounts template reference, 2025-01-01](https://learn.microsoft.com/azure/templates/microsoft.storage/2025-01-01/storageaccounts): `azureFilesIdentityBasedAuthentication.smbOAuthSettings.isSmbOAuthEnabled` turns on Managed Identity for SMB, with `directoryServiceOptions` `None`. The storage mounts page also needs the account's SMB security settings to allow Kerberos, which they do unless changed. The template's Storage resources use that apiVersion.
 
-So nothing at the storage account stops a third app from mounting `brain-rw`: the identity that mounts is the environment's, with administrator rights on the share. The guard is the lint in `packages/control/brain/brain.unit.test.ts` (G-26), which reads every `infra/*/main.json` and fails when any container app other than `control` mounts `brain-rw`, any other than `brain` mounts `brain-ro`, `brain-ro` is not read-only, the worker's ingress is external, or the worker does not check its caller.
+So nothing at the storage account stops a third app from mounting `brain-rw`: the identity that mounts is the environment's, with administrator rights on the share. The guard is the lint in [`packages/control/brain/lint.ts`](../../packages/control/brain/lint.ts) (G-26), which `brain.unit.test.ts` runs in `pnpm test`. It reads every `infra/<dir>/main.json`, with nested child resources and nested deployments flattened, and fails when:
+
+- a container app other than `control` mounts `brain-rw`, or one other than `brain` mounts `brain-ro`;
+- any Container Apps job mounts either;
+- a template other than `infra/brain` defines `brain-rw` or `brain-ro`, or any storage definition whose share is `brain` or an expression;
+- a volume names its storage by an expression, which the lint cannot read;
+- `brain-ro` is not read-only, the worker's ingress is external, or the worker does not check its caller;
+- the storage account breaks the rules below.
 
 ## Why the account admits one subnet
 

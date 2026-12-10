@@ -2,15 +2,19 @@
 // commit trailers, and the infrastructure lint that keeps the brain share out of every process but control and brain.
 //   node --test packages/control/brain/brain.unit.test.ts
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { messageOf, type Write, writeOf } from "./brain.ts";
 import { ACTS, type ClaimFile, isCurrent, mayAuthor, mayRead, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, scan, serialize } from "./claim.ts";
+import { brainLint, type Resource, templates } from "./lint.ts";
 import { httpWorker, managedIdentityToken } from "./worker.ts";
 
 const bizA = newId("business") as BusinessId;
@@ -145,106 +149,82 @@ test("a commit message's trailers carry the write, so the replay can rebuild its
 	assert.deepEqual(errors(messageOf({ ...w, type: "claim.proposed" })), notARow);
 });
 
-// G-26 for the brain share: across every template in infra/, only control mounts brain-rw and only brain mounts
-// brain-ro, which is read-only. The environment's identity holds the share, so a template is where a mount is decided.
-type App = { type: string; name: string; properties: { template?: { volumes?: { storageName?: string }[]; containers?: { args?: string[] }[] }; configuration?: { ingress?: { external?: boolean } } } };
-// The worker checks every request for an Entra token from control's managed identity (packages/brain/auth.py).
-const AUTH_ARGS: Record<string, [value: string, what: string]> = {
-	"--auth-tenant": ["[subscription().tenantId]", "the subscription's tenant"],
-	"--auth-audience": ["[parameters('workerAudience')]", "the worker audience parameter"],
-	"--auth-caller": ["[parameters('controlPrincipalId')]", "control's principal id parameter"],
-};
-function workerAuthProblems(app: App): string[] {
-	const args = (app.properties.template?.containers ?? []).flatMap((c) => c.args ?? []);
-	if (args.includes("--no-auth")) return ["the brain worker runs with --no-auth"];
-	return Object.entries(AUTH_ARGS).flatMap(([flag, [value, what]]) => {
-		const at = args.indexOf(flag);
-		if (at < 0) return [`the brain worker does not check its caller: ${flag} is missing`];
-		return args[at + 1] === value ? [] : [`the brain worker's ${flag} is not ${what}`];
-	});
-}
-type Storage = { type: string; name: string; properties: { azureFile?: { accessMode?: string } } };
-// The brain's storage account: no shared keys, so only identities reach the share; SMB OAuth on, which the
-// environment's managed-identity mount needs; and reachable only from the environment's subnet, or not publicly at all.
-type Account = {
-	type: string;
-	properties: {
-		allowSharedKeyAccess?: boolean;
-		azureFilesIdentityBasedAuthentication?: { smbOAuthSettings?: { isSmbOAuthEnabled?: boolean } };
-		publicNetworkAccess?: string;
-		networkAcls?: { defaultAction?: string; ipRules?: unknown[]; ipv6Rules?: unknown[]; resourceAccessRules?: unknown[]; virtualNetworkRules?: { id?: string }[] };
-	};
-};
-const ENVIRONMENT_SUBNET = "[parameters('environmentSubnetId')]";
-function accountProblems(a: Account): string[] {
-	const p = a.properties;
-	const acls = p.networkAcls;
-	const open = p.publicNetworkAccess !== "Disabled";
-	return [
-		...(p.allowSharedKeyAccess === false ? [] : ["the brain's storage account allows shared keys"]),
-		...(p.azureFilesIdentityBasedAuthentication?.smbOAuthSettings?.isSmbOAuthEnabled === true ? [] : ["the brain's storage account does not have SMB OAuth on"]),
-		...(open && acls?.defaultAction !== "Deny" ? ["the brain's storage account is open to every network"] : []),
-		...(open && (acls?.ipRules?.length || acls?.ipv6Rules?.length) ? ["the brain's storage account admits IP ranges"] : []),
-		...(open && acls?.resourceAccessRules?.length ? ["the brain's storage account admits resource instances"] : []),
-		...(open && (acls?.virtualNetworkRules ?? []).some((r) => r.id !== ENVIRONMENT_SUBNET) ? ["the brain's storage account admits a subnet other than the environment's"] : []),
-	];
-}
-function brainMountProblems(templates: Record<string, { resources: (App | Storage | Account)[] }>): string[] {
-	const out: string[] = [];
-	for (const [file, t] of Object.entries(templates))
-		for (const r of t.resources) {
-			if (r.type === "Microsoft.App/containerApps") {
-				const app = r as App;
-				for (const v of app.properties.template?.volumes ?? []) {
-					if (v.storageName === "brain-rw" && app.name !== "control") out.push(`${file}: ${app.name} mounts brain-rw`);
-					if (v.storageName === "brain-ro" && app.name !== "brain") out.push(`${file}: ${app.name} mounts brain-ro`);
-				}
-				if (app.name === "brain" && app.properties.configuration?.ingress?.external !== false) out.push(`${file}: the brain worker's ingress is not internal`);
-				if (app.name === "brain") out.push(...workerAuthProblems(app).map((p) => `${file}: ${p}`));
-			}
-			if (r.type === "Microsoft.App/managedEnvironments/storages" && (r as Storage).name.includes("/brain-ro") && (r as Storage).properties.azureFile?.accessMode !== "ReadOnly") out.push(`${file}: brain-ro is not ReadOnly`);
-			if (r.type === "Microsoft.Storage/storageAccounts" && file === "infra/brain/main.json") out.push(...accountProblems(r as Account).map((p) => `${file}: ${p}`));
-		}
-	return out;
-}
-const templates = () => {
-	const root = new URL("../../../infra/", import.meta.url);
-	return Object.fromEntries(readdirSync(root).map((d) => [`infra/${d}/main.json`, JSON.parse(readFileSync(new URL(`${d}/main.json`, root), "utf8"))]));
-};
 
 test("G-26: no template mounts the brain share into a process other than control and brain, and brain's mount is read-only", () => {
 	const all = templates();
-	assert.deepEqual(brainMountProblems(all), []);
-	const brain = all["infra/brain/main.json"] as { resources: App[] };
-	const runner = { ...structuredClone(brain.resources.find((r) => r.name === "brain") as App), name: "runner" };
-	assert.deepEqual(brainMountProblems({ "infra/runner/main.json": { resources: [runner] } }), ["infra/runner/main.json: runner mounts brain-ro"], "a template that mounts the share into runner fails");
+	assert.deepEqual(brainLint(all), []);
+	const brain = all["infra/brain/main.json"] as { resources: Resource[] };
+	const runner = { ...structuredClone(brain.resources.find((r) => r.name === "brain") as Resource), name: "runner" };
+	assert.deepEqual(brainLint({ "infra/runner/main.json": { resources: [runner] } }), ["infra/runner/main.json: runner mounts brain-ro"], "a template that mounts the share into runner fails");
 	const writable = structuredClone(brain);
-	for (const r of writable.resources as unknown as Storage[]) if (r.properties.azureFile?.accessMode === "ReadOnly") r.properties.azureFile.accessMode = "ReadWrite";
-	assert.deepEqual(brainMountProblems({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly"]);
+	for (const r of writable.resources as unknown as { properties: { azureFile?: { accessMode?: string } } }[]) if (r.properties.azureFile?.accessMode === "ReadOnly") r.properties.azureFile.accessMode = "ReadWrite";
+	assert.deepEqual(brainLint({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly"]);
 	const withArgs = (f: (args: string[]) => string[]) => {
 		const t = structuredClone(brain);
 		const c = (t.resources.find((r) => r.name === "brain") as unknown as { properties: { template: { containers: { args: string[] }[] } } }).properties.template.containers[0];
 		if (c) c.args = f(c.args);
 		return { "infra/brain/main.json": t as never };
 	};
-	assert.deepEqual(brainMountProblems(withArgs((a) => [...a, "--no-auth"])), ["infra/brain/main.json: the brain worker runs with --no-auth"]);
-	assert.deepEqual(brainMountProblems(withArgs((a) => a.filter((x, i) => x !== "--auth-caller" && a[i - 1] !== "--auth-caller"))), ["infra/brain/main.json: the brain worker does not check its caller: --auth-caller is missing"]);
-	assert.deepEqual(brainMountProblems(withArgs((a) => a.map((x, i) => (a[i - 1] === "--auth-caller" ? "00000000-0000-4000-8000-0000000000cc" : x)))), ["infra/brain/main.json: the brain worker's --auth-caller is not control's principal id parameter"]);
+	assert.deepEqual(brainLint(withArgs((a) => [...a, "--no-auth"])), ["infra/brain/main.json: the brain worker runs with --no-auth"]);
+	assert.deepEqual(brainLint(withArgs((a) => a.filter((x, i) => x !== "--auth-caller" && a[i - 1] !== "--auth-caller"))), ["infra/brain/main.json: the brain worker does not check its caller: --auth-caller is missing"]);
+	assert.deepEqual(brainLint(withArgs((a) => a.map((x, i) => (a[i - 1] === "--auth-caller" ? "00000000-0000-4000-8000-0000000000cc" : x)))), ["infra/brain/main.json: the brain worker's --auth-caller is not control's principal id parameter"]);
 	const withAccount = (f: (p: Record<string, unknown>) => void) => {
 		const t = structuredClone(brain) as unknown as { resources: { type: string; properties: Record<string, unknown> }[] };
 		for (const r of t.resources) if (r.type === "Microsoft.Storage/storageAccounts") f(r.properties);
 		return { "infra/brain/main.json": t as never };
 	};
-	assert.deepEqual(brainMountProblems(withAccount((p) => (p.allowSharedKeyAccess = true))), ["infra/brain/main.json: the brain's storage account allows shared keys"]);
-	assert.deepEqual(brainMountProblems(withAccount((p) => delete p.azureFilesIdentityBasedAuthentication)), ["infra/brain/main.json: the brain's storage account does not have SMB OAuth on"]);
+	assert.deepEqual(brainLint(withAccount((p) => (p.allowSharedKeyAccess = true))), ["infra/brain/main.json: the brain's storage account allows shared keys"]);
+	assert.deepEqual(brainLint(withAccount((p) => delete p.azureFilesIdentityBasedAuthentication)), ["infra/brain/main.json: the brain's storage account does not have SMB OAuth on"]);
 	const acls = (f: (a: Record<string, unknown>) => void) => withAccount((p) => f(p.networkAcls as Record<string, unknown>));
-	assert.deepEqual(brainMountProblems(acls((a) => (a.defaultAction = "Allow"))), ["infra/brain/main.json: the brain's storage account is open to every network"]);
-	assert.deepEqual(brainMountProblems(withAccount((p) => delete p.networkAcls)), ["infra/brain/main.json: the brain's storage account is open to every network"]);
-	assert.deepEqual(brainMountProblems(acls((a) => (a.ipRules = [{ value: "203.0.113.0/24", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
-	assert.deepEqual(brainMountProblems(acls((a) => (a.ipv6Rules = [{ value: "2001:db8::/32", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
-	assert.deepEqual(brainMountProblems(acls((a) => (a.resourceAccessRules = [{ tenantId: "t", resourceId: "r" }]))), ["infra/brain/main.json: the brain's storage account admits resource instances"]);
-	assert.deepEqual(brainMountProblems(acls((a) => (a.virtualNetworkRules = [{ id: "[parameters('runnerSubnetId')]", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits a subnet other than the environment's"]);
-	assert.deepEqual(brainMountProblems(withAccount((p) => Object.assign(p, { publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Allow" } }))), [], "no public endpoint at all also passes");
+	assert.deepEqual(brainLint(acls((a) => (a.defaultAction = "Allow"))), ["infra/brain/main.json: the brain's storage account is open to every network"]);
+	assert.deepEqual(brainLint(withAccount((p) => delete p.networkAcls)), ["infra/brain/main.json: the brain's storage account is open to every network"]);
+	assert.deepEqual(brainLint(acls((a) => (a.ipRules = [{ value: "203.0.113.0/24", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
+	assert.deepEqual(brainLint(acls((a) => (a.ipv6Rules = [{ value: "2001:db8::/32", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits IP ranges"]);
+	assert.deepEqual(brainLint(acls((a) => (a.resourceAccessRules = [{ tenantId: "t", resourceId: "r" }]))), ["infra/brain/main.json: the brain's storage account admits resource instances"]);
+	assert.deepEqual(brainLint(acls((a) => (a.virtualNetworkRules = [{ id: "[parameters('runnerSubnetId')]", action: "Allow" }]))), ["infra/brain/main.json: the brain's storage account admits a subnet other than the environment's"]);
+	assert.deepEqual(brainLint(withAccount((p) => Object.assign(p, { publicNetworkAccess: "Disabled", networkAcls: { defaultAction: "Allow" } }))), [], "no public endpoint at all also passes");
+	const internal = structuredClone(brain);
+	for (const r of internal.resources) if (r.name === "brain" && r.properties) r.properties.configuration.ingress.external = true;
+	assert.deepEqual(brainLint({ "infra/brain/main.json": internal as never }), ["infra/brain/main.json: the brain worker's ingress is not internal"]);
+});
+
+test("G-26: a job, a storage definition outside infra/brain, an expression and a nested resource cannot reach the brain share", () => {
+	const lint = (file: string, ...resources: object[]) => brainLint({ [file]: { resources } as never });
+	const vol = (storageName: string) => ({ template: { volumes: [{ name: "v", storageType: "AzureFile", storageName }] } });
+	const def = (name: string, azureFile: object) => ({ type: "Microsoft.App/managedEnvironments/storages", name, properties: { azureFile } });
+	const R = "infra/runner/main.json";
+	assert.deepEqual(lint(R, { type: "Microsoft.App/jobs", name: "runner", properties: vol("brain-rw") }), [`${R}: job runner mounts brain-rw`], "L1");
+	assert.deepEqual(lint(R, { type: "Microsoft.App/jobs", name: "control", properties: vol("brain-ro") }), [`${R}: job control mounts brain-ro`]);
+	assert.deepEqual(
+		lint(R, def("[format('{0}/notes', parameters('environmentName'))]", { accountName: "[variables('account')]", shareName: "brain", accessMode: "ReadWrite" }), { type: "Microsoft.App/containerApps", name: "runner", properties: vol("notes") }),
+		[`${R}: a storage definition outside infra/brain names the brain share`],
+		"L2",
+	);
+	assert.deepEqual(lint(R, def("env/notes", { shareName: "[variables('share')]" })), [`${R}: a storage definition outside infra/brain names its share by an expression`]);
+	assert.deepEqual(lint(R, { type: "Microsoft.App/managedEnvironments/storages", name: "env/notes", properties: { nfsAzureFile: { shareName: "/account/brain" } } }), [`${R}: a storage definition outside infra/brain names the brain share`]);
+	assert.deepEqual(lint("infra/control/main.json", { type: "Microsoft.App/containerApps", name: "[parameters('appName')]", properties: vol("brain-rw") }), ["infra/control/main.json: [parameters('appName')] mounts brain-rw"], "L3");
+	assert.deepEqual(lint(R, def("env/brain-rw", { accessMode: "ReadWrite" })), [`${R}: defines brain-rw outside infra/brain`], "L4");
+	assert.deepEqual(lint(R, { type: "Microsoft.App/containerApps", name: "runner", properties: vol("[variables('store')]") }), [`${R}: runner names a volume's storage by an expression`]);
+	assert.deepEqual(lint(R, { type: "Microsoft.App/managedEnvironments", name: "env", resources: [{ type: "storages", name: "brain-ro", properties: { azureFile: { shareName: "brain" } } }] }), [`${R}: defines brain-ro outside infra/brain`], "a child resource nested in its parent");
+	assert.deepEqual(
+		lint(R, { type: "Microsoft.Resources/deployments", name: "inner", properties: { template: { resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: vol("brain-rw") }] } } }),
+		[`${R}: runner mounts brain-rw`],
+		"a resource in a nested deployment",
+	);
+	assert.deepEqual(lint(R, { type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "scratch", storageType: "EmptyDir" }] } } }), [], "a volume with no storage passes");
+});
+
+test("the lint reads each infra/<dir>/main.json, and skips a plain file and a directory with no template", () => {
+	const root = mkdtempSync(join(tmpdir(), "infra-"));
+	try {
+		mkdirSync(join(root, "brain"));
+		writeFileSync(join(root, "brain", "main.json"), '{ "resources": [] }');
+		mkdirSync(join(root, "notes"));
+		writeFileSync(join(root, "README.md"), "# infra\n");
+		assert.deepEqual(templates(pathToFileURL(`${root}/`)), { "infra/brain/main.json": { resources: [] } });
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("control asks the managed identity endpoint for the worker's token, caches it until five minutes before it expires, and sends it to the worker", async () => {
