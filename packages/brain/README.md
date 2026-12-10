@@ -28,11 +28,11 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
-.venv/bin/python -m unittest discover -s packages/brain -p 'test_*.py'
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s packages/brain -p 'test_*.py'
 BRAIN_PYTHON=.venv/bin/python DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-brain test:db
 ```
 
-CI's workspace job has no Faiss, so `pnpm test` does not run these. The second command runs control's database tests against this worker in place of the fake.
+CI's workspace job has no Faiss, so `pnpm test` does not run these. The second command runs control's database tests against this worker in place of the fake, started with `--no-auth` on loopback and with no bytecode cache. `__pycache__/` is in `.gitignore` for any other run.
 
 ## Benchmarks
 
