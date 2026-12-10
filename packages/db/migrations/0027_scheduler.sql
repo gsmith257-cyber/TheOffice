@@ -64,4 +64,8 @@ end $$;
 create trigger task_fan_out before insert or update of parent on task
 for each row when (new.parent is not null) execute function task_fan_out_capped();
 
+-- The fan-out trigger counts a parent's children, and the watchdog and briefings find a task's events by correlation.
+create index task_parent on task (parent) where parent is not null;
+create index event_correlation on event (correlation) where correlation is not null;
+
 reset role;

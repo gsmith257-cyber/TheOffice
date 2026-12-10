@@ -632,6 +632,18 @@ test("request() builds a run under its task's own entity, and refuses a caller o
 	assert.equal(await asked(orphan, w.entity), "no_entity");
 });
 
+test("request() refuses a task with no priority class, and open() refuses a parent of another entity (plants M8 and M10)", async () => {
+	const t = await tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+	assert.ok(t.ok, JSON.stringify(t));
+	await s.admin.query("update task set priority = null where id = $1", [t.task]);
+	const r = await tc.request(t.task, { entity: w.entity, policy: "", sections: [{ name: "work", text: "b" }] });
+	assert.equal("ok" in r ? r.reason : "built", "no_priority");
+	const e3 = newId("legal_entity");
+	await s.admin.query("insert into entity values ($1, 'Fourth LLC')", [e3]);
+	const child = await tc.open({ creator: null, type: "support.note", entity: e3, business: null, parent: t.task, owner: w.worker, input: { business: "none" }, deadline: deadline(), priority: "P1" });
+	assert.equal(child.ok ? "opened" : child.reason, "entity_mismatch");
+});
+
 test("runAgent and evaluate() refuse a task-type hash that is missing or not a string of 64 lower-case hex digits, before any row is written (probes K1 to K3)", async () => {
 	const req = await tc.request(await gmTask(w.a, "operating"), { entity: w.entity, policy: "", sections: [{ name: "work", text: `FAKE:${JSON.stringify([{ print: "x" }])}` }] });
 	assert.ok(!("ok" in req), JSON.stringify(req));
@@ -852,11 +864,14 @@ test("an adhoc run borrows the passing evaluation of a registered task type of i
 	const daily = registry.types.get("gm.daily_review")!;
 	assert.deepEqual(req.borrowed, [{ task_type: "gm.daily_review", task_type_sha256: daily.sha256, tools: daily.tools }]);
 	assert.deepEqual([req.maxTurns, req.estimate_bps], [registry.adhoc.budget.calls, registry.adhoc.budget.usage_bps]);
-	const evaluated = await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) });
-	// No record for the borrowed key yet: refused, as before.
-	assert.deepEqual(((await runAgent(req, evaluated)) as { reason?: string }).reason, "no_evaluation");
 	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
 	const key = evaluationKey(join(REPO, "roles"), { ...req, ...req.borrowed![0]! }, strong);
+	// No passing record for the borrowed key: refused, as before. A stub stands in, because earlier tests may evaluate gm.daily_review.
+	const keys: string[] = [];
+	const none = await runnerDeps({ passedEvaluation: async (k: string) => (keys.push(k), false) });
+	assert.deepEqual(((await runAgent(req, none)) as { reason?: string }).reason, "no_evaluation");
+	assert.deepEqual(keys, [key]);
+	const evaluated = await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) });
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), key, stage]);
 	const o = await runAgent(req, evaluated);
 	assert.equal(o.kind, "finished", JSON.stringify(o));
