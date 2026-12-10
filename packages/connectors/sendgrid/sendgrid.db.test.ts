@@ -9,7 +9,7 @@ import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId, type TaskId, ulid } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
@@ -19,7 +19,7 @@ import type { Adapter, Call, Transport } from "../../executor/connector.ts";
 import { executor } from "../../executor/executor.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { mailHost } from "../../executor/host.ts";
-import { sha256 } from "../m365-mail/mail.ts";
+import { m365Mail, MANIFEST as M365, sha256 } from "../m365-mail/mail.ts";
 import { approvedBody } from "../m365-mail/store.ts";
 import { unsubscribeEndpoint } from "../m365-mail/unsubscribe.ts";
 import { confirmationBody, confirmEndpoint, confirmLink, recordContact } from "./contact.ts";
@@ -84,7 +84,7 @@ async function world(state: string | null = "live", environment: Environment = "
 	for (const x of TITLES) if (x !== "owner") for (const k of ["spend", "data", "scope"]) ok(await a.delegate(signDocument({ role: role[x], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	const connector = newId("connector") as ConnectorId;
 	if (state) await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', $3)", [connector, business, state]);
-	assert.deepEqual(await recordContact(s.control, { business, customer: "cus_1", address: OLD, at: T0 }), { state: "confirmed", confirmation_sha256: null });
+	assert.deepEqual(await recordContact(s.control, { business, customer: "cus_1", address: OLD, at: T0 }), { address: OLD, state: "confirmed", confirmation_sha256: null });
 	// The approved body, which control stores when the message is submitted.
 	await s.control.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict do nothing", [sha256(BODY), BODY, T0]);
 
@@ -103,13 +103,13 @@ async function world(state: string | null = "live", environment: Environment = "
 		return { request: sub.request, cap: ok(await a.issue({ request: sub.request, at: T1 })) };
 	}
 
-	async function start(transport: Transport = fake, over: { adapter?: Adapter } = {}) {
+	async function start(transport: Transport = fake, over: { adapter?: Adapter; others?: [string, Adapter][] } = {}) {
 		const ex = executor({
 			pool: execPool,
 			entity,
 			environment,
 			controlKey: signing.publicKey,
-			adapters: new Map([["sendgrid", over.adapter ?? adapter]]),
+			adapters: new Map([["sendgrid", over.adapter ?? adapter], ...(over.others ?? [])]),
 			vault: async (_c, ref) => ({ ref, environment, secret: CREDENTIAL }),
 			transport,
 			clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
@@ -199,6 +199,9 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 
 	assert.equal((await at("POST")).status, 200);
 	assert.equal((await at("POST")).status, 200, "a second click changes nothing");
+	assert.equal(await confirmByPost(w.business, "cus_1", pending, hoursAfter(T1, 1)), 200, "nor does a later one");
+	const confirmedAt = await s.admin.query("select confirmed_at from customer_contact where business = $1 and address = $2", [w.business, NEW]);
+	assert.deepEqual(confirmedAt.rows.map((r) => r.confirmed_at.toISOString()), [T1], "confirmed_at stays the first POST's");
 	assert.deepEqual(await contacts(w.business), [[OLD, "confirmed"], [NEW, "confirmed"]]);
 	assert.deepEqual(await contacts(sibling), [[OLD, "confirmed"], [NEW, "pending"]], "the link confirms its own business's contact alone");
 	const next = await w.approved();
@@ -352,6 +355,26 @@ test("G-23: of two contacts recorded at the same instant, the one recorded secon
 	assert.deepEqual((await actionOf((await w.approved({ body_sha256: pending.confirmation_sha256 })).request)).recipients, [OLD]);
 });
 
+// rv1's H4 and f1's F10: contact.ts and authority each write the order out, so this checks they agree where the order
+// matters, at one instant and out of recorded_at order.
+test("G-23: recordContact answers the latest contact as control routes mail, at one instant and out of order", async () => {
+	const w = await world();
+	const routes = async (answer: { address?: string; state: string; confirmation_sha256: string | null }, why: string) => {
+		if (answer.state === "confirmed") return assert.deepEqual((await actionOf((await w.approved()).request)).recipients, [answer.address], why);
+		assert.equal(await w.submit(), "contact_pending", why);
+		assert.equal(await w.submit({ body_sha256: answer.confirmation_sha256 }), "ok", why);
+	};
+	// NEW at OLD's instant is the latest, and giving it again changes nothing.
+	const tie = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T0 });
+	await routes(tie, "at one instant");
+	assert.deepEqual(await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T0 }), tie, "the latest contact given again");
+	assert.equal(await confirmByPost(w.business, "cus_1", tie, T1), 200);
+	// B, given before every contact on file, stays history: NEW is still the latest.
+	const early = await recordContact(s.control, { business: w.business, customer: "cus_1", address: "b@customer.example.net", at: hoursAfter(T0, -1) });
+	await routes(early, "out of order");
+	assert.deepEqual((await actionOf((await w.approved()).request)).recipients, [NEW]);
+});
+
 test("G-23: two first contacts given at once: one is the contact on file, and the other waits for its link", async () => {
 	const w = await world();
 	// The race's own pool, whose lock waits end, so a lost race fails rather than hangs.
@@ -476,6 +499,21 @@ test("a new message leaves only through its own business's SendGrid connector, n
 	assert.equal(reason(await (await w.start()).execute(cap)), "no_connector");
 	await s.admin.query("update connector set state = 'live' where id = $1", [ours]);
 	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
+	assert.deepEqual((await s.admin.query("select result ->> 'connector' as c from receipt where action_request = $1", [request])).rows.map((r) => r.c), [ours]);
+});
+
+test("a new message leaves through its business's SendGrid connector, not the business's live Microsoft 365 connector that loads first", async () => {
+	const w = await world(null);
+	// A minute older, so its id sorts first and the executor loads it first.
+	const mail = newId("connector").replace(/_.*/, `_${ulid(Date.now() - 60_000)}`) as ConnectorId;
+	const ours = newId("connector") as ConnectorId;
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live'), ($3, $2, 'sendgrid', 'live')", [mail, w.business, ours]);
+	const m365 = m365Mail({ body: approvedBody(execPool), footer: () => FOOTER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, manifest: { account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	const ex = await w.start(w.fake, { others: [["m365-mail", m365]] });
+	assert.deepEqual((await ex.load()).loaded, [mail, ours]);
+	const { request, cap } = await w.approved();
+	assert.equal(ok(await ex.execute(cap)).state, "succeeded");
+	assert.deepEqual(w.fake.delivered.map((m) => m.to), [[OLD]]);
 	assert.deepEqual((await s.admin.query("select result ->> 'connector' as c from receipt where action_request = $1", [request])).rows.map((r) => r.c), [ours]);
 });
 

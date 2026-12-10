@@ -103,6 +103,30 @@ test("the check refuses every other change to the send: recipients, sender, head
 	assert.equal(adapter().check?.({ ...r, method: "GET", path: "/v3/messages", body: null }, null), undefined, "a lookup carries no send");
 });
 
+// v1's smuggle list: every top-level Mail Send key the adapter never sets, on a message and on a confirmation link.
+test("the check refuses each top-level key the adapter does not set, on a message and on a confirmation link", async () => {
+	const elsewhere = [{ email: "x@elsewhere.example.net" }];
+	const smuggled: [string, unknown][] = [
+		["cc", elsewhere],
+		["bcc", elsewhere],
+		["reply_to", elsewhere[0]],
+		["reply_to_list", elsewhere],
+		["asm", { group_id: 1, groups_to_display: [1] }],
+		["send_at", 1],
+		["batch_id", "b"],
+		["template_id", "d-123"],
+		["ip_pool_name", "pool"],
+		["categories", ["c"]],
+		["custom_args", { a: "b" }],
+		["attachments", [{ content: "eA==", filename: "x" }]],
+	];
+	for (const a of [action(), action({ body_sha256: sha256(confirmationBody("new@customer.example.net", REF)) })]) {
+		const r = await built(a);
+		assert.equal(checked(r, a), undefined);
+		for (const [k, v] of smuggled) refusedFor(withBody(r, (b) => (b[k] = v)), new RegExp(`sets ${k}$`), a);
+	}
+});
+
 test("the check judges what the wire carries: a value that serializes to more than its keys show hides no bypass and no recipient", async () => {
 	// A faulty or hostile adapter's body, as the executor's requestFor receives it.
 	const s = adapter();

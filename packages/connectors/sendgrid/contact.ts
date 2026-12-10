@@ -44,31 +44,35 @@ export function verifyConfirm(key: Buffer, token: string): Confirm | null {
 	return { business: v[1] as BusinessId, customer: v[2] as string, sha256: v[3] as string };
 }
 
-export type Recorded = { state: "confirmed" | "pending"; confirmation_sha256: string | null };
+// A customer's latest contact: while it is pending, the caller sends its confirmation body, which control lets through.
+export type Recorded = { address: string; state: "confirmed" | "pending"; confirmation_sha256: string | null };
 
 // A customer's contacts, latest first: by recorded_at, then by the order they were recorded (migration 0028).
 // Authority's latest-contact reads write the same order out.
 const LATEST_FIRST = "order by recorded_at desc, seq desc";
 
 // A contact a customer gave, as office_control. The first is the contact on file. Any other address is a contact
-// change, an address on file before included: pending, with its confirmation body stored in mail_body. The latest
-// contact given again changes nothing. The address is stored as the database's own lower(), whatever the locale.
+// change, an address on file before included: pending, with its own confirmation body stored in mail_body. The latest
+// contact given again changes nothing, and one given at an instant before the latest stays history. It answers the
+// customer's latest contact after the call, as control routes mail. The address is stored as the database's own
+// lower(), whatever the locale.
 export async function recordContact(pool: pg.Pool, c: { business: BusinessId; customer: string; address: string; at: Instant }): Promise<Recorded> {
 	if (!ADDRESS.test(c.address)) throw new Error("recordContact: not one mail address");
 	return tx(pool, async (db) => {
 		await db.query("select lock_chain_heads()");
 		const address = String((await db.query("select lower($1) as a", [c.address])).rows[0].a);
-		const latest = (await db.query(`select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
-		if (latest?.address === address) return { state: latest.state, confirmation_sha256: latest.confirmation_sha256 };
-		if (!latest) {
+		const latest = async (): Promise<Recorded | undefined> =>
+			(await db.query(`select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
+		const before = await latest();
+		if (!before) {
 			await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, 'confirmed', $4, $4)", [c.business, c.customer, address, c.at]);
-			return { state: "confirmed", confirmation_sha256: null };
+		} else if (before.address !== address) {
+			const body = confirmationBody(address, randomBytes(16).toString("base64url"));
+			const hash = sha256(body);
+			await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3)", [hash, body, c.at]);
+			await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmation_sha256) values ($1, $2, $3, 'pending', $4, $5)", [c.business, c.customer, address, c.at, hash]);
 		}
-		const body = confirmationBody(address, randomBytes(16).toString("base64url"));
-		const hash = sha256(body);
-		await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3)", [hash, body, c.at]);
-		await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmation_sha256) values ($1, $2, $3, 'pending', $4, $5)", [c.business, c.customer, address, c.at, hash]);
-		return { state: "pending", confirmation_sha256: hash };
+		return (await latest()) as Recorded;
 	});
 }
 
