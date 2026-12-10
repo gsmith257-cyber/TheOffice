@@ -6,6 +6,8 @@ import { isCurrent, parseClaim, parseClaimPath } from "./claim.ts";
 import { repo } from "./repo.ts";
 
 export type SearchRequest = { scopes: readonly string[]; query: string; limit: number; current_at: Instant | null };
+// The worker answers a search for 1 to this many hits, and 400 to any other limit (packages/brain/server.py).
+export const MAX_SEARCH_LIMIT = 100;
 // One claim the worker matched, with its best passage. The worker's view may lag the repository: control reads the file
 // again before it answers.
 export type Hit = { claim: string; path: string; scope: string; passage: string; score: number };

@@ -38,7 +38,7 @@ import {
 	serialize,
 } from "./claim.ts";
 import { repo } from "./repo.ts";
-import type { Worker } from "./worker.ts";
+import { MAX_SEARCH_LIMIT, type Worker } from "./worker.ts";
 
 export type Refusal =
 	| "unknown_role"
@@ -56,6 +56,7 @@ export type Refusal =
 	| "scan"
 	| "forbidden_scope"
 	| "not_current"
+	| "invalid_limit"
 	| "conflict";
 export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal; errors?: string[] };
 export type Mode = "current" | "historical";
@@ -450,6 +451,7 @@ export function brain(cfg: Config) {
 		// A search of the named scopes. Only those the caller may read reach the worker; the rest come back in `refused`.
 		search: (c: { role: RoleId; scopes: readonly string[]; query: string; limit: number; mode: Mode; at: Instant }) =>
 			run(async () => {
+				if (!Number.isInteger(c.limit) || c.limit < 1 || c.limit > MAX_SEARCH_LIMIT) refuse("invalid_limit");
 				const reader = await readerOf(c.role);
 				const readable = c.scopes.filter((n) => {
 					const s = parseScope(n);

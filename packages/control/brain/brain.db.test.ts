@@ -286,10 +286,12 @@ test("Unit: a write commit with damaged trailers is skipped with one alert, and 
 	const good: Write = { event: newId("event"), type: "claim.proposed", actor: role.gmA, claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/x.md`, scope: A, business: biz.a, act: "propose", from: null, to: "proposed" };
 	const noType = (await git.write(await git.head(), { "junk.txt": "x" }, messageOf(good).replace(/^Type: .*\n/m, ""), T0)) as string;
 	const bare = (await git.write(noType, { "junk.txt": "y" }, "a commit with no trailers\n", T0)) as string;
+	// Only the root commit may carry the layout message.
+	const layout = (await git.write(bare, { "junk.txt": "w" }, "brain: layout\n", T0)) as string;
 	const next: Write = { ...good, event: newId("event"), claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/y.md` };
-	await git.write(bare, { "junk.txt": "z" }, messageOf(next), T0);
+	await git.write(layout, { "junk.txt": "z" }, messageOf(next), T0);
 
-	assert.deepEqual(await b.replay(), { events: [next.event], malformed: [noType, bare] });
+	assert.deepEqual(await b.replay(), { events: [next.event], malformed: [noType, bare, layout] });
 	const alerts = (await s.admin.query("select payload, actor from event where type = 'brain.commit_malformed' and payload ->> 'commit' = any($1) order by seq", [[noType, bare]])).rows;
 	assert.deepEqual(alerts.map((r) => [r.payload.commit, r.payload.errors.includes("Type is missing"), r.payload.errors.includes("Event is missing")]), [[noType, true, false], [bare, true, true]]);
 	assert.deepEqual(await b.replay(), { events: [], malformed: [] }, "a second replay appends nothing, and raises no alert again");
@@ -460,6 +462,14 @@ test("Unit: a mode other than historical reads as current", async () => {
 		assert.deepEqual(value(await b.search({ role: role.gmA, scopes: [A], query: "candles pending review", limit: 5, mode, at: T0 })).hits, [], `mode ${String(mode)}`);
 		assert.equal(reason(await b.read({ role: role.gmA, path, mode, at: T0 })), "not_current", `mode ${String(mode)}`);
 	}
+});
+
+test("Unit: a search limit outside the worker's 1 to 100 is refused before the worker is asked", async () => {
+	const { b, asked } = await setup();
+	const ask = (limit: number) => b.search({ role: role.gmA, scopes: [A], query: "candles", limit, mode: "current", at: T0 });
+	for (const limit of [0, 101, 2.5, Number.NaN]) assert.equal(reason(await ask(limit)), "invalid_limit", String(limit));
+	assert.deepEqual(asked, []);
+	assert.equal(reason(await ask(100)), "ok");
 });
 
 test("Unit: supersede refuses a superseding claim from another scope, and a draft's owner must be a role that may write in its scope", async () => {
