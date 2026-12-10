@@ -6,6 +6,11 @@
 //   - The fake GM needs its open work, metrics and alerts for the review. For each of them the briefing left out, it
 //     calls `query` once, and the answer is that section's text. Claims and the budget it does without.
 //   - It then reports the day's state, and the task type's own check (venture.daily_report) judges the report.
+//   - Every turn's input counts at full price, the fixed part included. A provider's prompt cache would charge the
+//     repeated prefix less on each later turn, and the uncapped briefing repeats the larger prefix, so the model
+//     overstates the cap's saving in usage; it is a saving in tokens sent.
+//   - The fixture fills metrics and claims, which the loader shows as not available until PR-15b and PR-13, so the
+//     numbers say what the cap does once those sections hold data.
 // Each seed draws a different fixture week: seven days of projections whose sizes vary, so some days are over the cap.
 //   node packages/runner/scheduler/perf.ts [seeds]
 import { spawnSync } from "node:child_process";

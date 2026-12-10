@@ -23,3 +23,5 @@
 pnpm --filter @theoffice/control-briefings test
 node packages/runner/scheduler/perf.ts 6   # usage per accepted GM daily review, with and without the cap, on the fake CLI
 ```
+
+The perf model counts every turn's input at full price, the repeated fixed part included, where a provider's prompt cache would charge it less, so its saving is in tokens sent and overstates the saving in plan usage. Its fixture fills metrics and claims, which the loader does not load yet.
