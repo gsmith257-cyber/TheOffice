@@ -41,18 +41,20 @@ export function verifyConfirm(key: Buffer, token: string): Confirm | null {
 
 export type Recorded = { state: "confirmed" | "pending"; confirmation_sha256: string | null };
 
-// A contact a customer gave, as office_control. The first is the contact on file. A later address is pending, with its
-// confirmation body stored in mail_body; an address already recorded stays as it is. The address is stored as the
-// database's own lower(), whatever the locale.
+// A customer's contacts, latest first: by recorded_at, then by the order they were recorded (migration 0028).
+export const LATEST_FIRST = "order by recorded_at desc, seq desc";
+
+// A contact a customer gave, as office_control. The first is the contact on file. Any other address is a contact
+// change, an address on file before included: pending, with its confirmation body stored in mail_body. The latest
+// contact given again changes nothing. The address is stored as the database's own lower(), whatever the locale.
 export async function recordContact(pool: pg.Pool, c: { business: BusinessId; customer: string; address: string; at: Instant }): Promise<Recorded> {
 	if (!ADDRESS.test(c.address)) throw new Error("recordContact: not one mail address");
 	return tx(pool, async (db) => {
 		await db.query("select lock_chain_heads()");
 		const address = String((await db.query("select lower($1) as a", [c.address])).rows[0].a);
-		const rows = (await db.query("select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2", [c.business, c.customer])).rows;
-		const known = rows.find((r) => r.address === address);
-		if (known) return { state: known.state, confirmation_sha256: known.confirmation_sha256 };
-		if (!rows.length) {
+		const latest = (await db.query(`select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
+		if (latest?.address === address) return { state: latest.state, confirmation_sha256: latest.confirmation_sha256 };
+		if (!latest) {
 			await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, 'confirmed', $4, $4)", [c.business, c.customer, address, c.at]);
 			return { state: "confirmed", confirmation_sha256: null };
 		}
@@ -79,7 +81,7 @@ export async function confirmEndpoint(pool: pg.Pool, key: Buffer, req: { method:
 		await db.query("select lock_chain_heads()");
 		const where = "business = $1 and customer = $2 and confirmation_sha256 = $3";
 		await db.query(`update customer_contact set state = 'confirmed', confirmed_at = $4 where ${where} and state = 'pending'`, [c.business, c.customer, c.sha256, at]);
-		return (await db.query(`select from customer_contact where ${where} and state = 'confirmed'`, [c.business, c.customer, c.sha256])).rowCount === 1;
+		return ((await db.query(`select from customer_contact where ${where} and state = 'confirmed'`, [c.business, c.customer, c.sha256])).rowCount ?? 0) > 0;
 	});
 	return confirmed ? text(200, "Your new address is confirmed. This business's mail goes there from now on.") : text(404, "this confirmation link is not valid");
 }

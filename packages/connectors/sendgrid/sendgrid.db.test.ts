@@ -249,6 +249,33 @@ test("G-23: a pending contact's link goes to the latest confirmed address, not a
 	assert.deepEqual((await actionOf(request)).recipients, [NEW]);
 });
 
+test("G-23: a return to an address already on file is a contact change like any other", async () => {
+	const w = await world();
+	await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
+	assert.equal(await confirmByPost(w.business, "cus_1", NEW, T1), 200);
+	const T2 = hoursAfter(T1, 1);
+	const back = await recordContact(s.control, { business: w.business, customer: "cus_1", address: OLD, at: T2 });
+	assert.deepEqual(back, { state: "pending", confirmation_sha256: sha256(confirmationBody(OLD)) });
+	assert.equal(await w.submit(), "contact_pending", "nothing but the link while the return is pending");
+	assert.deepEqual((await actionOf((await w.approved({ body_sha256: back.confirmation_sha256 })).request)).recipients, [NEW], "the link goes to the latest confirmed address");
+	assert.equal(await confirmByPost(w.business, "cus_1", OLD, T2), 200);
+	assert.deepEqual((await actionOf((await w.approved()).request)).recipients, [OLD]);
+	// And back again: an address confirmed twice is confirmed by its newest link too.
+	const T3 = hoursAfter(T1, 2);
+	assert.equal((await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T3 })).state, "pending");
+	assert.equal(await confirmByPost(w.business, "cus_1", NEW, T3), 200);
+	assert.deepEqual((await actionOf((await w.approved()).request)).recipients, [NEW]);
+});
+
+test("G-23: of two contacts recorded at the same instant, the one recorded second is the latest", async () => {
+	const w = await world();
+	// An address that sorts after OLD, so neither the addresses' order nor an index on them decides.
+	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: "zoe@customer.example.net", at: T0 });
+	assert.equal(pending.state, "pending");
+	assert.equal(await w.submit(), "contact_pending");
+	assert.deepEqual((await actionOf((await w.approved({ body_sha256: pending.confirmation_sha256 })).request)).recipients, [OLD]);
+});
+
 test("G-23: two first contacts given at once: one is the contact on file, and the other waits for its link", async () => {
 	const w = await world();
 	// The race's own pool, whose lock waits end, so a lost race fails rather than hangs.
