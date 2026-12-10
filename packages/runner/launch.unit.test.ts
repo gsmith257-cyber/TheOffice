@@ -51,11 +51,13 @@ test("the runner's own command lines pass the start check, and carry no key from
 });
 
 test("outside a sandbox, a built-in shell or the default tool set fails the start check; in one, only the sandbox tools pass", () => {
-	const l = launchFor(session(), bins, host);
-	const tools = (v: string | null) => ({ ...l, args: v === null ? edit(l.args, (a) => a.splice(a.indexOf("--tools"), 2)) : edit(l.args, (a) => (a[a.indexOf("--tools") + 1] = v)) });
+	const tools = (v: string | null, s = session()) => {
+		const l = launchFor(s, bins, host);
+		return { ...l, args: v === null ? edit(l.args, (a) => a.splice(a.indexOf("--tools"), 2)) : edit(l.args, (a) => (a[a.indexOf("--tools") + 1] = v)) };
+	};
 	assert.match(checkLaunch(tools("Bash"), session())!, /^builtin_tools/);
 	assert.match(checkLaunch(tools(null), session())!, /^builtin_tools: default/);
-	assert.match(checkLaunch(tools("Bash,WebFetch"), session({ sandbox: true }))!, /^builtin_tools/);
+	assert.match(checkLaunch(tools("Bash,WebFetch", session({ sandbox: true })), session({ sandbox: true }))!, /^builtin_tools/);
 	const c = launchFor(codex, bins, host);
 	assert.match(checkLaunch({ ...c, args: withoutConfig(c.args, "features.shell_tool=false") }, codex)!, /^builtin_tools/);
 	assert.match(checkLaunch(c, { ...codex, sandbox: true })!, /^sandbox_route/);
@@ -78,10 +80,13 @@ test("the start check refuses a session that would leave a transcript on disk, d
 
 test("the start check refuses a Claude Code session that skips permissions or loads other settings", () => {
 	const l = launchFor(session(), bins, host);
-	const mode = (m: string) => ({ ...l, args: edit(l.args, (a) => (a[a.indexOf("--permission-mode") + 1] = m)) });
+	const mode = (m: string, s = session()) => {
+		const own = launchFor(s, bins, host);
+		return { ...own, args: edit(own.args, (a) => (a[a.indexOf("--permission-mode") + 1] = m)) };
+	};
 	assert.match(checkLaunch({ ...l, args: [...l.args, "--dangerously-skip-permissions"] }, session())!, /^permissions/);
 	assert.match(checkLaunch(mode("bypassPermissions"), session())!, /^permissions/);
-	assert.match(checkLaunch(mode("acceptEdits"), session({ sandbox: true }))!, /^permissions/);
+	assert.match(checkLaunch(mode("acceptEdits", session({ sandbox: true })), session({ sandbox: true }))!, /^permissions/);
 	assert.match(checkLaunch({ ...l, args: [...l.args, "--settings", "/tmp/other.json"] }, session())!, /^settings/);
 });
 

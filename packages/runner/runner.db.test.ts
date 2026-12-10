@@ -510,7 +510,7 @@ async function openRun(role: string, key: string, sandbox = false) {
 const now = () => new Date().toISOString() as Instant;
 const topSeq = async () => Number((await s.admin.query("select coalesce(max(seq), 0) as n from event where chain = 'general'")).rows[0].n);
 // The runner's end of a run that openRun opened.
-const finishRun = (run: string) => ledger.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
+const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
 // `pool`, whose transactions run each statement through `query`, given the client it would run on.
 const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
 	({
@@ -605,7 +605,7 @@ test("a call or hook that reaches control while its run's end is in flight waits
 		// until the call waits on a lock or is done. control read the run as open before that end committed.
 		let done = false;
 		const end = holdingCommits(runnerPool, async () => done || (await waitsOnLock("office_control")));
-		const ending = (await dbLedger(end.pool, [])).finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
+		const ending = finishRun(run, await dbLedger(end.pool, []));
 		await end.held;
 		const answer = (await act(run).finally(() => (done = true))) as { refused?: string; reason?: string };
 		await ending;
@@ -620,13 +620,6 @@ test("a call or hook that reaches control while its run's end is in flight waits
 	const refusal = (via: string) => ({ answer: "run_finished", after: [["agent.tool_called", via, false, "run_finished"], ...(via === "mcp" ? [["agent.tool_answered"]] : [])], effects: 0 });
 	assert.deepEqual(got, { report: refusal("mcp"), request_action: refusal("mcp"), hook: refusal("hook") });
 });
-
-const chainBreaks = async () =>
-	count(
-		`select count(*)::int as n from (select chain, seq, prev_hash, lag(hash) over (partition by chain order by seq) as before, lag(seq) over (partition by chain order by seq) as pseq from event) x
-		where pseq is not null and (prev_hash is distinct from before or seq <> pseq + 1)`,
-		[],
-	);
 
 // The re-verifier's race probe (rv2 P3): runs end at random moments while their reports, wind-down requests and hooks
 // reach control, beside plain authority submits.
@@ -671,7 +664,13 @@ test("calls and hooks racing their runs' ends: each is answered before agent_run
 			if (called.filter((e) => e.payload.via === "mcp").length !== ev.filter((e) => e.type === "agent.tool_answered").length) bad.push(`${run}: an MCP call without its answer row`);
 		}
 	}
-	assert.deepEqual({ errors, bad, breaks: await chainBreaks() }, { errors: [], bad: [], breaks: 0 }, JSON.stringify(tally));
+	// Each chain's events follow on from one another: no seq skipped and no prev_hash other than the event before's hash.
+	const breaks = await count(
+		`select count(*)::int as n from (select seq, prev_hash, lag(hash) over (partition by chain order by seq) as before, lag(seq) over (partition by chain order by seq) as pseq from event) x
+		where pseq is not null and (prev_hash is distinct from before or seq <> pseq + 1)`,
+		[],
+	);
+	assert.deepEqual({ errors, bad, breaks }, { errors: [], bad: [], breaks: 0 }, JSON.stringify(tally));
 	await resetAccounts();
 });
 

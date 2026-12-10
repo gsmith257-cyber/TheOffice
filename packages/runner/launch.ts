@@ -51,16 +51,26 @@ export type Session = {
 
 export type Launch = { command: string; args: readonly string[]; env: Readonly<Record<string, string>>; cwd: string };
 
-// Only these reach the session's environment, so no API key or token the runner's host holds ever does.
+// Only these reach the session's environment from the runner's host, so no API key or token the host holds ever does.
 const PASSED = ["PATH", "LANG", "TZ"] as const;
+
+// The variables the runner sets itself: the account's config folder and, in a sandbox, control's address and the run's
+// id and key, with which its managed hooks reach control (sandbox.ts).
+const ownEnv = (s: Pick<Session, "tool" | "sandbox" | "accountHome" | "mcp">): Record<string, string> =>
+	s.tool === "claude-code" ? { CLAUDE_CONFIG_DIR: s.accountHome, ...(s.sandbox ? s.mcp.env : {}) } : { CODEX_HOME: s.accountHome };
+// The company's MCP server as Codex's `-c` keys, each with its value as TOML, which a JSON string or list of strings is.
+const officeConfig = (m: Session["mcp"]): [string, string][] =>
+	[["command", m.command] as const, ["args", m.args] as const, ...Object.entries(m.env).map(([k, v]) => [`env.${k}`, v] as const)].map(([k, v]) => [`mcp_servers.${MCP_SERVER}.${k}`, JSON.stringify(v)]);
+// Claude Code's --tools and --allowedTools: the built-in tools on, none outside a sandbox, and the tools that run
+// without a prompt.
+const builtinTools = (sandbox: boolean) => (sandbox ? SANDBOX_TOOLS.join(",") : "");
+const allowedTools = (sandbox: boolean) => [`mcp__${MCP_SERVER}`, ...(sandbox ? SANDBOX_TOOLS : [])].join(",");
 
 export function launchFor(s: Session, bins: { "claude-code": string; codex: string }, host: Readonly<Record<string, string | undefined>>): Launch {
 	const env: Record<string, string> = {};
 	for (const k of PASSED) if (host[k] !== undefined) env[k] = host[k]!;
+	Object.assign(env, ownEnv(s));
 	if (s.tool === "claude-code") {
-		env.CLAUDE_CONFIG_DIR = s.accountHome;
-		// A sandbox's managed hooks reach control with the run's id and key (sandbox.ts).
-		if (s.sandbox) Object.assign(env, s.mcp.env);
 		const args = [
 			"-p",
 			s.prompt,
@@ -72,14 +82,14 @@ export function launchFor(s: Session, bins: { "claude-code": string; codex: stri
 			"--model",
 			s.binding.model,
 			"--tools",
-			s.sandbox ? SANDBOX_TOOLS.join(",") : "",
+			builtinTools(s.sandbox),
 			"--strict-mcp-config",
 			"--mcp-config",
 			s.mcpConfigFile,
 			"--permission-mode",
 			"dontAsk",
 			"--allowedTools",
-			[`mcp__${MCP_SERVER}`, ...(s.sandbox ? SANDBOX_TOOLS : [])].join(","),
+			allowedTools(s.sandbox),
 			"--append-system-prompt-file",
 			s.instructionsFile,
 			"--max-turns",
@@ -88,8 +98,6 @@ export function launchFor(s: Session, bins: { "claude-code": string; codex: stri
 		];
 		return { command: bins["claude-code"], args, env, cwd: s.workDir };
 	}
-	env.CODEX_HOME = s.accountHome;
-	const toml = (v: unknown) => JSON.stringify(v);
 	const args = [
 		"exec",
 		"--json",
@@ -103,21 +111,19 @@ export function launchFor(s: Session, bins: { "claude-code": string; codex: stri
 		...CODEX_OFF.flatMap((f) => ["-c", `features.${f}=false`]),
 		"-c",
 		'web_search="disabled"',
-		"-c",
-		`mcp_servers.${MCP_SERVER}.command=${toml(s.mcp.command)}`,
-		"-c",
-		`mcp_servers.${MCP_SERVER}.args=${toml(s.mcp.args)}`,
-		...Object.entries(s.mcp.env).flatMap(([k, v]) => ["-c", `mcp_servers.${MCP_SERVER}.env.${k}=${toml(v)}`]),
+		...officeConfig(s.mcp).flatMap(([k, v]) => ["-c", `${k}=${v}`]),
 		s.prompt,
 	];
 	return { command: bins.codex, args, env, cwd: s.workDir };
 }
 
 // The flags each tool's command line may carry: the ones launchFor passes, by the name the check knows them by, with
-// whether each takes a value and may come more than once. The CLI reads `--flag=value` as `--flag value`, and its other
-// spellings of the same flag are in ALIASES. Any other flag fails the start check, so a check never misses a flag by
-// its spelling, and a flag given twice, which the CLI would take one of, fails it too.
-type Flag = { value: boolean; repeats?: true };
+// whether each takes a value, may come more than once, or takes several values. The CLI reads `--flag=value` as
+// `--flag value`, and its other spellings of the same flag are in ALIASES. Any other flag fails the start check, so a
+// check never misses a flag by its spelling, and a flag given twice, which the CLI would take one of, fails it too.
+// Claude Code reads every argument after `--mcp-config`, `--tools` or `--allowedTools` up to the next flag as another
+// value (cli-reference.md: "space-separated"), so the check does too, and never takes such a value for the prompt.
+type Flag = { value: boolean; repeats?: true; many?: true };
 const FLAGS: Record<Tool, Readonly<Record<string, Flag>>> = {
 	"claude-code": {
 		"-p": { value: false },
@@ -126,11 +132,11 @@ const FLAGS: Record<Tool, Readonly<Record<string, Flag>>> = {
 		"--forward-subagent-text": { value: false },
 		"--no-session-persistence": { value: false },
 		"--model": { value: true },
-		"--tools": { value: true },
+		"--tools": { value: true, many: true },
 		"--strict-mcp-config": { value: false },
-		"--mcp-config": { value: true },
+		"--mcp-config": { value: true, many: true },
 		"--permission-mode": { value: true },
-		"--allowedTools": { value: true },
+		"--allowedTools": { value: true, many: true },
 		"--append-system-prompt-file": { value: true },
 		"--max-turns": { value: true },
 		"--plugin-dir": { value: true, repeats: true },
@@ -180,24 +186,29 @@ function parse(args: readonly string[], tool: Tool): Parsed | string {
 		const value = !spec.value ? "" : eq >= 0 ? t.slice(eq + 1) : args[++i];
 		if (value === undefined || (spec.value && eq < 0 && value.startsWith("-"))) return `unknown_flag: ${given} has no value`;
 		if (flags.has(name) && !spec.repeats) return `repeated_flag: ${name} is given twice, and the CLI would take one of them`;
-		flags.set(name, [...(flags.get(name) ?? []), value]);
+		const values = [value];
+		if (spec.many && eq < 0) while (i + 1 < args.length && !args[i + 1]!.startsWith("-")) values.push(args[++i]!);
+		flags.set(name, [...(flags.get(name) ?? []), ...values]);
 	}
 	return { flags, operands };
 }
 
 // A Codex `-c key=value` value as Codex reads it: TOML, or the text itself when it is not TOML.
 const tomlString = (v: string): string => (/^"[^"\\]*"$/.test(v) || /^'[^']*'$/.test(v) ? v.slice(1, -1) : v);
-// The configuration keys a Codex session may be given, and nothing else: no other MCP server, provider or feature.
-const OWN_SERVER = new RegExp(`^mcp_servers\\.${MCP_SERVER}\\.(command|args|env\\.[A-Z_][A-Z0-9_]*)$`);
-const codexKey = (k: string) => k === "web_search" || k === "sandbox_mode" || CODEX_OFF.some((f) => k === `features.${f}`) || OWN_SERVER.test(k);
+// The configuration keys a Codex session may be given beside its MCP server's, and nothing else: no other MCP server,
+// provider or feature.
+const codexKey = (k: string) => k === "web_search" || k === "sandbox_mode" || CODEX_OFF.some((f) => k === `features.${f}`);
 
 const KEYLIKE = /(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|_SECRET|BEARER)/i;
 
 // Every session passes this before it starts, whoever built its command line, against the session the runner meant to
-// start. A refusal names the first rule it breaks.
-export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "mcpConfigFile">): string | null {
+// start: each flag, each value and each variable must be the runner's own. A refusal names the first rule it breaks.
+export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "binding" | "accountHome" | "mcp" | "mcpConfigFile" | "instructionsFile" | "plugins" | "maxTurns">): string | null {
 	const key = Object.keys(l.env).find((k) => KEYLIKE.test(k));
 	if (key) return `api_key_route: ${key} would reach the session, and the API-key route is off (G-32)`;
+	const own = ownEnv(s);
+	const stray = [...Object.keys(l.env), ...Object.keys(own)].find((k) => !(PASSED as readonly string[]).includes(k) && l.env[k] !== own[k]);
+	if (stray) return `env: ${stray} is not the runner's, which passes only ${PASSED.join(", ")} from its host and sets the rest itself`;
 	if (s.tool === "codex" && s.sandbox) return "sandbox_route: sandboxed sessions run on Claude Code, whose managed hooks record each call";
 	const a = l.args;
 	if (s.tool === "claude-code" && a[0] !== "-p") return "not_headless: a session runs in print mode";
@@ -207,28 +218,38 @@ export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "mc
 	if (p.operands.length !== 1) return `prompt: a session takes one prompt, not ${p.operands.length}`;
 	const has = (f: string) => p.flags.has(f);
 	const one = (f: string) => p.flags.get(f)?.[0] ?? null;
+	// Whether a flag holds exactly these values: a flag that takes several holds no more.
+	const is = (f: string, ...v: string[]) => JSON.stringify(p.flags.get(f) ?? []) === JSON.stringify(v);
 	if (s.tool === "claude-code") {
 		if (one("--output-format") !== "stream-json" || !has("--verbose")) return "no_transcript: the session must stream its whole transcript";
 		if (!has("--forward-subagent-text")) return "no_subagent_text: the stream must carry subagents' text (G-72)";
 		if (!has("--no-session-persistence")) return "persists_session: no transcript may stay on the runner's disk";
-		if (!has("--strict-mcp-config") || one("--mcp-config") !== s.mcpConfigFile) return "mcp: only the company's MCP server may load, from the runner's own config file";
+		if (!has("--strict-mcp-config") || !is("--mcp-config", s.mcpConfigFile)) return "mcp: only the company's MCP server may load, from the runner's own config file";
 		if (one("--permission-mode") !== "dontAsk") return "permissions: the session runs in dontAsk mode, so only the allowed tools run";
-		const tools = one("--tools");
-		const own = s.sandbox ? SANDBOX_TOOLS.join(",") : "";
-		if (tools !== own) return `builtin_tools: ${tools ?? "default"} is not the runner's list, ${JSON.stringify(own)}`;
+		const builtins = builtinTools(s.sandbox);
+		if (!is("--tools", builtins)) return `builtin_tools: ${p.flags.get("--tools")?.join(" ") ?? "default"} is not the runner's list, ${JSON.stringify(builtins)}`;
+		if (!is("--allowedTools", allowedTools(s.sandbox))) return `permissions: only the runner's list runs without a prompt, ${allowedTools(s.sandbox)}`;
+		if (one("--model") !== s.binding.model) return "model: the session runs its tier binding's model";
+		// A plugin can carry hooks, MCP servers and executables, so a session loads its skill's plugins and no other.
+		if (!is("--plugin-dir", ...s.plugins)) return "plugins: a session loads its skill's third-party plugins and no other";
+		if (one("--append-system-prompt-file") !== s.instructionsFile) return "instructions: the session's instructions are COMMON.md and its skill, from the runner's own file";
+		if (one("--max-turns") !== String(s.maxTurns)) return "max_turns: the session runs the task's turns, and no more";
 		return null;
 	}
 	if (!has("--json")) return "no_transcript: the session must stream its whole transcript";
 	if (!has("--ephemeral")) return "persists_session: no transcript may stay on the runner's disk";
 	if (!has("--ignore-user-config")) return "user_config: the account's config.toml could add tools, hooks or MCP servers";
+	if (one("-m") !== s.binding.model) return "model: the session runs its tier binding's model";
+	const office = new Map(officeConfig(s.mcp));
 	const config = new Map<string, string>();
 	for (const c of p.flags.get("-c") ?? []) {
 		const at = c.indexOf("=");
 		const k = c.slice(0, at).trim();
-		if (at < 0 || !codexKey(k)) return `config: -c ${c.slice(0, 64)} is not a key the runner sets`;
+		if (at < 0 || !(codexKey(k) || office.has(k))) return `config: -c ${c.slice(0, 64)} is not a key the runner sets`;
 		if (config.has(k)) return `config: ${k} is set twice, and Codex would take one of them`;
 		config.set(k, c.slice(at + 1).trim());
 	}
+	if ([...office].some(([k, v]) => config.get(k) !== v)) return "mcp: the company's MCP server runs the runner's own command, arguments and variables";
 	if (one("--sandbox") !== "read-only" || (config.has("sandbox_mode") && tomlString(config.get("sandbox_mode")!) !== "read-only")) return "sandbox: a Codex session runs read-only";
 	for (const f of CODEX_OFF) if (config.get(`features.${f}`) !== "false") return `builtin_tools: features.${f}=false is missing outside a sandbox`;
 	if (tomlString(config.get("web_search") ?? "") !== "disabled") return 'builtin_tools: web_search="disabled" is missing';
