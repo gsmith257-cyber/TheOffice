@@ -7,9 +7,9 @@ test("the prefix table matches the domain model's Ids table", () => {
 	const doc = readFileSync(new URL("../../docs/spec/03-domain-model.md", import.meta.url), "utf8");
 	const section = doc.slice(doc.indexOf("## Ids"), doc.indexOf("## Ownership"));
 	const prefixes = [...section.matchAll(/^\| `([a-z]+)_` \|/gm)].map((m) => m[1]);
-	assert.equal(prefixes.length, 38);
+	assert.equal(prefixes.length, 40);
 	assert.deepEqual(Object.keys(ID_PREFIXES), prefixes);
-	assert.equal(new Set(Object.values(ID_PREFIXES)).size, 38);
+	assert.equal(new Set(Object.values(ID_PREFIXES)).size, 40);
 });
 
 test("ulid encodes the timestamp and 80 random bits in Crockford base32", () => {

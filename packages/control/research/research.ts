@@ -4,7 +4,7 @@
 // Lock order: every transaction calls lock_chain_heads() first (docs/spec/17-audit-and-transcripts.md), then locks the
 // idea row, then takes the treasury's own locks when a registration sets its loss cap.
 import type pg from "pg";
-import { type BusinessId, type ExperimentId, type LegalEntityId, newId, parseId, type PolicyVersionId, type RoleId, ulid } from "../../core/ids.ts";
+import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
 import { archiveReason, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
@@ -18,13 +18,6 @@ export type ResearchPolicy = {
 	loop: { wip: { screen: number; model: number; test: number; live_pilots: number }; owner_minutes_per_idea_per_month: number };
 };
 
-declare const brand: unique symbol;
-export type IdeaId = string & { readonly [brand]: "idea" };
-export type ForecastId = string & { readonly [brand]: "forecast" };
-// core's ID_PREFIXES has no idea_ or fct_ prefix yet, though docs/spec/03-domain-model.md lists both.
-export const IDEA = /^idea_[0-9A-HJKMNP-TV-Z]{26}$/;
-const newIdeaId = () => `idea_${ulid()}` as IdeaId;
-const newForecastId = () => `fct_${ulid()}` as ForecastId;
 const SOURCE = /^research\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
 
 export type Stage = "source" | "screen" | "model" | "simulate" | "test" | "pitch" | "incubate" | "scale" | "archived";
@@ -87,7 +80,7 @@ export async function actingAs(c: Db, ctx: Ctx, titles: readonly string[]): Prom
 
 // The Controller's archive: a forecast is written once, in the transaction that makes it.
 export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "experiment" | "capital", prediction: object, at: Instant): Promise<ForecastId> {
-	const id = newForecastId();
+	const id = newId("forecast");
 	await c.query("insert into forecast (id, entity, subject, kind, prediction, made_by, made_at) values ($1, $2, $3, $4, $5, $6, $7)", [id, ctx.entity, subject, kind, prediction, ctx.role, at]);
 	await append(c, ctx, "forecast.archived", null, { forecast: id, subject, kind });
 	return id;
@@ -116,7 +109,7 @@ const MOVES = {
 
 type IdeaRow = { id: IdeaId; stage: Stage; facts: Memo };
 async function lockIdea(c: Db, entity: LegalEntityId, id: unknown): Promise<IdeaRow> {
-	const r = typeof id === "string" && IDEA.test(id) ? await c.query("select id, stage, facts from idea where id = $1 and entity = $2 for update", [id, entity]) : { rows: [] };
+	const r = parseId("idea", id).ok ? await c.query("select id, stage, facts from idea where id = $1 and entity = $2 for update", [id, entity]) : { rows: [] };
 	if (!r.rows[0]) throw new Refusal("unknown_idea", typeof id === "string" ? id : null);
 	return r.rows[0];
 }
@@ -150,7 +143,7 @@ export async function importMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy
 		}
 		const archived = archiveReason(memo);
 		if (!archived) await room(c, ctx.entity, "screen", policy);
-		const idea = newIdeaId();
+		const idea = newId("idea");
 		const stage: Stage = archived ? "archived" : "screen";
 		await c.query("insert into idea (id, entity, source, digest, facts, stage, archived_reason, filed_by, filed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [idea, ctx.entity, m.source, digest, memo, stage, archived, ctx.role, m.at]);
 		await append(c, ctx, "idea.filed", null, { idea, source: m.source, digest, stage, archived_reason: archived });
@@ -188,7 +181,7 @@ export type Registration = {
 const positive = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0;
 const REGISTRATION: { readonly [K in keyof Registration]: (v: unknown) => boolean } = {
 	experiment: (v) => parseId("experiment", v).ok,
-	idea: (v) => typeof v === "string" && IDEA.test(v),
+	idea: (v) => parseId("idea", v).ok,
 	business: (v) => parseId("business", v).ok,
 	hypothesis: text,
 	metric: (v) => typeof v === "string" && hasPower(v),

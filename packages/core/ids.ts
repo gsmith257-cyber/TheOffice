@@ -39,6 +39,8 @@ export const ID_PREFIXES = {
 	sub: "subscription",
 	run: "agent_run",
 	evt: "event",
+	idea: "idea",
+	fct: "forecast",
 } as const;
 
 export type IdPrefix = keyof typeof ID_PREFIXES;
@@ -85,6 +87,8 @@ export type ProvisioningPlanId = Id<"provisioning_plan">;
 export type SubscriptionId = Id<"subscription">;
 export type AgentRunId = Id<"agent_run">;
 export type EventId = Id<"event">;
+export type IdeaId = Id<"idea">;
+export type ForecastId = Id<"forecast">;
 
 const PREFIX_OF = Object.fromEntries(Object.entries(ID_PREFIXES).map(([prefix, kind]) => [kind, prefix])) as Record<IdKind, IdPrefix>;
 

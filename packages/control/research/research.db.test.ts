@@ -5,13 +5,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import pg from "pg";
-import { newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
+import { type IdeaId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { test } from "../../db/db-test.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, world } from "../treasury/fixture.ts";
 import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";
-import { type Ctx, type IdeaId, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
+import { type Ctx, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
 
 const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;

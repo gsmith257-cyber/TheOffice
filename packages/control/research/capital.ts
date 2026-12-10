@@ -8,7 +8,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { treasury } from "../treasury/treasury.ts";
 import { isObject } from "./memo.ts";
-import { actingAs, append, archive, type Ctx, IDEA, Refusal, type ResearchPolicy, type Result, tx } from "./research.ts";
+import { actingAs, append, archive, type Ctx, Refusal, type ResearchPolicy, type Result, tx } from "./research.ts";
 
 // One case of an option: the incremental operating cash over the forecast window, and its probability.
 export type Case = { cash_cents: number; probability_bps: number };
@@ -32,7 +32,7 @@ const int = (v: unknown, min: number) => Number.isSafeInteger(v) && (v as number
 export function parseOption(raw: unknown, i: number): Result<Option, CapitalReason> {
 	const bad = (field: string): Result<Option, CapitalReason> => ({ ok: false, reason: "invalid_option", field: `options[${i}].${field}` });
 	if (!isObject(raw)) return bad("");
-	if (typeof raw.subject !== "string" || !(IDEA.test(raw.subject) || parseId("business", raw.subject).ok)) return bad("subject");
+	if (typeof raw.subject !== "string" || !(parseId("idea", raw.subject).ok || parseId("business", raw.subject).ok)) return bad("subject");
 	if (!int(raw.commitment_cents, 1)) return bad("commitment_cents");
 	if (!isObject(raw.cases)) return bad("cases");
 	let total = 0;
