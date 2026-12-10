@@ -816,6 +816,38 @@ test("S2: a child task is inserted only under READ COMMITTED, so a snapshot take
 	}
 });
 
+// PR-12b fix round 2, nit N4: a task moved under another parent takes its subtree along, so the trigger counts the
+// deepest task below it, and a task never moves under its own subtree, which would close the tree into a loop. control
+// holds no update on task.parent; only the owner moves a task, so the test moves them as the admin.
+test("N4: a task moved under another parent keeps its subtree within the tree's depth, and never moves under its own subtree", async () => {
+	assert.equal(operating.loop.fan_out.tree_depth, 3);
+	const x = await publishedEntity();
+	const open = async (parent?: string) => {
+		const t = await childOf(x, parent);
+		assert.ok(t.ok, JSON.stringify(t));
+		return t.task;
+	};
+	const move = (task: string, parent: string) => s.admin.query("update task set parent = $1 where id = $2", [parent, task]);
+	const a = await open();
+	const b = await open(a);
+	await open(b);
+	const other = await open();
+	const p = await open(other);
+	// b and its child under p would put that child at level 4.
+	await assert.rejects(move(b, p), /fan_out_cap tree_depth/);
+	// Under other, b's child is at level 3, the last.
+	await move(b, other);
+	assert.equal((await s.admin.query("select parent from task where id = $1", [b])).rows[0].parent, other);
+	// With a deeper tree allowed, a task still never moves under a task of its own subtree.
+	await s.admin.query("update fan_out_limit set tree_depth = 10");
+	try {
+		await assert.rejects(move(other, other), /fan_out_cap cycle/);
+		await assert.rejects(move(other, p), /fan_out_cap cycle/);
+	} finally {
+		await s.admin.query("update fan_out_limit set tree_depth = $1", [operating.loop.fan_out.tree_depth]);
+	}
+});
+
 // PR-12b fix round 1: the per-role caps of 14 (a role creates at most loop.fan_out.tasks_per_role_per_day tasks a day,
 // and holds at most loop.wip.open_tasks_per_role open tasks), at 3 and 2 so the test stays short.
 test("per-role caps: a role's task past its daily or open-task cap is refused and goes to its supervisor; P0 and work no role creates open past them and still tell it", async () => {

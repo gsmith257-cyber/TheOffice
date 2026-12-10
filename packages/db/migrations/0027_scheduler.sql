@@ -32,12 +32,16 @@ create table fan_out_limit (
 -- here reads a snapshot taken after the lock: under REPEATABLE READ or SERIALIZABLE the transaction's snapshot can
 -- predate a sibling that a READ COMMITTED transaction added while this one waited, and SERIALIZABLE does not detect a
 -- conflict with a READ COMMITTED writer. So a child is inserted under READ COMMITTED only. control's open() turns a
--- cap refusal into task.capped, addressed to the supervisor.
+-- cap refusal into task.capped, addressed to the supervisor. A task moved under another parent takes its subtree
+-- along, so the move counts the subtree's deepest task, and it is refused under a task of that subtree, which would
+-- close the tree into a loop. Only the owner moves a task: control holds no update on task.parent.
 create function task_fan_out_capped() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	cap fan_out_limit;
 	children int;
 	depth int;
+	below int := 0;
+	loops boolean := false;
 begin
 	if current_setting('transaction_isolation') <> 'read committed' then
 		raise exception 'task %: a child task is inserted under read committed, not %', new.id, current_setting('transaction_isolation');
@@ -51,12 +55,21 @@ begin
 	if children >= cap.children_per_task then
 		raise exception 'task %: fan_out_cap children_per_task: task % already has % children', new.id, new.parent, children using errcode = '23514';
 	end if;
+	if tg_op = 'UPDATE' then
+		with recursive down (id, n) as (
+			select new.id, 0
+			union all select t.id, down.n + 1 from task t join down on t.parent = down.id
+		) select max(n), bool_or(id = new.parent) into below, loops from down;
+		if loops then
+			raise exception 'task %: fan_out_cap cycle: task % is in its own subtree', new.id, new.parent using errcode = '23514';
+		end if;
+	end if;
 	with recursive up (id, parent, n) as (
 		select id, parent, 2 from task where id = new.parent
 		union all select t.id, t.parent, up.n + 1 from task t join up on t.id = up.parent
 	) select max(n) into depth from up;
-	if depth > cap.tree_depth then
-		raise exception 'task %: fan_out_cap tree_depth: it would be level % under task %', new.id, depth, new.parent using errcode = '23514';
+	if depth + below > cap.tree_depth then
+		raise exception 'task %: fan_out_cap tree_depth: under task % its subtree would reach level %', new.id, new.parent, depth + below using errcode = '23514';
 	end if;
 	return new;
 end $$;
