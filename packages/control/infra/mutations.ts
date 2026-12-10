@@ -1,5 +1,6 @@
-// Plant one G-55 defect at a time in a copy of packages/core, packages/db and packages/control, and check that this
-// package's database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one G-55 defect at a time in a copy of packages/core, packages/db, packages/control and packages/runner, which
+// control's staffing imports, and check that this package's database tests fail. Arguments, if any, run only the
+// mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -78,8 +79,8 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-infra-mutant-"));
-	for (const p of ["core", "db", "control"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
-	for (const p of ["db", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+	for (const p of ["core", "db", "control", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	for (const p of ["db", "runner", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
