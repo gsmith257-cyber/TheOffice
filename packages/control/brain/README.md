@@ -1,0 +1,54 @@
+# The brain publisher
+
+control's side of [the brain](../../../docs/spec/09-memory.md), build plan [PR-13](../../../docs/spec/13-build-plan.md#pr-13-the-brain), gates [G-29, G-45 and G-46](../../../docs/spec/15-gates.md). control is the brain's only writer. The [`brain` worker](../../brain/README.md) indexes and searches; control decides who may read what.
+
+| File | Holds |
+|---|---|
+| `claim.ts` | pure rules: the claim file and its parser, claim paths, the scope table, the lifecycle, review windows, the pre-commit scan, the README generator |
+| `repo.ts` | the bare git repository through git's plumbing |
+| `brain.ts` | the publisher, the replay, and the reads: browse, read, search, and authority's claim source |
+| `worker.ts` | the worker port, its HTTP client, and the fake CI uses |
+| `crash.ts` | a test helper that kills control between a commit and its event |
+
+## Contract
+
+`brain({ pool, entity, dir, worker })` returns these calls. Each refusal is `{ ok: false, reason }`.
+
+| Call | What a caller may rely on |
+|---|---|
+| `open(at)` | Creates the bare repository with the layout's `README.md` files when it does not exist, then replays. |
+| `propose({ role, draft, at })` | The role must author in the path's scope (`not_author`), and the draft's `scope` must name the path's scope (`scope_mismatch`). The file parses into a typed claim (`invalid_claim`), its `review_by` falls inside its kind's window (`review_by_window`), and the path is new (`path_taken`). Then the scan, the commit, the event `claim.proposed`. |
+| `transition({ role, claim, act, at, review_by?, by? })` | One row of [03's lifecycle](../../../docs/spec/03-domain-model.md#memory-claim-lifecycle): `verify`, `reject`, `contest`, `revalidate` (with a new `review_by`), `supersede` (naming the current claim whose `supersedes` names this one, else `not_superseded`) or `withdraw`. A move from another state is `wrong_state`. Only a designated verifier of the scope moves a claim (`not_verifier`), never its author (`author_verifies`). Verifying sets `verifier` and `verified_at` and checks the window again from that day. The event is `claim.transitioned`. |
+| `expire(at)` | control's daily job (G-45): each verified claim whose `review_by` day has passed moves to `expired`, one commit each. A second run moves nothing. |
+| `replay()` | Appends the event of every commit that lacks one, in commit order, with the id its message names. Returns the ids. |
+| `browse({ role, dir })` | A scope directory's or a venture subdirectory's `README.md`, for a reader of the scope (`forbidden_scope`). |
+| `read({ role, path, mode, at })` | One claim. `current` refuses a claim that is not current (`not_current`); `historical` reads every state. A proposed claim shows only to its author and the scope's verifiers. `cited_by` comes from `decision_citation`. |
+| `search({ role, scopes, query, limit, mode, at })` | Only the named scopes the caller may read reach the worker; the others come back in `refused`. Each hit's file is read again at the head and checked again: its scope, and in `current` mode core's `isCurrentClaim`. |
+| `claims(ids)` | authority's `ClaimSource` (G-29): the claims with those ids at the head, with `review_by` as the instant it passes. |
+
+## The rules, and where each is enforced
+
+- A claim file is `---`, the keys `id, title, description, kind, scope, status, data_class, owner, author, verifier, source, observed_at, confidence, jurisdiction, verified_at, review_by, supersedes` in that order, `---`, a blank line and the body. `parseClaim(serialize(c))` returns `c`. `cited_by` is not in the file: control computes it from `decision_citation`.
+- A claim is current through its `review_by` day in UTC: `deadlineOf` maps the day to the next midnight, and `isCurrent` runs core's `isCurrentClaim` on it. The worker filters with the same rule first; [`current.vectors.json`](../../brain/current.vectors.json) holds the cases both sides must pass.
+- The scope table is `ruleOf(scope)` in `claim.ts`: portfolio is written by the CEO and directors, verified by the independent reviewer, and read by the CEO, directors, the owner and the independent reviewer. A venture is written by its roles, verified by its director or the CEO, and read by its roles and the CEO. A department is written and read by its lead, and verified by its lead or the CEO. `roles/<role>/` is written and read by the role's members and verified by their supervisors. `tasks/` and `library/` are refused here: task scratch and library items (PR-13a) are not claims.
+- Each write is one commit on a bare repository: a temporary index, `commit-tree`, and `update-ref` from the head it read, so a concurrent writer fails rather than overwrites. Its message ends in trailers (`Event`, `Type`, `Actor`, `Claim`, `Path`, `Scope`, `Business`, `Act`, `From`, `To`). The event's payload is `payloadOf(trailers, commit)`, so the replay writes the event the publisher would have. Writes and the replay run one at a time in the process.
+- The scan is core's redactor (G-25) with the `store` profile: a file any secret, card or personal rule would change is refused, and the refusal names the file and the rule. It runs on the claim and every `README.md` the write regenerates, before the commit.
+- The publisher never renames or deletes: a transition rewrites the claim's own path. G-46's rename and delete rule holds because no call does either.
+
+## Tests
+
+```sh
+DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-brain test:db
+BRAIN_PYTHON=.venv/bin/python DATABASE_URL=... pnpm --filter @theoffice/control-brain test:db   # with the real worker
+```
+
+`brain.unit.test.ts` runs in `pnpm test`. `brain.db.test.ts` holds PR-13's Result and Unit tests and the G-29, G-45 and G-46 tests. Without `BRAIN_PYTHON` it uses the fake worker, which reads only the scopes it is given. A wrapper records the scopes control passed to the worker, so the isolation test holds for either.
+
+## Not here yet
+
+- The agent tools: `propose_claim` still answers `not_built`, and `query` has no brain view. Both call `propose`, `browse`, `read` and `search` here.
+- authority's `start.ts` still passes an empty claim source. It takes `claims` from here once control opens the brain at start.
+- The nightly rebuild call and G-47's stats: `worker.rebuild()` returns each scope's chunk count and build time; recording them and the watchdog's IVF check are PR-15a's.
+- The weekly re-verification sample, the monthly contradiction sweep, and task scratch with its 7-day deletion.
+- Department members other than the lead, and `roles/research/` workers: the role table holds a title and a business, not a department.
+- The nightly git bundle to `infra/brain`'s `bundles` container.

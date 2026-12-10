@@ -1,0 +1,139 @@
+{
+	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	"contentVersion": "1.0.0.0",
+	"metadata": {
+		"description": "The brain's storage and its worker (docs/spec/09-memory.md#storage): an Azure Files share holding the brain's bare git repository, mounted read-write by control (storage definition brain-rw) and read-only by the brain worker (brain-ro); the worker's container app, with internal ingress only and its indexes on replica-local disk; and a versioned blob container for the nightly git bundle. infra/brain/README.md is the runbook.",
+		"price": "Azure Retail Prices API (https://prices.azure.com/api/retail/prices), read 10 December 2026 at 16:56 UTC, region eastus, USD, product 'Files v2', sku 'Hot LRS': 'Hot LRS Data Stored' 0.0287 per GB a month, 'LRS Metadata' 0.0297 per GB a month, 'Hot LRS Write Operations' and 'Hot LRS List Operations' 0.065 per 10,000, 'Hot Read Operations' and 'Hot Other Operations' 0.0052 per 10,000. A 1 GB brain with a thousand claim writes a month, each about 20 file operations, costs under 0.25 a month. The worker's container app runs in the control plane's Container Apps environment and is priced with it (build plan PR-18). The bundle container was not priced."
+	},
+	"parameters": {
+		"environmentName": {
+			"type": "string",
+			"metadata": { "description": "The control plane's Container Apps environment, with its system-assigned managed identity on. Its storage definitions mount the share; control's own container app is defined with the environment (PR-18) and mounts brain-rw." }
+		},
+		"environmentPrincipalId": {
+			"type": "string",
+			"metadata": { "description": "The object id of the environment's system-assigned identity, which mounts the share over SMB." }
+		},
+		"workerImage": {
+			"type": "string",
+			"metadata": { "description": "The brain worker's image: packages/brain with its pinned requirements and the embedding tier's open-weight model." }
+		},
+		"location": {
+			"type": "string",
+			"defaultValue": "[resourceGroup().location]"
+		}
+	},
+	"variables": {
+		"account": "[concat('brain', uniqueString(resourceGroup().id))]",
+		"share": "brain",
+		"bundles": "bundles",
+		"smbMiAdmin": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'a235d3ee-5935-4cfb-8cc5-a3303ad5995e')]"
+	},
+	"resources": [
+		{
+			"type": "Microsoft.Storage/storageAccounts",
+			"apiVersion": "2023-05-01",
+			"name": "[variables('account')]",
+			"location": "[parameters('location')]",
+			"kind": "StorageV2",
+			"sku": { "name": "Standard_LRS" },
+			"properties": {
+				"allowSharedKeyAccess": false,
+				"allowBlobPublicAccess": false,
+				"minimumTlsVersion": "TLS1_2",
+				"supportsHttpsTrafficOnly": true
+			}
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/fileServices/shares",
+			"apiVersion": "2023-05-01",
+			"name": "[format('{0}/default/{1}', variables('account'), variables('share'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('account'))]"],
+			"properties": { "accessTier": "Hot", "enabledProtocols": "SMB", "shareQuota": 100 }
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/blobServices",
+			"apiVersion": "2023-05-01",
+			"name": "[format('{0}/default', variables('account'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('account'))]"],
+			"properties": { "isVersioningEnabled": true }
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+			"apiVersion": "2023-05-01",
+			"name": "[format('{0}/default/{1}', variables('account'), variables('bundles'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('account'), 'default')]"],
+			"properties": { "publicAccess": "None" }
+		},
+		{
+			"type": "Microsoft.Authorization/roleAssignments",
+			"apiVersion": "2022-04-01",
+			"name": "[guid(resourceId('Microsoft.Storage/storageAccounts', variables('account')), parameters('environmentPrincipalId'), variables('smbMiAdmin'))]",
+			"scope": "[format('Microsoft.Storage/storageAccounts/{0}', variables('account'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('account'))]"],
+			"properties": {
+				"roleDefinitionId": "[variables('smbMiAdmin')]",
+				"principalId": "[parameters('environmentPrincipalId')]",
+				"principalType": "ServicePrincipal"
+			}
+		},
+		{
+			"type": "Microsoft.App/managedEnvironments/storages",
+			"apiVersion": "2026-03-02-preview",
+			"name": "[format('{0}/brain-rw', parameters('environmentName'))]",
+			"dependsOn": [
+				"[resourceId('Microsoft.Storage/storageAccounts/fileServices/shares', variables('account'), 'default', variables('share'))]",
+				"[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', variables('account')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', variables('account')), parameters('environmentPrincipalId'), variables('smbMiAdmin')))]"
+			],
+			"properties": { "azureFile": { "accountName": "[variables('account')]", "identity": "system", "shareName": "[variables('share')]", "accessMode": "ReadWrite" } }
+		},
+		{
+			"type": "Microsoft.App/managedEnvironments/storages",
+			"apiVersion": "2026-03-02-preview",
+			"name": "[format('{0}/brain-ro', parameters('environmentName'))]",
+			"dependsOn": [
+				"[resourceId('Microsoft.Storage/storageAccounts/fileServices/shares', variables('account'), 'default', variables('share'))]",
+				"[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', variables('account')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', variables('account')), parameters('environmentPrincipalId'), variables('smbMiAdmin')))]"
+			],
+			"properties": { "azureFile": { "accountName": "[variables('account')]", "identity": "system", "shareName": "[variables('share')]", "accessMode": "ReadOnly" } }
+		},
+		{
+			"type": "Microsoft.App/containerApps",
+			"apiVersion": "2023-05-01",
+			"name": "brain",
+			"location": "[parameters('location')]",
+			"dependsOn": ["[resourceId('Microsoft.App/managedEnvironments/storages', parameters('environmentName'), 'brain-ro')]"],
+			"properties": {
+				"managedEnvironmentId": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]",
+				"configuration": {
+					"activeRevisionsMode": "Single",
+					"ingress": { "external": false, "targetPort": 8080, "transport": "http", "allowInsecure": false }
+				},
+				"template": {
+					"containers": [
+						{
+							"name": "brain",
+							"image": "[parameters('workerImage')]",
+							"command": ["python", "/app/server.py"],
+							"args": ["--repo", "/brain/brain.git", "--index", "/index", "--host", "0.0.0.0", "--port", "8080"],
+							"resources": { "cpu": 1, "memory": "2Gi" },
+							"volumeMounts": [
+								{ "volumeName": "brain", "mountPath": "/brain" },
+								{ "volumeName": "index", "mountPath": "/index" }
+							]
+						}
+					],
+					"scale": { "minReplicas": 1, "maxReplicas": 1 },
+					"volumes": [
+						{ "name": "brain", "storageType": "AzureFile", "storageName": "brain-ro" },
+						{ "name": "index", "storageType": "EmptyDir" }
+					]
+				}
+			}
+		}
+	],
+	"outputs": {
+		"controlStorage": { "type": "string", "value": "brain-rw" },
+		"bundleContainer": { "type": "string", "value": "[format('https://{0}.blob.{1}/{2}', variables('account'), environment().suffixes.storage, variables('bundles'))]" }
+	}
+}

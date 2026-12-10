@@ -1,0 +1,400 @@
+// control's brain publisher and reads (docs/spec/09-memory.md, build plan PR-13, gates G-29, G-45 and G-46). control is
+// the brain's only writer. Each write is one git commit whose message names its event id and actor, and the event is
+// appended after the commit lands. A crash between the two leaves a commit without its event; replay() appends it with
+// the same id, and runs when control opens the brain and under the writer's lock.
+//
+// Reads check the caller's scopes here: a search passes the worker only the scopes the caller may read, and every
+// result's file is read again at the head and checked again, with core's isCurrentClaim for current retrieval.
+import type pg from "pg";
+import type { Claim, ClaimStatus } from "../../core/authority/citation.ts";
+import { type BusinessId, type LegalEntityId, type MemoryClaimId, newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import {
+	ACTS,
+	type Act,
+	asClaim,
+	type ClaimFile,
+	type ClaimKind,
+	DEPARTMENTS,
+	dayOf,
+	isCurrent,
+	isTitle,
+	mayAuthor,
+	mayRead,
+	mayVerify,
+	parseClaim,
+	parseClaimPath,
+	parseScope,
+	type Reader,
+	ROLE_DIRS,
+	readme,
+	reviewByFits,
+	type Scope,
+	scan,
+	scopeName,
+	serialize,
+} from "./claim.ts";
+import { repo } from "./repo.ts";
+import type { Worker } from "./worker.ts";
+
+export type Refusal =
+	| "unknown_role"
+	| "invalid_claim"
+	| "scope_mismatch"
+	| "path_taken"
+	| "not_author"
+	| "not_verifier"
+	| "author_verifies"
+	| "wrong_state"
+	| "review_by_window"
+	| "not_superseded"
+	| "unknown_claim"
+	| "unknown_dir"
+	| "scan"
+	| "forbidden_scope"
+	| "not_current";
+export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal; errors?: string[] };
+export type Mode = "current" | "historical";
+
+export type Config = {
+	pool: pg.Pool;
+	entity: LegalEntityId;
+	// The bare repository's directory: control's read-write mount of the brain share.
+	dir: string;
+	worker: Worker;
+	// Runs after a commit lands and before its event is appended. Tests use it to kill control there.
+	afterCommit?: (commit: string) => Promise<void>;
+};
+
+// What a proposing role supplies. control adds the id, the status, the author and the review fields.
+export type Draft = {
+	path: string;
+	scope: string;
+	title: string;
+	description: string;
+	kind: ClaimKind;
+	data_class: ClaimFile["data_class"];
+	source: string;
+	observed_at: string;
+	confidence: ClaimFile["confidence"];
+	jurisdiction?: string | null;
+	review_by: string;
+	supersedes?: MemoryClaimId | null;
+	owner?: RoleId;
+	body: string;
+};
+
+// One write: the commit message's trailers, and the event control appends for it. The event's payload is a function of
+// this record and the commit id alone, so the replay writes the event the publisher would have.
+export type Write = {
+	event: string;
+	type: "claim.proposed" | "claim.transitioned";
+	actor: RoleId | null;
+	claim: MemoryClaimId;
+	path: string;
+	scope: string;
+	business: BusinessId | null;
+	act: "propose" | Act;
+	from: ClaimStatus | null;
+	to: ClaimStatus;
+};
+const TRAILERS = { Event: "event", Type: "type", Actor: "actor", Claim: "claim", Path: "path", Scope: "scope", Business: "business", Act: "act", From: "from", To: "to" } as const;
+
+export function messageOf(w: Write): string {
+	const lines = Object.entries(TRAILERS).map(([k, f]) => `${k}: ${w[f] ?? "none"}`);
+	return `${w.type} ${w.claim} ${w.act}\n\n${lines.join("\n")}\n`;
+}
+
+// The write a commit message records, or null for a commit that records none, such as the layout commit.
+export function writeOf(message: string): Write | null {
+	const got = new Map(message.split("\n").flatMap((l) => (/^[A-Z][a-z]+: /.test(l) ? [[l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)] as const] : [])));
+	if (!got.has("Event")) return null;
+	const w = Object.fromEntries(Object.entries(TRAILERS).map(([k, f]) => [f, got.get(k) === "none" ? null : (got.get(k) ?? null)]));
+	return w as Write;
+}
+
+export const payloadOf = (w: Write, commit: string) => ({ claim: w.claim, path: w.path, scope: w.scope, act: w.act, from: w.from, to: w.to, commit });
+
+class Refused extends Error {
+	readonly reason: Refusal;
+	readonly errors: string[] | undefined;
+	constructor(reason: Refusal, errors?: string[]) {
+		super(reason);
+		this.reason = reason;
+		this.errors = errors;
+	}
+}
+const refuse = (reason: Refusal, errors?: string[]): never => {
+	throw new Refused(reason, errors);
+};
+const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+const readmePath = (d: string) => (d ? `${d}/README.md` : "README.md");
+const isClaimFile = (p: string) => parseClaimPath(p) !== null;
+
+// The layout's fixed directories, each with its README.md from the first commit.
+const LAYOUT = ["", "portfolio", "ventures", "departments", ...DEPARTMENTS.map((d) => `departments/${d}`), "roles", ...ROLE_DIRS.map((r) => `roles/${r}`)];
+
+// A browsable directory: a scope's own directory or a venture's subdirectory.
+function scopeOfDir(dir: string): Scope | null {
+	const s = parseScope(dir);
+	if (s) return s;
+	const p = parseClaimPath(`${dir}/x.md`);
+	return p && p.scope.kind === "venture" && p.dir === dir ? p.scope : null;
+}
+
+export function brain(cfg: Config) {
+	const { pool, entity } = cfg;
+	const git = repo(cfg.dir);
+	let tail: Promise<unknown> = Promise.resolve();
+	// One writer: writes and the replay run one at a time, in call order.
+	const under = (d: string, p: string) => p.slice(d ? d.length + 1 : 0);
+	const serial = <T>(f: () => Promise<T>): Promise<T> => {
+		const r = tail.then(f, f);
+		tail = r.catch(() => {});
+		return r;
+	};
+	async function run<T>(f: () => Promise<T>): Promise<Outcome<T>> {
+		try {
+			return { ok: true, value: await f() };
+		} catch (e) {
+			if (e instanceof Refused) return { ok: false, reason: e.reason, ...(e.errors ? { errors: e.errors } : {}) };
+			throw e;
+		}
+	}
+
+	async function readerOf(role: RoleId): Promise<Reader> {
+		const r = (await pool.query("select name, business from role where id = $1", [role])).rows[0];
+		return r && isTitle(r.name) ? { role, title: r.name, business: r.business } : refuse("unknown_role");
+	}
+
+	type Snapshot = { head: string | null; files: Map<string, string> };
+	const snapshot = async (): Promise<Snapshot> => {
+		const head = await git.head();
+		return { head, files: await git.files(head) };
+	};
+	async function parsed(s: Snapshot, paths: readonly string[]): Promise<Map<string, ClaimFile>> {
+		const text = await git.blobs(paths.map((p) => s.files.get(p) ?? ""));
+		const out = new Map<string, ClaimFile>();
+		for (const p of paths) {
+			const c = parseClaim(text.get(s.files.get(p) ?? "") ?? "");
+			if (!c.ok) throw new Error(`${p} in the brain does not parse: ${c.errors.join("; ")}`);
+			out.set(p, c.value);
+		}
+		return out;
+	}
+	let index: { head: string | null; byId: Map<MemoryClaimId, { path: string; claim: ClaimFile }> } | null = null;
+	async function claimIndex(s: Snapshot) {
+		if (index?.head !== s.head) {
+			const all = await parsed(s, [...s.files.keys()].filter(isClaimFile));
+			index = { head: s.head, byId: new Map([...all].map(([path, claim]) => [claim.id, { path, claim }])) };
+		}
+		return index.byId;
+	}
+
+	// The README.md of each directory from `dir` up to the root, from the tree with `changed` written.
+	async function readmes(s: Snapshot, changed: Record<string, string>, at: Instant): Promise<Record<string, string>> {
+		const paths = [...new Set([...s.files.keys(), ...Object.keys(changed)])];
+		const dirs = new Set<string>();
+		for (const p of Object.keys(changed)) for (let d = parentOf(p); ; d = parentOf(d)) {
+			dirs.add(d);
+			if (!d) break;
+		}
+		const out: Record<string, string> = {};
+		for (const d of dirs) {
+			const inDir = paths.filter((p) => parentOf(p) === d && isClaimFile(p));
+			const stored = await parsed(s, inDir.filter((p) => !(p in changed)));
+			const claims = inDir.map((p) => {
+				const c = p in changed ? parseClaim(changed[p] ?? "") : null;
+				return { file: under(d, p), claim: c ? (c.ok ? c.value : refuse("invalid_claim", c.errors)) : (stored.get(p) as ClaimFile) };
+			});
+			const subdirs = new Set(paths.filter((p) => parentOf(p) !== d && (d === "" || p.startsWith(`${d}/`))).map((p) => under(d, p).split("/")[0] ?? ""));
+			out[readmePath(d)] = readme(d, claims, [...subdirs], at);
+		}
+		return out;
+	}
+
+	async function append(w: Write, commit: string): Promise<void> {
+		await pool.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [
+			w.event,
+			w.type,
+			entity,
+			w.business,
+			payloadOf(w, commit),
+			w.actor,
+		]);
+	}
+
+	// Scan, commit, then the event. Nothing is written when the scan refuses.
+	async function commit(s: Snapshot, w: Omit<Write, "event">, claim: ClaimFile, at: Instant) {
+		const text = serialize(claim);
+		const files = { [w.path]: text, ...(await readmes(s, { [w.path]: text }, at)) };
+		const found = Object.entries(files).flatMap(([p, t]) => scan(t).map((rule) => `${p}: ${rule}`));
+		if (found.length) refuse("scan", found);
+		const write: Write = { ...w, event: newId("event") };
+		const id = await git.write(s.head, files, messageOf(write), at);
+		await cfg.afterCommit?.(id);
+		await append(write, id);
+		// The index is derived: a worker that misses this sync catches up at its next sync or its nightly rebuild.
+		await cfg.worker.sync(id).catch(() => undefined);
+		return { claim: claim.id, path: w.path, status: claim.status, commit: id, event: write.event };
+	}
+
+	const businessOf = (s: Scope) => (s.kind === "venture" ? s.business : null);
+
+	async function proposeIn(role: RoleId, d: Draft, at: Instant) {
+		const reader = await readerOf(role);
+		const where = parseClaimPath(d.path) ?? refuse("invalid_claim", ["path is <scope>/<slug>.md, or a venture's <scope>/<subdirectory>/<slug>.md"]);
+		if (scopeName(where.scope) !== d.scope) refuse("scope_mismatch");
+		if (!mayAuthor(reader, where.scope)) refuse("not_author");
+		const draft: ClaimFile = {
+			id: newId("memory_claim"),
+			title: d.title,
+			description: d.description,
+			kind: d.kind,
+			scope: d.scope,
+			status: "proposed",
+			data_class: d.data_class,
+			owner: d.owner ?? role,
+			author: role,
+			verifier: null,
+			source: d.source,
+			observed_at: d.observed_at as ClaimFile["observed_at"],
+			confidence: d.confidence,
+			jurisdiction: d.jurisdiction ?? null,
+			verified_at: null,
+			review_by: d.review_by as ClaimFile["review_by"],
+			supersedes: d.supersedes ?? null,
+			body: d.body,
+		};
+		const c = parseClaim(serialize(draft));
+		if (!c.ok) return refuse("invalid_claim", c.errors);
+		if (!reviewByFits(c.value, dayOf(at))) refuse("review_by_window");
+		const s = await snapshot();
+		if (s.files.has(d.path)) refuse("path_taken");
+		return commit(s, { type: "claim.proposed", actor: role, claim: c.value.id, path: d.path, scope: d.scope, business: businessOf(where.scope), act: "propose", from: null, to: "proposed" }, c.value, at);
+	}
+
+	type Move = { role: RoleId | null; claim: MemoryClaimId; act: Act; at: Instant; review_by?: string; by?: MemoryClaimId };
+	async function transitionIn(m: Move) {
+		const s = await snapshot();
+		const found = (await claimIndex(s)).get(m.claim) ?? refuse("unknown_claim");
+		const { path, claim } = found;
+		const scope = (parseClaimPath(path) ?? refuse("invalid_claim")).scope;
+		const rule = ACTS[m.act];
+		if (!(rule.from as readonly ClaimStatus[]).includes(claim.status)) refuse("wrong_state");
+		if (rule.by === "control") {
+			if (m.role !== null || isCurrent(claim, m.at)) refuse("wrong_state");
+		} else {
+			const reader = m.role ? await readerOf(m.role) : refuse("not_verifier");
+			if (!mayVerify(reader, scope)) refuse("not_verifier");
+			if (reader.role === claim.author) refuse("author_verifies");
+		}
+		const next: ClaimFile = { ...claim, status: rule.to };
+		if (m.act === "verify" || m.act === "revalidate") {
+			Object.assign(next, { verifier: m.role, verified_at: dayOf(m.at), review_by: m.review_by ?? claim.review_by });
+			if (!parseClaim(serialize(next)).ok || !reviewByFits(next, dayOf(m.at))) refuse("review_by_window");
+		}
+		if (m.act === "reject") next.verifier = m.role;
+		if (m.act === "supersede") {
+			const newer = m.by ? (await claimIndex(s)).get(m.by) : undefined;
+			if (!newer || newer.claim.supersedes !== claim.id || !isCurrent(newer.claim, m.at)) refuse("not_superseded");
+		}
+		return commit(s, { type: "claim.transitioned", actor: m.role, claim: claim.id, path, scope: claim.scope, business: businessOf(scope), act: m.act, from: claim.status, to: rule.to }, next, m.at);
+	}
+
+	async function replayIn(): Promise<string[]> {
+		const writes = (await git.log()).flatMap((c) => {
+			const w = writeOf(c.message);
+			return w ? [{ w, commit: c.id }] : [];
+		});
+		if (!writes.length) return [];
+		const have = new Set((await pool.query("select id from event where id = any($1)", [writes.map((x) => x.w.event)])).rows.map((r) => r.id));
+		const missing = writes.filter((x) => !have.has(x.w.event));
+		for (const x of missing) await append(x.w, x.commit);
+		return missing.map((x) => x.w.event);
+	}
+
+	return {
+		// Creates the repository with the layout's README files when it does not exist, then replays.
+		open: (at: Instant) =>
+			serial(async () => {
+				if (!(await git.exists())) await git.init();
+				if (!(await git.head())) await git.write(null, Object.fromEntries(LAYOUT.map((d) => [readmePath(d), readme(d, [], LAYOUT.filter((x) => x && parentOf(x) === d).map((x) => under(d, x)), at)])), "brain: layout\n", at);
+				return replayIn();
+			}),
+		propose: (c: { role: RoleId; draft: Draft; at: Instant }) => serial(() => run(() => proposeIn(c.role, c.draft, c.at))),
+		// A reviewer's move on a claim: verify, reject, contest, revalidate (with a new review_by), supersede (naming the
+		// verified claim that supersedes it) or withdraw.
+		transition: (m: Move & { role: RoleId }) => serial(() => run(() => transitionIn(m))),
+		// control's daily job (G-45): each verified claim whose review_by has passed moves to expired, one commit each.
+		expire: (at: Instant) =>
+			serial(async () => {
+				const due = [...(await claimIndex(await snapshot())).values()].filter((x) => x.claim.status === "verified" && !isCurrent(x.claim, at));
+				const out = [];
+				for (const x of due) out.push(await transitionIn({ role: null, claim: x.claim.id, act: "expire", at }));
+				return out;
+			}),
+		// Appends the event of every commit that lacks one, in commit order. Returns the event ids it appended.
+		replay: () => serial(replayIn),
+
+		// A directory's README.md, for a caller who may read its scope.
+		browse: (c: { role: RoleId; dir: string }) =>
+			run(async () => {
+				const scope = scopeOfDir(c.dir) ?? refuse("unknown_dir");
+				if (!mayRead(await readerOf(c.role), scope)) refuse("forbidden_scope");
+				const s = await snapshot();
+				const blob = s.files.get(readmePath(c.dir)) ?? refuse("unknown_dir");
+				return (await git.blobs([blob])).get(blob) as string;
+			}),
+		// One claim by path. Current mode refuses a claim that is not current; historical mode reads every state. A
+		// proposed claim shows only to its author and the scope's verifiers. cited_by comes from decision_citation.
+		read: (c: { role: RoleId; path: string; mode: Mode; at: Instant }) =>
+			run(async () => {
+				const where = parseClaimPath(c.path) ?? refuse("invalid_claim");
+				const reader = await readerOf(c.role);
+				if (!mayRead(reader, where.scope)) refuse("forbidden_scope");
+				const s = await snapshot();
+				if (!s.files.has(c.path)) refuse("unknown_claim");
+				const claim = (await parsed(s, [c.path])).get(c.path) as ClaimFile;
+				if (claim.status === "proposed" && claim.author !== reader.role && !mayVerify(reader, where.scope)) refuse("unknown_claim");
+				if (c.mode === "current" && !isCurrent(claim, c.at)) refuse("not_current");
+				const cited = (await pool.query("select decision from decision_citation where claim = $1 order by decision", [claim.id])).rows.map((r) => r.decision as string);
+				return { path: c.path, claim, cited_by: cited };
+			}),
+		// A search of the named scopes. Only those the caller may read reach the worker; the rest come back in `refused`.
+		search: (c: { role: RoleId; scopes: readonly string[]; query: string; limit: number; mode: Mode; at: Instant }) =>
+			run(async () => {
+				const reader = await readerOf(c.role);
+				const readable = c.scopes.filter((n) => {
+					const s = parseScope(n);
+					return s !== null && mayRead(reader, s);
+				});
+				const refused = c.scopes.filter((n) => !readable.includes(n));
+				if (!readable.length) return { hits: [], refused };
+				const answer = await cfg.worker.search({ scopes: readable, query: c.query, limit: c.limit, current_at: c.mode === "current" ? c.at : null });
+				const s = await snapshot();
+				const paths = answer.hits.map((h) => h.path).filter((p) => {
+					const w = parseClaimPath(p);
+					return w !== null && readable.includes(scopeName(w.scope)) && s.files.has(p);
+				});
+				const files = await parsed(s, paths);
+				const hits = answer.hits.flatMap((h) => {
+					const claim = files.get(h.path);
+					const scope = claim && parseScope(claim.scope);
+					if (!claim || !scope || (c.mode === "current" && !isCurrent(claim, c.at))) return [];
+					if (claim.status === "proposed" && claim.author !== reader.role && !mayVerify(reader, scope)) return [];
+					return [{ claim: claim.id, path: h.path, title: claim.title, description: claim.description, status: claim.status, passage: h.passage, score: h.score }];
+				});
+				return { hits: hits.slice(0, c.limit), refused };
+			}),
+		// authority's ClaimSource (G-29): the claims with these ids, at the head.
+		claims: async (ids: readonly MemoryClaimId[]): Promise<Map<MemoryClaimId, Claim>> => {
+			const byId = await claimIndex(await snapshot());
+			return new Map(ids.flatMap((id) => {
+				const x = byId.get(id);
+				return x ? [[id, asClaim(x.claim)] as const] : [];
+			}));
+		},
+	};
+}
+export type Brain = ReturnType<typeof brain>;

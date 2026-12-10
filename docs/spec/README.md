@@ -64,5 +64,6 @@ Node 22.18 or later runs the `.ts` files directly.
 | Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |
 | Runtime inference | plan usage through Claude Code and Codex, by owner decision. The terms risk is recorded in [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
 | Legal citations in the launch gate | federal rules and the Utah statute read again from official sources on 7 December 2026 and quoted in [`playbooks/sources.json`](../../playbooks/sources.json), each unconfirmed by counsel. ROSCA, 15 U.S.C. § 7704 and California could not be reached. Counsel records each confirmation in that file, the Live box of build plan PR-14. |
+| The brain | the publisher, the scope table, the claim lifecycle, the pre-commit scan and the event replay run in `packages/control/brain/` against Postgres. The search worker in `packages/brain/` keeps one flat Faiss index and one FTS5 index per scope, and opens only the scopes `control` names. Agent tools, the nightly rebuild and weekly re-verification are not wired yet. |
 
 The decision trail for this spec is [`.audit/spec-v1.tsv`](../../.audit/spec-v1.tsv).

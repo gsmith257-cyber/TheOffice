@@ -1,0 +1,166 @@
+// The brain's pure rules: the claim file, the scope table, the lifecycle, the pre-commit scan, the README generator, the
+// commit trailers, and the infrastructure lint that keeps the brain share out of every process but control and brain.
+//   node --test packages/control/brain/brain.unit.test.ts
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { messageOf, writeOf } from "./brain.ts";
+import { ACTS, type ClaimFile, isCurrent, mayAuthor, mayRead, mayVerify, parseClaim, parseClaimPath, parseScope, type Reader, readme, reviewByFits, scan, serialize } from "./claim.ts";
+
+const bizA = newId("business") as BusinessId;
+const bizB = newId("business") as BusinessId;
+const A = `ventures/${bizA}`;
+const T = "2026-12-10T12:00:00.000Z" as Instant;
+const j = (...parts: string[]) => parts.join("");
+const claim = (over: Partial<ClaimFile> = {}): ClaimFile => ({
+	id: newId("memory_claim"),
+	title: "Refund requests cluster in the first 48 hours",
+	description: "Most refund requests for the digest arrive within two days of the first charge.",
+	kind: "other",
+	scope: A,
+	status: "verified",
+	data_class: "business_internal",
+	owner: newId("role") as RoleId,
+	author: newId("role") as RoleId,
+	verifier: newId("role") as RoleId,
+	source: newId("event"),
+	observed_at: "2026-12-03" as ClaimFile["observed_at"],
+	confidence: "medium",
+	jurisdiction: null,
+	verified_at: "2026-12-04" as ClaimFile["verified_at"],
+	review_by: "2027-06-02" as ClaimFile["review_by"],
+	supersedes: null,
+	body: "Nine of eleven refund requests in the first cohort arrived within 48 hours of the first charge.",
+	...over,
+});
+const reader = (title: RoleTitle, business: BusinessId | null = null): Reader => ({ role: newId("role") as RoleId, title, business });
+
+test("a claim file round-trips, and a file that breaks its format is refused", () => {
+	const c = claim();
+	assert.deepEqual(parseClaim(serialize(c)), { ok: true, value: c });
+	const text = serialize(c);
+	const errors = (t: string) => {
+		const r = parseClaim(t);
+		return r.ok ? [] : r.errors;
+	};
+	assert.ok(errors(text.replace("kind: other\n", "kind: other\ncited_by: []\n")).includes("unknown key cited_by"));
+	assert.ok(errors(text.replace("confidence: medium\n", "")).includes("confidence is missing"));
+	assert.ok(errors(text.replace("review_by: 2027-06-02", "review_by: 2027-02-30")).includes("review_by is a YYYY-MM-DD date"));
+	assert.ok(errors(text.replace("status: verified", "status: proposed")).includes("a proposed claim's verifier and verified_at do not fit its state"));
+	assert.ok(errors(text.replace("scope: ", "scope: library/")).includes("scope names a brain scope"));
+	assert.ok(errors(text.replace(/\n\n[\s\S]*$/, "\n\n")).includes("the body is empty"));
+});
+
+test("claim paths: a scope's directory, a venture's fixed subdirectories, a kebab-case slug", () => {
+	assert.equal(parseClaimPath(`${A}/offer/refund-window.md`)?.dir, `${A}/offer`);
+	assert.equal(parseClaimPath("portfolio/refunds-arrive-early.md")?.scope.kind, "portfolio");
+	assert.equal(parseClaimPath("departments/finance/close-checklist.md")?.scope.kind, "department");
+	for (const bad of [`${A}/README.md`, `${A}/offer/Refund.md`, `${A}/notes/x.md`, "portfolio/offer/x.md", "library/brand/kit.md", "tasks/task_01JF0000000000000000000000/notes.md", "departments/sales/x.md", "ventures/biz_1/x.md", `${A}/../x.md`])
+		assert.equal(parseClaimPath(bad), null, bad);
+});
+
+test("the scope table: a venture's roles and the CEO read it, another business's GM does not, and portfolio/ is the CEO's, the directors' and the owner's", () => {
+	const venture = parseScope(A);
+	const portfolio = parseScope("portfolio");
+	assert.ok(venture && portfolio);
+	assert.equal(mayRead(reader("gm", bizA), venture), true);
+	assert.equal(mayRead(reader("worker", bizA), venture), true);
+	assert.equal(mayRead(reader("director", bizA), venture), true);
+	assert.equal(mayRead(reader("ceo"), venture), true);
+	assert.equal(mayRead(reader("gm", bizB), venture), false, "business B's GM");
+	assert.equal(mayRead(reader("director", bizB), venture), false, "another business's director");
+	assert.equal(mayRead(reader("gm", bizA), portfolio), false);
+	assert.deepEqual((["ceo", "director", "owner", "independent_reviewer"] as const).map((t) => mayRead(reader(t), portfolio)), [true, true, true, true]);
+	assert.equal(mayAuthor(reader("gm", bizA), venture), true);
+	assert.equal(mayAuthor(reader("gm", bizB), venture), false);
+	assert.equal(mayVerify(reader("director", bizA), venture), true);
+	assert.equal(mayVerify(reader("gm", bizA), venture), false, "a GM's claims are verified above it");
+	assert.equal(mayVerify(reader("independent_reviewer"), portfolio), true);
+	assert.equal(mayVerify(reader("ceo"), portfolio), false, "the CEO publishes portfolio/ and never verifies it");
+	const finance = parseScope("departments/finance");
+	assert.ok(finance);
+	assert.deepEqual([mayRead(reader("controller"), finance), mayRead(reader("gm", bizA), finance)], [true, false]);
+	const research = parseScope("departments/research");
+	assert.ok(research);
+	assert.deepEqual([mayAuthor(reader("worker"), research), mayAuthor(reader("worker", bizA), research)], [true, false], "department staff hold no business");
+	assert.deepEqual([mayVerify(reader("worker"), research), mayVerify(reader("research_lead"), research)], [false, true]);
+});
+
+test("current retrieval matches the worker's prefilter on every shared case", () => {
+	const cases = JSON.parse(readFileSync(new URL("../../brain/current.vectors.json", import.meta.url), "utf8")).cases as { status: ClaimFile["status"]; review_by: string; at: Instant; current: boolean }[];
+	for (const c of cases) assert.equal(isCurrent(claim({ status: c.status, review_by: c.review_by as ClaimFile["review_by"] }), c.at), c.current, JSON.stringify(c));
+});
+
+test("the lifecycle is 03's table, and review windows follow the claim's kind", () => {
+	assert.deepEqual(
+		Object.entries(ACTS).map(([act, r]) => `${r.from.join("|")} -${act}-> ${r.to}`),
+		["proposed -verify-> verified", "proposed -reject-> rejected", "verified -contest-> contested", "verified -expire-> expired", "contested|expired -revalidate-> verified", "contested|expired -supersede-> superseded", "verified|contested|expired -withdraw-> withdrawn"],
+	);
+	const from = "2026-12-10" as ClaimFile["review_by"];
+	assert.equal(reviewByFits({ kind: "price", review_by: "2027-01-09" as ClaimFile["review_by"] }, from), true);
+	assert.equal(reviewByFits({ kind: "price", review_by: "2027-01-10" as ClaimFile["review_by"] }, from), false, "31 days");
+	assert.equal(reviewByFits({ kind: "other", review_by: "2027-06-08" as ClaimFile["review_by"] }, from), true);
+	assert.equal(reviewByFits({ kind: "other", review_by: from }, from), false, "a review date in the past");
+});
+
+test("the pre-commit scan names each rule a file breaks, and passes a clean claim file", () => {
+	assert.deepEqual(scan(serialize(claim())), []);
+	assert.deepEqual(scan(`write to ${j("buyer", "@", "example", ".com")}`), ["email"]);
+	assert.deepEqual(scan(`key ${j("sk", "_live_", "51Hq8Lm2Np".repeat(3))}`), ["api-key"]);
+	assert.deepEqual(scan("call 415 555 0134"), ["phone"]);
+	assert.deepEqual(scan("card 4111 1111 1111 1111"), ["card-number"]);
+});
+
+test("a README lists the directory's current claims and its subdirectories, and nothing else", () => {
+	const states = ["verified", "proposed", "contested", "expired", "withdrawn"] as const;
+	const claims = states.map((s) => ({ file: `${s}.md`, claim: claim({ status: s, title: `Note ${s}`, ...(s === "proposed" ? { verifier: null, verified_at: null } : {}) }) }));
+	claims.push({ file: "late.md", claim: claim({ title: "Note late", review_by: "2026-12-09" as ClaimFile["review_by"] }) });
+	const text = readme(A, claims, ["offer"], T);
+	assert.deepEqual(text.match(/^- \[Note [a-z]+\]/gm), ["- [Note verified]"]);
+	assert.match(text, /^- \[offer\/\]\(offer\/README\.md\)$/m);
+});
+
+test("a commit message's trailers carry the write, so the replay can rebuild its event", () => {
+	const w = { event: newId("event"), type: "claim.transitioned" as const, actor: null, claim: newId("memory_claim"), path: `${A}/offer/x.md`, scope: A, business: bizA, act: "expire" as const, from: "verified" as const, to: "expired" as const };
+	assert.deepEqual(writeOf(messageOf(w)), w);
+	assert.equal(writeOf("brain: layout\n"), null);
+});
+
+// G-26 for the brain share: across every template in infra/, only control mounts brain-rw and only brain mounts
+// brain-ro, which is read-only. The environment's identity holds the share, so a template is where a mount is decided.
+type App = { type: string; name: string; properties: { template?: { volumes?: { storageName?: string }[] }; configuration?: { ingress?: { external?: boolean } } } };
+type Storage = { type: string; name: string; properties: { azureFile?: { accessMode?: string } } };
+function brainMountProblems(templates: Record<string, { resources: (App | Storage)[] }>): string[] {
+	const out: string[] = [];
+	for (const [file, t] of Object.entries(templates))
+		for (const r of t.resources) {
+			if (r.type === "Microsoft.App/containerApps") {
+				const app = r as App;
+				for (const v of app.properties.template?.volumes ?? []) {
+					if (v.storageName === "brain-rw" && app.name !== "control") out.push(`${file}: ${app.name} mounts brain-rw`);
+					if (v.storageName === "brain-ro" && app.name !== "brain") out.push(`${file}: ${app.name} mounts brain-ro`);
+				}
+				if (app.name === "brain" && app.properties.configuration?.ingress?.external !== false) out.push(`${file}: the brain worker's ingress is not internal`);
+			}
+			if (r.type === "Microsoft.App/managedEnvironments/storages" && r.name.includes("/brain-ro") && (r as Storage).properties.azureFile?.accessMode !== "ReadOnly") out.push(`${file}: brain-ro is not ReadOnly`);
+		}
+	return out;
+}
+const templates = () => {
+	const root = new URL("../../../infra/", import.meta.url);
+	return Object.fromEntries(readdirSync(root).map((d) => [`infra/${d}/main.json`, JSON.parse(readFileSync(new URL(`${d}/main.json`, root), "utf8"))]));
+};
+
+test("G-26: no template mounts the brain share into a process other than control and brain, and brain's mount is read-only", () => {
+	const all = templates();
+	assert.deepEqual(brainMountProblems(all), []);
+	const brain = all["infra/brain/main.json"] as { resources: App[] };
+	const runner = { ...structuredClone(brain.resources.find((r) => r.name === "brain") as App), name: "runner" };
+	assert.deepEqual(brainMountProblems({ "infra/runner/main.json": { resources: [runner] } }), ["infra/runner/main.json: runner mounts brain-ro"], "a template that mounts the share into runner fails");
+	const writable = structuredClone(brain);
+	for (const r of writable.resources as unknown as Storage[]) if (r.properties.azureFile?.accessMode === "ReadOnly") r.properties.azureFile.accessMode = "ReadWrite";
+	assert.deepEqual(brainMountProblems({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly"]);
+});

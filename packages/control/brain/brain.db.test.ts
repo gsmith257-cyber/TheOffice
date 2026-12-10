@@ -1,0 +1,260 @@
+// Build plan PR-13 on Postgres: the publisher, its replay, and control's scope checks around the brain worker. Each run
+// creates its own database and repositories and drops them. CI uses the fake worker; with BRAIN_PYTHON set to a Python
+// that has packages/brain/requirements.txt, each test starts the real worker instead.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/brain/brain.db.test.ts
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
+import { isCurrentClaim } from "../../core/authority/citation.ts";
+import { type BusinessId, type MemoryClaimId, newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { test } from "../../db/db-test.ts";
+import { type Scratch, scratch, world } from "../treasury/fixture.ts";
+import { type Brain, brain, type Draft, writeOf } from "./brain.ts";
+import { repo } from "./repo.ts";
+import { fakeWorker, httpWorker, type Worker } from "./worker.ts";
+
+const T0 = "2026-12-10T12:00:00.000Z" as Instant;
+const dayAfter = (t: Instant, days: number) => new Date(Date.parse(t) + days * 86_400_000).toISOString() as Instant;
+const j = (...parts: string[]) => parts.join("");
+
+let s: Scratch;
+let entity: string;
+const biz = { a: newId("business") as BusinessId, b: newId("business") as BusinessId };
+const role = { gmA: newId("role") as RoleId, gmB: newId("role") as RoleId, directorA: newId("role") as RoleId, ceo: newId("role") as RoleId, reviewer: newId("role") as RoleId };
+const A = `ventures/${biz.a}`;
+const B = `ventures/${biz.b}`;
+const stops: (() => void)[] = [];
+
+before(async () => {
+	s = await scratch("brain");
+	const w = await world(s);
+	entity = w.entity;
+	for (const [id, name] of [[biz.a, "Candles"], [biz.b, "Digest"]]) await s.admin.query("insert into business (id, entity, name) values ($1, $2, $3)", [id, entity, name]);
+	const rows: [RoleId, BusinessId | null, string][] = [
+		[role.gmA, biz.a, "gm"],
+		[role.gmB, biz.b, "gm"],
+		[role.directorA, biz.a, "director"],
+		[role.ceo, null, "ceo"],
+		[role.reviewer, null, "independent_reviewer"],
+	];
+	for (const r of rows) await s.admin.query("insert into role values ($1, $2, $3)", r);
+});
+after(async () => {
+	for (const stop of stops) stop();
+	await s.drop();
+});
+
+const draft = (path: string, scope: string, title: string, body: string, over: Partial<Draft> = {}): Draft => ({
+	path,
+	scope,
+	title,
+	description: `${title}.`,
+	kind: "other",
+	data_class: "business_internal",
+	source: "evt_01JF0000000000000000000000",
+	observed_at: "2026-12-01",
+	confidence: "medium",
+	review_by: "2027-05-01",
+	body,
+	...over,
+});
+const value = <T>(r: { ok: true; value: T } | { ok: false; reason: string; errors?: string[] }): T => (r.ok ? r.value : assert.fail(`${r.reason} ${r.errors?.join("; ") ?? ""}`));
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+
+// The real worker when BRAIN_PYTHON names a Python with the worker's requirements, else the fake.
+async function workerFor(dir: string): Promise<Worker> {
+	const python = process.env.BRAIN_PYTHON;
+	if (!python) return fakeWorker(dir);
+	const index = mkdtempSync(join(tmpdir(), "brain-index-"));
+	const server = fileURLToPath(new URL("../../brain/server.py", import.meta.url));
+	const p: ChildProcess = spawn(python, [server, "--repo", dir, "--index", index, "--port", "0"], { stdio: ["ignore", "pipe", "inherit"] });
+	stops.push(() => {
+		p.kill();
+		rmSync(index, { recursive: true, force: true });
+	});
+	const port = await new Promise<string>((resolve, reject) => {
+		p.stdout?.on("data", (b: Buffer) => {
+			const m = /listening (\d+)/.exec(b.toString());
+			if (m) resolve(m[1] as string);
+		});
+		p.on("exit", (code) => reject(new Error(`the brain worker exited ${code}`)));
+	});
+	return httpWorker(`http://127.0.0.1:${port}`);
+}
+
+// A brain on a new repository, and the scopes control passed the worker on each search.
+async function setup(wrap: (w: Worker) => Worker = (w) => w): Promise<{ b: Brain; dir: string; asked: string[][] }> {
+	const dir = join(mkdtempSync(join(tmpdir(), "brain-repo-")), "brain.git");
+	stops.push(() => rmSync(dir, { recursive: true, force: true }));
+	await brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) }).open(T0);
+	const inner = wrap(await workerFor(dir));
+	const asked: string[][] = [];
+	const worker: Worker = { ...inner, search: (q) => (asked.push([...q.scopes]), inner.search(q)) };
+	const b = brain({ pool: s.control, entity: entity as never, dir, worker });
+	return { b, dir, asked };
+}
+
+// A claim proposed and verified.
+async function publish(b: Brain, author: RoleId, verifier: RoleId, d: Draft, at = T0) {
+	const p = value(await b.propose({ role: author, draft: d, at }));
+	value(await b.transition({ role: verifier, claim: p.claim as MemoryClaimId, act: "verify", at }));
+	return p.claim as MemoryClaimId;
+}
+
+test("Result: a GM browses its venture's README.md, and a search returns a verified lesson published in portfolio/", async () => {
+	const { b } = await setup();
+	await publish(b, role.gmA, role.directorA, draft(`${A}/offer/refund-window.md`, A, "Refund requests cluster in the first 48 hours", "Nine of eleven refund requests arrived within 48 hours of the first charge."));
+	await publish(b, role.ceo, role.reviewer, draft("portfolio/refunds-arrive-early.md", "portfolio", "Refunds arrive in the first two days", "Across ventures, most refund requests arrive within two days of the first charge."));
+
+	const venture = value(await b.browse({ role: role.gmA, dir: A }));
+	assert.match(venture, /\[offer\/\]\(offer\/README\.md\)/, "the venture's README lists its offer directory");
+	const offer = value(await b.browse({ role: role.gmA, dir: `${A}/offer` }));
+	assert.match(offer, /- \[Refund requests cluster in the first 48 hours\]\(refund-window\.md\): Refund requests cluster in the first 48 hours\./);
+
+	// The GM reads its venture, not portfolio/ (09, scopes): a search that names portfolio/ comes back refused for it.
+	const gm = value(await b.search({ role: role.gmA, scopes: [A, "portfolio"], query: "refund requests first two days", limit: 5, mode: "current", at: T0 }));
+	assert.deepEqual(gm.refused, ["portfolio"]);
+	assert.deepEqual(gm.hits.map((h) => h.path), [`${A}/offer/refund-window.md`]);
+	// The venture's director reads both, and the published lesson comes back verified with its passage.
+	const director = value(await b.search({ role: role.directorA, scopes: [A, "portfolio"], query: "refund requests within two days", limit: 5, mode: "current", at: T0 }));
+	const lesson = director.hits.find((h) => h.path === "portfolio/refunds-arrive-early.md");
+	assert.ok(lesson, JSON.stringify(director.hits));
+	assert.equal(lesson.status, "verified");
+	assert.match(lesson.passage, /most refund requests arrive within two days/);
+});
+
+test("Unit: current retrieval returns the verified claim and omits the proposed, contested, expired and withdrawn ones", async () => {
+	const { b } = await setup();
+	const make = (slug: string, over: Partial<Draft> = {}) => draft(`${A}/experiments/${slug}.md`, A, `Lighthouse beam note ${slug}`, `Lighthouse keepers log the ${slug} beam every night.`, over);
+	await publish(b, role.gmA, role.directorA, make("verified"));
+	value(await b.propose({ role: role.gmA, draft: make("proposed"), at: T0 }));
+	const contested = await publish(b, role.gmA, role.directorA, make("contested"));
+	value(await b.transition({ role: role.directorA, claim: contested, act: "contest", at: T0 }));
+	const withdrawn = await publish(b, role.gmA, role.directorA, make("withdrawn"));
+	value(await b.transition({ role: role.directorA, claim: withdrawn, act: "withdraw", at: T0 }));
+	await publish(b, role.gmA, role.directorA, make("expired", { review_by: "2026-12-10" }), dayAfter(T0, -40));
+	const later = dayAfter(T0, 1);
+	// expire is control's daily job: it moves only the claim whose review_by has passed.
+	assert.deepEqual((await b.expire(later)).map((m) => [m.path.split("/").pop(), m.status]), [["expired.md", "expired"]]);
+
+	const names = (hits: { path: string }[]) => hits.map((h) => h.path.split("/").pop()).sort();
+	const current = value(await b.search({ role: role.gmA, scopes: [A], query: "lighthouse keepers beam", limit: 20, mode: "current", at: later }));
+	assert.deepEqual(names(current.hits), ["verified.md"]);
+	const history = value(await b.search({ role: role.gmA, scopes: [A], query: "lighthouse keepers beam", limit: 20, mode: "historical", at: later }));
+	assert.deepEqual(names(history.hits), ["contested.md", "expired.md", "proposed.md", "verified.md", "withdrawn.md"]);
+	assert.equal(reason(await b.read({ role: role.gmA, path: `${A}/experiments/contested.md`, mode: "current", at: later })), "not_current");
+	assert.equal(value(await b.read({ role: role.gmA, path: `${A}/experiments/contested.md`, mode: "historical", at: later })).claim.status, "contested");
+	// A proposed claim shows only to its author and the scope's verifiers, even in historical review.
+	const other = await b.search({ role: role.ceo, scopes: [A], query: "lighthouse keepers beam", limit: 20, mode: "historical", at: later });
+	assert.ok(value(other).hits.some((h) => h.path.endsWith("proposed.md")), "the CEO verifies ventures");
+});
+
+test("Unit: business B's GM cannot retrieve business A's claims, even with an exact text match, and A's scope never reaches the worker", async () => {
+	const { b, asked } = await setup();
+	const text = "The Lisbon warehouse ships wholesale candles on Thursdays only.";
+	await publish(b, role.gmA, role.directorA, draft(`${A}/vendors/lisbon-warehouse.md`, A, "Lisbon warehouse shipping day", text));
+	await publish(b, role.gmB, role.ceo, draft(`${B}/offer/digest-schedule.md`, B, "Digest send day", "The digest goes out on Mondays."));
+	asked.length = 0;
+
+	const alone = value(await b.search({ role: role.gmB, scopes: [A], query: text, limit: 10, mode: "current", at: T0 }));
+	assert.deepEqual([alone.hits, alone.refused], [[], [A]]);
+	const both = value(await b.search({ role: role.gmB, scopes: [B, A], query: text, limit: 10, mode: "historical", at: T0 }));
+	assert.ok(both.hits.every((h) => h.path.startsWith(`${B}/`)), JSON.stringify(both.hits));
+	assert.deepEqual(both.refused, [A]);
+	assert.deepEqual(asked, [[B]], "the worker was asked for B's scope only, and never for A's");
+	assert.equal(reason(await b.read({ role: role.gmB, path: `${A}/vendors/lisbon-warehouse.md`, mode: "historical", at: T0 })), "forbidden_scope");
+	assert.equal(reason(await b.browse({ role: role.gmB, dir: `${A}/vendors` })), "forbidden_scope");
+	// The same exact text, searched by A's GM in A's scope, is found: the refusal is the scope, not the text.
+	const own = value(await b.search({ role: role.gmA, scopes: [A], query: text, limit: 1, mode: "current", at: T0 }));
+	assert.deepEqual(own.hits.map((h) => h.path), [`${A}/vendors/lisbon-warehouse.md`]);
+});
+
+test("Unit: a hit from a scope the caller may not read is dropped, even when the worker returns one", async () => {
+	const { b } = await setup((w) => ({ ...w, search: (q) => w.search({ ...q, scopes: [A, B] }) }));
+	const text = "The Lisbon warehouse ships wholesale candles on Thursdays only.";
+	await publish(b, role.gmA, role.directorA, draft(`${A}/vendors/lisbon-warehouse.md`, A, "Lisbon warehouse shipping day", text));
+	const found = value(await b.search({ role: role.gmB, scopes: [B], query: text, limit: 10, mode: "historical", at: T0 }));
+	assert.deepEqual(found.hits, []);
+});
+
+test("Unit: the publisher refuses a file that holds an email address or a key-like string, and writes nothing", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const head = await git.head();
+	const events = async () => Number((await s.admin.query("select count(*) from event where type like 'claim.%'")).rows[0].count);
+	const before = await events();
+	const mail = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/contact.md`, A, "Wholesale contact", `Write to ${j("buyer", "@", "example", ".com")} for wholesale orders.`), at: T0 });
+	assert.deepEqual([reason(mail), mail.ok ? [] : mail.errors], ["scan", [`${A}/offer/contact.md: email`]]);
+	const key = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/processor.md`, A, "Processor setup", `The processor key is ${j("sk", "_live_", "51Hq8Lm2Np".repeat(3))} for now.`), at: T0 });
+	assert.deepEqual([reason(key), key.ok ? [] : key.errors], ["scan", [`${A}/offer/processor.md: api-key`]]);
+	const inTitle = await b.propose({ role: role.gmA, draft: draft(`${A}/offer/phone.md`, A, "Call 415 555 0134 for orders", "Orders by phone."), at: T0 });
+	assert.equal(reason(inTitle), "scan");
+	assert.equal(await git.head(), head, "no commit");
+	assert.equal(await events(), before, "no event");
+	value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/clean.md`, A, "Wholesale orders", "Wholesale orders go through the order form."), at: T0 }));
+});
+
+test("Unit: killing control between a commit and its event is found and finished by the replay", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const d = draft(`${A}/decisions/thursday-shipping.md`, A, "Ship on Thursdays", "Shipping moves to Thursdays.");
+	const url = String((s.control as unknown as { options: { connectionString: string } }).options.connectionString);
+	const crash = spawnSync(process.execPath, [fileURLToPath(new URL("crash.ts", import.meta.url)), url, entity, dir, role.gmA, JSON.stringify(d), T0], { encoding: "utf8" });
+	assert.equal(crash.signal, "SIGKILL", crash.stderr);
+
+	const last = (await git.log()).at(-1);
+	const write = writeOf(last?.message ?? "");
+	assert.ok(last && write, "the commit landed and names its event");
+	const row = async () => (await s.admin.query("select type, payload, actor from event where id = $1", [write.event])).rows[0];
+	assert.equal(await row(), undefined, "control died before the event");
+
+	assert.deepEqual(await b.replay(), [write.event]);
+	const e = await row();
+	assert.deepEqual([e.type, e.actor], ["claim.proposed", `${role.gmA}@office_control`]);
+	assert.deepEqual(e.payload, { claim: write.claim, path: d.path, scope: A, act: "propose", from: null, to: "proposed", commit: last.id });
+	assert.deepEqual(await b.replay(), [], "a second replay appends nothing");
+	// The replay finished the write, so the claim moves on as any other.
+	value(await b.transition({ role: role.directorA, claim: write.claim, act: "verify", at: T0 }));
+});
+
+test("G-45: a claim one day past review_by is absent from search, its README and a current-mode read", async () => {
+	const { b } = await setup();
+	const path = `${A}/offer/holiday-cutoff.md`;
+	await publish(b, role.gmA, role.directorA, draft(path, A, "Holiday order cutoff", "Holiday orders close on the fifteenth.", { review_by: "2026-12-20" }));
+	const next = dayAfter(T0, 11);
+	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "current", at: dayAfter(T0, 10) })), "ok", "current through its review_by day");
+	assert.deepEqual((await b.expire(next)).map((m) => m.path), [path]);
+	assert.deepEqual((await b.expire(next)).length, 0, "a second run moves nothing");
+	assert.doesNotMatch(value(await b.browse({ role: role.gmA, dir: `${A}/offer` })), /Holiday order cutoff/);
+	assert.deepEqual(value(await b.search({ role: role.gmA, scopes: [A], query: "holiday orders close", limit: 5, mode: "current", at: next })).hits, []);
+	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "current", at: next })), "not_current");
+	assert.equal(value(await b.read({ role: role.gmA, path, mode: "historical", at: next })).claim.status, "expired");
+});
+
+test("G-46: an author never verifies, only a designated verifier does, and a claim fits its folder and review window", async () => {
+	const { b } = await setup();
+	const lesson = value(await b.propose({ role: role.ceo, draft: draft("portfolio/cohort-lesson.md", "portfolio", "Cohorts churn in month two", "Month two loses the most subscribers."), at: T0 }));
+	assert.equal(reason(await b.transition({ role: role.ceo, claim: lesson.claim as MemoryClaimId, act: "verify", at: T0 })), "not_verifier", "a portfolio claim the CEO wrote and verified is refused");
+	const own = value(await b.propose({ role: role.directorA, draft: draft(`${A}/decisions/price-floor.md`, A, "Price floor", "The floor is twelve dollars."), at: T0 }));
+	assert.equal(reason(await b.transition({ role: role.directorA, claim: own.claim as MemoryClaimId, act: "verify", at: T0 })), "author_verifies");
+	assert.equal(reason(await b.transition({ role: role.gmB, claim: own.claim as MemoryClaimId, act: "verify", at: T0 })), "not_verifier");
+	value(await b.transition({ role: role.reviewer, claim: lesson.claim as MemoryClaimId, act: "verify", at: T0 }));
+	assert.equal(reason(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/x.md`, B, "Mismatch", "Wrong folder."), at: T0 })), "scope_mismatch");
+	assert.equal(reason(await b.propose({ role: role.gmB, draft: draft(`${A}/offer/y.md`, A, "Not mine", "Another venture."), at: T0 })), "not_author");
+	assert.equal(reason(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/z.md`, A, "Supplier price", "Wax costs four dollars a kilo.", { kind: "price", review_by: "2027-02-01" }), at: T0 })), "review_by_window", "a price claim reviews within 30 days");
+});
+
+test("G-29: the brain supplies authority's claims, and one that expired yesterday is not current", async () => {
+	const { b } = await setup();
+	const id = await publish(b, role.gmA, role.directorA, draft(`${A}/offer/wax-supplier.md`, A, "Wax supplier lead time", "Wax arrives in five days.", { review_by: "2026-12-20" }));
+	const at = dayAfter(T0, 11);
+	const claims = await b.claims([id, newId("memory_claim") as MemoryClaimId]);
+	assert.deepEqual([...claims.keys()], [id], "a claim the brain does not hold is absent, so authority finds it not current");
+	assert.equal(isCurrentClaim(claims.get(id), T0), true);
+	assert.equal(isCurrentClaim(claims.get(id), at), false, "its review_by was yesterday");
+});
