@@ -37,9 +37,10 @@ export function compose(x: { fixed: readonly string[]; sections: readonly Sectio
 		if (joined(parts()) <= x.cap) break;
 		if (names.includes(name)) dropped.push(name);
 	}
-	const total = joined(parts());
+	const out = parts();
+	const total = joined(out);
 	if (total > x.cap) return { ok: false, reason: "briefing_over_cap", tokens: total, fixed: joined(x.fixed) };
-	return { ok: true, briefing: { text: parts().join("\n\n"), tokens: total, kept: blocks.map((b) => b.name).filter((n) => !dropped.includes(n)), dropped } };
+	return { ok: true, briefing: { text: out.join("\n\n"), tokens: total, kept: blocks.map((b) => b.name).filter((n) => !dropped.includes(n)), dropped } };
 }
 
 // A projection no build-plan entry has built yet: its section says which entry adds it.
@@ -57,7 +58,8 @@ export type Projections = {
 };
 
 const lines = (xs: readonly unknown[]) => xs.map((x) => JSON.stringify(x)).join("\n");
-const listed = (x: readonly unknown[] | Missing) => ("missing" in x ? `Not available: ${x.missing}.` : lines(x));
+const unavailable = (m: Missing) => `Not available: ${m.missing}.`;
+const listed = (x: readonly unknown[] | Missing) => ("missing" in x ? unavailable(x) : lines(x));
 
 // One section per projection that holds anything, each item on its own line.
 export function sections(p: Projections): Section[] {
@@ -66,7 +68,7 @@ export function sections(p: Projections): Section[] {
 		{ name: "metrics", text: listed(p.metrics) },
 		{ name: "alerts", text: lines([...p.alerts.watchdog.map((a) => ({ alert: a })), ...p.alerts.capped.map((c) => ({ capped: c }))]) },
 		{ name: "claims", text: listed(p.claims) },
-		{ name: "budget", text: lines([{ task: p.budget.task }, { role: `Not available: ${p.budget.role.missing}.` }, { route: `Not available: ${p.budget.route.missing}.` }]) },
+		{ name: "budget", text: lines([{ task: p.budget.task }, { role: unavailable(p.budget.role) }, { route: unavailable(p.budget.route) }]) },
 	];
 	return all.filter((s) => s.text !== "");
 }
