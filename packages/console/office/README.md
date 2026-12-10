@@ -95,7 +95,8 @@ Within one chain, position is commit order. The schema records no order between 
 
 - A portfolio stop shows only in the office of the entity that placed it, because the office reads one entity's events. There is one entity at launch.
 - The first `/office` after a console starts replays the entity's whole history with a sequential scan of `event`: 16 ms at 100,000 rows in office v1's probe. No index on `(entity, type)` exists, and `packages/db` is not this entry's.
-- The set of ended task ids grows for the life of the console process.
+- The feed's memory grows linearly with open tasks. `seen`, the keys and hashes of the latest 128 rendered regions, holds about 9 kB per open task with no desk open and 11 kB with an open desk that holds every task: 18 to 23 MB at 2,000 open tasks. The render memo keeps up to 32 renders of one version, one per desk and minute, and an office event empties it. It fills when pages poll 32 desk and minute pairs with no office event, such as 8 desks for 4 minutes. At 2,000 open tasks a render holds up to about 7.8 MB, with an open desk that holds every task, so a full memo holds up to about 250 MB.
+- The facts cache and the set of ended task ids grow for the life of the console process, by about 360 bytes per ended task. Each released hold's id is kept too.
 - The console has no skip link, so the first desk is ten Tabs from the top of the page. That is the console's whole layout, not the office's.
 - Revoking a connector and the vault page are not in the office. Spec 12 says they join when the console has them, and no build-plan entry yet builds either.
 
