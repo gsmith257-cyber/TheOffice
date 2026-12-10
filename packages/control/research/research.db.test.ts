@@ -6,10 +6,11 @@ import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import pg from "pg";
 import { type IdeaId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
-import type { Instant } from "../../core/treasury/keys.ts";
+import type { EventKey, Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { test } from "../../db/db-test.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, world } from "../treasury/fixture.ts";
+import { within } from "../treasury/treasury.ts";
 import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";
 import { designOf, type Memo } from "./memo.ts";
 import { percent, POWER } from "./power.ts";
@@ -66,6 +67,11 @@ let n = 0;
 async function modeled(markdown = DIGEST, by = lead): Promise<IdeaId> {
 	const { idea } = ok(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }));
 	ok(await moveIdea(s.control, by, operating, { idea, to: "model" }));
+	return idea;
+}
+// A capital option for an idea needs it in Pitch. Nothing moves an idea past Test until PR-15c, so the fixture does.
+async function pitched(idea: IdeaId): Promise<IdeaId> {
+	await s.admin.query("update idea set stage = 'pitch' where id = $1", [idea]);
 	return idea;
 }
 // Another entity, whose ideas and experiments meet only its own work-in-progress limits, with the same roles.
@@ -142,6 +148,7 @@ test("Result: the research lead registers the example experiment, and the CEO re
 	assert.deepEqual(cel, [{ id: reg.ceiling, business: reg.business, kind: "experiment_loss", limit_cents: "28000", used_cents: "0" }]);
 	assert.equal(await events("experiment.registered"), 1);
 
+	await pitched(idea);
 	// The CEO's memo: a pitch for the digest, and expanding the business at a loss. The digest expects
 	// 0.3 x -$100 + 0.5 x $150 + 0.2 x $400 = $125 on $100 committed; the expansion -$62 on $50.
 	const options = [pitch(biz, 5_000, -20_000, -2_000, 4_000), pitch(idea, 10_000, -10_000, 15_000, 40_000)];
@@ -167,6 +174,46 @@ test("a capital memo names each option's subject once", async () => {
 	const biz = await w.business();
 	const options = [pitch(biz, 1_000, 0, 2_000, 0), pitch(biz, 1_000, 0, 4_000, 0)];
 	assert.deepEqual(await draftCapitalMemo(s.control, w.entity, operating, options, T1), { ok: false, reason: "invalid_option", field: "options[1].subject" });
+});
+
+test("a capital option for an idea needs the idea in Pitch: options come from Pitch or from expanding a venture", async () => {
+	const { w: c, lead: l } = await company();
+	const screened = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 })).idea;
+	const idea = await modeled(DIGEST, l);
+	for (const subject of [screened, idea]) assert.deepEqual(await draftCapitalMemo(s.control, c.entity, operating, [pitch(subject, 1_000, 0, 0, 0)], T1), { ok: false, reason: "not_in_pitch", field: subject });
+	await pitched(idea);
+	assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(idea, 1_000, 0, 0, 0)], T1)).options.map((o) => o.subject), [idea]);
+});
+
+test("the CEO's memo is drafted inside the filing transaction, so a review committed meanwhile makes it stale", async () => {
+	const { w: c, ceo: boss } = await company();
+	await fund(c, 30_000, T0);
+	const options = [pitch(await c.business(), 1_000, 0, 2_000, 0)];
+	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, options, T1));
+	const pool = lockingPool();
+	try {
+		const held = await holdChainHeads(pool);
+		const filing = fileCapitalMemo(pool, boss, operating, { options, ranking: memo.ranking.map((o) => o.subject), review: memo.review!.event }, T1);
+		await waiting(1);
+		// Another control transaction, which holds the chain heads, reviews the treasury and commits.
+		const review = await within(held.c, c.entity, c.role).post({ type: "treasury.reviewed", id: `${c.entity}/review-2` as EventKey, at: hoursAfter(T0, 1) });
+		assert.equal(review.outcome.kind, "applied");
+		await held.release();
+		assert.deepEqual(await filing, { ok: false, reason: "stale_review", field: "review" });
+	} finally {
+		await close(pool);
+	}
+	// The memo now cites the newer review, the later of the two.
+	const reviews = (await s.admin.query("select id from event where entity = $1 and type = 'treasury.reviewed' order by seq", [c.entity])).rows.map((r) => r.id);
+	assert.equal(reviews.length, 2);
+	assert.equal(ok(await draftCapitalMemo(s.control, c.entity, operating, options, T1)).review!.event, reviews[1]);
+});
+
+test("a registration under an experiment id that a bare treasury experiment holds is refused, not thrown", async () => {
+	const { w: c, lead: l } = await company();
+	const idea = await modeled(DIGEST, l);
+	const bare = await c.experiment(await c.business());
+	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(idea, { experiment: bare }), T1), { ok: false, reason: "experiment_id_taken", field: bare });
 });
 
 test("Unit: an experiment with a false-pass or false-fail rate above 20% is refused, at the limit the policy sets", async () => {
@@ -322,7 +369,7 @@ test("stage guards: the operability test, the owner's minutes, work-in-progress 
 });
 
 test("the capital memo is filed only by the CEO, in the computed order, with holding cash and the latest treasury review", async () => {
-	const idea = await modeled();
+	const idea = await pitched(await modeled());
 	const biz = await w.business();
 	const options = [pitch(idea, 10_000, -10_000, 15_000, 40_000), pitch(biz, 5_000, -20_000, -2_000, 4_000)];
 	const memo = ok(await draftCapitalMemo(s.control, w.entity, operating, options, T1));

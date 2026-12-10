@@ -60,9 +60,10 @@ again changes nothing and returns the same records, and a changed file at an imp
 | Every registered experiment has its forecast (G-41) | `registerExperiment` inserts both in one transaction, and a deferred constraint trigger refuses the commit otherwise |
 | The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
 | An idea's experiment runs under its entity's one research business | `registerExperiment` finds or opens it, and the database allows one per entity and keeps its state at `incubating`. See [the research business](#the-research-business). |
-| Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), and so is a changed memo. |
+| Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), an id the treasury already holds for an experiment with no registration is refused (`experiment_id_taken`), and so is a changed memo. |
 | Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment. Screen and Model hold at most their `loop.wip` limit of ideas. Test holds at most `loop.wip.test` experiments registered for ideas in Test, checked on every registration. Nothing records a result yet, so an experiment counts until its idea leaves Test. |
-| The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again and refuses a ranking without holding cash, one out of the computed order, and one that cites any treasury review but the latest |
+| The forecast archive is the Controller's | control archives each forecast on the Controller's behalf in the transaction that files it: a memo's at import, an experiment's at registration, each option's when the CEO files the capital memo. Each row names the role that made it. Grading uses a subject's earliest forecast. |
+| The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again inside its own transaction, after it takes the chain heads, and refuses a ranking without holding cash, one out of the computed order, and one that cites any treasury review but the latest |
 
 ## The research business
 
@@ -83,10 +84,12 @@ entity, with `research` set.
 
 `draftCapitalMemo` reads the latest `treasury.reviewed` event and its age, the treasury's state through its read-only
 snapshot (cleared cash, the reserve, committed cash, free cash, the limit basis and the envelopes), each venture's
-contribution to date from the ledger's postings to accounts 4000 to 5400, and the incubating ventures. It writes
-nothing.
+contribution to date from the ledger's postings to accounts 4000 to 5400, and the incubating ventures. It reads
+all of them in one read-only `repeatable read` transaction, so they agree with each other, and writes nothing.
 
-Each option names its subject once, and a second option for the same subject is refused (`invalid_option`).
+Each option names its subject once, and a second option for the same subject is refused (`invalid_option`). A
+subject is an idea in Pitch or a current venture: an unknown one is refused (`unknown_subject`), and an idea in any
+other stage (`not_in_pitch`).
 It ranks the options by expected incremental cash per dollar committed: the probability-weighted low, base and high
 cases over the commitment, compared as exact integers. Holding cash commits nothing and expects nothing, so an option
 ranks above it only when it expects to add cash, and a tie goes to holding cash. Then, keeping the order, it marks an

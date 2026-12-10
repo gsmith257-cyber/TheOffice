@@ -6,9 +6,9 @@ import type pg from "pg";
 import { type BusinessId, type LegalEntityId, parseId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
-import { treasury } from "../treasury/treasury.ts";
+import { stateOn } from "../treasury/treasury.ts";
 import { isObject } from "./memo.ts";
-import { actingAs, append, archive, type Ctx, Refusal, type ResearchPolicy, type Result, tx } from "./research.ts";
+import { actingAs, append, archive, type Ctx, type Db, Refusal, type ResearchPolicy, type Result, tx } from "./research.ts";
 
 // One case of an option: the incremental operating cash over the forecast window, and its probability.
 export type Case = { cash_cents: number; probability_bps: number };
@@ -25,7 +25,7 @@ export type Option = {
 export const HOLD = "hold_cash";
 export type Flag = "exceeds_free_cash" | "live_pilot_limit";
 export type Ranked = { subject: string; commitment_cents: number; expected_cents: number; flags: Flag[] };
-export type CapitalReason = "invalid_option" | "unknown_subject" | "not_permitted" | "hold_cash_missing" | "out_of_order" | "stale_review";
+export type CapitalReason = "invalid_option" | "unknown_subject" | "not_in_pitch" | "not_permitted" | "hold_cash_missing" | "out_of_order" | "stale_review";
 
 const int = (v: unknown, min: number) => Number.isSafeInteger(v) && (v as number) >= min;
 
@@ -105,54 +105,56 @@ export type CapitalMemo = {
 	ranking: Ranked[];
 };
 
-// The memo the CEO receives. Every number is read: the treasury's state through its read-only snapshot, the latest
-// treasury.reviewed event, and the ledger's postings.
-export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, policy: ResearchPolicy, raw: readonly unknown[], at: Instant): Promise<Result<CapitalMemo, CapitalReason>> {
-	const parsed = parseOptions(raw);
-	if (!parsed.ok) return parsed;
-	const options = parsed.value;
-	const known = await pool.query(
-		`select id from idea where entity = $1 and stage <> 'archived' and id = any($2::text[])
-		union select id from business where entity = $1 and not research and id = any($2::text[])`,
+// The memo the CEO receives, read on c. Every number is read: the treasury's state, the latest treasury.reviewed event,
+// and the ledger's postings. An option names an idea in Pitch or a venture to expand.
+async function draftOn(c: Db, entity: LegalEntityId, policy: ResearchPolicy, options: Option[], at: Instant): Promise<CapitalMemo> {
+	const known = await c.query(
+		`select id, stage from idea where entity = $1 and id = any($2::text[])
+		union all select id, null as stage from business where entity = $1 and not research and id = any($2::text[])`,
 		[entity, options.map((o) => o.subject)],
 	);
-	const missing = options.find((o) => !known.rows.some((k) => k.id === o.subject));
-	if (missing) return { ok: false, reason: "unknown_subject", field: missing.subject };
-	const [reviews, { state, policy: money }, ventures] = await Promise.all([
-		pool.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity]),
-		treasury(pool, entity).snapshot(at),
-		pool.query(
-			`select b.id as business, b.state, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0)::bigint as contribution
-			from business b left join posting p on p.business = b.id where b.entity = $1 and not b.research group by b.id, b.state order by b.id`,
-			[entity],
-		),
-	]);
-	const review = reviews.rows[0];
+	for (const o of options) {
+		const k = known.rows.find((r) => r.id === o.subject);
+		if (!k) throw new Refusal<CapitalReason>("unknown_subject", o.subject);
+		if (k.stage !== null && k.stage !== "pitch") throw new Refusal<CapitalReason>("not_in_pitch", o.subject);
+	}
+	const review = (await c.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity])).rows[0];
+	const { state, policy: money } = await stateOn(c, entity, at);
+	const ventures = await c.query(
+		`select b.id as business, b.state, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0)::bigint as contribution
+		from business b left join posting p on p.business = b.id where b.entity = $1 and not b.research group by b.id, b.state order by b.id`,
+		[entity],
+	);
 	const d = derive(state, money);
 	const incubating = ventures.rows.filter((v) => v.state === "incubating").length;
 	return {
-		ok: true,
-		value: {
-			at,
-			review: review ? { event: review.id, at: review.at, age_hours: Math.floor((Date.parse(at) - Date.parse(review.at)) / 3_600_000) } : null,
-			treasury: { cleared_cents: d.cleared, reserve_cents: d.reserveTarget, committed_cents: d.obligations, free_cash_cents: d.freeCash, limit_basis_cents: state.limitBasis, envelopes: d.envelopes },
-			ventures: ventures.rows.map((v) => ({ business: v.business, state: v.state, contribution_cents: Number(v.contribution) })),
-			live_pilots: { limit: policy.loop.wip.live_pilots, incubating },
-			options,
-			ranking: rank(options, { free_cash_cents: d.freeCash, live_pilots: policy.loop.wip.live_pilots - incubating }),
-		},
+		at,
+		review: review ? { event: review.id, at: review.at, age_hours: Math.floor((Date.parse(at) - Date.parse(review.at)) / 3_600_000) } : null,
+		treasury: { cleared_cents: d.cleared, reserve_cents: d.reserveTarget, committed_cents: d.obligations, free_cash_cents: d.freeCash, limit_basis_cents: state.limitBasis, envelopes: d.envelopes },
+		ventures: ventures.rows.map((v) => ({ business: v.business, state: v.state, contribution_cents: Number(v.contribution) })),
+		live_pilots: { limit: policy.loop.wip.live_pilots, incubating },
+		options,
+		ranking: rank(options, { free_cash_cents: d.freeCash, live_pilots: policy.loop.wip.live_pilots - incubating }),
 	};
 }
 
-// The CEO files the memo. control drafts it again from the same options, and refuses a ranking without holding cash,
-// one out of the computed order, and a memo that cites any treasury review but the latest. The filed memo is the
+// A draft for the CEO, read in one read-only snapshot. It writes nothing.
+export async function draftCapitalMemo(pool: pg.Pool, entity: LegalEntityId, policy: ResearchPolicy, raw: readonly unknown[], at: Instant): Promise<Result<CapitalMemo, CapitalReason>> {
+	const options = parseOptions(raw);
+	if (!options.ok) return options;
+	return tx(pool, (c) => draftOn(c, entity, policy, options.value, at), "read");
+}
+
+// The CEO files the memo. control drafts it again from the same options inside the filing transaction, which holds the
+// chain heads, so no treasury review commits between the draft and the filing. It refuses a ranking without holding
+// cash, one out of the computed order, and a memo that cites any treasury review but the latest. The filed memo is the
 // computed one. Each option's cases go to the forecast archive in the same transaction.
 export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, m: { options: readonly unknown[]; ranking: readonly string[]; review: string | null }, at: Instant): Promise<Result<{ event: string; memo: CapitalMemo }, CapitalReason>> {
-	const draft = await draftCapitalMemo(pool, ctx.entity, policy, m.options, at);
-	if (!draft.ok) return draft;
-	const memo = draft.value;
+	const options = parseOptions(m.options);
+	if (!options.ok) return options;
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["ceo"]);
+		const memo = await draftOn(c, ctx.entity, policy, options.value, at);
 		if (!m.ranking.includes(HOLD)) throw new Refusal<CapitalReason>("hold_cash_missing", "ranking");
 		if (m.ranking.join() !== memo.ranking.map((r) => r.subject).join()) throw new Refusal<CapitalReason>("out_of_order", "ranking");
 		if (m.review !== (memo.review?.event ?? null)) throw new Refusal<CapitalReason>("stale_review", "review");

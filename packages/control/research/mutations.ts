@@ -80,6 +80,18 @@ const all: Mutation[] = [
 	{ name: "a memo block inside another fence is read", file: M, from: "} else open.lines?.push(line);", to: '} else if (line === "```research-memo") open = { fence: "```", lines: [] };\n\t\telse open.lines?.push(line);' },
 	{ name: "the first of two memo blocks is read", file: M, from: 'if (second !== undefined) return { reason: "two_memo_blocks" };', to: "" },
 	{ name: "a memo block over 64 kB is read", file: M, from: "Buffer.byteLength(json) > MAX_BLOCK_BYTES", to: "false" },
+	{ name: "a bare treasury experiment id is refused as already registered", file: R, from: 'if (was.bare) throw new Refusal("experiment_id_taken", g.experiment);', to: "" },
+	{ name: "a capital option may be an idea outside Pitch", file: C, from: 'if (k.stage !== null && k.stage !== "pitch") throw new Refusal<CapitalReason>("not_in_pitch", o.subject);', to: "" },
+	{
+		name: "the CEO's memo is drafted before the filing transaction takes the chain heads",
+		file: C,
+		from: "const memo = await draftOn(c, ctx.entity, policy, options.value, at);",
+		to: "const memo = early;",
+		also: {
+			from: '\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);',
+			to: '\tconst drafted = await draftCapitalMemo(pool, ctx.entity, policy, m.options, at);\n\tif (!drafted.ok) return drafted;\n\tconst early = drafted.value;\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);',
+		},
+	},
 	{ name: "Test's limit counts ideas, not experiments", file: R, from: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\",", to: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\"," },
 ];
 

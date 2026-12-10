@@ -34,6 +34,7 @@ export type Reason =
 	| "unknown_field"
 	| "rate_supplied"
 	| "already_registered"
+	| "experiment_id_taken"
 	| "false_fail_above_limit"
 	| "false_pass_above_limit"
 	| "ceiling_refused";
@@ -49,12 +50,16 @@ export class Refusal<R extends string = Reason> extends Error {
 	}
 }
 
-// One transaction that holds the chain heads. A Refusal rolls it back and becomes the result.
-export async function tx<T, R extends string>(pool: pg.Pool, body: (c: Db) => Promise<T>): Promise<Result<T, R>> {
+// One transaction that holds the chain heads, or for a read, one read-only snapshot that holds nothing. A Refusal rolls
+// it back and becomes the result.
+export async function tx<T, R extends string>(pool: pg.Pool, body: (c: Db) => Promise<T>, mode: "write" | "read" = "write"): Promise<Result<T, R>> {
 	const c = await pool.connect();
 	try {
-		await c.query("begin");
-		await c.query("select lock_chain_heads()");
+		if (mode === "read") await c.query("begin isolation level repeatable read read only");
+		else {
+			await c.query("begin");
+			await c.query("select lock_chain_heads()");
+		}
 		const value = await body(c);
 		await c.query("commit");
 		return { ok: true, value };
@@ -249,12 +254,14 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 		if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);
 		const was = (
 			await c.query(
-				`select x.registration = $2::jsonb as same, x.business, x.false_fail_bps, x.false_pass_bps, f.id as forecast, l.id as ceiling from experiment x
-				join forecast f on f.subject = x.id and f.kind = 'experiment' left join ceiling l on l.experiment = x.id where x.id = $1`,
+				`select x.registration is null as bare, x.registration = $2::jsonb as same, x.business, x.false_fail_bps, x.false_pass_bps, f.id as forecast, l.id as ceiling
+				from experiment x left join forecast f on f.subject = x.id and f.kind = 'experiment' left join ceiling l on l.experiment = x.id where x.id = $1`,
 				[g.experiment, g],
 			)
 		).rows[0];
 		if (was) {
+			// A bare experiment, as the treasury's own rows are, holds the id without a registration.
+			if (was.bare) throw new Refusal("experiment_id_taken", g.experiment);
 			if (!was.same) throw new Refusal("already_registered", g.experiment);
 			return { experiment: g.experiment, business: was.business, forecast: was.forecast, ceiling: was.ceiling, false_fail_bps: was.false_fail_bps, false_pass_bps: was.false_pass_bps, created: false };
 		}
