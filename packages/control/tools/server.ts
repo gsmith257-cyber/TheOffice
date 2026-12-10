@@ -40,7 +40,7 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 	}
 
 	// One event of the run. When it cannot be written, the call is not recorded.
-	async function append(q: Db | pg.Pool, run: Run, type: "agent.tool_called" | "agent.tool_answered", payload: object): Promise<string> {
+	async function append(q: Db, run: Run, type: "agent.tool_called" | "agent.tool_answered", payload: object): Promise<string> {
 		const id = newId("event");
 		try {
 			await q.query(
@@ -52,6 +52,14 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 			throw new Unrecorded(`${type} did not commit: ${(e as Error).message}`);
 		}
 		return id;
+	}
+
+	// Whether the run is still open, read under the chain heads, which the call then holds until it commits. The runner
+	// finishes a run under the same heads, with agent_run.finished, so a run that finished since runOf read it is refused
+	// here, and one finishing now waits for the call to commit: nothing a run does commits after its end.
+	async function stillOpen(db: Db, run: string): Promise<boolean> {
+		await db.query("select lock_chain_heads()");
+		return (await db.query("select finished_at is null as open from agent_run where id = $1", [run])).rows[0].open;
 	}
 
 	async function inTransaction<T>(body: (db: Db) => Promise<T>): Promise<T> {
@@ -124,6 +132,8 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 			case "decide":
 				if (!authority) return refuse("unavailable", "control serves no decisions here");
 				return async (db) => {
+					// authority answers wrong_state for an id it cannot load, which would tell the agent the request exists.
+					if (typeof i.request !== "string" || !(await db.query("select from action_request where id = $1", [i.request])).rowCount) return refuse("unknown_request", "no action request has that id");
 					const r = await authority.decide({ request: i.request as ActionRequestId, approver: run.role, outcome: i.decision as never, at }, db);
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the decision: ${r.reason}`);
 				};
@@ -142,8 +152,9 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 		if (run === "unknown_run") return refuse(run, "no such run");
 		// A wrong key or a finished run is refused, and the refusal is recorded against the run it named.
 		const row: Run = typeof run === "string" ? (await cfg.pool.query("select id, role, task, entity, sandbox, tools from agent_run where id = $1", [c.run])).rows[0] : run;
-		const todo = typeof run === "string" ? refuse(run, "this key opens no live run") : await plan(run, c.tool, c.input);
+		const planned = typeof run === "string" ? refuse(run, "this key opens no live run") : await plan(run, c.tool, c.input);
 		return inTransaction(async (db) => {
+			const todo = typeof planned === "function" && !(await stillOpen(db, row.id)) ? refuse("run_finished", "this key opens no live run") : planned;
 			const allowed = typeof todo === "function";
 			const called = await append(db, row, "agent.tool_called", { run: row.id, tool: String(c.tool).slice(0, 64), via: "mcp", input_sha256: digest(c.input), allowed, ...(allowed ? {} : { reason: (todo as { refused: string }).refused }) });
 			const answer = allowed ? await todo(db) : todo;
@@ -156,10 +167,13 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 	async function hook(h: HookCall): Promise<{ allowed: boolean; reason?: string }> {
 		const run = await runOf(h.run, h.key);
 		if (typeof run === "string") return { allowed: false, reason: run };
-		const allowed = run.sandbox;
-		const reason = allowed ? {} : { reason: "not_sandboxed" };
-		await append(cfg.pool, run, "agent.tool_called", { run: run.id, tool: String(h.tool || h.event).slice(0, 64), via: "hook", input_sha256: digest({ event: h.event, input: h.input }), allowed, ...reason });
-		return { allowed, ...reason };
+		return inTransaction(async (db) => {
+			if (!(await stillOpen(db, run.id))) return { allowed: false, reason: "run_finished" };
+			const allowed = run.sandbox;
+			const reason = allowed ? {} : { reason: "not_sandboxed" };
+			await append(db, run, "agent.tool_called", { run: run.id, tool: String(h.tool || h.event).slice(0, 64), via: "hook", input_sha256: digest({ event: h.event, input: h.input }), allowed, ...reason });
+			return { allowed, ...reason };
+		});
 	}
 
 	function listen(port: number, host = "127.0.0.1"): Promise<http.Server> {
