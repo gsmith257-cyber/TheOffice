@@ -61,10 +61,13 @@ Each run is a separate process:
   mapped to root inside its own user namespace, in new network, mount and process-id namespaces. The network namespace
   has no interface but a loopback that is down. No process outside the process-id namespace is visible or can be
   signalled from inside, and when the runner stops a run, the kernel kills every process inside.
-- In the mount namespace a shell binds this folder read-only at `/run/sim`, then mounts empty file systems over `/run`,
-  `/var/run` and `/tmp`, so no Unix socket under them can be reached. A Unix socket elsewhere, such as under `/home` or
-  `/var/lib`, stays reachable: Node 22's permission model does not cover connections. The shell stays the namespace's
-  first process and runs Node as its child, since the first process of a process-id namespace ignores SIGXCPU.
+- In the mount namespace a shell builds a new root on an empty file system: read-only binds of `/usr`, Node's folder
+  and this folder at `/run/sim`, with `/bin`, `/lib`, `/lib64` and `/sbin` as the host has them. It moves into that root
+  with `pivot_root`, detaches the old root and makes the new one read-only. Node 22's permission model does not cover
+  Unix sockets, so this is what closes them: no socket outside those folders can be reached, under `/tmp`, `/var/tmp`,
+  `/dev/shm`, a home folder or anywhere else, and with nothing writable no socket file can be made. The shell stays the
+  namespace's first process and runs Node as its child, since the first process of a process-id namespace ignores
+  SIGXCPU.
 - `node --permission --allow-fs-read=/run/sim --no-experimental-sqlite`: Node's permission model refuses every file
   write, every read outside this folder, child processes and workers. It does not cover `node:sqlite`, so that module
   is not loaded.
@@ -79,9 +82,10 @@ the runner checks every run rather than once. `sandboxed` is the one path that s
 
 The runner's production host must provide all of these, or every simulation fails `sandbox_unavailable`:
 
-- Linux with util-linux's `prlimit` and `unshare` in `/usr/bin` or `/bin`.
-- Unprivileged user namespaces, with network, mount and process-id namespaces inside one, and tmpfs and bind mounts
-  in its mount namespace. Some distributions restrict them. Ubuntu 24.04,
+- Linux with util-linux's `prlimit`, `unshare`, `mount`, `umount` and `pivot_root` in `/usr/bin`, `/bin`, `/usr/sbin`
+  or `/sbin`, and Node in its own folder or under `/usr`.
+- Unprivileged user namespaces, with network, mount and process-id namespaces inside one, and tmpfs, proc and bind
+  mounts and `pivot_root` in its mount namespace. Some distributions restrict them. Ubuntu 24.04,
   for example, does so through AppArmor unless a profile or the `kernel.apparmor_restrict_unprivileged_userns` setting
   allows them. A container host may also refuse them through its seccomp profile.
 - Node.js 22.18 or later, whose permission model the sandbox uses.

@@ -9,11 +9,13 @@
 //   inside, and when the runner stops unshare the kernel kills everything inside. A kernel setting or an AppArmor rule
 //   can turn unprivileged user namespaces off at any time, so each run first starts the same wrapper around `true`. If
 //   that fails, the run fails closed as `sandbox_unavailable` and never runs unsandboxed.
-// - In the mount namespace a shell binds this folder read-only at /run/sim, then mounts empty file systems over /run,
-//   /var/run and /tmp, where services keep their Unix sockets. A Unix socket anywhere else stays reachable, since Node
-//   22's permission model does not cover connections. The shell stays the namespace's first process and runs Node as
-//   its child: the first process of a process-id namespace ignores SIGXCPU, so Node there would run on to the hard
-//   limit, and unshare would report the SIGKILL as its own failure.
+// - In the mount namespace a shell builds a new root on an empty file system: read-only binds of /usr, Node's folder
+//   and this folder at /run/sim, and links or read-only binds for /bin, /lib, /lib64 and /sbin. It moves into that root
+//   with pivot_root, detaches the old one and makes the new root read-only. Node 22's permission model does not cover
+//   Unix sockets, so this is what closes them: no socket outside those folders can be reached, and with nothing
+//   writable no socket file can be made. The shell stays the namespace's first process and runs Node as its child:
+//   the first process of a process-id namespace ignores SIGXCPU, so Node there would run on to the hard limit, and
+//   unshare would report the SIGKILL as its own failure.
 // - `node --permission --allow-fs-read=/run/sim --no-experimental-sqlite`: Node's permission model refuses every file
 //   write, every read outside this folder, child processes and workers, and node:sqlite, which it does not cover, is
 //   not loaded.
@@ -55,14 +57,34 @@ function parseOutput(text: string): Outcome {
 // The tool that makes the namespaces. A test swaps in one that refuses, as a host with user namespaces off does.
 export type Tools = { unshare: string };
 const TOOLS: Tools = { unshare: "unshare" };
-const ENV = { PATH: "/usr/bin:/bin" };
+const ENV = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
 // Where the sandbox reads this folder.
 const INSIDE = "/run/sim";
-const EMPTY = "mount -n -t tmpfs -o size=64k,mode=755 tmpfs";
+const RO = (from: string, to: string) => `mount -n --bind ${from} ${to} && mount -n -o remount,ro,bind ${to}`;
 // The shell's script: $0 is this folder and the rest is the command it runs as its child, from /run/sim with only PATH
-// set, since the shell adds PWD. `-n` keeps mount from writing the host's /run/mount. On most hosts /var/run is a link
-// to /run.
-const SHELL = `${EMPTY} /run && mkdir ${INSIDE} && mount -n --bind "$0" ${INSIDE} && mount -n -o remount,ro,bind ${INSIDE} && { [ -L /var/run ] || ${EMPTY} /var/run; } && ${EMPTY} /tmp && cd ${INSIDE} && { env -i PATH="$PATH" "$@"; exit $?; }`;
+// set, since the shell adds PWD. `-n` keeps mount from writing the host's /run/mount. The new root is an empty file
+// system over /run, and umount reads a /proc mounted for the setup only. The old root may hold mounts stacked on one
+// another, so each is detached.
+const SHELL = [
+	"mount -n -t tmpfs -o size=64k,mode=755 tmpfs /run",
+	"cd /run",
+	"mkdir -p usr run/sim old proc",
+	"mount -n -t proc proc proc",
+	RO("/usr", "usr"),
+	`for d in bin lib lib64 sbin; do if [ -L /$d ]; then ln -s "$(readlink /$d)" $d; elif [ -d /$d ]; then mkdir $d && ${RO("/$d", "$d")}; fi; done`,
+	'n=$(dirname "$1")',
+	`case "$n" in /usr/*) ;; *) mkdir -p ".$n" && ${RO('"$n"', '".$n"')} ;; esac`,
+	RO('"$0"', "run/sim"),
+	"pivot_root . old",
+	"cd /",
+	"{ while umount -n -l /old 2>&-; do :; done; }",
+	"rmdir /old",
+	"umount -n /proc",
+	"rmdir /proc",
+	"mount -n -o remount,ro /",
+	`cd ${INSIDE}`,
+	'{ env -i PATH="$PATH" "$@"; exit $?; }',
+].join(" && ");
 // prlimit's arguments that run `command` under the CPU cap in the namespaces above.
 const wrap = (cpuSecondsMax: number, tools: Tools, command: string[]): string[] => [
 	`--cpu=${cpuSecondsMax}:${cpuSecondsMax + 1}`,
