@@ -4,8 +4,8 @@
 //   verify        every audit.verify_interval_hours
 //   reconcile     every audit.reconcile_interval_hours, over twice that window, so a late effect is still read
 //   purge         daily: the general chain past audit.general_retention_days, then transcripts past their retention
-// It prints one JSON line per outcome. A broken chain prints `"type":"audit.chain_broken"`, which the job's own alert
-// rule in infra/audit/ matches and sends to the owner through the job's action group, not through control.
+// It prints one JSON line per outcome. A broken chain also leaves a breaks/ marker blob, which the job's own alert rule
+// in infra/audit/ matches and sends to the owner through the job's action group, not through control.
 //   DATABASE_URL=postgresql://office_audit@... AUDIT_ENTITY=ent_... AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net \
 //   TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net node packages/audit/job.ts <task>
 import { readFileSync } from "node:fs";

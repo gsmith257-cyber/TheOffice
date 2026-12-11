@@ -18,7 +18,7 @@ const urlFor = (db: string, user?: string) => {
 
 export type Scratch = Awaited<ReturnType<typeof scratch>>;
 
-export async function scratch(tag: string, retention: Retention = { accounting: 2557, general: 365, activity: 365, runs: 30 }) {
+export async function scratch(tag: string, retention: Retention = { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 }) {
 	const name = `office_audit_${tag}_${process.pid}`;
 	const root = new pg.Client({ connectionString: ADMIN });
 	await root.connect();

@@ -1,0 +1,309 @@
+{
+	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	"contentVersion": "1.0.0.0",
+	"metadata": {
+		"description": "The audit store (docs/spec/17-audit-and-transcripts.md#where-the-records-live): the audit account's accounting, general and insights-activity-logs containers under container-level time-based retention, the transcripts account under a version-level default policy with legal holds, the audit job's own identity with a create-only role, its blob write logs in a Log Analytics workspace, and a log search alert that emails the owner through the job's own action group when the job writes a breaks/ marker. infra/audit/README.md is the runbook.",
+		"price": "Not read for this template. docs/spec/17-audit-and-transcripts.md#cost holds the storage estimate, read from the Azure Retail Prices API on 29 November 2026; the alert rule and its workspace cost as infra/deadman/main.json's do, about 0.55 USD a month for one time series."
+	},
+	"parameters": {
+		"ownerEmail": {
+			"type": "string",
+			"metadata": { "description": "The owner's email address, which the job's action group mails. The operator types it at deploy time; it is never committed." }
+		},
+		"runnerPrincipalId": {
+			"type": "string",
+			"metadata": { "description": "The object id of the runner's managed identity, which may only create transcripts." }
+		},
+		"controlPrincipalId": {
+			"type": "string",
+			"metadata": { "description": "The object id of control's managed identity, which reads a transcript only for a permitted, recorded read." }
+		},
+		"location": {
+			"type": "string",
+			"defaultValue": "[resourceGroup().location]"
+		},
+		"accountingRetentionDays": {
+			"type": "int",
+			"defaultValue": 2557,
+			"minValue": 1,
+			"maxValue": 146000,
+			"metadata": { "description": "audit.accounting_retention_days. The Live step in dev deploys 1." }
+		},
+		"generalRetentionDays": {
+			"type": "int",
+			"defaultValue": 365,
+			"minValue": 1,
+			"maxValue": 146000,
+			"metadata": { "description": "audit.general_retention_days, for the general chain and the Activity Log export. The Live step in dev deploys 1." }
+		},
+		"transcriptRetentionDays": {
+			"type": "int",
+			"defaultValue": 30,
+			"minValue": 1,
+			"maxValue": 146000,
+			"metadata": { "description": "audit.transcript_retention_days, every transcript version's default retention. The Live step in dev deploys 1." }
+		}
+	},
+	"variables": {
+		"audit": "[concat('audit', uniqueString(resourceGroup().id))]",
+		"transcripts": "[concat('transcripts', uniqueString(resourceGroup().id))]",
+		"workspace": "audit-logs",
+		"identity": "audit-job",
+		"trail": [
+			{ "name": "accounting", "days": "[parameters('accountingRetentionDays')]", "appends": false },
+			{ "name": "general", "days": "[parameters('generalRetentionDays')]", "appends": false },
+			{ "name": "insights-activity-logs", "days": "[parameters('generalRetentionDays')]", "appends": true }
+		],
+		"createOnly": "[guid(resourceGroup().id, 'theoffice-audit-create-only')]",
+		"keeper": "[guid(resourceGroup().id, 'theoffice-audit-transcript-keeper')]",
+		"blobDataReader": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')]",
+		"query": "StorageBlobLogs\n| where OperationName == \"PutBlob\" and StatusText == \"Success\"\n| extend key = trim(@'[\"/]+', ObjectKey)\n| parse key with account \"/\" container \"/\" blob\n| where container in (\"accounting\", \"general\") and blob startswith \"breaks/\"\n| project TimeGenerated, container, blob"
+	},
+	"resources": [
+		{
+			"type": "Microsoft.OperationalInsights/workspaces",
+			"apiVersion": "2023-09-01",
+			"name": "[variables('workspace')]",
+			"location": "[parameters('location')]",
+			"properties": {
+				"sku": { "name": "PerGB2018" },
+				"retentionInDays": 30
+			}
+		},
+		{
+			"type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+			"apiVersion": "2023-01-31",
+			"name": "[variables('identity')]",
+			"location": "[parameters('location')]"
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts",
+			"apiVersion": "2023-05-01",
+			"name": "[variables('audit')]",
+			"location": "[parameters('location')]",
+			"kind": "StorageV2",
+			"sku": { "name": "Standard_LRS" },
+			"properties": {
+				"allowSharedKeyAccess": false,
+				"allowBlobPublicAccess": false,
+				"minimumTlsVersion": "TLS1_2",
+				"supportsHttpsTrafficOnly": true
+			}
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+			"apiVersion": "2023-05-01",
+			"name": "[format('{0}/default/{1}', variables('audit'), variables('trail')[copyIndex()].name)]",
+			"copy": { "name": "trailContainers", "count": 3 },
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('audit'))]"],
+			"properties": { "publicAccess": "None" }
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/blobServices/containers/immutabilityPolicies",
+			"apiVersion": "2023-05-01",
+			"name": "[format('{0}/default/{1}/default', variables('audit'), variables('trail')[copyIndex()].name)]",
+			"copy": { "name": "trailPolicies", "count": 3 },
+			"dependsOn": ["trailContainers"],
+			"properties": {
+				"immutabilityPeriodSinceCreationInDays": "[variables('trail')[copyIndex()].days]",
+				"allowProtectedAppendWrites": "[variables('trail')[copyIndex()].appends]"
+			}
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts",
+			"apiVersion": "2023-05-01",
+			"name": "[variables('transcripts')]",
+			"location": "[parameters('location')]",
+			"kind": "StorageV2",
+			"sku": { "name": "Standard_LRS" },
+			"properties": {
+				"allowSharedKeyAccess": false,
+				"allowBlobPublicAccess": false,
+				"minimumTlsVersion": "TLS1_2",
+				"supportsHttpsTrafficOnly": true,
+				"immutableStorageWithVersioning": {
+					"enabled": true,
+					"immutabilityPolicy": {
+						"immutabilityPeriodSinceCreationInDays": "[parameters('transcriptRetentionDays')]",
+						"state": "Unlocked",
+						"allowProtectedAppendWrites": false
+					}
+				}
+			}
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/blobServices",
+			"apiVersion": "2023-05-01",
+			"name": "[format('{0}/default', variables('transcripts'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('transcripts'))]"],
+			"properties": { "isVersioningEnabled": true }
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+			"apiVersion": "2023-05-01",
+			"name": "[format('{0}/default/runs', variables('transcripts'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('transcripts'), 'default')]"],
+			"properties": { "publicAccess": "None" }
+		},
+		{
+			"type": "Microsoft.Authorization/roleDefinitions",
+			"apiVersion": "2022-04-01",
+			"name": "[variables('createOnly')]",
+			"properties": {
+				"roleName": "TheOffice audit create-only",
+				"description": "Read blobs and create new ones. No blobs/write, so no overwrite; no delete.",
+				"type": "CustomRole",
+				"assignableScopes": ["[resourceGroup().id]"],
+				"permissions": [
+					{
+						"actions": [],
+						"notActions": [],
+						"dataActions": ["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read", "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action"],
+						"notDataActions": []
+					}
+				]
+			}
+		},
+		{
+			"type": "Microsoft.Authorization/roleDefinitions",
+			"apiVersion": "2022-04-01",
+			"name": "[variables('keeper')]",
+			"properties": {
+				"roleName": "TheOffice audit transcript keeper",
+				"description": "Set and clear legal holds on transcript versions and delete them once their retention ends. No blobs/write and no blobs/add/action, so it cannot write a transcript.",
+				"type": "CustomRole",
+				"assignableScopes": ["[resourceGroup().id]"],
+				"permissions": [
+					{
+						"actions": ["Microsoft.Storage/storageAccounts/blobServices/containers/read", "Microsoft.Storage/storageAccounts/blobServices/containers/write"],
+						"notActions": [],
+						"dataActions": [
+							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete",
+							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action",
+							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action"
+						],
+						"notDataActions": []
+					}
+				]
+			}
+		},
+		{
+			"type": "Microsoft.Authorization/roleAssignments",
+			"apiVersion": "2022-04-01",
+			"name": "[guid(resourceGroup().id, 'audit-job', variables('trail')[copyIndex()].name)]",
+			"copy": { "name": "jobOnTrail", "count": 3 },
+			"scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/default/containers/{1}', variables('audit'), variables('trail')[copyIndex()].name)]",
+			"dependsOn": ["trailContainers", "[resourceId('Microsoft.Authorization/roleDefinitions', variables('createOnly'))]", "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity'))]"],
+			"properties": {
+				"roleDefinitionId": "[if(variables('trail')[copyIndex()].appends, variables('blobDataReader'), resourceId('Microsoft.Authorization/roleDefinitions', variables('createOnly')))]",
+				"principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')), '2023-01-31').principalId]",
+				"principalType": "ServicePrincipal"
+			}
+		},
+		{
+			"type": "Microsoft.Authorization/roleAssignments",
+			"apiVersion": "2022-04-01",
+			"name": "[guid(resourceGroup().id, 'audit-job', 'runs')]",
+			"scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/default/containers/runs', variables('transcripts'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('transcripts'), 'default', 'runs')]", "[resourceId('Microsoft.Authorization/roleDefinitions', variables('keeper'))]", "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity'))]"],
+			"properties": {
+				"roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', variables('keeper'))]",
+				"principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')), '2023-01-31').principalId]",
+				"principalType": "ServicePrincipal"
+			}
+		},
+		{
+			"type": "Microsoft.Authorization/roleAssignments",
+			"apiVersion": "2022-04-01",
+			"name": "[guid(resourceGroup().id, 'runner', 'runs', parameters('runnerPrincipalId'))]",
+			"scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/default/containers/runs', variables('transcripts'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('transcripts'), 'default', 'runs')]", "[resourceId('Microsoft.Authorization/roleDefinitions', variables('createOnly'))]"],
+			"properties": {
+				"roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', variables('createOnly'))]",
+				"principalId": "[parameters('runnerPrincipalId')]",
+				"principalType": "ServicePrincipal"
+			}
+		},
+		{
+			"type": "Microsoft.Authorization/roleAssignments",
+			"apiVersion": "2022-04-01",
+			"name": "[guid(resourceGroup().id, 'control', 'runs', parameters('controlPrincipalId'))]",
+			"scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/default/containers/runs', variables('transcripts'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('transcripts'), 'default', 'runs')]"],
+			"properties": {
+				"roleDefinitionId": "[variables('blobDataReader')]",
+				"principalId": "[parameters('controlPrincipalId')]",
+				"principalType": "ServicePrincipal"
+			}
+		},
+		{
+			"type": "Microsoft.Insights/diagnosticSettings",
+			"apiVersion": "2021-05-01-preview",
+			"name": "audit-writes",
+			"scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/default', variables('audit'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('audit'))]", "[resourceId('Microsoft.OperationalInsights/workspaces', variables('workspace'))]"],
+			"properties": {
+				"workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('workspace'))]",
+				"logs": [{ "category": "StorageWrite", "enabled": true }]
+			}
+		},
+		{
+			"type": "Microsoft.Insights/actionGroups",
+			"apiVersion": "2023-01-01",
+			"name": "audit-owner",
+			"location": "Global",
+			"properties": {
+				"groupShortName": "audit",
+				"enabled": true,
+				"emailReceivers": [{ "name": "owner", "emailAddress": "[parameters('ownerEmail')]", "useCommonAlertSchema": true }]
+			}
+		},
+		{
+			"type": "Microsoft.Insights/scheduledQueryRules",
+			"apiVersion": "2023-12-01",
+			"name": "audit-chain-broken",
+			"location": "[parameters('location')]",
+			"dependsOn": ["[resourceId('Microsoft.OperationalInsights/workspaces', variables('workspace'))]", "[resourceId('Microsoft.Insights/actionGroups', 'audit-owner')]"],
+			"properties": {
+				"displayName": "TheOffice audit chain broken",
+				"description": "The audit job found the trail broken and wrote a breaks/ marker before it recorded audit.chain_broken. The marker's name gives the chain, the seq and the reason.",
+				"severity": 0,
+				"enabled": true,
+				"scopes": ["[resourceId('Microsoft.OperationalInsights/workspaces', variables('workspace'))]"],
+				"evaluationFrequency": "PT15M",
+				"windowSize": "PT15M",
+				"autoMitigate": true,
+				"criteria": {
+					"allOf": [
+						{
+							"query": "[variables('query')]",
+							"timeAggregation": "Count",
+							"dimensions": [{ "name": "blob", "operator": "Include", "values": ["*"] }],
+							"operator": "GreaterThan",
+							"threshold": 0,
+							"failingPeriods": { "numberOfEvaluationPeriods": 1, "minFailingPeriodsToAlert": 1 }
+						}
+					]
+				},
+				"actions": { "actionGroups": ["[resourceId('Microsoft.Insights/actionGroups', 'audit-owner')]"] }
+			}
+		},
+		{
+			"type": "Microsoft.Authorization/locks",
+			"apiVersion": "2020-05-01",
+			"name": "audit-no-delete",
+			"dependsOn": ["[resourceId('Microsoft.Insights/scheduledQueryRules', 'audit-chain-broken')]", "audit-writes", "trailPolicies", "jobOnTrail"],
+			"properties": {
+				"level": "CanNotDelete",
+				"notes": "The audit store. Only the operator removes this lock, by the teardown in infra/audit/README.md, and a locked immutability policy keeps the accounts whatever the lock says."
+			}
+		}
+	],
+	"outputs": {
+		"auditAccount": { "type": "string", "value": "[format('https://{0}.blob.core.windows.net', variables('audit'))]" },
+		"auditAccountId": { "type": "string", "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('audit'))]" },
+		"transcriptsAccount": { "type": "string", "value": "[format('https://{0}.blob.core.windows.net', variables('transcripts'))]" },
+		"jobClientId": { "type": "string", "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')), '2023-01-31').clientId]" }
+	}
+}

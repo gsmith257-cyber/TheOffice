@@ -7,13 +7,14 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export const CONTAINERS = ["accounting", "general", "activity", "runs"] as const;
+// The Activity Log export names its own container, insights-activity-logs (infra/audit/README.md).
+export const CONTAINERS = ["accounting", "general", "insights-activity-logs", "runs"] as const;
 export type Container = (typeof CONTAINERS)[number];
 export type Retention = Record<Container, number>;
 
 // The policy keys each container's retention comes from.
 export function retentionOf(audit: { accounting_retention_days: number; general_retention_days: number; transcript_retention_days: number }): Retention {
-	return { accounting: audit.accounting_retention_days, general: audit.general_retention_days, activity: audit.general_retention_days, runs: audit.transcript_retention_days };
+	return { accounting: audit.accounting_retention_days, general: audit.general_retention_days, "insights-activity-logs": audit.general_retention_days, runs: audit.transcript_retention_days };
 }
 
 export type BlobInfo = { name: string; created_at: string; legal_hold: boolean };

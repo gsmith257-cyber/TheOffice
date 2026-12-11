@@ -15,6 +15,10 @@ export type Ctx = { db: pg.Pool; store: BlobStore; entity: string };
 const pad = (n: number) => String(n).padStart(12, "0");
 export const segmentName = (chain: Chain, from: number, to: number) => `segments/${chain}/${pad(from)}-${pad(to)}.json`;
 export const checkpointName = (seq: number) => `checkpoints/general/${pad(seq)}.json`;
+// The marker a break leaves in its chain's container. infra/audit/main.json's alert rule fires on its Put Blob and emails
+// the owner through the job's own action group, so the owner hears of a break even when control is what broke.
+export const BREAKS = "breaks/";
+export const breakName = (chain: Chain, br: Break) => `${BREAKS}${chain}/${pad(br.seq)}-${br.reason}.json`;
 // Each chain's segments go to its own container; the general chain's checkpoints go to the accounting container.
 const containerOf = (chain: Chain): Container => chain;
 
@@ -169,8 +173,10 @@ export async function verifyAll(ctx: Ctx): Promise<Verdict[]> {
 		} finally {
 			c.release();
 		}
-		if (verdict.break) await append(ctx.db, ctx.entity, "audit.chain_broken", { chain, seq: verdict.break.seq, reason: verdict.break.reason });
-		else await append(ctx.db, ctx.entity, "audit.verified", { chain, head_seq: verdict.head_seq, checkpoint_seq: verdict.checkpoint_seq });
+		if (verdict.break) {
+			await createOnce(ctx.store, containerOf(chain), breakName(chain, verdict.break), Buffer.from(canonical({ chain, seq: verdict.break.seq, reason: verdict.break.reason })));
+			await append(ctx.db, ctx.entity, "audit.chain_broken", { chain, seq: verdict.break.seq, reason: verdict.break.reason });
+		} else await append(ctx.db, ctx.entity, "audit.verified", { chain, head_seq: verdict.head_seq, checkpoint_seq: verdict.checkpoint_seq });
 		out.push(verdict);
 	}
 	return out;

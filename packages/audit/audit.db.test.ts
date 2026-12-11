@@ -9,7 +9,7 @@ import { newId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { refusal, type Scratch, scratch } from "./fixture.ts";
 import { Refused } from "./store.ts";
-import { dbLog, segmentName, verifyAll, writeSegments } from "./trail.ts";
+import { breakName, dbLog, segmentName, verifyAll, writeSegments } from "./trail.ts";
 import { blobTranscripts, purgeTranscripts, readTranscript, recordHold, recordRelease, transcriptName } from "./transcripts.ts";
 
 let s: Scratch;
@@ -88,6 +88,7 @@ test("each tampering case of spec/audit/check.ts, made in the database, is caugh
 		else assert.deepEqual(br, { seq, reason }, name);
 		const recorded = (await s.admin.query("select payload from event where type = 'audit.chain_broken' order by seq desc limit 1")).rows[0].payload;
 		assert.deepEqual(recorded, { chain: "accounting", seq: br!.seq, reason: br!.reason }, `${name}: the break is recorded`);
+		assert.ok(await s.store.get("accounting", breakName("accounting", br!)), `${name}: the marker the owner's alert watches is written`);
 	}
 	await rewrite(log);
 	// The known blind spot: a rewrite after the last segment passes, and the next segment anchors it.

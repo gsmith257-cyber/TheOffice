@@ -12,7 +12,7 @@ const refused = async (p: Promise<unknown>, code: string) => assert.rejects(p, (
 test("a blob is created once, deleted only after its container's retention, never under a legal hold, and the account stays while any is protected", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "audit-store-"));
 	let now = new Date("2026-12-01T00:00:00Z");
-	const store = fileStore(dir, { accounting: 2557, general: 365, activity: 365, runs: 30 }, () => now);
+	const store = fileStore(dir, { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 }, () => now);
 	try {
 		await store.create("general", "segments/general/000000000001-000000000005.json", Buffer.from("a"));
 		await refused(store.create("general", "segments/general/000000000001-000000000005.json", Buffer.from("b")), "exists");

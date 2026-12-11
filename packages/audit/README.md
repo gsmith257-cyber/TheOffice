@@ -4,7 +4,7 @@
 
 | File | Does |
 |---|---|
-| `job.ts` | the entry: `node packages/audit/job.ts segments\|verify\|reconcile\|purge`, one scheduled run each, under one advisory lock. It prints a JSON line per outcome; `audit.chain_broken` is the line the job's alert rule matches. |
+| `job.ts` | the entry: `node packages/audit/job.ts segments\|verify\|reconcile\|purge`, one scheduled run each, under one advisory lock. It prints a JSON line per outcome. |
 | `trail.ts` | segments, verification and the general chain's purge |
 | `verify.ts` | `spec/audit/chain.ts`'s `verify`, read in pages from the database and the store |
 | `store.ts` | the storage port, `fileStore` (the fake that enforces the immutability policy) and `azureStore` (Blob REST, proven only by the Live step) |
@@ -17,7 +17,8 @@
 |---|---|---|
 | segment | `segments/<chain>/<from>-<to>.json` (12-digit seqs) in the chain's container: the canonical JSON of `{ from_seq, to_seq, head_hash, events }` | every `audit.segment_minutes`: every event after the chain's last segment, up to its head. `audit.segment_written` records it. A run that stopped after the blob and before the record finds the blob by its first seq and records it. |
 | checkpoint | `checkpoints/general/<seq>.json` in the accounting container: `{ chain, seq, hash }`, the head of the last purged general segment | by the purge, before `purge_general_events()` stores the same one in `chain_checkpoint` |
-| verdict | `audit.verified` `{ chain, head_seq, checkpoint_seq }` or `audit.chain_broken` `{ chain, seq, reason }` | every `audit.verify_interval_hours`, from the anchored checkpoint, in one snapshot. A database checkpoint that differs from the anchored one is `checkpoint_mismatch`. |
+| verdict | `audit.verified` `{ chain, head_seq, checkpoint_seq }` or `audit.chain_broken` `{ chain, seq, reason }` | every `audit.verify_interval_hours`, from the anchored checkpoint, in one snapshot. A database checkpoint that differs from the anchored one is `checkpoint_mismatch`, unless the database is one purge behind and still holds the anchored head. |
+| break marker | `breaks/<chain>/<seq>-<reason>.json` in the chain's container | before `audit.chain_broken`, once per distinct break. `infra/audit/`'s alert emails the owner on its Put Blob. |
 | transcript | `transcripts/<run>.jsonl` in `runs` | by the runner, once, when the run finishes |
 | hold | `transcript.held` `{ run, hold, reason }` and `transcript.released` `{ run, hold }`, both `control`'s | a transcript is held while any hold on it has no release; the job sets and clears the blob's legal hold to match |
 
