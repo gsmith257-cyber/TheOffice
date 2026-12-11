@@ -51,7 +51,31 @@ test("Result: the console shows each chain's head, last segment and last verific
 	assert.match(page, new RegExp(`seq ${head.seq} <code class="hash">${String(head.hash).slice(0, 16)}</code>`), "the accounting chain's head");
 	assert.match(page, new RegExp(`seq ${segment.from_seq} to ${segment.to_seq},`), "its last segment");
 	assert.equal((page.match(/<span class="pill ok">Verified<\/span>/g) ?? []).length, 2, "each chain's last verification");
-	assert.match(page, /<code>stripe:ch_console_a<\/code><\/th><td>processor<\/td><td>charge<\/td>/, "the open unexplained effect");
+	assert.match(page, /<code>stripe:ch_console_a<\/code><\/th><td data-label="Connector">processor<\/td><td data-label="Effect">charge<\/td><td data-label="Reported">/, "the open unexplained effect, each cell naming its column for the narrow layout");
+});
+
+test("a broken chain's banner says the owner was alerted and that no hold is placed yet, and each run's cells name their columns", async () => {
+	const ctx = { db: job, store: fileStore(dir, { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 }), entity: w.entity };
+	await writeSegments(ctx);
+	const first = Number((await w.s.admin.query("select min(seq) as m from event where chain = 'general'")).rows[0].m);
+	const t = await w.s.admin.connect();
+	try {
+		await t.query("begin");
+		await t.query("set local session_replication_role = replica");
+		await t.query(`update event set payload = payload || '{"x": 1}' where chain = 'general' and seq = $1`, [first]);
+		await t.query("commit");
+	} finally {
+		t.release();
+	}
+	await verifyAll(ctx);
+	const run = newId("agent_run");
+	await w.s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, (select id from role limit 1), $2, now(), $3)", [run, w.entity, "a".repeat(64)]);
+	const c = client(w.base);
+	await c.signIn();
+	const page = (await c.get("/audit")).html;
+	assert.match(page, new RegExp(`<p class="banner refused" role="alert">The general chain is broken at seq ${first}\\. You were alerted\\. No hold is placed yet, so new commitments are not paused\\.</p>`));
+	assert.doesNotMatch(page, /wait for your release/, "the banner claims no hold");
+	assert.match(page, new RegExp(`<code>${run}</code></th><td data-label="Finished">`), "the run's cells name their columns");
 });
 
 test("a transcript read from the console records transcript.viewed first, and a refused read shows and records nothing", async () => {

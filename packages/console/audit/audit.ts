@@ -77,18 +77,18 @@ export function auditPage(v: AuditView, csrf: string): Html {
 	const broken = v.open.broken;
 	const effects = v.open.unexplained;
 	return h`<p class="meta">The audit job anchors each chain in write-once storage and checks it every day. A break or an effect the trail does not explain stays here until it is answered.</p>
-${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}Commitments wait for your release.</p>` : ""}
+${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}You were alerted. No hold is placed yet, so new commitments are not paused.</p>` : ""}
 <div class="audit-chains">${v.chains.map(chainPanel)}</div>
 <section class="panel" aria-labelledby="unexplained"><h2 id="unexplained">Unexplained effects</h2>
 ${effects.length
-	? h`<div class="table-wrap"><table><thead><tr><th scope="col">Provider reference</th><th scope="col">Connector</th><th scope="col">Effect</th><th scope="col">Reported</th></tr></thead><tbody>
-${effects.map((e) => h`<tr><th scope="row"><code>${e.ref}</code></th><td>${e.connector}</td><td>${e.kind}</td><td>${when(new Date(e.at).toISOString())}</td></tr>`)}</tbody></table></div>`
+	? h`<div class="table-wrap"><table class="audit-effects"><thead><tr><th scope="col">Provider reference</th><th scope="col">Connector</th><th scope="col">Effect</th><th scope="col">Reported</th></tr></thead><tbody>
+${effects.map((e) => h`<tr><th scope="row"><code>${e.ref}</code></th><td data-label="Connector">${e.connector}</td><td data-label="Effect">${e.kind}</td><td data-label="Reported">${when(new Date(e.at).toISOString())}</td></tr>`)}</tbody></table></div>`
 	: h`<p class="empty">None open. Every provider effect read so far matches the trail.</p>`}</section>
 <section class="panel" aria-labelledby="transcripts"><h2 id="transcripts">Agent transcripts</h2>
 <p class="meta">Reading one is recorded in the trail with your reason. Transcripts hold customer data and are kept only for their retention, unless a hold keeps them longer.</p>
 ${v.runs.length
-	? h`<div class="table-wrap"><table><thead><tr><th scope="col">Run</th><th scope="col">Finished</th><th scope="col">Read</th></tr></thead><tbody>
-${v.runs.map((r) => h`<tr><th scope="row"><code>${r.run}</code></th><td>${r.finished_at ? when(r.finished_at) : h`<span class="sub">running</span>`}</td><td>${r.sha256 ? h`<form method="post" action="/audit/transcript" class="inline"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="run" value="${r.run}"><label>Reason <input name="reason" required maxlength="200"></label><button type="submit">Read</button></form>` : h`<span class="sub">no transcript</span>`}</td></tr>`)}</tbody></table></div>`
+	? h`<div class="table-wrap"><table class="audit-runs"><thead><tr><th scope="col">Run</th><th scope="col">Finished</th><th scope="col">Read</th></tr></thead><tbody>
+${v.runs.map((r) => h`<tr><th scope="row"><code>${r.run}</code></th><td data-label="Finished">${r.finished_at ? when(r.finished_at) : h`<span class="sub">running</span>`}</td><td class="read">${r.sha256 ? h`<form method="post" action="/audit/transcript" class="inline"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="run" value="${r.run}"><label>Reason <input name="reason" required maxlength="200"></label><button type="submit">Read</button></form>` : h`<span class="sub">no transcript</span>`}</td></tr>`)}</tbody></table></div>`
 	: h`<p class="empty">No agent runs yet.</p>`}</section>`;
 }
 
