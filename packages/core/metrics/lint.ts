@@ -7,11 +7,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Each rule runs over a whole file, so SQL split across lines and schema-qualified names are caught too.
 const RULES: [RegExp, string][] = [
-	[/\bmetric_reading\b/, "names metric_reading"],
-	[/\b(from|join)\s+metric\b(?!_)/i, "reads the metric table"],
-	[/\bprocessor_event\b/, "reads processor_event, a metric source"],
-	[/\b(from|join)\s+(posting|journal_entry)\b/i, "reads the ledger, a metric source"],
+	[/\bmetric_reading\b/g, "names metric_reading"],
+	[/\b(from|join)\s+(public\s*\.\s*)?metric\b(?!_)/gi, "reads the metric table"],
+	[/\bprocessor_event\b/g, "reads processor_event, a metric source"],
+	[/\b(from|join)\s+(public\s*\.\s*)?(posting|journal_entry)\b/gi, "reads the ledger, a metric source"],
 ];
 const NOT_CONSOLE = /(\.test\.ts|fixture\.ts|harness\.ts|fake-[a-z-]+\.ts|perf\.ts|\.live\.ts)$|(^|\/)live\//;
 
@@ -19,9 +20,9 @@ export function lintMetricReads(files: readonly { path: string; text: string }[]
 	const out: string[] = [];
 	for (const f of files) {
 		if (NOT_CONSOLE.test(f.path)) continue;
-		f.text.split("\n").forEach((line, i) => {
-			for (const [re, what] of RULES) if (re.test(line)) out.push(`${f.path}:${i + 1}: ${what}; read metrics through packages/core/metrics (G-44)`);
-		});
+		for (const [re, what] of RULES) {
+			for (const m of f.text.matchAll(re)) out.push(`${f.path}:${f.text.slice(0, m.index).split("\n").length}: ${what}; read metrics through packages/core/metrics (G-44)`);
+		}
 	}
 	return out;
 }
@@ -35,7 +36,16 @@ export function consoleFiles(root = join(repo, "packages/console")): { path: str
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	if (process.argv.includes("--self-test")) {
-		const plants = ["select value from metric_reading", "select name from metric where x", "join processor_event e on", "from posting p join x", "select * from journal_entry"];
+		const plants = [
+			"select value from metric_reading",
+			"select name from metric where x",
+			"join processor_event e on",
+			"from posting p join x",
+			"select * from journal_entry",
+			"select 1 from public.posting limit 1",
+			"select name\n\tfrom\n\t\tpublic.metric where x",
+			"select amount_cents\n\tfrom\n\t\tjournal_entry",
+		];
 		const missed = plants.filter((t) => lintMetricReads([{ path: "packages/console/read.ts", text: t }]).length === 0);
 		const spared = lintMetricReads([{ path: "packages/console/board/board.db.test.ts", text: plants[0]! }, { path: "packages/console/read.ts", text: "select metric from key_result" }]);
 		if (missed.length || spared.length) {

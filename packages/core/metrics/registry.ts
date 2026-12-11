@@ -91,7 +91,9 @@ export const METRICS: readonly MetricDef[] = [
 		definition: "net revenue after refunds and discounts, minus attributable delivery, payment fees, acquisition and inference",
 		denominator: "none. It is a sum. Per-subscriber variants divide by active subscribers.",
 		window: "a sufficiently sampled window, as defined in research, or the range asked for",
-		inclusion: "settled ledger postings with this business dimension on 4000, 4900, 5000 Fulfillment, 5100 Payment fees, 5200 Acquisition and 5300 Inference",
+		// Spec 12's example definition also subtracts support. The chart of accounts has no support account yet, so support
+		// costs are not in it until one exists.
+		inclusion: "settled ledger postings with this business dimension on 4000, 4900, 5000 Fulfillment, 5100 Payment fees, 5200 Acquisition and 5300 Inference; support has no ledger account yet",
 		source: "ledger",
 		freshness: "as of the last reconciliation. Shown with its age.",
 		owner: OWNER,

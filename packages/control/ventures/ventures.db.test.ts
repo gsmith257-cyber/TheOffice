@@ -399,7 +399,7 @@ test("G-44: the data dictionary fills the metric table, and a snapshot stores ea
 	const biz = await venture("operating");
 	const con = await connector(biz);
 	for (let i = 0; i < 4; i++) await sale(con, biz, ago(5 - i), i === 0);
-	const readings = await v.snapshot({ entity: w.entity, business: biz, at: ago(0) });
+	const readings = (await v.snapshot({ entity: w.entity, business: biz, at: ago(0) })) as { metric: string; value: number }[];
 	assert.deepEqual(readings.map((r) => [r.metric, r.value]), [["venture.orders", 4], ["venture.refunded_orders", 1], ["venture.refund_rate_bps", 2500], ["venture.net_revenue", 0], ["venture.contribution", 0]]);
 	assert.equal((await s.admin.query("select count(*)::int as n from metric_reading where business = $1", [biz])).rows[0].n, 5);
 });

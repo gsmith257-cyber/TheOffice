@@ -281,10 +281,13 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	async function syncRegistry(): Promise<void> {
 		for (const m of METRICS) await pool.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [m.name, m.definition]);
 	}
-	async function snapshot(x: { entity: LegalEntityId; business: BusinessId; at: string }): Promise<Reading[]> {
-		const readings = await readMetrics(pool, x, x.at);
-		for (const r of readings) await pool.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [r.metric, x.entity, x.business, r.value, x.at]);
-		return readings;
+	// One transaction, so a key result never reads half a snapshot.
+	function snapshot(x: { entity: LegalEntityId; business: BusinessId; at: string }): Promise<Reading[] | Refusal> {
+		return tx(async (c) => {
+			const readings = await readMetrics(c, x, x.at);
+			for (const r of readings) await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [r.metric, x.entity, x.business, r.value, x.at]);
+			return readings;
+		});
 	}
 
 	return { move, evaluate, authorizeRecovery, ownerCapital, syncRegistry, snapshot };
