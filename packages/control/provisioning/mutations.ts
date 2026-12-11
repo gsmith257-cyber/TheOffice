@@ -76,7 +76,7 @@ const all: Mutation[] = [
 	{ name: "teardown leaves an open owner exception in the batch", file: CONTROL, from: 'if (!(await c.query("update owner_exception set cleared_at = $2 where id = $1 and cleared_at is null", [s.owner_exception, r.at])).rowCount) continue;', to: "continue;" },
 	{ name: "teardown never sees a purchase decided since its last run", file: CONTROL, from: "\t\tawait advance({ plan: r.plan, at: r.at });\n\t\tconst waiting", to: "\t\tconst waiting" },
 	// Who acts: the GM accepts, a step's or a subscription's accountable role starts it or reports its use.
-	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!accountable.rowCount) return refuse("not_accountable");', to: "" },
+	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business))) return refuse("not_accountable");', to: "" },
 	{ name: "a retried accept stores a second plan", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored && !stored.same) return null;" },
 	{ name: "another plan under a taken label replaces nothing and is accepted", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored) return stored.id;" },
 	{ name: "any role starts a step", file: CONTROL, from: 'if (by !== s.owner_role) return refuse("not_accountable");\n\t\treturn { ok: true, value: { p, s, def } };', to: "return { ok: true, value: { p, s, def } };" },
@@ -84,8 +84,27 @@ const all: Mutation[] = [
 	// Subscriptions bought outside a plan are registered by the daily review.
 	{ name: "a subscription bought outside a plan is never registered", file: CONTROL, from: "registered: await registerOffPlan(r.at, today),", to: "registered: [] as string[]," },
 	{ name: "hosting bought outside a plan is cancelled when nobody decides", file: CONTROL, from: 'const onNoDecision = MAY_RENEW.includes(kind) ? "renew" : "cancel";', to: 'const onNoDecision = "cancel";' },
-	{ name: "an off-plan term runs from the day it registers", file: CONTROL, from: "at, addMonths(s.first_day, k * term), today]", to: "at, addMonths(today, term), today]" },
+	{ name: "an off-plan term runs from the day it registers", file: CONTROL, from: "at, renewsAfter(s.first_day, s.min_term_months, today), today]", to: "at, addMonths(today, termMonths(s.min_term_months)), today]" },
 	{ name: "any role reports a subscription's use", file: CONTROL, from: 'if (r.by !== s.owner_role) return refuse("not_accountable");\n\t\tawait pool.query("update subscription set last_used_on', to: 'await pool.query("update subscription set last_used_on' },
+	// v2 re-verifier plants: the term boundary, the deadline day and its time zone, off-plan defaults, accept's scope.
+	{ name: "W1 treasury keeps one month into the next term", file: "packages/control/treasury/treasury.ts", from: "(extract(day from a) > 0)::int", to: "(extract(day from a) >= 0)::int" },
+	{ name: "W2 a term that ends a day past a month boundary drops its partial month", file: "packages/control/treasury/treasury.ts", from: "(extract(day from a) > 0)::int", to: "0" },
+	{ name: "W3 the default cancellation counts as given on the review day", file: CONTROL, from: '"cancel", null, r.at, addDays(today, -1));', to: '"cancel", null, r.at, today);' },
+	{ name: "W4 a decision's day is its UTC day, not the control plane's", file: CONTROL, from: "const day = (at: Instant) => dayOf(Date.parse(at), tz);", to: "const day = (at: Instant) => at.slice(0, 10);" },
+	{ name: "W5 a review task is due at UTC midnight, not local", file: CONTROL, from: 'deadline: new Date(zoned(addDays(on, 1), "00:00", tz)).toISOString()', to: "deadline: `${addDays(on, 1)}T00:00:00.000Z`" },
+	{ name: "W6 a domain bought outside a plan registers as hosting", file: CONTROL, from: "exists (select from jsonb_array_elements(x.body -> 'resources') e where e ->> 'id' ilike '%/providers/Microsoft.DomainRegistration/domains/%') as domain", to: "false as domain" },
+	{ name: "W7 the review registers a started step's own subscription with defaults", file: CONTROL, from: "exists (select from provisioning_step p where p.action_request = q.id or p.change_plan = q.action ->> 'plan')", to: "false" },
+	{ name: "W8 an off-plan subscription first reviewed on its renewal day renews that day", file: CONTROL, from: "while (addMonths(firstDay, k * term) <= today) k++;", to: "while (addMonths(firstDay, k * term) < today) k++;" },
+	{ name: "W9 a retried company plan is not found", file: CONTROL, from: "where entity = $1 and business is not distinct from $2 and label = $3", to: "where entity = $1 and business = $2 and label = $3" },
+	{ name: "W10 another venture's GM accepts the plan", file: CONTROL, from: 'and name = $2 and business is not distinct from $3", [by,', to: 'and name = $2 and (business is not distinct from $3 or business is not null)", [by,' },
+	{ name: "W12 an idle cancel task opened on the deadline day is due in a week", file: CONTROL, from: "const deadline = notice >= today ? notice : addDays(today, 7);", to: "const deadline = notice > today ? notice : addDays(today, 7);" },
+	// f4: a purchase names its plan step, every term runs from its first month, off-plan purchases, teardown's caller.
+	{ name: "the review registers a pending step's purchase with defaults", file: CONTROL, from: "or exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where", to: "or false and exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where" },
+	{ name: "a purchase step starts with a request for another step", file: CONTROL, from: " || named?.plan !== p.id || named?.step !== s.step", to: "" },
+	{ name: "a purchase draft keeps an optional field it left out", file: "packages/core/authority/action.ts", from: "if (v.value !== undefined) out[k] = v.value;", to: "out[k] = v.value;" },
+	{ name: "a step's term starts on the day it registers", file: CONTROL, from: "renewsAfter(await firstDayOf(c, sub), step.min_term_months, today)", to: "addMonths(today, termMonths(step.min_term_months))" },
+	{ name: "an off-plan purchase opens no owner exception", file: CONTROL, from: "if (!s.change) {\n\t\t\t\t\tconst ox", to: "if (false) {\n\t\t\t\t\tconst ox" },
+	{ name: "any role tears a plan down", file: CONTROL, from: 'if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read.

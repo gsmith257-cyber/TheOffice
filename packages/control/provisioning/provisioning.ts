@@ -93,6 +93,11 @@ export function provisioning(cfg: Config) {
 	const stepOf = (p: Loaded, id: string): ProvisioningStep | undefined => p.body.steps.find((s) => s.id === id);
 	const states = (p: Loaded) => new Map([...p.steps].map(([k, v]) => [k, v.state]));
 
+	// Whether `by` answers for a plan: its business's GM, or the Platform lead for a company plan. Company roles name no
+	// entity, so the caller's own title decides, never a role looked up by title.
+	const answersFor = async (by: RoleId, business: BusinessId | null): Promise<boolean> =>
+		Boolean((await pool.query("select from role where id = $1 and name = $2 and business is not distinct from $3", [by, business ? "gm" : "platform_lead", business])).rowCount);
+
 	// G-74: a plan is stored only when it parses, every check passes, its business's GM sends it (the Platform lead for a
 	// company plan), and every step's role exists for the plan's business. Its owner exceptions then open at once if
 	// nothing holds them. A plan is unique by its business and label: a retry of the same plan returns the stored one.
@@ -104,9 +109,7 @@ export function provisioning(cfg: Config) {
 		if (problems.length) return refuse(problems[0]!.code, { problems });
 		const business = body.business === "company" ? null : (body.business as BusinessId);
 		if (business && !(await pool.query("select from business where id = $1 and entity = $2", [business, entity])).rowCount) return refuse("unknown_business");
-		// Company roles name no entity, so the caller's own title decides, never a role looked up by title.
-		const accountable = await pool.query("select from role where id = $1 and name = $2 and business is not distinct from $3", [r.by, business ? "gm" : "platform_lead", business]);
-		if (!accountable.rowCount) return refuse("not_accountable");
+		if (!(await answersFor(r.by, business))) return refuse("not_accountable");
 		const roles = new Map<string, RoleId>();
 		for (const title of new Set(body.steps.map((s) => s.owner_role.replaceAll("-", "_")))) {
 			if (!ROLE_TITLES.includes(title as RoleTitle)) return refuse("unknown_role");
@@ -436,6 +439,15 @@ export function provisioning(cfg: Config) {
 					[s.id, s.vendor, s.request, s.monthly_cents, s.change ? "api" : "billing_page", s.data, kind, onNoDecision, at, renewsAfter(s.first_day, s.min_term_months, today), today],
 				);
 				await append(c, "subscription.registered", s.business, { subscription: s.id, request: s.request, item_kind: kind, on_no_decision: onNoDecision, defaults: true });
+				// A change plan carries its data classes. A purchase's request carries none and no terms case, so the owner
+				// gets the license determination (04, the owner exceptions inbox): whether it is a license, under which
+				// terms, and which data classes it receives.
+				if (!s.change) {
+					const ox = newId("owner_exception") as OwnerExceptionId;
+					const act = `Subscription ${s.id} from ${s.vendor}, bought outside a plan by request ${s.request}, is registered as a tool with no data classes. Decide whether it is a license, under which terms case, and which data classes it receives; the GM cancels it if it may not run.`;
+					await c.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3, $4)", [ox, s.business, new Date(Date.parse(at) + WEEK_MS).toISOString(), act]);
+					await append(c, "owner.exception_opened", s.business, { owner_exception: ox, act, subscription: s.id });
+				}
 				registered.push(s.id);
 			});
 		return registered;
@@ -499,14 +511,15 @@ export function provisioning(cfg: Config) {
 		return out;
 	}
 
-	// The teardown at wind-down (18, Teardown), in reverse dependency order: a step comes down only after every step
-	// that needs it is down. Its subscription is cancelled, a change plan's resources leave through a removal plan, and
-	// a step that waits for the dispute window waits. A purchase whose request is undecided waits for its decision. Any
-	// other step's teardown is its role's act, which `tornDown` records. Run it again as removal plans apply, requests
-	// are decided and the window passes; it changes only what moved.
-	async function teardown(r: { plan: ProvisioningPlanId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; at: Instant }): Promise<Outcome<Record<string, string>>> {
+	// The teardown at wind-down (18, Teardown), run by the plan's GM, in reverse dependency order: a step comes down only
+	// after every step that needs it is down. Its subscription is cancelled, a change plan's resources leave through a
+	// removal plan, and a step that waits for the dispute window waits. A purchase whose request is undecided waits for
+	// its decision. Any other step's teardown is its role's act, which `tornDown` records. Run it again as removal plans
+	// apply, requests are decided and the window passes; it changes only what moved.
+	async function teardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; at: Instant }): Promise<Outcome<Record<string, string>>> {
 		const p0 = await load(pool, r.plan);
 		if (!p0) return refuse("unknown_plan");
+		if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");
 		if (!p0.business || (await pool.query("select state from business where id = $1", [p0.business])).rows[0]?.state !== "winding_down") return refuse("not_winding_down");
 		// The plan opens no owner exception from here on, and each one still open is withdrawn from the owner's batch: its
 		// step created nothing.
