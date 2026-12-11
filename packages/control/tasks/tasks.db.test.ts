@@ -506,6 +506,16 @@ async function role(business: string | null, name: string) {
 	await s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);
 	return id;
 }
+// A director's staffing pool on a route of its own, holding the ventures given, as the CEO sets it (06's staffing
+// allowances): the pool's row, and each venture's row naming the pool. moveTo moves a venture to another pool.
+async function pooled(director: string, ...ventures: string[]) {
+	const [route, ceo] = [`pool-${director.slice(-8).toLowerCase()}`, await role(null, "ceo")];
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'claude-code', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 0, $4, now())", [w.entity, route, director, ceo]);
+	for (const v of ventures) await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 0, $5, now())", [w.entity, route, v, director, ceo]);
+}
+const moveTo = async (director: string, venture: string) =>
+	s.admin.query("update staffing_allowance set pool = $1, set_by = $3 where business = $2 and holder = 'venture'", [director, venture, await role(null, "ceo")]);
 // A business's daily review recorded missed on `day` in the zone `tz`, at the time and deadline the loop plans for it
 // (G-33): local midnight, the first instant of G-33's day.
 function missedOn(business: string, day: string, tz = "UTC") {
@@ -1001,7 +1011,8 @@ test("N-a: two moves at once never close a loop, a move and a child insert at on
 test("per-role caps: a role's task past its daily or open-task cap is refused and goes to its supervisor; P0 and work no role creates open past them and still tell it", async () => {
 	const [x, gm, director, w1, w2] = [newId("business"), newId("role"), newId("role"), newId("role"), newId("role")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Capped Shop', 'operating')", [x, w.entity]);
-	await s.admin.query("insert into role values ($1, $5, 'gm'), ($2, $5, 'director'), ($3, $5, 'worker'), ($4, $5, 'worker')", [gm, director, w1, w2, x]);
+	await s.admin.query("insert into role values ($1, $5, 'gm'), ($2, null, 'director'), ($3, $5, 'worker'), ($4, $5, 'worker')", [gm, director, w1, w2, x]);
+	await pooled(director, x);
 	const caps = (o: Partial<ReturnType<typeof tcConfig>> = {}) => taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 3, open_tasks_per_role: 2 }, ...o });
 	const tc3 = caps();
 	const note = (owner: string, creator: string | null, priority: "P0" | "P2" = "P2", t = tc3) => t.open({ type: priority === "P0" ? "support.urgent" : "support.note", entity: w.entity, business: x, owner, creator, input: { business: x }, deadline: deadline(), priority });
@@ -1023,7 +1034,7 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 	// The GM has created 3 tasks today (the refused one does not count): its fourth is refused, and goes to the director
 	// over its business.
 	assert.equal(refusal(await note(w2, gm)), "fan_out_cap");
-	assert.deepEqual((await capped()).at(-1), { cap: "tasks_per_role_per_day", role: gm, task_type: "support.note", owner: w2, creator: gm, day, to: { title: "director", business: x } });
+	assert.deepEqual((await capped()).at(-1), { cap: "tasks_per_role_per_day", role: gm, task_type: "support.note", owner: w2, creator: gm, day, to: { title: "director", business: x, role: director } });
 	assert.equal((await capped()).length, 4, "one task.capped per refusal or exempt open");
 	// The day is the control plane's: just after a local midnight in some zone, on the same UTC day as the opens above,
 	// the GM's count starts again, where counting in UTC would still refuse it.
@@ -1478,4 +1489,61 @@ test("SF-3: a GM's briefing holds the requests waiting on `gm` in its own busine
 	const forX = await projections(s.control, { entity: w.entity, task: opened[x]!, role: gms[x]!, budget: t.budget, now: Date.now() });
 	assert.deepEqual(forX.work.decisions, [{ request: requests[x], kind: "purchase", business: x, hop: 1 }]);
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [Object.values(opened)]);
+});
+
+// Batch 2 combine (C-1): a director is a role over no business, and its staffing pool holds the ventures it supervises
+// (docs/spec/06-agents-and-models.md#staffing-allowances). Work capped for a venture's GM goes to that director, and the
+// director's briefing holds the alerts, capped work and decisions of its pool's ventures only.
+test("C-1: a venture's director is the one whose staffing pool holds it, so moving the venture moves its capped work and both directors' briefings; a director with no pool supervises nothing", async () => {
+	const [x, y] = [newId("business"), newId("business")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Pooled Shop', 'operating'), ($2, $3, 'Unpooled Shop', 'operating')", [x, y, w.entity]);
+	const [gmX, gmY, a, b, idle] = [await role(x, "gm"), await role(y, "gm"), await role(null, "director"), await role(null, "director"), await role(null, "director")];
+	await pooled(a, x);
+	await pooled(b);
+	await pooled(idle);
+	const tc1 = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 1, open_tasks_per_role: 100 } });
+	const note = (business: string, owner: string, creator: string | null, parent?: string) =>
+		tc1.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business }, deadline: deadline(), priority: "P2", ...(parent ? { parent } : {}) });
+	const opened = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
+	const lastTo = async () => (await events("task.capped")).at(-1).to;
+	// The GM's second task today passes its daily cap, and a sixth child its task's fan-out cap: both go to A.
+	const root = await opened(await note(x, gmX, gmX));
+	assert.equal(refusal(await note(x, gmX, gmX)), "fan_out_cap");
+	assert.deepEqual(await lastTo(), { title: "director", business: x, role: a });
+	for (let i = 0; i < operating.loop.fan_out.children_per_task; i++) await opened(await note(x, gmX, null, root));
+	assert.equal(refusal(await note(x, gmX, null, root)), "fan_out_cap");
+	assert.deepEqual(await lastTo(), { title: "director", business: x, role: a });
+	// A venture in no director's pool answers to the CEO.
+	const rootY = await opened(await note(y, gmY, gmY));
+	assert.equal(refusal(await note(y, gmY, gmY)), "fan_out_cap");
+	assert.deepEqual(await lastTo(), { title: "ceo", business: y });
+	// An alert and a decision for each venture, addressed to the title `director`.
+	const alert = (business: string) =>
+		s.control.query("select append_event($1, 'watchdog.alert', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), w.entity, business, { key: `tasks/c1/${business}`, state: "open", check: "tasks", to: [{ title: "director", business }], subject: `late in ${business}`, acts: [] }]);
+	const decision = async (business: string, task: string, requester: string) => {
+		const req = newId("action_request");
+		await s.admin.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [req, task, requester, sha256(req), { kind: "purchase", entity: w.entity, business, expires_at: deadline() }]);
+		await s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{director}', 'routed')", [req]);
+		return req;
+	};
+	await alert(x);
+	await alert(y);
+	const reqX = await decision(x, root, gmX);
+	await decision(y, rootY, gmY);
+	const t = registry.types.get("support.note")!;
+	const brief = async (director: string) => {
+		const p = await projections(s.control, { entity: w.entity, task: "none", role: director, budget: t.budget, now: Date.now() });
+		return { alerts: p.alerts.watchdog.map((k) => k.key), capped: p.alerts.capped.map((c) => c.cap), decisions: p.work.decisions.map((d) => d.request) };
+	};
+	const none = { alerts: [], capped: [], decisions: [] };
+	const xs = { alerts: [`tasks/c1/${x}`], capped: ["tasks_per_role_per_day", "children_per_task"], decisions: [reqX] };
+	assert.deepEqual([await brief(a), await brief(b), await brief(idle)], [xs, none, none]);
+	// The CEO moves the venture to B's pool: B now supervises it, and A sees none of it.
+	await moveTo(b, x);
+	assert.deepEqual([await brief(a), await brief(b), await brief(idle)], [none, xs, none]);
+	const sibling = await opened(await note(x, gmX, null));
+	for (let i = 0; i < operating.loop.fan_out.children_per_task; i++) await opened(await note(x, gmX, null, sibling));
+	assert.equal(refusal(await note(x, gmX, null, sibling)), "fan_out_cap");
+	assert.deepEqual(await lastTo(), { title: "director", business: x, role: b });
+	await s.admin.query("update task set state = 'cancelled' where business = any($1)", [[x, y]]);
 });
