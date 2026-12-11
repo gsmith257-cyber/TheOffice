@@ -453,7 +453,13 @@ export function executor(cfg: Config) {
 			const a = await call(id, c);
 			if (!a.ok) return a;
 			const page = feed.read(c, a.answer);
-			effects.push(...page.effects.filter((e) => e.at >= since && e.at < until));
+			// Times compare as instants, whatever offset or precision the adapter writes, and are stored in UTC. One that
+			// does not parse is kept as written, so the audit job still sees the effect.
+			for (const e of page.effects) {
+				const t = Date.parse(e.at);
+				if (Number.isNaN(t)) effects.push(e);
+				else if (t >= Date.parse(since) && t < Date.parse(until)) effects.push({ ...e, at: new Date(t).toISOString() });
+			}
 			c = page.next;
 		}
 		await pool.query("select append_event($1, 'effects.read', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [
