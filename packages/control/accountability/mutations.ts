@@ -1,0 +1,138 @@
+// Plant one accountability defect at a time (build plan PR-12f, gates G-61 to G-63) in a copy of the packages the tests
+// import, and check that a suite fails: this package's database tests, or core's accountability unit tests, which run
+// every case of spec/loop/check.ts against the port. Each Result and Unit item has at least one plant, in core's rules,
+// in control, in the watchdog pass, or in migration 0030's triggers that a direct write meets.
+// Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/accountability/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+// The file is a path under packages/. `core` runs core's accountability unit tests instead of this package's.
+type Mutation = { name: string; file: string; from: string; to: string; core?: true };
+
+const RULES = "core/accountability/followups.ts";
+const ACTIONS = "core/accountability/actions.ts";
+const CONTROL = "control/accountability/accountability.ts";
+const DB = "db/migrations/0030_accountability.sql";
+const all: Mutation[] = [
+	// Result: a fixture GM ignores a stalled task, and the follow-up reaches the CEO with no director active, then the owner's batch.
+	{ name: "the watchdog pass runs no detection", file: "control/loop/store.ts", from: "if (cfg.accountability) await cfg.accountability(c, at);", to: "" },
+	{ name: "the chain skips the CEO", file: RULES, from: "if (biz !== undefined) return org.directorOf[biz] ?? org.ceo;", to: "if (biz !== undefined) return org.directorOf[biz] ?? org.owner;" },
+	{ name: "the chain skips the CEO (core suite)", file: RULES, from: "if (biz !== undefined) return org.directorOf[biz] ?? org.ceo;", to: "if (biz !== undefined) return org.directorOf[biz] ?? org.owner;", core: true },
+	{ name: "any director role counts as the GM's director", file: CONTROL, from: "org.directorOf[id] = gm ? ((await supervisorOf(c, gm, id)).role ?? null) : null;", to: "org.directorOf[id] = gm ? ((await c.query(\"select id from role where name = 'director' order by id limit 1\")).rows[0]?.id ?? null) : null;" },
+	{ name: "a follow-up that reaches the owner stays out of the batch", file: CONTROL, from: "if (e.to.accountable === org.owner) await toOwner(c, e.from, business, at, events);", to: "" },
+	{ name: "an escalation with no action is no lapse", file: ACTIONS, from: "lapsed: !fu.actedAtLevel", to: "lapsed: false" },
+	{ name: "a stall waits three leases, not two", file: RULES, from: "idle * 60 > t.leaseMinutes * p.stalled_lease_multiple", to: "idle * 60 > t.leaseMinutes * 3" },
+	{ name: "the snapshot ignores a claim's lease", file: CONTROL, from: "leaseMinutes: Number(t.lease) > 0 ? Number(t.lease) : Number.POSITIVE_INFINITY,", to: "leaseMinutes: Number.POSITIVE_INFINITY," },
+	// Unit: every case in spec/loop/check.ts passes against the port.
+	{ name: "a check.ts case diverges: a repeat starts higher only past the limit", file: RULES, from: "const level = recent >= p.repeat_limit ? 1 : 0;", to: "const level = recent > p.repeat_limit ? 1 : 0;", core: true },
+	{ name: "a check.ts case diverges: an acted follow-up escalates", file: RULES, from: "if (fu.acted || now <= fu.dueAt) return null;", to: "if (now <= fu.dueAt) return null;", core: true },
+	{ name: "a check.ts case diverges: capacity needs one more task", file: RULES, from: "if (n >= p.capacity_unclaimed_tasks)", to: "if (n > p.capacity_unclaimed_tasks)", core: true },
+	{ name: "a check.ts case diverges: the company's task goes to the owner", file: RULES, from: ': org.ceo) as string;', to: ': org.owner) as string;', core: true },
+	// Unit: a comment does not close a follow-up.
+	{ name: "a comment counts as an action", file: ACTIONS, from: 'if (!ACTIONS.includes(r.action as ActionName)) return bad("not_an_action",', to: 'if (!ACTIONS.includes(r.action as ActionName)) return { ok: true, value: { action: "unblock", input: "comment", note: "comment" } };\n\tif (false) return bad("not_an_action",' },
+	{ name: "a comment counts as an action (core suite)", file: ACTIONS, from: 'if (!ACTIONS.includes(r.action as ActionName)) return bad("not_an_action",', to: 'if (!ACTIONS.includes(r.action as ActionName)) return { ok: true, value: { action: "unblock", input: "comment", note: "comment" } };\n\tif (false) return bad("not_an_action",', core: true },
+	{ name: "a comment closes the follow-up", file: CONTROL, from: 'if (!parsed.ok) return refuse(parsed.reason ?? "bad_action", parsed.errors.join("; "));', to: 'if (!parsed.ok) {\n\t\t\tawait pool.query("update followup set closed_at = $2 where id = $1", [x.followup, x.at]);\n\t\t\treturn refuse(parsed.reason ?? "bad_action", parsed.errors.join("; "));\n\t\t}' },
+	{ name: "a follow-up closes with no action when its condition clears", file: ACTIONS, from: "(fu) => fu.answered && !fu.held &&", to: "(fu) => !fu.held &&" },
+	{ name: "a follow-up closes with no action when its condition clears (core suite)", file: ACTIONS, from: "(fu) => fu.answered && !fu.held &&", to: "(fu) => !fu.held &&", core: true },
+	{ name: "control counts every follow-up as answered", file: CONTROL, from: "exists (select from followup_action a where a.followup = f.id and a.action <> 'recovery_plan') as answered,", to: "true as answered," },
+	// Unit: a hire action keeps it open until the worker claims the work.
+	{ name: "a hire closes before its worker claims", file: ACTIONS, from: "(fu) => fu.answered && !fu.held &&", to: "(fu) => fu.answered &&" },
+	{ name: "a hire closes before its worker claims (core suite)", file: ACTIONS, from: "(fu) => fu.answered && !fu.held &&", to: "(fu) => fu.answered &&", core: true },
+	{ name: "any role's claim ends a hire's hold", file: CONTROL, from: "e.type = 'task.claimed' and split_part(e.actor, '@', 1) = w.role", to: "e.type = 'task.claimed'" },
+	{ name: "a hire names any request", file: CONTROL, from: 'if (!s || s.act !== "hire" || s.business !== business || (!business && s.department !== dept)) return refuse("wrong_request"', to: 'if (!s) return refuse("wrong_request"' },
+	// G-62: typed actions, and the moves the database makes for assign and extend.
+	{ name: "the database's assign moves no task", file: DB, from: "update public.task set owner_role = new.body ->> 'worker' where id = k.id;", to: "" },
+	{ name: "the database assigns to any role", file: DB, from: "if not exists (select from public.worker w where w.role = new.body ->> 'worker' and w.state = 'active' and w.business is not distinct from k.business) then", to: "if false then" },
+	{ name: "the database's extend moves no deadline", file: DB, from: "update public.task set deadline = (new.body ->> 'deadline')::timestamptz where id = k.id;", to: "" },
+	{ name: "a holder extends twice", file: ACTIONS, from: 'if (a.action === "extend" && x.extensions > 0 && x.by !== roleAbove) return no(', to: "if (false) return no(" },
+	{ name: "an extension of any length", file: ACTIONS, from: "if (Date.parse(a.deadline) - Date.parse(item.deadline) > Date.parse(item.original) - Date.parse(item.created)) return no(", to: "if (false) return no(" },
+	{ name: "control counts the extensions of this follow-up only", file: CONTROL, from: "join followup g on g.id = a.followup where g.item = $1 order by a.at, a.n\", [f.item]", to: "join followup g on g.id = a.followup where g.id = $1 order by a.at, a.n\", [id]" },
+	{ name: "an assign skips the worker check", file: CONTROL, from: 'if (!w || w.state !== "active") return refuse("not_a_worker"', to: 'if (false) return refuse("not_a_worker"' },
+	{ name: "anyone acts on a follow-up", file: ACTIONS, from: 'if (x.by !== fu.accountable && x.by !== roleAbove) return no("not_accountable"', to: 'if (false) return no("not_accountable"' },
+	// The follow-up rows themselves: one open per item, closed stays closed, one level at a time.
+	{ name: "two open follow-ups on one item", file: DB, from: "create unique index followup_open_item on followup (item) where closed_at is null;", to: "" },
+	{ name: "a closed follow-up reopens", file: DB, from: "\tif old.closed_at is not null then\n\t\traise exception 'follow-up % is closed', old.id", to: "\tif false then\n\t\traise exception 'follow-up % is closed', old.id" },
+	{ name: "a follow-up jumps levels", file: DB, from: "if new.level <> old.level and new.level <> old.level + 1 then", to: "if false then" },
+	{ name: "a follow-up changes hands without climbing", file: DB, from: "if (new.acting_role is distinct from old.acting_role) <> (new.level = old.level + 1) then", to: "if false then" },
+	{ name: "an action on a closed follow-up is recorded", file: CONTROL, from: 'if (f.closed_at) return refuse("closed"', to: 'if (false) return refuse("closed"' },
+	// G-63: the fourth lapse in a month opens a review by the role above.
+	{ name: "the fourth lapse opens nothing", file: ACTIONS, from: "if (before <= p.manager_review_lapses_per_month && before + 1 > p.manager_review_lapses_per_month) review.push(", to: "if (false) review.push(" },
+	{ name: "the fourth lapse opens nothing (core suite)", file: ACTIONS, from: "if (before <= p.manager_review_lapses_per_month && before + 1 > p.manager_review_lapses_per_month) review.push(", to: "if (false) review.push(", core: true },
+	{ name: "the third lapse opens a review", file: ACTIONS, from: "if (before <= p.manager_review_lapses_per_month && before + 1 > p.manager_review_lapses_per_month) review.push(", to: "if (before + 1 === p.manager_review_lapses_per_month) review.push(" },
+	{ name: "the CEO reviews every manager", file: ACTIONS, from: "reviewer: above(e.from.accountable, org)", to: "reviewer: org.ceo" },
+	{ name: "the month counts lapses by the database clock", file: CONTROL, from: "and (payload ->> 'lapsed')::boolean and ${PASS_AT} >= $2 and ${PASS_AT} < $3 group by 1", to: "and (payload ->> 'lapsed')::boolean and at >= $2 and at < $3 group by 1" },
+	{ name: "the CEO's review opens no owner exception", file: CONTROL, from: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tawait c.query(', to: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tif (act) return;\n\t\t\tawait c.query(' },
+];
+
+// The packages the tests import, with each package's node_modules linked to the original, and the files they read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-accountability-mutant-"));
+	for (const p of ["core", "db", "control", "runner", "console", "connectors"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	const linked = ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`), ...readdirSync(join(repo, "packages/connectors")).map((d) => `connectors/${d}`)];
+	for (const p of linked) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+	for (const d of ["spec", "docs/spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	return dir;
+}
+
+type Suite = "accountability" | "core";
+const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> = {
+	accountability: { cwd: "packages/control/accountability", files: (cwd) => readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")) },
+	core: { cwd: "packages/core", files: () => ["accountability/followups.test.ts", "accountability/actions.test.ts"] },
+};
+
+async function suite(dir: string, which: Suite): Promise<string | null> {
+	const cwd = join(dir, SUITES[which].cwd);
+	try {
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...SUITES[which].files(cwd)], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		const out = String((err as { stdout?: string }).stdout ?? err);
+		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
+		return failed.length ? failed.join("; ") : "the suite failed";
+	}
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	const source = readFileSync(join(repo, "packages", m.file), "utf8");
+	const count = source.split(m.from).length - 1;
+	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
+		const failed = await suite(dir, m.core ? "core" : "accountability");
+		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+const baseline = copy();
+const broken = await Promise.resolve()
+	.then(async () => (await suite(baseline, "accountability")) ?? (await suite(baseline, "core")))
+	.finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
+const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

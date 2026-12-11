@@ -1,0 +1,43 @@
+# Accountability in control
+
+`@theoffice/control-accountability` runs [accountability](../../../docs/spec/14-operating-loop.md#accountability) on Postgres as `office_control`, build plan [PR-12f](../../../docs/spec/13-build-plan.md#pr-12f-accountability) and gates G-61 to G-63. The rules are pure, in [`packages/core/accountability`](../../core/accountability/followups.ts): `followups.ts` is the port of `spec/loop/followups.ts`, and `actions.ts` holds the typed actions and one pass's step.
+
+| File | Holds |
+|---|---|
+| `accountability.ts` | `accountability(config)`: `pass`, the detection pass the watchdog runs, and `act`, a typed action by a follow-up's holder or the role above; `orgOf`, the chain as role ids; and the console's reads, `followupsOf` and `managerRecord` |
+| `accountability.db.test.ts` | the build plan's Result, Unit and Perf items, and G-62 and G-63 |
+| `mutations.ts` | one planted defect at a time in core, control, the watchdog pass and migration 0030; each must fail this package's database tests or core's accountability tests |
+
+## Records
+
+| Table | Holds |
+|---|---|
+| `followup` (`fup_`) | one item not getting done: its `kind`, the record the item is (`source`, `item`), the work's priority, the role that must act now (`acting_role`) at its `level` of the chain, `due_at`, `acted_until` while a counted action holds off escalation, and `closed_at`. One open follow-up per item. |
+| `followup_action` | each typed action, numbered per follow-up, with the role that recorded it, the level it was recorded at, its body and its own deadline (`until`) |
+
+Each change writes its event: `followup.opened`, `followup.acted`, `followup.escalated` (with `lapsed`) and `followup.closed`. Each payload's `at` is the pass's or the action's instant, and G-63's month counts by it. A follow-up that reaches the owner opens an owner exception, which the console lists in the weekly batch.
+
+## Where each rule is enforced
+
+| Rule | core | control | database |
+|---|---|---|---|
+| One open follow-up per item | `step` | in the pass, under the watchdog lock | unique index `followup_open_item` |
+| A follow-up closes only through a typed action; a comment is none | `parseAction` refuses anything else as `not_an_action`; `step` closes only an answered follow-up whose condition cleared | `act` records nothing on a refusal | only control writes `followup_action` |
+| A hire holds the follow-up open until a worker it hired claims work | `step` (`held`) | `openFollowUps` reads the claim | no |
+| Only the holder or the role above acts; one extension, no longer than the work's original length; a second needs the role above; a recovery plan counts once the role above accepts it | `checkAction` | `act`, which also checks what an action names | `followup_action_applies` refuses an action on a closed follow-up |
+| `assign` and `extend` move the task | no | `act` | `followup_action_applies`, a security-definer trigger: control has no `UPDATE` on a task's owner or deadline |
+| An unanswered follow-up climbs one level at a time and stops at the owner | `escalate`, `step` | in the pass | `followup_moves` keeps a closed follow-up closed and moves `acting_role` only with `level + 1` |
+| A manager's fourth lapse in a month opens one review by the role above | `step` | the CEO's or a director's `*.review_manager` task, or an owner exception for the CEO | no |
+
+The chain comes from staffing: a GM's director is the director whose staffing pool holds the venture ([`supervisorOf`](../tasks/tasks.ts), C-1), and a venture with no director's pool answers to the CEO. The deployment names the entity's CEO, owner and department leads in `config.roles`, since a role over no business has no entity of record.
+
+## A new source
+
+Each kind names the record its item is in core's `SOURCES`. PR-12g's subscription renewals plug in the same way: add the kind and its source to `SOURCES` and to `followup`'s `kind` and `source` checks in a new migration, detect it in core's `detect` from a snapshot field, and load that field in `snapshot` here. `pass`, `act`, the console and the events need no change. An action that moves the item itself, as `assign` and `extend` move a task, needs a case in `followup_action_applies`.
+
+## Running
+
+```text
+DATABASE_URL=postgresql://postgres@localhost:5432/office node --test --test-force-exit --test-concurrency=1 packages/control/accountability/accountability.db.test.ts
+DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/accountability/mutations.ts [name ...]
+```

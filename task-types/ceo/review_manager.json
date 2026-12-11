@@ -1,0 +1,103 @@
+{
+	"name": "ceo.review_manager",
+	"role": "ceo",
+	"skill": "ceo",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "frontier",
+	"priority": "P2",
+	"budget": {
+		"calls": 20,
+		"tokens": 60000,
+		"usage_bps": 20
+	},
+	"tools": [
+		"query",
+		"report",
+		"propose_improvement"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"manager": {
+				"type": "string",
+				"pattern": "^role_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"month": {
+				"type": "string",
+				"pattern": "^\\d{4}-\\d{2}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"lapses": {
+				"type": "integer",
+				"minimum": 1,
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"manager",
+			"month",
+			"lapses"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "manager.review",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"manager": {
+					"type": "string",
+					"pattern": "^role_[0-9A-HJKMNP-TV-Z]{26}$",
+					"description": "the manager reviewed",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"cause": {
+					"type": "string",
+					"maxLength": 2000,
+					"description": "why its follow-ups lapsed, from the follow-ups and their items",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"decision": {
+					"type": "string",
+					"enum": [
+						"change_playbook",
+						"narrow_scope",
+						"replace",
+						"no_change"
+					],
+					"description": "what the review changes: the playbook through the improvement loop, the manager's scope, or the role instance",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"improvement": {
+					"type": "string",
+					"maxLength": 200,
+					"description": "the improvement item or staffing request that carries the change, or none",
+					"x-data-class": "business_internal",
+					"x-money": false
+				}
+			},
+			"required": [
+				"manager",
+				"cause",
+				"decision",
+				"improvement"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "reviewer",
+		"tier": "strong"
+	},
+	"eval_set": "ceo/review_manager.eval.json",
+	"playbook": "ceo/review_manager.md"
+}

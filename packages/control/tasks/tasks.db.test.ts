@@ -329,7 +329,7 @@ test("G-34: a task whose only judgment rejected its result is not done, and no t
 });
 
 test("registry load at control: task-types/ loads, and a developer task type without /pstack:poteto-mode does not", () => {
-	assert.deepEqual([...loadTaskTypes().types.keys()], ["developer.fix_s1_ticket", "gm.daily_review"]);
+	assert.deepEqual([...loadTaskTypes().types.keys()], ["ceo.review_manager", "developer.fix_s1_ticket", "director.review_manager", "gm.daily_review"]);
 	const dir = join(tmp, "bad-types");
 	cpSync(join(REPO, "task-types"), dir, { recursive: true });
 	mkdirSync(join(dir, "developer"), { recursive: true });

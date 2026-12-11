@@ -1,0 +1,16 @@
+{
+	"name": "@theoffice/control-accountability",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "tsc -p .",
+		"test:db": "node --test --test-force-exit --test-concurrency=1 \"*.db.test.ts\""
+	},
+	"dependencies": {
+		"pg": "8.23.1"
+	},
+	"devDependencies": {
+		"@types/pg": "8.23.1"
+	}
+}

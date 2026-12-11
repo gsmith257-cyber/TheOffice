@@ -31,7 +31,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
 | `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | nobody. A task type's level is per business, in `task_type_state`. |
-| `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. |
+| `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. A follow-up's `assign` or `extend` action moves its own task's owner or deadline through a trigger on `followup_action`. |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
@@ -85,7 +85,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `infra_grant` | `control` | nobody. A plan is delegated once. |
 | `change_attempt` | `control`, committed before it calls the executor's applier for a resource | nobody |
 | `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
-| `followup` | `control` | nobody |
+| `followup` | `control`, in a watchdog pass | `control`, only `acting_role`, `level`, `due_at`, `acted_until` and `closed_at`, through the [follow-up rules](14-operating-loop.md#accountability). A trigger keeps a closed follow-up closed and moves it up one level at a time. |
 | `library_item` | `control` | nobody |
 | `provisioning_plan` | `control` | nobody |
 | `subscription` | `control` | `control`, only `renews_on`, when it renews |
@@ -113,6 +113,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
+| `followup_action` | `control`, when the follow-up's holder or the role above records a typed action | nobody |
 
 ## Untrusted input
 
