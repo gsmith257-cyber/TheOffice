@@ -47,6 +47,7 @@ test("after the idle minutes with no lease, the tool backs up, then deallocates 
 	w.clock.advance(60 * 60_000);
 	await w.tool.tick();
 	assert.equal(w.tool.state(), "running", "a held lease keeps it up");
+	assert.deepEqual(ops(w), ["start"], "and no backup runs under it");
 	w.tool.release(lease);
 	w.clock.advance(29 * 60_000);
 	await w.tool.tick();
@@ -102,14 +103,19 @@ test("work that arrives during the backup keeps the tool up, and the stop is dro
 	const send = w.azure.send.bind(w.azure);
 	w.azure.send = async (r) => {
 		const answer = await send(r);
-		if (r.method === "PUT" && r.path.includes("/runCommands/")) lease = w.tool.acquire("sandbox-b");
+		if (r.method === "PUT" && r.path.includes("/runCommands/") && !lease) lease = w.tool.acquire("sandbox-b");
 		return answer;
 	};
 	await w.tool.tick();
 	assert.ok(lease, "the work arrived during the backup");
-	await lease;
+	const held = await lease!;
 	assert.equal(w.tool.state(), "running");
 	assert.deepEqual(ops(w), ["start", "backup"]);
+	w.tool.release(held);
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.equal(w.tool.state(), "deallocated");
+	assert.deepEqual(ops(w), ["start", "backup", "backup", "deallocate"], "the work during the first backup is in the second");
 });
 
 test("a failed start rejects every waiter, and the next request resumes once the VM runs", async () => {

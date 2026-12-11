@@ -144,9 +144,10 @@ export function power(cfg: PowerConfig) {
 		if (ranSinceBackup) {
 			state = "backing_up";
 			await backup();
-			// Work that arrived during the backup holds the tool up.
+			// Work that arrived during the backup holds the tool up, and what it changes needs the next stop's backup.
 			if (leases.size || waiters.length) {
 				state = "running";
+				ranSinceBackup = true;
 				return resume();
 			}
 		}
