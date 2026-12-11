@@ -113,7 +113,8 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-accountability-mutant-"));
-	for (const p of ["core", "db", "control", "runner", "console", "connectors"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	// audit: the console's harness reads transcripts through packages/audit since PR-09c.
+	for (const p of ["core", "db", "control", "runner", "console", "connectors", "audit"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
 	const linked = ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`), ...readdirSync(join(repo, "packages/connectors")).map((d) => `connectors/${d}`)];
 	for (const p of linked) {
 		const modules = join(repo, "packages", p, "node_modules");
