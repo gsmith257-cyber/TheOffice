@@ -1,0 +1,117 @@
+// Runner jobs (build plan PR-12h, Unit: a runner job refuses to start for another venture's project; gate G-77), and
+// the build plan's Result end to end against the fakes: a fixture venture's developer sandbox clones its project,
+// opens a merge request, and its pipeline runs on its own runner. The live form is the operator's
+// (docs/runbooks/gitlab.md).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
+import type { BusinessId } from "../../core/ids.ts";
+import { jobOf, runnerImage, world } from "./world.ts";
+
+type W = ReturnType<typeof world>;
+
+// Each venture's project, its locked project runner, and its runner job holding the runner's token, as the venture's
+// setup leaves them.
+async function ventures(w: W, n: number) {
+	const tokens = new Map<string, string>();
+	const out: { business: BusinessId; project: number; job: string }[] = [];
+	await w.tool.use("setup-a", async () => {
+		for (let i = 0; i < n; i++) {
+			const business = w.newVenture();
+			await w.glSend(calls.createProject(business, w.gl.group.id));
+			const r = await w.ci.register(business, `runner-${business.toLowerCase()}`);
+			const job = `job-${business.toLowerCase()}`;
+			tokens.set(job, r.token);
+			out.push({ business, project: r.project, job: jobOf(job) });
+		}
+	});
+	w.ventures.push(...out);
+	return { list: out, tokens };
+}
+
+const day = (w: W, days: number) => new Date(w.clock.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+// A developer sandbox's session: a token for its own project, a clone, a branch with CI, and a merge request.
+async function sandbox(w: W, business: BusinessId, script: string) {
+	return w.tool.use(`sandbox-${business}`, async () => {
+		const t = (await w.glSend(calls.sandboxToken(business, `sandbox-${business.toLowerCase()}`, day(w, SANDBOX_TOKEN_DAYS)))) as { token: string };
+		const repo = w.gl.clone(t.token, projectPath(business));
+		w.gl.push(t.token, projectPath(business), "feature-a", { ...repo.get("main"), ".gitlab-ci.yml": script });
+		return (await w.gl.api(t.token, "POST", `/api/v4/projects/${encodeURIComponent(projectPath(business))}/merge_requests`, {}, { source_branch: "feature-a", target_branch: "main", title: "Add the landing page" })) as { iid: number; pipeline: { id: number } | null };
+	});
+}
+
+test("a runner job refuses to start for another venture's project, before any call to Azure (G-77)", async () => {
+	const w = world();
+	const { list } = await ventures(w, 2);
+	const [a, b] = list as [(typeof list)[0], (typeof list)[0]];
+	const mr = await sandbox(w, b.business, "test");
+	const jobOfB = { id: w.gl.jobs[0]!.id, status: "pending", pipeline: { id: mr.pipeline!.id, project_id: b.project } };
+	const before = w.azure.received.length;
+	assert.deepEqual(await w.ci.startRunner(a, jobOfB), { ok: false, business: a.business, ci_job: jobOfB.id, reason: "other_venture" });
+	assert.equal(w.azure.received.length, before, "nothing reached Azure");
+	assert.equal(w.azure.executions.length, 0);
+	// The venture's own job starts its own runner job, with no template override.
+	assert.equal((await w.ci.startRunner(b, jobOfB)).ok, true);
+	assert.deepEqual(
+		w.azure.executions.map((e) => [e.job, e.body]),
+		[[`job-${b.business.toLowerCase()}`, null]],
+	);
+});
+
+test("the poll starts each venture's own runner job once per pending CI job, and none for a venture with none", async () => {
+	const w = world();
+	const { list } = await ventures(w, 2);
+	const [a, b] = list as [(typeof list)[0], (typeof list)[0]];
+	// No image yet: executions stay running without taking a job, so a second poll must not start another.
+	w.azure.onExecution = () => new Promise(() => undefined);
+	await sandbox(w, a.business, "build");
+	await w.tool.use("poll-a", async () => {
+		assert.deepEqual(
+			(await w.ci.dispatch()).map((s) => [s.business, s.ok]),
+			[[a.business, true]],
+		);
+		assert.deepEqual(await w.ci.dispatch(), [], "the execution already waiting covers the pending job");
+	});
+	assert.equal(w.ci.busy(), true);
+	assert.deepEqual(
+		w.azure.executions.map((e) => e.job),
+		[`job-${a.business.toLowerCase()}`],
+	);
+	assert.ok(!w.azure.executions.some((e) => e.job === `job-${b.business.toLowerCase()}`));
+});
+
+test("Result: a fixture venture's sandbox clones its project, opens a merge request, and its pipeline runs on its own runner", async () => {
+	const w = world({ idleMinutes: 30 });
+	const { list, tokens } = await ventures(w, 2);
+	const [a, b] = list as [(typeof list)[0], (typeof list)[0]];
+	const ran: { job: string; project: number; ci_job: number }[] = [];
+	w.azure.onExecution = runnerImage(w.gl, tokens, ran);
+	// The tool sits idle, backs up and deallocates.
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.equal(w.azure.power("vm-gitlab"), "deallocated");
+	// The sandbox's work waits for the start, then clones, pushes and opens its merge request.
+	const mr = await sandbox(w, a.business, "npm test");
+	assert.ok(mr.pipeline, "the merge request has a pipeline");
+	assert.equal(w.azure.power("vm-gitlab"), "running");
+	// The executor's poll starts venture A's runner job, which takes A's job and reports it.
+	await w.tool.use("poll-a", async () => {
+		const started = await w.ci.dispatch();
+		assert.deepEqual(
+			started.map((s) => [s.business, s.ok]),
+			[[a.business, true]],
+		);
+	});
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(ran, [{ job: `job-${a.business.toLowerCase()}`, project: a.project, ci_job: w.gl.jobs[0]!.id }]);
+	assert.equal(w.gl.pipelines.find((p) => p.id === mr.pipeline!.id)?.status, "success");
+	assert.equal(w.gl.mergeRequests[0]?.state, "opened");
+	assert.ok(!w.azure.executions.some((e) => e.job === `job-${b.business.toLowerCase()}`), "venture B's runner never started");
+	// With the pipeline done and no lease, the next poll sees no CI work, and the tool stops after its idle minutes.
+	await w.tool.use("poll-b", async () => w.ci.dispatch());
+	assert.equal(w.ci.busy(), false);
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.equal(w.azure.power("vm-gitlab"), "deallocated");
+});

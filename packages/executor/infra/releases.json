@@ -1,0 +1,27 @@
+{
+	"provider": "gitlab-releases",
+	"rail": "none",
+	"owner": "platform_lead",
+	"vendor": "GitLab's public releases on gitlab.com, read without a token",
+	"endpoints": ["gitlab.com"],
+	"sdk_version": "none: plain HTTPS against the REST API v4",
+	"environment": "production",
+	"operations": {
+		"releases.list": { "effect": "read", "method": "GET", "host": "gitlab.com", "path": "/api/v4/projects/{project}/releases", "query": { "per_page": "100" } }
+	},
+	"data_classes": ["public"],
+	"auth": { "method": "none: a public read", "secrets": [], "scopes": [] },
+	"automated_access": { "allowed": true, "clause": "GitLab's public REST API, without a token", "checked_on": "2026-12-11" },
+	"price": "free",
+	"rate_limits": "gitlab.com's unauthenticated API limits; the check reads once a day",
+	"retry": { "idempotency": false, "lookup": null, "max_landing_seconds": 60, "key_lifetime_seconds": 60 },
+	"approvals": [],
+	"audit_fields": [],
+	"usage_feed": { "none": "a public read" },
+	"effects_feed": { "none": "a read only" },
+	"account": { "owner_login": "none: no account", "recovery_email": "none", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": ["none"],
+	"expiry": "none",
+	"revocation": "none",
+	"recovery": "none"
+}

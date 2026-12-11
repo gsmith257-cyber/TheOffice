@@ -1,0 +1,56 @@
+// The test world for the executor's infrastructure work: a virtual clock, the fake Azure with the GitLab VM and one
+// runner job per venture, and the fake GitLab, which answers only while the VM runs and has finished booting. Every
+// call goes through `direct`, the executor's request path, with the GitLab connector's check.
+import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
+import { gitlab, MANIFEST as GITLAB_MANIFEST } from "../../connectors/gitlab/gitlab.ts";
+import { parseManifest } from "../../core/connector/manifest.ts";
+import { newId } from "../../core/ids.ts";
+import { virtualClock } from "../fake.ts";
+import { FakeAzure } from "./fake.ts";
+import { power } from "./power.ts";
+import { runners, type Venture } from "./runners.ts";
+import { COMPUTE, direct } from "./send.ts";
+
+export const SUB = "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/rg-office-tools/providers";
+export const VM = `${SUB}/microsoft.compute/virtualmachines/vm-gitlab`;
+export const jobOf = (name: string) => `${SUB}/microsoft.app/jobs/${name}`;
+export const AUTOMATION = "glpat-automation-a";
+export const ARM_TOKEN = "arm-token-a";
+// GitLab's own boot after the VM reports running.
+export const GITLAB_BOOT_MS = 3 * 60_000;
+
+export function world(o: { idleMinutes?: number; vm?: "deallocated" | "running"; busy?: () => boolean } = {}) {
+	const clock = virtualClock("2026-12-11T09:00:00Z");
+	const azure = new FakeAzure(clock, ARM_TOKEN);
+	azure.addVm("vm-gitlab", o.vm ?? "deallocated");
+	const gl = new FakeGitLab({ automationToken: AUTOMATION });
+	let upSince: number | null = o.vm === "running" ? 0 : null;
+	gl.reachable = () => {
+		const running = azure.power("vm-gitlab") === "running";
+		upSince = running ? (upSince ?? clock.now()) : null;
+		return upSince !== null && clock.now() - upSince >= (o.vm === "running" ? 0 : GITLAB_BOOT_MS);
+	};
+	const parsed = parseManifest(GITLAB_MANIFEST);
+	if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+	const adapter = gitlab({ now: clock.now });
+	const glSend = direct(parsed.value, gl, () => AUTOMATION, adapter.check);
+	const arm = direct(COMPUTE, azure, () => ARM_TOKEN);
+	const ventures: Venture[] = [];
+	const ci = runners({ gitlab: glSend, arm, ventures: () => ventures });
+	const tool = power({ vm: VM, location: "eastus", arm, gitlab: glSend, clock, idleMinutes: o.idleMinutes ?? 30, backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * 60_000 }, busy: o.busy ?? ci.busy });
+	return { clock, azure, gl, glSend, arm, ventures, ci, tool, newVenture: () => newId("business") };
+}
+
+// The runner job's image: `gitlab-runner run-single` with the venture's runner token takes one job, runs it, and
+// reports its end. The token is the job's secret, which the venture's runner job holds (infra/gitlab).
+export function runnerImage(gl: FakeGitLab, tokens: Map<string, string>, ran: { job: string; project: number; ci_job: number }[]) {
+	return async (job: string): Promise<"Succeeded" | "Failed"> => {
+		const token = tokens.get(job);
+		if (!token) return "Failed";
+		const taken = (await gl.api("", "POST", "/api/v4/jobs/request", {}, { token })) as { id: number; project_id: number } | null;
+		if (!taken) return "Succeeded";
+		ran.push({ job, project: taken.project_id, ci_job: taken.id });
+		await gl.api("", "PUT", `/api/v4/jobs/${taken.id}`, {}, { token, state: "success" });
+		return "Succeeded";
+	};
+}

@@ -1,0 +1,123 @@
+// The GitLab connector's rules (build plan PR-12h, Unit; G-77), through the executor's own request path: requestFor,
+// then the adapter's check, then the transport, as executor.ts's request() and send() run every call. The fake GitLab
+// keeps GitLab's access rules, so a rule the connector drops shows up as a request the fake answers.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Action } from "../../core/authority/action.ts";
+import { newId } from "../../core/ids.ts";
+import { type Call, Disallowed, requestFor } from "../../executor/connector.ts";
+import { FakeGitLab } from "./fake.ts";
+import { businessOf, calls, gitlab, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
+
+const NOW = Date.parse("2026-12-11T09:00:00Z");
+const AUTOMATION = "glpat-automation-a";
+const adapter = gitlab({ now: () => NOW });
+const m = adapter.parsed;
+const day = (days: number) => new Date(NOW + days * 86_400_000).toISOString().slice(0, 10);
+
+function world() {
+	const gl = new FakeGitLab({ automationToken: AUTOMATION });
+	// The executor's path for one call: the request as built, the adapter's check, then the transport.
+	const send = async (c: Call, action: Action | null = null) => {
+		const r = requestFor(m, c, AUTOMATION);
+		adapter.check?.(r, action);
+		return gl.send(r);
+	};
+	return { gl, send };
+}
+
+test("the manifest parses, lists no project edit, and every venture path round-trips", () => {
+	assert.equal(m.provider, "gitlab");
+	assert.ok(!Object.values(m.operations).some((op) => op.method === "PUT"));
+	const b = newId("business");
+	assert.equal(businessOf(projectPath(b)), b);
+	assert.equal(businessOf("ventures/42"), null);
+});
+
+test("a project is created private, and the executor refuses any other visibility (G-77)", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const p = (await send(calls.createProject(b, gl.group.id))) as { visibility: string };
+	assert.equal(p.visibility, "private");
+	for (const visibility of ["public", "internal", undefined]) {
+		const c = calls.createProject(newId("business"), gl.group.id);
+		const { visibility: _, ...rest } = c.body ?? {};
+		await assert.rejects(send({ ...c, body: visibility === undefined ? rest : { ...rest, visibility } }), Disallowed, String(visibility));
+	}
+	assert.equal(gl.projects.size, 1, "no refused project reached GitLab");
+});
+
+test("changing a project's visibility is refused by the executor, by route and by body (G-77)", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	await send(calls.createProject(b, gl.group.id));
+	// GitLab's own route for it, PUT /projects/:id, is no operation of the manifest.
+	assert.throws(() => requestFor(m, { operation: "projects.update", params: { project: projectPath(b) }, query: {}, body: { visibility: "public" }, key: null }, AUTOMATION), Disallowed);
+	// A visibility key smuggled into another write is refused too.
+	await assert.rejects(send({ ...calls.archive(b), body: { visibility: "public" } }), Disallowed);
+	assert.equal([...gl.projects.values()][0]!.visibility, "private");
+});
+
+test("a sandbox token for one project cannot read another project", async () => {
+	const { gl, send } = world();
+	const [a, other] = [newId("business"), newId("business")];
+	await send(calls.createProject(a, gl.group.id));
+	await send(calls.createProject(other, gl.group.id));
+	const minted = (await send(calls.sandboxToken(a, "sandbox-a", day(SANDBOX_TOKEN_DAYS)))) as { token: string; scopes: string[]; access_level: number };
+	assert.equal(minted.access_level, 30);
+	// Its own project: clone and read.
+	assert.ok(gl.clone(minted.token, projectPath(a)).has("main"));
+	assert.equal(((await gl.api(minted.token, "GET", `/api/v4/projects/${encodeURIComponent(projectPath(a))}`)) as { path: string }).path, a.toLowerCase());
+	// The other venture's project: neither the API nor git sees it.
+	await assert.rejects(gl.api(minted.token, "GET", `/api/v4/projects/${encodeURIComponent(projectPath(other))}`), { status: 404 });
+	assert.throws(() => gl.clone(minted.token, projectPath(other)), { status: 404 });
+});
+
+test("the executor mints only a project token within the sandbox's scope, role and expiry", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	await send(calls.createProject(b, gl.group.id));
+	const base = calls.sandboxToken(b, "sandbox-b", day(1));
+	const refused: [string, Record<string, unknown>][] = [
+		["an admin scope", { ...base.body, scopes: ["api", "sudo"] }],
+		["a runner scope", { ...base.body, scopes: ["create_runner"] }],
+		["Maintainer", { ...base.body, access_level: 40 }],
+		["Owner", { ...base.body, access_level: 50 }],
+		["no expiry", { name: "sandbox-b", scopes: ["api"], access_level: 30 }],
+		["a year", { ...base.body, expires_at: day(365) }],
+		["yesterday", { ...base.body, expires_at: day(-1) }],
+		["another field", { ...base.body, user_id: 1 }],
+	];
+	for (const [why, body] of refused) await assert.rejects(send({ ...base, body }), Disallowed, why);
+	// A group token, which would reach every venture's project, has no route at all.
+	assert.throws(() => requestFor(m, { operation: "group_tokens.create", params: {}, query: {}, body: {}, key: null }, AUTOMATION), Disallowed);
+	assert.equal(gl.tokens.length, 1, "only the automation token exists");
+});
+
+test("a call names its venture's project by path, and an action's call only its own business's", async () => {
+	const { gl, send } = world();
+	const [a, other] = [newId("business"), newId("business")];
+	await send(calls.createProject(a, gl.group.id));
+	const asNumber: Call = { ...calls.project(a), params: { project: String([...gl.projects.keys()][0]) } };
+	await assert.rejects(send(asNumber), Disallowed);
+	const action = { kind: "mail.send", business: other } as unknown as Action;
+	await assert.rejects(send(calls.sandboxToken(a, "sandbox-c", day(1)), action), Disallowed);
+	await assert.rejects(send(calls.createProject(newId("business"), gl.group.id), action), Disallowed);
+});
+
+test("a runner is a project runner locked to its project, and no route moves it to another", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
+	await send(calls.projectRunner(p.id, "runner-b"));
+	assert.deepEqual(gl.runners.map((r) => [r.projects, r.locked]), [[[p.id], true]]);
+	const base = calls.projectRunner(p.id, "runner-x");
+	for (const body of [{ ...base.body, runner_type: "instance_type" }, { ...base.body, runner_type: "group_type" }, { ...base.body, locked: false }, { ...base.body, maintenance_note: "x" }]) await assert.rejects(send({ ...base, body }), Disallowed);
+	assert.throws(() => requestFor(m, { operation: "runners.enable", params: { project: projectPath(b) }, query: {}, body: { runner_id: 1 }, key: null }, AUTOMATION), Disallowed);
+	assert.equal(gl.runners.length, 1);
+});
+
+test("the adapter sends no action's write: no action kind maps to GitLab yet", () => {
+	assert.throws(() => adapter.write({ kind: "mail.send", business: newId("business") } as unknown as Action, "k"), Disallowed);
+	assert.equal(adapter.writesWithoutCapability, undefined);
+});

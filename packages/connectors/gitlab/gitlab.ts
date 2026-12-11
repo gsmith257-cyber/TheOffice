@@ -1,0 +1,147 @@
+// The internal GitLab connector (build plan PR-12h, docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the
+// executor's calls to the company's own GitLab Community Edition over its REST API v4, with the automation token from
+// its platform vault scope. Every request the executor builds passes `check` before its provider.called row, so the
+// rules below hold whatever built the call:
+//
+//   visibility  a project is created private and nothing else. The manifest lists no route that edits a project, so
+//               the executor's guard refuses a visibility change, and check() refuses a `visibility` key anywhere but
+//               a private project's creation (G-77).
+//   tokens      the only token minted is a project access token on one venture's project, with the sandbox's scopes,
+//               at most the Developer role, and an expiry. GitLab documents that such a token reaches no other project
+//               and creates no other token. The manifest lists no group, personal or impersonation token route.
+//   runners     a runner is a project runner, locked to its project, so GitLab never assigns it another project's job,
+//               and the manifest lists no route that enables a runner on another project.
+//   ventures    every project-scoped call names its project by its venture path, never by number, so check() ties it
+//               to the action's business when there is one.
+//
+// GitLab's documents, from its official source mirror (github.com/gitlabhq/gitlabhq, doc/), read 29 November 2026 as
+// docs/spec/18 cites: user/project/settings/project_access_tokens.md (one project, no other tokens) and the REST API
+// pages for projects, project access tokens, runners (POST /user/runners with runner_type project_type), jobs and the
+// version endpoint.
+import { readFileSync } from "node:fs";
+import type { Action } from "../../core/authority/action.ts";
+import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
+import type { BusinessId } from "../../core/ids.ts";
+import { type Adapter, type Call, Disallowed, type Effect, type Request } from "../../executor/connector.ts";
+
+export const PROVIDER = "gitlab";
+export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
+export const HOST = "gitlab.office.internal";
+
+// Each venture's project lives in this group, at its business id in lower case: `ventures/biz_01j...`.
+export const VENTURES_GROUP = "ventures";
+const VENTURE_PATH = /^ventures\/(biz_[0-9a-hjkmnp-tv-z]{26})$/;
+export const projectPath = (business: BusinessId): string => `${VENTURES_GROUP}/${business.toLowerCase()}`;
+export const businessOf = (path: string): BusinessId | null => {
+	const m = VENTURE_PATH.exec(path);
+	return m ? (m[1]!.toUpperCase().replace(/^BIZ_/, "biz_") as BusinessId) : null;
+};
+
+// A developer, designer or QA sandbox's token: clone, push, and the API within its project. No registry, runner or
+// admin scope. GitLab's access levels: 10 Guest, 20 Reporter, 30 Developer, 40 Maintainer, 50 Owner.
+export const SANDBOX_SCOPES = ["api", "read_api", "read_repository", "write_repository"] as const;
+export const DEVELOPER = 30;
+// The longest a sandbox token lives. The spec asks for an expiry and sets no length; a sandbox session is shorter, and
+// the executor mints a new token for the next one.
+export const SANDBOX_TOKEN_DAYS = 7;
+
+const DAY_MS = 86_400_000;
+const keys = (body: Request["body"]) => Object.keys(body ?? {});
+const only = (body: Request["body"], allowed: readonly string[], what: string) => {
+	const extra = keys(body).filter((k) => !allowed.includes(k));
+	if (extra.length) throw new Disallowed(`${PROVIDER}: ${what} sets ${extra.join(", ")}`);
+};
+
+// The calls the executor sends. Each names a venture's project by its path.
+export const calls = {
+	createProject: (business: BusinessId, namespace: number): Call => ({
+		operation: "projects.create",
+		params: {},
+		query: {},
+		body: { name: business.toLowerCase(), path: business.toLowerCase(), namespace_id: namespace, visibility: "private", initialize_with_readme: true },
+		key: projectPath(business),
+	}),
+	project: (business: BusinessId): Call => ({ operation: "projects.get", params: { project: projectPath(business) }, query: {}, body: null, key: null }),
+	archive: (business: BusinessId): Call => ({ operation: "projects.archive", params: { project: projectPath(business) }, query: {}, body: null, key: projectPath(business) }),
+	sandboxToken: (business: BusinessId, name: string, expiresOn: string): Call => ({
+		operation: "tokens.create",
+		params: { project: projectPath(business) },
+		query: {},
+		body: { name, scopes: [...SANDBOX_SCOPES], access_level: DEVELOPER, expires_at: expiresOn },
+		key: name,
+	}),
+	tokens: (business: BusinessId): Call => ({ operation: "tokens.list", params: { project: projectPath(business) }, query: {}, body: null, key: null }),
+	revokeToken: (business: BusinessId, token: number): Call => ({ operation: "tokens.revoke", params: { project: projectPath(business), token: String(token) }, query: {}, body: null, key: null }),
+	projectRunner: (projectId: number, description: string): Call => ({
+		operation: "runners.create",
+		params: {},
+		query: {},
+		body: { runner_type: "project_type", project_id: projectId, description, locked: true, run_untagged: true },
+		key: description,
+	}),
+	jobs: (business: BusinessId, scope: "pending" | "running"): Call => ({ operation: "jobs.list", params: { project: projectPath(business) }, query: { scope }, body: null, key: null }),
+	version: (): Call => ({ operation: "version.get", params: {}, query: {}, body: null, key: null }),
+};
+
+// The project a request names, decoded from its path, or null for a request that names none.
+function projectOf(r: Request): string | null {
+	const m = /^\/api\/v4\/projects\/([^/]+)(\/|$)/.exec(r.path);
+	return m ? decodeURIComponent(m[1]!) : null;
+}
+
+export type CheckConfig = { now: () => number };
+
+// G-77 and the token and runner rules above, on a request as built. It throws Disallowed, and the executor then sends
+// nothing and records no provider.called row.
+export function check(r: Request, action: Action | null, cfg: CheckConfig = { now: Date.now }): void {
+	const project = projectOf(r);
+	if (project !== null) {
+		const business = businessOf(project);
+		if (!business) throw new Disallowed(`${PROVIDER}: ${project} is not a venture's project path`);
+		if (action && action.business !== business) throw new Disallowed(`${PROVIDER}: ${project} is not the project of ${action.business}`);
+	}
+	const b = (r.body ?? {}) as Record<string, unknown>;
+	const create = r.method === "POST" && r.path === "/api/v4/projects";
+	if (!create && "visibility" in b) throw new Disallowed(`${PROVIDER}: only a project's creation names its visibility, and only as private`);
+	if (create) {
+		only(r.body, ["name", "path", "namespace_id", "visibility", "initialize_with_readme", "default_branch", "description"], "a new project");
+		if (b.visibility !== "private") throw new Disallowed(`${PROVIDER}: a project is created private, not ${JSON.stringify(b.visibility ?? "by the instance's default")}`);
+		if (typeof b.path !== "string" || !businessOf(`${VENTURES_GROUP}/${b.path}`)) throw new Disallowed(`${PROVIDER}: a new project's path is its venture's business id`);
+		if (action && businessOf(`${VENTURES_GROUP}/${b.path}`) !== action.business) throw new Disallowed(`${PROVIDER}: the new project is not ${action.business}'s`);
+	}
+	if (r.method === "POST" && /^\/api\/v4\/projects\/[^/]+\/access_tokens$/.test(r.path)) {
+		only(r.body, ["name", "scopes", "access_level", "expires_at"], "a project access token");
+		const scopes = b.scopes;
+		if (!Array.isArray(scopes) || !scopes.length || !scopes.every((s) => (SANDBOX_SCOPES as readonly unknown[]).includes(s))) throw new Disallowed(`${PROVIDER}: a sandbox token's scopes are within ${SANDBOX_SCOPES.join(", ")}`);
+		if (!Number.isSafeInteger(b.access_level) || (b.access_level as number) > DEVELOPER || (b.access_level as number) < 10) throw new Disallowed(`${PROVIDER}: a sandbox token's role is at most Developer`);
+		const expires = typeof b.expires_at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.expires_at) ? Date.parse(`${b.expires_at}T00:00:00Z`) : Number.NaN;
+		if (!(expires > cfg.now() && expires <= cfg.now() + SANDBOX_TOKEN_DAYS * DAY_MS)) throw new Disallowed(`${PROVIDER}: a sandbox token expires within ${SANDBOX_TOKEN_DAYS} days`);
+	}
+	if (r.method === "POST" && r.path === "/api/v4/user/runners") {
+		only(r.body, ["runner_type", "project_id", "description", "locked", "run_untagged", "tag_list"], "a runner");
+		if (b.runner_type !== "project_type" || !Number.isSafeInteger(b.project_id) || b.locked !== true) throw new Disallowed(`${PROVIDER}: a runner is a project runner locked to its one project`);
+	}
+}
+
+// The adapter the executor loads. No action kind maps to a GitLab write yet: build plan PR-12e adds the repository and
+// sandbox actions, and until then the executor's write path refuses every action, and its `call` refuses every GitLab
+// write, since the adapter lists none it may send without a capability.
+export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> } = { now: Date.now }): Adapter & { readonly parsed: Manifest } {
+	const raw = { ...MANIFEST, ...cfg.manifest };
+	const parsed = parseManifest(raw);
+	if (!parsed.ok) throw new Error(`gitlab manifest: ${parsed.errors.join("; ")}`);
+	return {
+		manifest: raw,
+		parsed: parsed.value,
+		write(a: Action): Call {
+			throw new Disallowed(`${PROVIDER}: no ${a.kind} goes through the internal GitLab`);
+		},
+		// A write's key is the project path it creates or changes, which a project lookup finds.
+		lookup: (key: string): Call => ({ operation: "projects.get", params: { project: key }, query: {}, body: null, key: null }),
+		read(call: Call, answer: unknown): Effect | null {
+			const id = (answer as { id?: unknown } | null)?.id;
+			return call.operation === "projects.get" || call.operation === "projects.create" ? (Number.isSafeInteger(id) ? { provider_ref: String(id), amount_cents: 0 } : null) : null;
+		},
+		check: (r, action) => check(r, action, cfg),
+	};
+}

@@ -1,0 +1,106 @@
+// A fake Azure Resource Manager for the executor's infrastructure work, on the executor's clock. It keeps what the
+// rules depend on: a VM's power state as the instance view reports it (PowerState/deallocated, starting, running,
+// deallocating), which a start or a deallocate moves only after its boot or stop time; run commands on a running VM,
+// which finish after their run time; and Container Apps job executions, each handed to `onExecution`, the job's image.
+// Every request needs the identity's token, and each is kept in `received`.
+import { type Clock, type Request, type Transport } from "../connector.ts";
+
+export class ArmError extends Error {
+	readonly status: number;
+	constructor(status: number, code: string) {
+		super(`arm: ${status} ${code}`);
+		this.status = status;
+	}
+}
+
+type Power = "deallocated" | "starting" | "running" | "deallocating";
+type Vm = { power: Power; until: number };
+type Command = { script: string; state: "Running" | "Succeeded" | "Failed"; until: number; exitCode: number };
+export type Execution = { job: string; name: string; at: number; status: "Running" | "Succeeded" | "Failed"; body: unknown };
+
+export class FakeAzure implements Transport {
+	readonly received: Request[] = [];
+	readonly vms = new Map<string, Vm>();
+	readonly commands = new Map<string, Command>();
+	readonly executions: Execution[] = [];
+	bootMs = 90_000;
+	stopMs = 60_000;
+	commandMs = 120_000;
+	failCommands = false;
+	// The job's image: what an execution does once it starts. It reports the execution's end.
+	onExecution: (job: string) => Promise<"Succeeded" | "Failed"> = async () => "Succeeded";
+
+	private readonly clock: Clock;
+	private readonly token: string;
+	constructor(clock: Clock, token: string) {
+		this.clock = clock;
+		this.token = token;
+	}
+
+	addVm(name: string, power: Power = "deallocated"): void {
+		this.vms.set(name.toLowerCase(), { power, until: 0 });
+	}
+	// The VM's power state now, after any transition whose time has come.
+	power(name: string): Power {
+		const vm = this.vms.get(name.toLowerCase());
+		if (!vm) throw new ArmError(404, "ResourceNotFound");
+		if (vm.power === "starting" && this.clock.now() >= vm.until) vm.power = "running";
+		if (vm.power === "deallocating" && this.clock.now() >= vm.until) vm.power = "deallocated";
+		return vm.power;
+	}
+
+	async send(r: Request): Promise<unknown> {
+		this.received.push(r);
+		if (r.credential !== this.token) throw new ArmError(401, "InvalidAuthenticationToken");
+		const vm = /\/providers\/Microsoft\.Compute\/virtualMachines\/([^/]+)(\/.*)$/.exec(r.path);
+		if (vm) return this.compute(decodeURIComponent(vm[1]!), vm[2]!, r);
+		const job = /\/providers\/Microsoft\.App\/jobs\/([^/]+)\/(start|executions)$/.exec(r.path);
+		if (job) return this.job(decodeURIComponent(job[1]!).toLowerCase(), job[2]!, r);
+		throw new ArmError(404, "NotFound");
+	}
+
+	private compute(name: string, rest: string, r: Request): unknown {
+		const power = this.power(name);
+		const vm = this.vms.get(name.toLowerCase())!;
+		const now = this.clock.now();
+		if (r.method === "GET" && rest === "/instanceView") return { statuses: [{ code: "ProvisioningState/succeeded" }, { code: `PowerState/${power}` }] };
+		if (r.method === "POST" && rest === "/start") {
+			// Azure refuses a start while the VM deallocates; a start of a running or starting VM changes nothing.
+			if (power === "deallocating") throw new ArmError(409, "OperationNotAllowed");
+			if (power === "deallocated") Object.assign(vm, { power: "starting", until: now + this.bootMs });
+			return {};
+		}
+		if (r.method === "POST" && rest === "/deallocate") {
+			if (power === "running" || power === "starting") Object.assign(vm, { power: "deallocating", until: now + this.stopMs });
+			return {};
+		}
+		const cmd = /^\/runCommands\/([^/]+)$/.exec(rest);
+		if (cmd && r.method === "PUT") {
+			if (power !== "running") throw new ArmError(409, "VMNotRunning");
+			const script = String((r.body as { properties?: { source?: { script?: unknown } } } | null)?.properties?.source?.script ?? "");
+			this.commands.set(cmd[1]!, { script, state: "Running", until: now + this.commandMs, exitCode: this.failCommands ? 1 : 0 });
+			return { name: cmd[1], properties: { provisioningState: "Creating" } };
+		}
+		if (cmd && r.method === "GET") {
+			const c = this.commands.get(cmd[1]!);
+			if (!c) throw new ArmError(404, "NotFound");
+			if (c.state === "Running" && now >= c.until) c.state = c.exitCode === 0 ? "Succeeded" : "Failed";
+			return { name: cmd[1], properties: { instanceView: { executionState: c.state, exitCode: c.state === "Running" ? null : c.exitCode } } };
+		}
+		throw new ArmError(404, "NotFound");
+	}
+
+	private async job(name: string, action: string, r: Request): Promise<unknown> {
+		if (r.method === "POST" && action === "start") {
+			const e: Execution = { job: name, name: `${name}-${this.executions.length + 1}`, at: this.clock.now(), status: "Running", body: r.body };
+			this.executions.push(e);
+			// The execution runs on its own; the start answers at once, as Azure's 202 does.
+			void this.onExecution(name).then((s) => {
+				e.status = s;
+			});
+			return { id: `${r.path.replace(/\/start$/, "")}/executions/${e.name}`, name: e.name };
+		}
+		if (r.method === "GET" && action === "executions") return { value: this.executions.filter((e) => e.job === name).map((e) => ({ name: e.name, properties: { status: e.status } })) };
+		throw new ArmError(404, "NotFound");
+	}
+}

@@ -1,0 +1,65 @@
+// GitLab Runner as Container Apps jobs, one per venture (build plan PR-12h, gate G-77,
+// docs/spec/18-venture-infrastructure.md#runners). The trigger is the executor's poll: each venture's job has a manual
+// trigger, so only the executor's identity starts it, and it starts one execution per pending CI job of the venture's
+// own project, with no template override, so no execution can name a secret or an image the job does not hold. Each
+// execution runs `gitlab-runner run-single` for one job and exits. The runner is a project runner locked to that
+// project, so GitLab hands it no other project's job, and `startRunner` refuses a CI job of another venture's project
+// before any call to Azure.
+import { calls } from "../../connectors/gitlab/gitlab.ts";
+import type { BusinessId } from "../../core/ids.ts";
+import { armParams, type Send } from "./send.ts";
+
+// A venture's runner: its project on the internal GitLab, by GitLab's id, and its Container Apps job's resource id.
+export type Venture = { business: BusinessId; project: number; job: string };
+export type CiJob = { id: number; status: string; pipeline: { id: number; project_id: number } };
+export type Started = { ok: true; business: BusinessId; ci_job: number; execution: string | null } | { ok: false; business: BusinessId; ci_job: number; reason: "other_venture" };
+
+const LIVE = new Set(["Running", "Processing"]);
+
+export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly Venture[] | Promise<readonly Venture[]>; perVenture?: number }) {
+	const perVenture = cfg.perVenture ?? 2;
+	let busy = false;
+	const jobParams = (v: Venture) => {
+		const j = armParams(v.job, "microsoft.app/jobs");
+		return { subscription: j.subscription, group: j.group, job: j.name };
+	};
+
+	// One execution of the venture's own runner job, for a CI job of the venture's own project.
+	async function startRunner(v: Venture, ci: CiJob): Promise<Started> {
+		if (ci.pipeline?.project_id !== v.project) return { ok: false, business: v.business, ci_job: ci.id, reason: "other_venture" };
+		const answer = (await cfg.arm({ operation: "job.start", params: jobParams(v), query: {}, body: null, key: `${v.business}:${ci.id}` })) as { name?: unknown } | null;
+		return { ok: true, business: v.business, ci_job: ci.id, execution: typeof answer?.name === "string" ? answer.name : null };
+	}
+
+	// One poll: for each venture, its pending and running CI jobs and its live executions. An execution that has not yet
+	// taken a job counts against the pending ones, so a CI job starts one execution. Returns what it started.
+	async function dispatch(): Promise<Started[]> {
+		const out: Started[] = [];
+		let active = false;
+		for (const v of await cfg.ventures()) {
+			const pending = (await cfg.gitlab(calls.jobs(v.business, "pending"))) as CiJob[];
+			const running = (await cfg.gitlab(calls.jobs(v.business, "running"))) as CiJob[];
+			const executions = ((await cfg.arm({ operation: "job.executions", params: jobParams(v), query: {}, body: null, key: null })) as { value?: { properties?: { status?: string } }[] }).value ?? [];
+			const live = executions.filter((e) => LIVE.has(e.properties?.status ?? "")).length;
+			active ||= pending.length + running.length + live > 0;
+			const waiting = Math.max(0, live - running.length);
+			const n = Math.max(0, Math.min(pending.length - waiting, perVenture - live));
+			for (const ci of pending.slice(0, n)) out.push(await startRunner(v, ci));
+		}
+		busy = active;
+		return out;
+	}
+
+	// A venture's runner: a project runner, locked to the venture's own project, whose id is read from the venture's
+	// path. The answer's token goes to the executor's vault scope for the business, and the venture's runner job takes
+	// it as its secret (infra/gitlab).
+	async function register(business: BusinessId, description: string): Promise<{ project: number; runner: number; token: string }> {
+		const project = (await cfg.gitlab(calls.project(business))) as { id: number };
+		const r = (await cfg.gitlab(calls.projectRunner(project.id, description))) as { id: number; token: string };
+		return { project: project.id, runner: r.id, token: r.token };
+	}
+
+	return { dispatch, startRunner, register, busy: () => busy };
+}
+
+export type Runners = ReturnType<typeof runners>;

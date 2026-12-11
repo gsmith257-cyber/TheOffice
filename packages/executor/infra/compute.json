@@ -1,0 +1,33 @@
+{
+	"provider": "azure-compute",
+	"rail": "none",
+	"owner": "platform_lead",
+	"vendor": "Azure Resource Manager, the company subscription, under the executor's managed identity",
+	"endpoints": ["management.azure.com"],
+	"sdk_version": "none: plain HTTPS against the Resource Manager REST API",
+	"environment": "production",
+	"operations": {
+		"vm.start": { "effect": "write", "method": "POST", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{vm}/start", "query": { "api-version": "2024-07-01" } },
+		"vm.deallocate": { "effect": "write", "method": "POST", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{vm}/deallocate", "query": { "api-version": "2024-07-01" } },
+		"vm.instance_view": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{vm}/instanceView", "query": { "api-version": "2024-07-01" } },
+		"vm.run_command": { "effect": "write", "method": "PUT", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{vm}/runCommands/{command}", "query": { "api-version": "2024-07-01" } },
+		"vm.run_command_view": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{vm}/runCommands/{command}", "query": { "api-version": "2024-07-01", "$expand": "instanceView" } },
+		"job.start": { "effect": "write", "method": "POST", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/jobs/{job}/start", "query": { "api-version": "2024-03-01" } },
+		"job.executions": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/jobs/{job}/executions", "query": { "api-version": "2024-03-01" } }
+	},
+	"data_classes": ["business_internal"],
+	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["Virtual Machine Contributor on the GitLab VM", "Container Apps Jobs Operator on each runner job"] },
+	"automated_access": { "allowed": true, "clause": "the company's own subscription, under the Azure Resource Manager REST API", "checked_on": "2026-12-11" },
+	"price": "no charge for the calls; the VM is billed while allocated and the jobs while they run, per spec/provisioning/company-gitlab.json",
+	"rate_limits": "Resource Manager's per-subscription limits on reads and writes, answered 429 past them",
+	"retry": { "idempotency": true, "lookup": "vm.instance_view", "max_landing_seconds": 300, "key_lifetime_seconds": 86400 },
+	"approvals": ["vm.start", "vm.deallocate", "job.start"],
+	"audit_fields": ["provider_ref"],
+	"usage_feed": { "none": "the VM's billed hours come from the invoice, which the Platform lead's monthly review reads" },
+	"effects_feed": { "none": "the VM's starts and stops come from the Activity Log, which the audit job reads (docs/spec/17-audit-and-transcripts.md)" },
+	"account": { "owner_login": "the owner's Azure account, which owns the subscription", "recovery_email": "the owner's Microsoft account recovery", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": ["the operator grants the executor's identity the two roles in auth.scopes, scoped to the GitLab VM and the runner jobs only"],
+	"expiry": "a managed identity's token lives about an hour and the identity endpoint renews it",
+	"revocation": "remove the identity's role assignments",
+	"recovery": "the owner's subscription access"
+}
