@@ -136,6 +136,19 @@ test("Unit: a handoff animates only when its event exists", () => {
 	assert.match(region(pageOf(o), "office-building", 'class="ground"'), /id="desk-[^"]+"/, "the desks a baton travels between carry their ids");
 });
 
+// Batch 2 combine stage C: an event's time is to the second (append_event), so tasks changed in one second share it.
+// The timeline still lists the latest change first, by the office's order of events, so the order the page shows does
+// not change when the latest task changes again a second later (office.db's idle poll failed on that once).
+test("Unit: tasks changed within one second are listed latest change first, by the office's order of events", () => {
+	const [first, second] = [newId("task"), newId("task")].sort() as [TaskId, TaskId];
+	const both: Facts = { ...facts, tasks: new Map([...facts.tasks, [first, fact(role.gm, "venture.first")], [second, fact(role.gm, "venture.second")]]) };
+	const order = (rows: EventRow[]) => view(replay(parse(rows)), both).tasks.map((t) => t.id);
+	const created = [ev("task.created", { task: first, role: role.gm, at: AT }), ev("task.created", { task: second, role: role.gm, at: AT })];
+	assert.deepEqual(order(created), [second, first]);
+	assert.deepEqual(order([...created, ev("task.claimed", { task: second, role: role.gm, at: AT + 1000 })]), [second, first]);
+	assert.deepEqual(order([...created, ev("task.claimed", { task: first, role: role.gm, at: AT })]), [first, second]);
+});
+
 test("Unit: the map and the table show the same tasks", () => {
 	const { o, html } = render(STREAM);
 	const map = tasksIn(region(html, "office-building", 'id="desk-panel"'));

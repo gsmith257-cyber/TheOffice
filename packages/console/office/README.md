@@ -49,7 +49,7 @@ The page animates a handoff only when the live endpoint returns it, and it retur
 
 - The building: a floor per venture, sorted by name, over a ground floor of the shared rooms. Each desk shows its avatar, role, state and tasks. The avatar's shape differs by state as well as its colour.
 - The desk panel, for the desk in `?desk=`: each task's state and last change, the requested decision, the evidence, the current spend, the remaining authority, the dependency, the next deadline and the last heartbeat. The owner controls are links to the console pages that hold them: Approvals, the stops on Cash, the weekly batch and Policy.
-- The timeline: one row per open task, the same tasks as the map, latest change first. A time from another day shows its date. Below 760 pixels wide the header row is hidden, and each cell names its column.
+- The timeline: one row per open task, the same tasks as the map, latest change first, by the office's order of events, since an event's time is to the second and tasks changed in one second would tie. A time from another day shows its date. Below 760 pixels wide the header row is hidden, and each cell names its column.
 - The handoffs, oldest first.
 
 Arrow keys, Home and End move between desks. Tab reaches every desk and every row. Enter on either opens the panel and moves focus to its heading. A desk's accessible name gives its role, its state and its first five task types.

@@ -336,7 +336,10 @@ function stateOf(t: Tracked & { lifecycle: Dated<Lifecycle> }, s: State): Avatar
 export function view(s: State, f: Facts): Office {
 	const name = (r: RoleId | null) => (r ? (f.roles.get(r) ?? "unknown role") : "unassigned");
 	// A task of a business this entity does not own has no room here, so it is on neither the map nor the table.
-	const shown = [...s.tasks.values()].filter((t): t is Tracked & { lifecycle: Dated<Lifecycle> } => !!t.lifecycle && owned(f, t.business));
+	// The latest change first, by position: an event's time is to the second, so time alone ties tasks changed together.
+	const shown = [...s.tasks.values()]
+		.filter((t): t is Tracked & { lifecycle: Dated<Lifecycle> } => !!t.lifecycle && owned(f, t.business))
+		.sort((a, b) => (a.last.pos < b.last.pos ? 1 : -1));
 	const tasks: TaskView[] = shown.map((t) => {
 		const facts = f.tasks.get(t.id);
 		const role = t.claims.at(-1)?.value ?? facts?.owner ?? t.creator;
@@ -358,7 +361,6 @@ export function view(s: State, f: Facts): Office {
 			requests: [...t.requests].map(([id, q]) => ({ id, ...q })),
 		};
 	});
-	tasks.sort((a, b) => b.since.localeCompare(a.since) || (a.id < b.id ? -1 : 1));
 
 	const desks = new Map<string, Desk>();
 	for (const t of tasks) {
