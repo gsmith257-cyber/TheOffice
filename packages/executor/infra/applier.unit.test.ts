@@ -59,13 +59,26 @@ test("PR-12h: a failed deployment fails the change, and a change with no templat
 	assert.deepEqual([none.azure.received.length, checked], [0, false]);
 });
 
-test("PR-12h: a deployment that outlasts apply's patience stays in flight, and reconciliation's lookup finds its end by name", async () => {
+test("PR-12h: a deployment that outlasts apply's patience stays in flight, and reconciliation's lookup tells running from ended and from never landed", async () => {
 	const w = world();
 	w.azure.deployMs = 2 * 60 * 60_000;
 	await assert.rejects(w.applier.apply(call, pass), /still Running/);
-	assert.equal(await w.applier.lookup(call), null);
+	assert.equal(await w.applier.lookup(call), "running");
 	w.clock.advance(2 * 60 * 60_000);
-	assert.equal((await w.applier.lookup(call))?.outcome, "succeeded");
+	const ended = await w.applier.lookup(call);
+	assert.equal(typeof ended === "object" && ended.outcome, "succeeded");
 	assert.deepEqual([w.puts().length, w.recorded.map((d) => d.state)], [1, ["Succeeded"]]);
-	assert.equal(await world().applier.lookup(call), null, "no deployment of that name");
+	assert.equal(await world().applier.lookup(call), "not_found", "no deployment of that name: the call never landed");
+});
+
+test("PR-12h: the applier runs control's check at its own clock's time of the call", async () => {
+	const w = world();
+	const seen: (string | undefined)[] = [];
+	w.clock.advance(5 * 60_000);
+	const t = w.clock.now();
+	await w.applier.apply(call, async (at) => {
+		seen.push(at);
+		return null;
+	});
+	assert.deepEqual(seen, [new Date(t).toISOString()]);
 });

@@ -68,8 +68,9 @@ export type ApplyCall = Target & { region: string; idempotency_key: string };
 // Why control's check at the provider call stopped a change: authority.blockers and treasury's recheck again, on a plan
 // still delegated.
 export type Refused = { reason: "blocked"; blockers: Blocker[] } | { reason: "recheck_failed"; recheck: RecheckResult } | { reason: "no_delegation" };
-// That check. Null lets the call go.
-export type Recheck = () => Promise<Refused | null>;
+// That check, at `at`: the time of the call by the applier's clock. A fake with no clock leaves it out, and the check
+// runs at apply's own time. Null lets the call go.
+export type Recheck = (at?: Instant) => Promise<Refused | null>;
 export type Applied = { receipt: string; outcome: "succeeded" | "failed" } | { outcome: "refused"; refused: Refused };
 export interface Applier {
 	// The applier runs `recheck` before each provider call that changes anything, and answers `refused` only when it

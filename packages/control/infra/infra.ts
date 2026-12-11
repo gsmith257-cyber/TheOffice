@@ -295,8 +295,8 @@ export function infra(cfg: Config) {
 		if (!stopped.ok) return stopped;
 		if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };
 		// Treasury's recheck under the plan's row lock. A reservation that is no longer open fails the plan.
-		const rechecked = async (c: Db, p: ChangePlan & { state: PlanState }): Promise<RecheckResult> => {
-			const checked = await recheckAll(c, q.id, r.at);
+		const rechecked = async (c: Db, p: ChangePlan & { state: PlanState }, at: Instant): Promise<RecheckResult> => {
+			const checked = await recheckAll(c, q.id, at);
 			if (checked === "unknown_reservation") {
 				await step(c, p, "fail");
 				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: r.target.resource, recheck: checked }, r.worker);
@@ -307,7 +307,7 @@ export function infra(cfg: Config) {
 			const p = await load(c, grant.plan, true);
 			if (p.state !== "delegated") return refuse("no_delegation");
 			if (await one(c, "select from change_attempt where plan = $1 and resource = $2 and withdrawn_at is null", [p.id, r.target.resource])) return refuse("in_flight");
-			const money = await rechecked(c, p);
+			const money = await rechecked(c, p, r.at);
 			if (money === "ok") await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do update set started_at = excluded.started_at, withdrawn_at = null", [p.id, r.target.resource, r.at]);
 			return money;
 		});
@@ -319,24 +319,35 @@ export function infra(cfg: Config) {
 		if (started.value !== "ok") return { ok: false, reason: "recheck_failed", recheck: started.value };
 		// PR-12h: the applier runs this before each provider call that changes anything, so a hold, a stop or a release
 		// placed since the checks above stops the call. It is authority.blockers and treasury's recheck again, on a plan
-		// still delegated. A change it stopped never went, so it is withdrawn and a retry may call. An applier that throws
-		// may have called, so its change stays in flight until reconciliation records the result.
-		const atCall: Recheck = async () => {
-			const again = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);
+		// still delegated, at the applier's time of the call. A change it stopped never went, so it is withdrawn and a retry
+		// may call; so is one whose check threw, since the check comes before the call it guards. An applier that throws
+		// otherwise may have called, so its change stays in flight until reconciliation records the result.
+		let checkThrew = false;
+		const check = async (at: Instant): ReturnType<Recheck> => {
+			const again = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, at);
 			if (!again.ok) throw new Error(`the check at the provider call was refused: ${again.reason}`);
 			if (again.value.length) return { reason: "blocked", blockers: again.value };
 			const still = await run(async (c) => {
 				const p = await load(c, grant.plan, true);
-				return p.state === "delegated" ? rechecked(c, p) : ("no_delegation" as const);
+				return p.state === "delegated" ? rechecked(c, p, at) : ("no_delegation" as const);
 			});
 			if (!still.ok) throw new Error(`the check at the provider call was refused: ${still.reason}`);
 			if (still.value === "no_delegation") return { reason: "no_delegation" };
 			return still.value === "ok" ? null : { reason: "recheck_failed", recheck: still.value };
 		};
-		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at, atCall);
+		const atCall: Recheck = (at = r.at) =>
+			check(at).catch((e: unknown) => {
+				checkThrew = true;
+				throw e;
+			});
+		const withdraw = () => pool.query("update change_attempt a set withdrawn_at = $3 where plan = $1 and resource = $2 and withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [grant.plan, r.target.resource, r.at]);
+		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at, atCall).catch(async (e: unknown) => {
+			if (checkThrew) await withdraw();
+			throw e;
+		});
 		if (!done.ok) return done;
 		if (done.applied.outcome === "refused") {
-			await pool.query("update change_attempt a set withdrawn_at = $3 where plan = $1 and resource = $2 and withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [grant.plan, r.target.resource, r.at]);
+			await withdraw();
 			const why = done.applied.refused;
 			if (why.reason === "recheck_failed" && why.recheck === "unknown_reservation") {
 				const freed = await free(grant.plan, r.at);

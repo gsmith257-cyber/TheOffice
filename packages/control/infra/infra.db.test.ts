@@ -645,6 +645,37 @@ test("PR-09b NS1: the daily run neither expires nor frees a plan while a change 
 	assert.deepEqual([done.state, await reservationsOf(plan)], ["applied", ["open", "open", "open"]]);
 });
 
+test("PR-12h: when control's own check at the provider call throws, nothing was sent, so the change is withdrawn and a retry calls", async () => {
+	const w = await world();
+	const { plan } = await delegated(w);
+	const azure = fakeAzure();
+	// The write freeze comes at the call and lifts before the throw reaches apply.
+	const frozen: Applier = {
+		async apply(c, recheck) {
+			await s.admin.query("update write_freeze set frozen = true");
+			try {
+				return await azure.apply(c, recheck);
+			} finally {
+				await s.admin.query("update write_freeze set frozen = false");
+			}
+		},
+	};
+	await assert.rejects(w.x.apply({ worker: w.platformWorker, target: start, applier: frozen, at: hoursAfter(T1, 1) }), /writes are frozen/);
+	const withdrawn = (await s.admin.query("select withdrawn_at is not null as w from change_attempt where plan = $1", [plan])).rows.map((x) => x.w);
+	assert.deepEqual([azure.calls.length, withdrawn], [0, [true]]);
+	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 2) })), "ok", "not in_flight");
+	assert.equal(azure.calls.length, 1);
+});
+
+test("PR-12h: the check at the provider call judges at the applier's time of the call, not apply's: a feed gone stale in between stops the call", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, {}, "tools", hoursAfter(T1, 48));
+	const azure = fakeAzure();
+	const late: Applier = { apply: (c, recheck) => azure.apply(c, () => recheck(hoursAfter(T0, 30))) };
+	const r = await w.x.apply({ worker: w.platformWorker, target: start, applier: late, at: hoursAfter(T1, 1) });
+	assert.deepEqual([reason(r), recheckOf(r), azure.calls.length, await w.stateOf(plan)], ["recheck_failed", "stale_feed", 0, "delegated"]);
+});
+
 test("PR-09b NS1: a change whose call never answered keeps its plan's cost past the plan's expiry, until its result is recorded", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));

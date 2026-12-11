@@ -7,6 +7,7 @@
 // is how reconciliation records a change whose call never answered. Every deployment's end goes to `record`.
 import { createHash } from "node:crypto";
 import type { Applied, Applier, ApplyCall } from "../../core/infra/grant.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
 import type { Clock } from "../connector.ts";
 import type { Send } from "./send.ts";
 
@@ -30,7 +31,7 @@ const TERMINAL = ["Succeeded", "Failed", "Canceled"] as const;
 type Terminal = (typeof TERMINAL)[number];
 const terminal = (s: string): s is Terminal => (TERMINAL as readonly string[]).includes(s);
 
-export function azureApplier(cfg: ApplierConfig): Applier & { lookup(call: ApplyCall): Promise<Applied | null> } {
+export function azureApplier(cfg: ApplierConfig): Applier & { lookup(call: ApplyCall): Promise<Applied | "running" | "not_found"> } {
 	const pollMs = cfg.pollMs ?? 15_000;
 	const timeoutMs = cfg.timeoutMs ?? 30 * 60_000;
 	// The deployment's path parameters, from the change's resource id and idempotency key.
@@ -53,7 +54,7 @@ export function azureApplier(cfg: ApplierConfig): Applier & { lookup(call: Apply
 			const p = params(call);
 			const d = cfg.deployment(call);
 			if (!d) return { receipt: `no-template/${p.deployment}`, outcome: "failed" };
-			const refused = await recheck();
+			const refused = await recheck(new Date(cfg.clock.now()).toISOString() as Instant);
 			if (refused) return { outcome: "refused", refused };
 			await cfg.send({ operation: "deployment.put", params: p, query: {}, body: { properties: { mode: "Incremental", template: d.template, parameters: d.parameters } }, key: call.idempotency_key });
 			const until = cfg.clock.now() + timeoutMs;
@@ -64,14 +65,16 @@ export function azureApplier(cfg: ApplierConfig): Applier & { lookup(call: Apply
 				await cfg.clock.sleep(pollMs);
 			}
 		},
-		// The change's deployment, if it ended: null while it runs or when no deployment of that name exists.
+		// The change's deployment, if it ended; `running` while it runs; `not_found` when no deployment of that name exists,
+		// so reconciliation can withdraw a call that never landed once the manifest's max_landing_seconds have passed.
 		async lookup(call) {
 			const p = params(call);
 			const s = await read(p).catch((e: unknown) => {
 				if ((e as { status?: number }).status === 404) return null;
 				throw e;
 			});
-			return s && terminal(s.state) ? finish(call, p, s.id, s.state) : null;
+			if (!s) return "not_found";
+			return terminal(s.state) ? finish(call, p, s.id, s.state) : "running";
 		},
 	};
 }
