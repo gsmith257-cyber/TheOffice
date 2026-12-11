@@ -145,6 +145,8 @@ test("a SIGKILL reads cpu_cap only when the process used its CPU cap: the kernel
 	const spun = await sandboxed("probe.ts", ["spin"], "", 1);
 	assert.deepEqual(failureOf(spun), { ok: false, failure: "cpu_cap" });
 	assert.match(spun.ok ? "" : spun.detail, /exit 137 /);
+	// Its own SIGKILL after it used the cap, past the SIGXCPU it ignored, is the cap's too.
+	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["spin", "1.5"], "", 1)), { ok: false, failure: "cpu_cap" });
 	// Its own, with almost no CPU time but more wall time than the cap plus a second.
 	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["kill", "2500"], "", 1)), { ok: false, failure: "crashed" });
 	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["alloc"], "", 5)), { ok: false, failure: "crashed" });
