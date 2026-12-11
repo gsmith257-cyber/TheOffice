@@ -13,7 +13,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
 import { readAccounts } from "../../runner/ledger.ts";
 import { usedBps, weekStart } from "../../runner/usage.ts";
-import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
+import { type Alert, type AuditOpen, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
 	// office_control's pool. Each cycle run also opens one session of its own with these settings, for its claim.
@@ -287,6 +287,7 @@ export function loop(cfg: LoopConfig) {
 			caps,
 			...(await watchStaffing(db, entity, at)),
 			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
+			audit: await auditOpen(db, entity),
 		};
 	}
 
@@ -393,4 +394,30 @@ export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<
 		)
 	).rows.map((r) => ({ key: String(r.payload.key), check: String(r.payload.check), to: r.payload.to, subject: String(r.payload.subject), raised_at: iso(ms(r.at)) }));
 	return { runs, alerts };
+}
+
+// The audit job's open findings, read by the watchdog and by the console's audit view, so both mean the same by open.
+// A chain is broken while its latest verdict is audit.chain_broken. An effect.unexplained is open until a treasury hold
+// placed on its entity after it is released: the Controller releases that hold once the cause is found and recorded
+// (docs/spec/17-audit-and-transcripts.md#reconciling-against-the-providers). Events keep whole seconds and the two sit
+// in different chains, so "after" is a later second: a hold placed in the effect's own second leaves it open.
+export async function auditOpen(db: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<AuditOpen> {
+	const broken = (
+		await db.query(
+			`select * from (select distinct on (payload ->> 'chain') type, payload, at from event where entity = $1 and type in ('audit.verified', 'audit.chain_broken') order by payload ->> 'chain', seq desc) latest
+			where type = 'audit.chain_broken' order by payload ->> 'chain'`,
+			[entity],
+		)
+	).rows.map((r) => ({ chain: String(r.payload.chain), seq: Number(r.payload.seq), reason: String(r.payload.reason), at: ms(r.at) }));
+	const unexplained = (
+		await db.query(
+			`select u.external_ref, u.payload, u.at from event u
+			where u.entity = $1 and u.type = 'effect.unexplained' and not exists (
+				select from event p join event r on r.type = 'hold.released' and r.payload ->> 'hold' = p.payload ->> 'hold'
+				where p.type = 'hold.placed' and p.entity = u.entity and p.payload ->> 'class' = 'treasury' and p.at > u.at)
+			order by u.at, u.external_ref`,
+			[entity],
+		)
+	).rows.map((r) => ({ ref: String(r.external_ref), connector: String(r.payload.connector), kind: String(r.payload.kind), at: ms(r.at) }));
+	return { broken, unexplained };
 }

@@ -9,6 +9,9 @@ import { newId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { refusal, type Scratch, scratch } from "./fixture.ts";
 import { Refused } from "./store.ts";
+import { auditOpen } from "../control/loop/store.ts";
+import type { LegalEntityId } from "../core/ids.ts";
+import { type FeedSource, reconcile } from "./reconcile.ts";
 import { breakName, dbLog, segmentName, verifyAll, writeSegments } from "./trail.ts";
 import { blobTranscripts, purgeTranscripts, readTranscript, recordHold, recordRelease, transcriptName } from "./transcripts.ts";
 
@@ -142,4 +145,45 @@ test("a transcript under 30 days cannot be deleted, a held one survives its rete
 	assert.deepEqual(last.payload, { run: runs[1], reader: s.role, title: "independent_reviewer", reason: "audit cites it" });
 	assert.equal(last.actor, `${s.role}@office_control`);
 	assert.equal((await refusal(s.audit.query("select append_event($1, 'transcript.viewed', $2, null, (select id from policy_version where entity = $2), '{}')", [newId("event"), s.entity]))).code, "42501", "only control records a read");
+});
+
+test("control's watchdog and the console read a break as open until the chain verifies again, and an unexplained effect as open until a treasury hold placed after it is released", async () => {
+	const open = () => auditOpen(s.admin, s.entity as LegalEntityId);
+	const tamper = async (sql: string) => {
+		const c = await s.admin.connect();
+		try {
+			await c.query("begin");
+			await c.query("set local session_replication_role = replica");
+			await c.query(sql);
+			await c.query("commit");
+		} finally {
+			c.release();
+		}
+	};
+	await verifyAll(s.ctx);
+	assert.deepEqual((await open()).broken, []);
+	await tamper("update event set payload = payload || '{\"x\": 1}' where chain = 'accounting' and seq = 3");
+	await verifyAll(s.ctx);
+	assert.deepEqual((await open()).broken.map((b) => [b.chain, b.seq, b.reason]), [["accounting", 3, "hash_mismatch"]]);
+	await tamper("update event set payload = payload - 'x' where chain = 'accounting' and seq = 3");
+	await verifyAll(s.ctx);
+	assert.deepEqual((await open()).broken, [], "a later audit.verified closes the break");
+
+	const hold = async (type: "hold.placed" | "hold.released", id: string) =>
+		s.control.query("select append_event($1, $2, $3, null, (select id from policy_version where entity = $3), $4)", [newId("event"), type, s.entity, JSON.stringify(type === "hold.placed" ? { hold: id, class: "treasury", scope: { scope: "entity", entity: s.entity } } : { hold: id })]);
+	// Events keep whole seconds, so each step that must come after another waits into the next second.
+	const nextSecond = () => new Promise((r) => setTimeout(r, 1_100));
+	const early = newId("hold");
+	await hold("hold.placed", early);
+	await nextSecond();
+	const feed: FeedSource = { connector: "processor", read: async () => ({ connector: "processor", effects: [{ connector: "processor", provider: "stripe", kind: "charge", ref: "ch_a", at: new Date().toISOString(), amount_cents: 500 }] }) };
+	await reconcile({ db: s.audit, entity: s.entity }, [feed], new Date(Date.now() - 86_400_000), new Date());
+	assert.deepEqual((await open()).unexplained.map((u) => u.ref), ["stripe:ch_a"]);
+	await hold("hold.released", early);
+	assert.deepEqual((await open()).unexplained.map((u) => u.ref), ["stripe:ch_a"], "a hold placed before the effect does not answer it");
+	const later = newId("hold");
+	await nextSecond();
+	await hold("hold.placed", later);
+	await hold("hold.released", later);
+	assert.deepEqual((await open()).unexplained, [], "the release of a treasury hold placed after it closes the effect");
 });
