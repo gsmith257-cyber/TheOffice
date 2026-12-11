@@ -123,6 +123,16 @@ begin
 	return new;
 end $$;
 
+-- The audit types the watchdog, the console and the job look up among millions of other events: each partial index holds
+-- only its types' rows, so a lookup reads those and not the whole table.
+create index event_audit_verdict on event (seq) where type in ('audit.verified', 'audit.chain_broken');
+create index event_effect_unexplained on event (entity, at) where type = 'effect.unexplained';
+create index event_hold_released on event ((payload ->> 'hold')) where type = 'hold.released';
+create index event_hold_placed on event (entity, at) where type = 'hold.placed';
+create index event_transcript_held on event ((payload ->> 'run')) where type = 'transcript.held';
+create index event_transcript_released on event ((payload ->> 'run'), (payload ->> 'hold')) where type = 'transcript.released';
+create index event_transcript_purged on event ((payload ->> 'run')) where type = 'transcript.purged';
+
 -- G-73: which records cite an agent run, and so who besides the owner reads its transcript. control writes a row when a
 -- compliance case or a challenge cites a run; readTranscript reads only through this table. `reader` is the role whose
 -- record it is: a challenge's row must name its challenger, and a case's is the Compliance role that cites it. The
