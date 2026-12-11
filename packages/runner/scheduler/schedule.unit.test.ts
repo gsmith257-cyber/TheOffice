@@ -29,7 +29,7 @@ const item = (task: string, priority: Priority, deadline: number, estimate_bps =
 const runs = (ds: readonly Decision[]) => ds.filter((d) => d.kind === "run").map((d) => d.task);
 
 test("the queue runs by class, then by earliest deadline, whatever order it arrives in", () => {
-	const accounts = [account("claude-1", 1, 1000, MON + WEEK)];
+	const accounts = [account("claude-a", 1, 1000, MON + WEEK)];
 	const queue = [item("p3", "P3", MON + 1 * H), item("p2-late", "P2", MON + 9 * H), item("p1", "P1", MON + 8 * H), item("p2-early", "P2", MON + 2 * H), item("p0", "P0", MON + 30 * H)];
 	const now = MON + 6 * DAY;
 	assert.deepEqual(
@@ -39,12 +39,12 @@ test("the queue runs by class, then by earliest deadline, whatever order it arri
 });
 
 test("P0 work runs while every account is past its switch threshold, and takes the room ahead of P1 (G-56)", () => {
-	// Both accounts past 80%. claude-2 has room for one more run of 50 under 95%, claude-1 none.
-	const accounts = [account("claude-1", 1, 9480, MON + WEEK), account("claude-2", 2, 9420, MON + WEEK)];
+	// Both accounts past 80%. claude-b has room for one more run of 50 under 95%, claude-a none.
+	const accounts = [account("claude-a", 1, 9480, MON + WEEK), account("claude-b", 2, 9420, MON + WEEK)];
 	const queue = [item("p2", "P2", MON + H), item("p1", "P1", MON + 2 * H), item("p3", "P3", MON + H), item("p0", "P0", MON + 3 * H)];
 	const d = schedule(queue, accounts, policy, MON + 6 * DAY);
 	assert.deepEqual(d, [
-		{ task: "p0", priority: "P0", kind: "run", account: "claude-2", tool: "claude-code" },
+		{ task: "p0", priority: "P0", kind: "run", account: "claude-b", tool: "claude-code" },
 		{ task: "p1", priority: "P1", kind: "hold", reason: "no_room" },
 		{ task: "p2", priority: "P2", kind: "hold", reason: "past_switch" },
 		{ task: "p3", priority: "P3", kind: "hold", reason: "past_switch" },
@@ -52,43 +52,43 @@ test("P0 work runs while every account is past its switch threshold, and takes t
 });
 
 test("two runs placed in one round both count, so the round never takes an account past its threshold", () => {
-	const accounts = [account("claude-1", 1, 7900, MON + WEEK), account("claude-2", 2, 1000, MON + WEEK)];
+	const accounts = [account("claude-a", 1, 7900, MON + WEEK), account("claude-b", 2, 1000, MON + WEEK)];
 	const d = schedule([item("a", "P2", MON + H, 60), item("b", "P2", MON + 2 * H, 60), item("c", "P2", MON + 3 * H, 60)], accounts, policy, MON + DAY);
 	assert.deepEqual(
 		d.map((x) => (x.kind === "run" ? x.account : x.reason)),
-		["claude-1", "claude-2", "claude-2"],
+		["claude-a", "claude-b", "claude-b"],
 	);
 });
 
 test("P3 work waits for the late part of each account's own week, and for an account whose week is known", () => {
-	// claude-1's week runs Monday to Monday, claude-2's Thursday noon to Thursday noon.
+	// claude-a's week runs Monday to Monday, claude-b's Thursday noon to Thursday noon.
 	const thu = Date.parse("2026-12-10T12:00:00Z");
-	const accounts = [account("claude-1", 1, 1000, MON + WEEK), account("claude-2", 2, 1000, thu)];
+	const accounts = [account("claude-a", 1, 1000, MON + WEEK), account("claude-b", 2, 1000, thu)];
 	const p3 = [item("research", "P3", MON + WEEK)];
 	const lateOn = (a: Account) => a.reported!.week_resets_at - WEEK + (policy.p3_after_week_bps * WEEK) / 10_000;
-	// Tuesday noon: early in claude-1's week, and late in claude-2's.
+	// Tuesday noon: early in claude-a's week, and late in claude-b's.
 	const tue = MON + 36 * H;
 	assert.ok(tue >= lateOn(accounts[1]!) && tue < lateOn(accounts[0]!));
-	assert.deepEqual(schedule(p3, accounts, policy, tue)[0], { task: "research", priority: "P3", kind: "run", account: "claude-2", tool: "claude-code" });
+	assert.deepEqual(schedule(p3, accounts, policy, tue)[0], { task: "research", priority: "P3", kind: "run", account: "claude-b", tool: "claude-code" });
 	assert.deepEqual(schedule(p3, [accounts[0]!], policy, tue)[0], { task: "research", priority: "P3", kind: "hold", reason: "off_peak" });
 	assert.deepEqual(schedule(p3, [accounts[0]!], policy, lateOn(accounts[0]!) - 1)[0]!.kind, "hold");
 	assert.deepEqual(schedule(p3, [accounts[0]!], policy, lateOn(accounts[0]!))[0]!.kind, "run");
 	// No report, or a report from a week that has ended: the week is unknown, so P3 holds while P2 runs.
-	for (const a of [account("claude-1", 1, 0, 0, { reported: null }), account("claude-1", 1, 1000, MON)]) {
+	for (const a of [account("claude-a", 1, 0, 0, { reported: null }), account("claude-a", 1, 1000, MON)]) {
 		assert.deepEqual(schedule(p3, [a], policy, MON + 6 * DAY)[0], { task: "research", priority: "P3", kind: "hold", reason: "off_peak" });
 		assert.equal(schedule([item("exp", "P2", MON + WEEK)], [a], policy, MON + 6 * DAY)[0]!.kind, "run");
 	}
 });
 
-// The Result: a fixture week of work, ticked every 15 minutes from Monday to the next Monday's first tick. claude-1 and
-// claude-2 share a week that resets on Monday; claude-3's resets on Thursday at noon. Each run adds its estimate to its
-// account's report, and the owner's builder sessions add 700 basis points a day to claude-1. P3 work arrives twice a
+// The Result: a fixture week of work, ticked every 15 minutes from Monday to the next Monday's first tick. claude-a and
+// claude-b share a week that resets on Monday; claude-c's resets on Thursday at noon. Each run adds its estimate to its
+// account's report, and the owner's builder sessions add 700 basis points a day to claude-a. P3 work arrives twice a
 // day all week. On Sunday at 21:00 the builder sessions take every account near its limit, so at 22:00 a P0, a P1, a P2
-// and a P3 item arrive in one round with room for one run: P0 takes it. The Monday reset frees claude-1 and claude-2.
+// and a P3 item arrive in one round with room for one run: P0 takes it. The Monday reset frees claude-a and claude-b.
 test("a fixture week of work runs with P0 first and its P3 work late in each account's week (PR-12b Result)", () => {
 	const thu = Date.parse("2026-12-10T12:00:00Z");
 	const NEXT = MON + WEEK;
-	const accounts = [account("claude-1", 1, 1500, NEXT), account("claude-2", 2, 3000, NEXT), account("claude-3", 3, 5200, thu)];
+	const accounts = [account("claude-a", 1, 1500, NEXT), account("claude-b", 2, 3000, NEXT), account("claude-c", 3, 5200, thu)];
 	type Arrival = Item & { at: number };
 	const arrivals: Arrival[] = [];
 	for (let d = 0; d < 7; d++) {
@@ -130,7 +130,7 @@ test("a fixture week of work runs with P0 first and its P3 work late in each acc
 	// The squeezed round: P0 takes the last room under p0_p1_only_at_bps, P1 finds none, and P2 and P3 wait for an
 	// account under its switch threshold.
 	assert.deepEqual(squeezed, [
-		{ task: "squeeze-P0", priority: "P0", kind: "run", account: "claude-2", tool: "claude-code" },
+		{ task: "squeeze-P0", priority: "P0", kind: "run", account: "claude-b", tool: "claude-code" },
 		{ task: "squeeze-P1", priority: "P1", kind: "hold", reason: "no_room" },
 		{ task: "squeeze-P2", priority: "P2", kind: "hold", reason: "past_switch" },
 		{ task: "squeeze-P3", priority: "P3", kind: "hold", reason: "past_switch" },
@@ -140,13 +140,13 @@ test("a fixture week of work runs with P0 first and its P3 work late in each acc
 	const p3 = started.filter((s) => s.priority === "P3");
 	assert.equal(p3.length, 14);
 	for (const s of p3) assert.ok(s.at >= s.resets - WEEK + (policy.p3_after_week_bps * WEEK) / 10_000, `${s.task} started early in ${s.account}'s week at ${new Date(s.at).toISOString()}`);
-	assert.deepEqual([...new Set(p3.map((s) => s.account))].sort(), ["claude-1", "claude-2", "claude-3"]);
+	assert.deepEqual([...new Set(p3.map((s) => s.account))].sort(), ["claude-a", "claude-b", "claude-c"]);
 	assert.deepEqual([...new Set(p3.map((s) => new Date(s.at).getUTCDay()))].sort(), [0, 2, 3, 4, 5, 6]);
-	// The week's P1 and P2 work all ran, the squeezed items on Monday once claude-1 and claude-2 reset. The squeezed P3
+	// The week's P1 and P2 work all ran, the squeezed items on Monday once claude-a and claude-b reset. The squeezed P3
 	// item waits for the late part of the new week.
 	assert.equal(started.filter((s) => s.priority === "P1").length, 8);
 	assert.equal(started.filter((s) => s.priority === "P2").length, 29);
-	assert.deepEqual(started.filter((s) => s.task === "squeeze-P1" || s.task === "squeeze-P2").map((s) => [s.task, s.at, s.account]), [["squeeze-P1", NEXT, "claude-1"], ["squeeze-P2", NEXT, "claude-1"]]);
+	assert.deepEqual(started.filter((s) => s.task === "squeeze-P1" || s.task === "squeeze-P2").map((s) => [s.task, s.at, s.account]), [["squeeze-P1", NEXT, "claude-a"], ["squeeze-P2", NEXT, "claude-a"]]);
 	assert.deepEqual(queue.map((q) => q.task), ["squeeze-P3"]);
 	assert.deepEqual(schedule(queue, accounts, policy, NEXT)[0], { task: "squeeze-P3", priority: "P3", kind: "hold", reason: "off_peak" });
 });

@@ -579,7 +579,7 @@ test("Unit: the snapshot dates each task from its task.created event and names i
 // Build plan PR-12b: the pass reads every plan account as office_control, counted by the runner's usedBps.
 test("Unit: the routes alert fires once every live plan account passed its threshold, and a removed one is not counted (PR-12b)", async () => {
 	const w = await world();
-	const ids = ["wd-claude-1", "wd-claude-2", "wd-chatgpt"];
+	const ids = ["wd-claude-a", "wd-claude-b", "wd-chatgpt"];
 	const resets = NOW + 2 * 24 * H;
 	const routes = (r: { raised: { key: string; to: readonly { title: string }[] }[] }) => r.raised.filter((a) => a.key.startsWith("routes/")).map((a) => [a.key, a.to.map((x) => x.title)]);
 	try {
@@ -592,14 +592,14 @@ test("Unit: the routes alert fires once every live plan account passed its thres
 		assert.deepEqual(
 			snap.accounts.filter((a) => ids.includes(a.id)),
 			[
-				{ id: "wd-claude-1", used_bps: 8500, week_start: resets - 7 * 24 * H, warning: false, suspended: false },
-				{ id: "wd-claude-2", used_bps: 7990, week_start: resets - 7 * 24 * H, warning: false, suspended: false },
+				{ id: "wd-claude-a", used_bps: 8500, week_start: resets - 7 * 24 * H, warning: false, suspended: false },
+				{ id: "wd-claude-b", used_bps: 7990, week_start: resets - 7 * 24 * H, warning: false, suspended: false },
 				{ id: "wd-chatgpt", used_bps: 100, week_start: resets - 7 * 24 * H, warning: false, suspended: true },
 			],
 		);
-		// claude-2 is under its threshold: only the suspended account's own alert.
+		// claude-b is under its threshold: only the suspended account's own alert.
 		assert.deepEqual(routes(await w.l.watch(at(NOW))), [["routes/suspended/wd-chatgpt", ["ceo", "owner"]]]);
-		// claude-2 reports 80%: every live account has passed it, though the suspended one is far under.
+		// claude-b reports 80%: every live account has passed it, though the suspended one is far under.
 		await s.admin.query("update plan_account set used_bps = 8000 where id = $1", [ids[1]]);
 		assert.deepEqual(routes(await w.l.watch(at(NOW + 15 * 60_000))), [[`routes/all/${at(resets - 7 * 24 * H)}`, ["ceo"]]]);
 	} finally {

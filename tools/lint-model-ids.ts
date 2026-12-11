@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 const PATTERNS: [string, RegExp][] = [
 	["claude family slug", /\bclaude-(?:opus|sonnet|haiku|fable|instant|mythos)-\d/i],
 	["claude numbered slug", /\bclaude-[1-9](?:[.-]\d)?-(?:opus|sonnet|haiku)|\bclaude-[1-9]\.\d\b/i],
+	// A bare claude-N names a model generation, so routes and accounts take letters: claude-a. A uid path like
+	// /tmp/claude-1000/ has more digits and passes.
+	["bare claude number", /\bclaude-[1-9](?!\d)/i],
 	["bare family slug", /\b(?:opus|sonnet|haiku|fable)-[1-9](?:[.-]\d+)?\b/i],
 	["gpt", /\b(?:chat)?gpt-?[1-9](?:\.\d+)?(?:o|-(?:turbo|mini|nano|pro|codex|preview))?\b|\bgpt-oss\b/i],
 	["o-series", /(?<![\w-])o[1-9]-(?:mini|pro|preview|deep-research)\b|["'`]o[1-9]["'`]/i],
@@ -56,6 +59,8 @@ const planted = [
 	j("deepseek", "r1"),
 	j("composer", "1", "fast"),
 	j("claude", "opus", "5", "5", "xhigh", "fast"),
+	`route ${j("claude", "7")} and "${j("claude", "2")}"`,
+	`account ${j("codex", "7")}`,
 ];
 const nearMisses = [
 	`/tmp/${"claude"}-0/-home-user-repo/scratchpad`,
@@ -68,6 +73,7 @@ const nearMisses = [
 	"commit 4d5593ed7f5d978ab643800443aad3d8c131d289 and hash a0o1b2 and id evt-o1 and po1-x",
 	"The o1 word alone in prose, gpt in lowercase, llama the animal, the mistral wind.",
 	"phase-2 and PR-01 and G-05 and tier-high",
+	`routes ${"claude"}-a, ${"claude"}-b and ${"codex"}-a`,
 ];
 
 function selfTest(): string[] {

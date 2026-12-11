@@ -132,7 +132,7 @@ before(async () => {
 		writeFileSync(join(tmp, "bin", b), `#!/bin/sh\nexec "${process.execPath}" "${join(tmp, "bin", "fake-cli.ts")}" "$@"\n`);
 		chmodSync(join(tmp, "bin", b), 0o755);
 	}
-	mkdirSync(join(tmp, "accounts", "claude-1"), { recursive: true });
+	mkdirSync(join(tmp, "accounts", "claude-a"), { recursive: true });
 });
 after(async () => {
 	server?.close();
@@ -164,7 +164,7 @@ async function gmTask(business: string, st: string) {
 const binding = (tier: string) => ({ tier, tool: "claude-code", model: `fake-${tier}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: day }, context_tokens: 200_000, data_classes: ["public", "business_internal"] });
 const bindings = () => parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].map(binding) });
 async function runnerDeps(o: Partial<Deps> = {}): Promise<Deps> {
-	const accounts = [{ id: "claude-1", tool: "claude-code" as const, order: 1, home: join(tmp, "accounts", "claude-1") }];
+	const accounts = [{ id: "claude-a", tool: "claude-code" as const, order: 1, home: join(tmp, "accounts", "claude-a") }];
 	mkdirSync(join(tmp, "transcripts"), { recursive: true });
 	return {
 		rolesDir: join(REPO, "roles"),

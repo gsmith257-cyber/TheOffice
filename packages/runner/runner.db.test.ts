@@ -92,7 +92,7 @@ before(async () => {
 	// control with its database unreachable (G-70).
 	const unreachable = new pg.Pool({ connectionString: "postgresql://office_control@127.0.0.1:1/none", connectionTimeoutMillis: 200 });
 	down = await toolServer({ pool: unreachable, authority: null, now: () => new Date().toISOString() as Instant }).listen(0);
-	for (const [id, tool, order] of [["claude-1", "claude-code", 1], ["claude-2", "claude-code", 2], ["chatgpt", "codex", 3]] as const) {
+	for (const [id, tool, order] of [["claude-a", "claude-code", 1], ["claude-b", "claude-code", 2], ["chatgpt", "codex", 3]] as const) {
 		mkdirSync(join(tmp, "accounts", id), { recursive: true });
 		accounts.push({ id, tool, order, home: join(tmp, "accounts", id) });
 	}
@@ -205,7 +205,7 @@ test("Result: a GM daily review runs on a fixture venture and files its report, 
 	const answers = lines(o.run).filter((l) => l.message?.content?.[0]?.type === "tool_result").map((l) => l.message.content[0].content.content[0].text);
 	assert.deepEqual(answered.map((e) => e.payload.result_sha256), answers.map((a: string) => sha256(JSON.stringify(JSON.parse(a)))));
 	assert.equal(ev[0]!.payload.skill_sha256, loadSkill(join(repo, "roles"), "gm").sha256);
-	assert.equal(ev[0]!.payload.route, "claude-1");
+	assert.equal(ev[0]!.payload.route, "claude-a");
 });
 
 test("each transcript streams to the write-once store, and its SHA-256 and size are in agent_run.finished (G-72)", async () => {
@@ -339,8 +339,8 @@ test("the API-key route stays off: no key reaches a session, and a registry that
 test("new work moves to the next account past 80%, P2 queues and P0 runs when every account is past it, and a limit signal pauses the account until its reset (G-56)", async () => {
 	await resetAccounts();
 	const reset = new Date(Date.now() + 3 * 86_400_000);
-	await s.admin.query("update plan_account set used_bps = 8100, week_resets_at = $1 where id = 'claude-1'", [reset]);
-	assert.equal(finished(await runAgent(gmRun([{ print: "x" }], { priority: "P2" }), deps())).account, "claude-2");
+	await s.admin.query("update plan_account set used_bps = 8100, week_resets_at = $1 where id = 'claude-a'", [reset]);
+	assert.equal(finished(await runAgent(gmRun([{ print: "x" }], { priority: "P2" }), deps())).account, "claude-b");
 	await s.admin.query("update plan_account set used_bps = 8500, week_resets_at = $1", [reset]);
 	assert.deepEqual(await runAgent(gmRun([], { priority: "P2" }), deps()), { kind: "queued", reason: "past_switch" });
 	const p0 = finished(await runAgent(gmRun([{ print: "x" }], { priority: "P0" }), deps()));
@@ -349,16 +349,16 @@ test("new work moves to the next account past 80%, P2 queues and P0 runs when ev
 	await resetAccounts();
 	const resetsAt = Math.floor(Date.now() / 1000) + 3600;
 	const hit = finished(await runAgent(gmRun([{ rate_limit: { status: "rejected", resetsAt, rateLimitType: "five_hour" } }]), deps()));
-	assert.equal(hit.account, "claude-1");
-	const row = (await s.admin.query("select paused_until from plan_account where id = 'claude-1'")).rows[0];
+	assert.equal(hit.account, "claude-a");
+	const row = (await s.admin.query("select paused_until from plan_account where id = 'claude-a'")).rows[0];
 	assert.equal(row.paused_until.getTime(), resetsAt * 1000);
-	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps())).account, "claude-2");
-	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps({ now: () => resetsAt * 1000 + 1 }))).account, "claude-1");
+	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps())).account, "claude-b");
+	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps({ now: () => resetsAt * 1000 + 1 }))).account, "claude-a");
 	// The week's usage the tool reports lands in the ledger; a suspension takes the account out of routing.
 	await resetAccounts();
 	const week = Math.floor(Date.now() / 1000) + 5 * 86_400;
 	finished(await runAgent(gmRun([{ rate_limit: { status: "allowed", resetsAt: week, rateLimitType: "seven_day", utilization: 0.42 } }, { retry_error: "account_on_hold" }]), deps()));
-	assert.deepEqual((await s.admin.query("select used_bps, removed from plan_account where id = 'claude-1'")).rows[0], { used_bps: 4200, removed: "suspended" });
+	assert.deepEqual((await s.admin.query("select used_bps, removed from plan_account where id = 'claude-a'")).rows[0], { used_bps: 4200, removed: "suspended" });
 	const usage = (await s.admin.query("select account, priority, estimate_bps, used_bps from plan_usage where run = $1", [p0.run])).rows[0];
 	assert.deepEqual(usage, { account: p0.account, priority: "P0", estimate_bps: 20, used_bps: 20 });
 });
@@ -513,7 +513,7 @@ async function openRun(role: string, key: string, sandbox = false) {
 const now = () => new Date().toISOString() as Instant;
 const topSeq = async () => Number((await s.admin.query("select coalesce(max(seq), 0) as n from event where chain = 'general'")).rows[0].n);
 // The runner's end of a run that openRun opened.
-const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
+const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-a" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
 // `pool`, whose transactions run each statement through `query`, given the client it would run on.
 const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
 	({
@@ -737,8 +737,8 @@ test("office_runner cannot rewrite a finished run's usage, nor bring a warned or
 	await assert.rejects(runnerPool.query("delete from plan_usage where run = $1", [o.run]), /permission denied/);
 	for (const removed of ["warned", "suspended"]) {
 		await resetAccounts();
-		await runnerPool.query("update plan_account set removed = $1 where id = 'claude-2'", [removed]);
-		await assert.rejects(runnerPool.query("update plan_account set removed = null where id = 'claude-2'"), /owner/, removed);
+		await runnerPool.query("update plan_account set removed = $1 where id = 'claude-b'", [removed]);
+		await assert.rejects(runnerPool.query("update plan_account set removed = null where id = 'claude-b'"), /owner/, removed);
 	}
 	await resetAccounts();
 });
@@ -748,7 +748,7 @@ test("two runs placed at the same time never push an account past its class's ca
 	const reset = new Date(Date.now() + 3 * 86_400_000);
 	await s.admin.query("update plan_account set used_bps = 9485, week_resets_at = $1, reported_at = now() where tool = 'claude-code'", [reset]);
 	const runs = await Promise.all([1, 2].map(() => runAgent(gmRun([{ print: "x" }], { priority: "P1", estimate_bps: 10 }), deps())));
-	assert.deepEqual(runs.map((r) => finished(r).account).sort(), ["claude-1", "claude-2"], "9485 + 10 + 10 is past p0_p1_only_at_bps");
+	assert.deepEqual(runs.map((r) => finished(r).account).sort(), ["claude-a", "claude-b"], "9485 + 10 + 10 is past p0_p1_only_at_bps");
 	await resetAccounts();
 });
 
