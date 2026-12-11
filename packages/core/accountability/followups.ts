@@ -105,12 +105,23 @@ export function climb(role: string, levels: number, org: Org): string {
 	return r;
 }
 
+// The share of the time from `from` to `to` that has passed by `now`. A span that ended before it began has passed whole.
+const share = (from: string, to: string, now: string) => (hours(from, to) <= 0 ? 1 : Math.min(1, Math.max(0, hours(from, now) / hours(from, to))));
+
 // Fraction of the planned change achieved, and fraction of time elapsed. Works for targets above or below the baseline.
+// Progress is not clamped: a metric that moved away from its target is further behind its pace line.
 export function pace(kr: KeyResult, now: string): { progress: number; elapsed: number } {
 	const planned = kr.target - kr.baseline;
 	const progress = planned === 0 ? 1 : (kr.current - kr.baseline) / planned;
-	const elapsed = Math.min(1, Math.max(0, hours(kr.startAt, now) / hours(kr.startAt, kr.deadline)));
-	return { progress, elapsed };
+	return { progress, elapsed: share(kr.startAt, kr.deadline, now) };
+}
+
+// What a key result's numbers say now: no data for too long, behind its pace line once the grace share of its
+// objective's time has passed, or neither. The venture board labels each key result with this, as detection does.
+export function judge(kr: KeyResult, p: Policy, now: string): "objective_no_data" | "objective_at_risk" | null {
+	if (hours(kr.lastDataAt, now) > p.kr_data_max_age_days * 24) return "objective_no_data";
+	const { progress, elapsed } = pace(kr, now);
+	return share(kr.startAt, kr.objectiveDeadline, now) * 10_000 >= p.kr_grace_bps && (elapsed - progress) * 10_000 > p.kr_pace_tolerance_bps ? "objective_at_risk" : null;
 }
 
 export interface Finding {
@@ -140,14 +151,8 @@ export function detect(snap: { tasks: readonly Task[]; tickets: readonly Ticket[
 	for (const k of snap.tickets)
 		if (OPEN_TICKET.has(k.state) && now > k.dueAt) out.push({ kind: "overdue_ticket", item: k.id, accountable: org.gmOf[k.business] as string, priority: "P1" });
 	for (const kr of snap.keyResults) {
-		if (hours(kr.lastDataAt, now) > p.kr_data_max_age_days * 24) {
-			out.push({ kind: "objective_no_data", item: kr.id, accountable: kr.owner, priority: "P2" });
-			continue;
-		}
-		const { progress, elapsed } = pace(kr, now);
-		const objective = Math.min(1, Math.max(0, hours(kr.startAt, now) / hours(kr.startAt, kr.objectiveDeadline)));
-		if (objective * 10_000 >= p.kr_grace_bps && (elapsed - progress) * 10_000 > p.kr_pace_tolerance_bps)
-			out.push({ kind: "objective_at_risk", item: kr.id, accountable: kr.owner, priority: "P2" });
+		const kind = judge(kr, p, now);
+		if (kind) out.push({ kind, item: kr.id, accountable: kr.owner, priority: "P2" });
 	}
 	return out;
 }

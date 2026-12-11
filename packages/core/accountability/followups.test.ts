@@ -12,7 +12,7 @@ test("every case in spec/loop/check.ts passes against the port, the same cases t
 	assert.deepEqual(model.failures, []);
 	assert.deepEqual(ported.failures, []);
 	assert.equal(ported.cases, model.cases);
-	assert.equal(ported.cases, 25);
+	assert.equal(ported.cases, 27);
 });
 
 test("each kind names the record its item is, which a follow-up stores as its source", () => {

@@ -66,6 +66,14 @@ export function failures({ detect, escalate, open, pace }: Implementation): { ca
 		[[], ["objective_at_risk:kr-1:gm-1"]],
 	);
 	expect("a key result whose target is below its baseline is judged the same way", pace(kr({ baseline: 20, target: 10, current: 15 }), t(200)), { progress: 0.5, elapsed: 0.5 });
+	expect(
+		"a key result due before its objective started has used all its time, and one that moved away from its target is behind by the distance",
+		[pace(kr({ startAt: t(100), deadline: t(50) }), t(200)), pace(kr({ current: -5 }), t(100))],
+		[{ progress: 0.5, elapsed: 1 }, { progress: -0.5, elapsed: 0.25 }],
+	);
+	expect("a key result due before its objective started is at risk once the grace has passed", kinds({ ...none, keyResults: [kr({ startAt: t(100), deadline: t(50) })] }, launch, t(200)), [
+		"objective_at_risk:kr-1:gm-1",
+	]);
 	expect("a key result with stale data is flagged for data, not pace", kinds({ ...none, keyResults: [kr({ current: 0, lastDataAt: t(0) })] }, launch, t(200)), [
 		"objective_no_data:kr-1:gm-1",
 	]);
