@@ -7,6 +7,7 @@
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
 // A call into another module that opens its own transaction (infra.submit, treasury's release) runs outside ours.
 import type pg from "pg";
+import { above } from "../../core/accountability/followups.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
 import { planDigest } from "../../core/infra/plan.ts";
@@ -15,6 +16,7 @@ import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, pars
 import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
+import { type CompanyRoles, orgOf } from "../accountability/accountability.ts";
 import type { Infra } from "../infra/infra.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
 import type { taskControl } from "../tasks/tasks.ts";
@@ -36,6 +38,8 @@ export type Config = {
 	tz: string;
 	infra: Pick<Infra, "submit">;
 	tasks: Pick<ReturnType<typeof taskControl>, "open">;
+	// The company's chain, as accountability reads it: the role above an undecided renewal's follow-up holder decides too.
+	roles: CompanyRoles;
 	// The operating policy's `provisioning` keys and treasury's forecast horizon.
 	limits: Limits & ReviewLimits;
 	// Whether the account an owner exception's packet names exists at the provider, as the owner made it. Production reads
@@ -331,10 +335,14 @@ export function provisioning(cfg: Config) {
 		await closeTasks(c, s, decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);
 	}
 
-	// Who decides a subscription or cancels it: its accountable role, or the role holding the open follow-up on its
-	// undecided renewal, which acts on the work (docs/spec/14-operating-loop.md#when-the-accountable-role-does-not-act).
-	const mayDecide = async (c: pg.ClientBase, s: Sub, by: RoleId) =>
-		by === s.owner_role || Boolean((await c.query("select from followup where item = $1 and kind = 'undecided_renewal' and closed_at is null and acting_role = $2", [s.id, by])).rowCount);
+	// Who decides a subscription or cancels it: its accountable role, or, while its undecided renewal has an open
+	// follow-up, that follow-up's holder or the role above, which act on the work
+	// (docs/spec/14-operating-loop.md#when-the-accountable-role-does-not-act).
+	async function mayDecide(c: pg.ClientBase, s: Sub, by: RoleId): Promise<boolean> {
+		if (by === s.owner_role) return true;
+		const holder: string | undefined = (await c.query("select acting_role from followup where item = $1 and kind = 'undecided_renewal' and closed_at is null", [s.id])).rows[0]?.acting_role;
+		return holder !== undefined && (by === holder || by === above(holder, await orgOf(c, entity, cfg.roles)));
+	}
 
 	// A cancellation given by the notice deadline ends the term at its renewal date. One given after it is too late to
 	// stop the next term, which the vendor bills, so the subscription ends at that term's end and treasury keeps that

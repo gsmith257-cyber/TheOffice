@@ -126,6 +126,7 @@ async function world(minTerm = 1) {
 		tz: "UTC",
 		infra: x,
 		tasks,
+		roles: { ceo: role.ceo, owner: role.owner, leads: {} },
 		limits,
 		verify: async ({ step }) => {
 			verified.push(step);
@@ -634,6 +635,24 @@ test("Unit: after the deadline renewed it, the role above holding the follow-up 
 	assert.deepEqual((await followups(l.entity)).map((f) => [f.item, f.closed]), [[domain, true]]);
 });
 
+test("Unit: the role above the follow-up's holder may decide and cancel the undecided renewal too, and nobody else may", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
+	const acc = accountability({ pool: s.control, entity: l.entity, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, tz: "UTC", policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks: l.tasks });
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 2));
+	// The CEO holds the follow-up (the GM has no director), so the owner is the role above.
+	assert.deepEqual((await followups(l.entity)).map((f) => [f.acting_role, f.closed]), [[l.role.ceo, false]]);
+	assert.deepEqual(await l.p.decide({ subscription: domain, by: l.role.platform_lead, decision: "renew", at: dayAt("2027-08-04") }), { ok: false, reason: "not_accountable" });
+	ok(await l.p.decide({ subscription: domain, by: l.role.owner, decision: "renew", at: dayAt("2027-08-04") }));
+	assert.deepEqual(await subRow(domain), { state: "active", renews_on: "2028-08-03", ends_on: null });
+	ok(await l.p.cancel({ subscription: domain, by: l.role.owner, at: dayAt("2027-08-05") }));
+	assert.deepEqual(await subRow(domain), { state: "cancelled", renews_on: "2028-08-03", ends_on: "2028-08-03" });
+});
+
 test("Unit: clearing suspense reserves no month from a cancelled subscription's end on", async () => {
 	const l = await launched((p) => void (step(p, "data_plan").min_term_months = 3), 3);
 	const sub = await subOf(l, "data_plan");
@@ -802,7 +821,7 @@ test("Unit: the review records a task open the task path refused, and carries on
 	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
 	// The task path refuses the app's review task, as a cap or an unsynced registry would.
 	const open: W["tasks"]["open"] = async (t, c) => ((t.input as { subscription: string }).subscription === app ? { ok: false, reason: "fixture_refused", message: "refused" } : l.tasks.open(t, c));
-	const p = provisioning({ pool: s.control, entity: l.entity, tz: "UTC", infra: l.x, tasks: { open }, limits, verify: async () => true });
+	const p = provisioning({ pool: s.control, entity: l.entity, tz: "UTC", infra: l.x, tasks: { open }, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async () => true });
 	const out = await runReview({ entity: l.entity, p }, "2026-08-19");
 	assert.deepEqual(out.refused, [{ subscription: app, task: "renewal", reason: "fixture_refused" }]);
 	assert.deepEqual(sorted(out.renewal_due), sorted([dns, data]));
@@ -1022,7 +1041,7 @@ test("Unit: in the control plane's time zone, a decision late on the deadline da
 	});
 	const [app, dns, data] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan")];
 	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2031-01-01");
-	const la = provisioning({ pool: s.control, entity: l.entity, tz: "America/Los_Angeles", infra: l.x, tasks: l.tasks, limits, verify: async () => true });
+	const la = provisioning({ pool: s.control, entity: l.entity, tz: "America/Los_Angeles", infra: l.x, tasks: l.tasks, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async () => true });
 	// 10 August 12:00 UTC is 10 August in Los Angeles. The deadline is 24 August, and the task is due as that day ends there.
 	assert.ok((await la.review({ at: "2026-08-10T12:00:00.000Z" as Instant })).renewal_due.includes(app));
 	const t = (await s.admin.query("select t.deadline, t.input ->> 'deadline' as day from subscription s join task t on t.id = s.review_task where s.id = $1", [app])).rows[0];
