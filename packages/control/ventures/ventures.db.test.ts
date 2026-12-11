@@ -55,9 +55,15 @@ async function venture(state: string): Promise<BusinessId> {
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture venture', $3)", [id, w.entity, state]);
 	return id;
 }
-async function director(business: BusinessId): Promise<RoleId> {
+// A director: a company role whose staffing pool the CEO puts the ventures in (docs/spec/06-agents-and-models.md#staffing-allowances).
+let routes = 0;
+async function director(...ventures: BusinessId[]): Promise<RoleId> {
 	const id = newId("role") as RoleId;
-	await s.admin.query("insert into role values ($1, $2, 'director')", [id, business]);
+	await s.admin.query("insert into role values ($1, null, 'director')", [id]);
+	const route = `ventures-${++routes}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'claude-code', $2)", [route, 9000 + routes]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 1000, $4, now())", [w.entity, route, id, roles.ceo]);
+	for (const b of ventures) await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 100, $5, now())", [w.entity, route, b, id, roles.ceo]);
 	return id;
 }
 const state = async (b: BusinessId) => (await s.admin.query("select state from business where id = $1", [b])).rows[0].state;
@@ -200,6 +206,24 @@ test("03: a wind-down needs the CEO's approved venture.wind_down, and a hold sto
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "recovered", by: roles.ceo!, at: ago(0) }), { ok: false, reason: "held" });
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "no_testable_cause", by: roles.ceo!, request: await windDown(biz), at: ago(0) }), { ok: true, from: "watch", to: "winding_down" });
 	await s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, roles.compliance]);
+});
+
+test("04: a venture's director is the director whose pool holds it, and the CEO stands in only for the CEO pool", async () => {
+	const [biz, other, unpooled] = [await venture("watch"), await venture("watch"), await venture("watch")];
+	const [mine, theirs] = [await director(biz), await director(other)];
+	const gmOther = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gmOther, other]);
+	const recovered = (business: BusinessId, by: RoleId) => v.move({ entity: w.entity, business, event: "recovered", by, at: ago(0) });
+	// Neither the other pool's director nor the CEO decides a pooled venture's director move, and another venture's
+	// role does not act for it at all.
+	assert.deepEqual(await recovered(biz, theirs), { ok: false, reason: "not_decider" });
+	assert.deepEqual(await recovered(biz, roles.ceo!), { ok: false, reason: "not_decider" });
+	assert.deepEqual(await recovered(biz, gmOther), { ok: false, reason: "unknown_role" });
+	// Its own director's move reaches the guards: no sampled window since the move to watch.
+	assert.deepEqual(await recovered(biz, mine), { ok: false, reason: "out_of_band" });
+	// A venture in the CEO pool has no director but the CEO.
+	assert.deepEqual(await recovered(unpooled, roles.ceo!), { ok: false, reason: "out_of_band" });
+	assert.deepEqual(await recovered(unpooled, mine), { ok: false, reason: "not_decider" });
 });
 
 test("03: control inserts a business only in incubating, the lifecycle's first state", async () => {

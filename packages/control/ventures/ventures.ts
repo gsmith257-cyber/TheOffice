@@ -66,16 +66,19 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 		if (!b) throw new Refused("unknown_business");
 		return b.state;
 	}
-	// A role's title for a move. The CEO stands as director while the venture has no director (04).
-	async function titles(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId, roles: readonly RoleId[]): Promise<Title[]> {
-		const out: Title[] = [];
-		for (const id of roles) {
-			const r = (await c.query("select r.name, r.business, b.entity from role r left join business b on b.id = r.business where r.id = $1", [id])).rows[0];
-			if (!r || (r.business && (r.entity !== entity || r.business !== business))) throw new Refused("unknown_role");
-			out.push(r.name);
-			if (r.name === "ceo" && !(await c.query("select from role where name = 'director' and business = $1", [business])).rowCount) out.push("director");
-		}
-		return out;
+	// A role's titles for a move on this venture. A business role acts only for its own venture. The venture's director
+	// is the director whose staffing pool holds it, by the pool query tasks.ts's supervisorOf runs, and the CEO stands in
+	// only while the venture is in the CEO pool (docs/spec/04-authority.md).
+	async function titles(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId, role: RoleId): Promise<Title[]> {
+		const r = (
+			await c.query(
+				"select r.name, r.business, b.entity, (select a.pool from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool is not null limit 1) as director from role r left join business b on b.id = r.business where r.id = $1",
+				[role, business],
+			)
+		).rows[0];
+		if (!r || (r.business && (r.entity !== entity || r.business !== business))) throw new Refused("unknown_role");
+		if (r.name === "director") return r.director === role ? ["director"] : [];
+		return r.name === "ceo" && r.director === null ? ["ceo", "director"] : [r.name];
 	}
 	const held = async (c: pg.ClientBase, entity: LegalEntityId, business: BusinessId) =>
 		(await c.query("select from hold where released_at is null and (scope = 'portfolio' or (scope = 'entity' and scope_ref = $1) or (scope = 'business' and scope_ref = $2))", [entity, business])).rowCount! > 0;
@@ -185,7 +188,7 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	// A role's move. `by` decides; financially_closed also takes `verifiedBy`, the other of the Controller and Compliance.
 	function move(x: { entity: LegalEntityId; business: BusinessId; event: VentureEvent; by: RoleId; verifiedBy?: RoleId; request?: ActionRequestId; at: string }) {
 		return tx(async (c) => {
-			const actors = await titles(c, x.entity, x.business, x.verifiedBy ? [x.by, x.verifiedBy] : [x.by]);
+			const actors = [...(await titles(c, x.entity, x.business, x.by)), ...(x.verifiedBy ? await titles(c, x.entity, x.business, x.verifiedBy) : [])];
 			return decideAndRecord(c, { ...x, actors });
 		});
 	}
@@ -226,7 +229,7 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	// ceiling, the recovery record, and the move to turnaround, in one transaction.
 	function authorizeRecovery(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; hypothesis: string; deadline: string; spend_ceiling_cents: number; exit_contribution_cents: number; exit_refund_rate_bps: number; at: string }) {
 		return tx(async (c) => {
-			const actors = await titles(c, x.entity, x.business, [x.by]);
+			const actors = await titles(c, x.entity, x.business, x.by);
 			const state = await venture(c, x.entity, x.business);
 			const pre = decide(state, "recovery_authorized", { actors, held: await held(c, x.entity, x.business), guards: { recovery: null } });
 			if (!pre.ok) throw new Refused(pre.reason);
