@@ -26,7 +26,7 @@ const TKT = "packages/core/tickets/tickets.ts";
 const DEL = "packages/control/delivery/delivery.ts";
 const BRD = "packages/console/board/board.ts";
 const JDG = "packages/core/accountability/followups.ts";
-const m =(name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
+const m = (name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
 
 const all: Mutation[] = [
 	// G-53: objectives and key results.
