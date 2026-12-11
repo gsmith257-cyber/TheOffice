@@ -44,7 +44,7 @@ test("PR-12d Result: the owner opens a venture's board and sees its objectives w
 	// Objectives: the active one with each key result's progress against its pace line, one behind it, and the draft.
 	assert.match(html, /Grow to 40 paying customers while refunds fall<\/h3><span class="pill">active<\/span>/);
 	assert.match(html, /paying customers<\/span><span class="kr-figures">23 as of <time datetime="[^"]+">[\d-]+<\/time> <span class="sub">from 12 to 40 by/);
-	assert.match(html, /39% of the way, pace 33%<\/p>/);
+	assert.match(html, /<span class="done" style="--w:39(\.\d+)?%"><\/span>[\s\S]*?39% of the way, pace 33%<\/p>/, "the bar's width and its figure both follow the reading");
 	assert.match(html, /<li class="kr at-risk">[\s\S]*?refund rate bps[\s\S]*?6% of the way, pace 33% · <strong class="late">behind its pace line<\/strong>/);
 	assert.match(html, /Launch the annual plan<\/h3><span class="pill">draft<\/span>[\s\S]*?0% of the way, pace starts when approved<\/p>/);
 	// Tickets as columns by status, each with its severity.
