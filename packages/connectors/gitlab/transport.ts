@@ -4,7 +4,7 @@
 // error answer throws with its HTTP status, as the executor expects.
 import { request as httpsRequest } from "node:https";
 import { NoResponse, type Request, type Transport, urlOf } from "../../executor/connector.ts";
-import { GitLabError } from "./fake.ts";
+import { GitLabError } from "./gitlab.ts";
 
 export function gitlabTransport(o: { ca: string; timeoutMs?: number }): Transport {
 	return {

@@ -5,14 +5,9 @@
 // whether the VM answers at all: while it says no, every request is lost (NoResponse), as from a deallocated VM.
 import { randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport } from "../../executor/connector.ts";
+import { GitLabError } from "./gitlab.ts";
 
-export class GitLabError extends Error {
-	readonly status: number;
-	constructor(status: number, message: string) {
-		super(`gitlab: ${status} ${message}`);
-		this.status = status;
-	}
-}
+export { GitLabError };
 
 type Token = { id: number; name: string; value: string; group: number | null; project: number | null; scopes: string[]; access_level: number; expires_at: string | null; revoked: boolean };
 type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>> };

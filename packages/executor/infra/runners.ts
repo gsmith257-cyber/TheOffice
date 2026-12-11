@@ -37,10 +37,12 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 		const out: Started[] = [];
 		let active = false;
 		for (const v of await cfg.ventures()) {
-			const pending = (await cfg.gitlab(calls.jobs(v.business, "pending"))) as CiJob[];
-			const running = (await cfg.gitlab(calls.jobs(v.business, "running"))) as CiJob[];
-			const executions = ((await cfg.arm({ operation: "job.executions", params: jobParams(v), query: {}, body: null, key: null })) as { value?: { properties?: { status?: string } }[] }).value ?? [];
-			const live = executions.filter((e) => LIVE.has(e.properties?.status ?? "")).length;
+			const [pending, running, answer] = (await Promise.all([
+				cfg.gitlab(calls.jobs(v.business, "pending")),
+				cfg.gitlab(calls.jobs(v.business, "running")),
+				cfg.arm({ operation: "job.executions", params: jobParams(v), query: {}, body: null, key: null }),
+			])) as [CiJob[], CiJob[], { value?: { properties?: { status?: string } }[] }];
+			const live = (answer.value ?? []).filter((e) => LIVE.has(e.properties?.status ?? "")).length;
 			active ||= pending.length + running.length + live > 0;
 			const waiting = Math.max(0, live - running.length);
 			const n = Math.max(0, Math.min(pending.length - waiting, perVenture - live));

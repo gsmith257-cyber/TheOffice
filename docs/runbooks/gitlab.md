@@ -1,0 +1,46 @@
+# Internal GitLab runbook
+
+The operator's steps for the company's internal GitLab, deployed from [`infra/gitlab/`](../../infra/gitlab/README.md). The template, the executor's power machine and the runner dispatch are proved against fakes in `packages/executor/infra/` and `packages/connectors/gitlab/`. Every step here runs against real Azure and a real GitLab, so it is the operator's: builders hold no production credential. Record each result in the pull request or the plan's change record, with the date.
+
+## First start
+
+1. Read the NAT gateway's and Container Apps' Consumption prices from the Azure Retail Prices API for the region, and record them with the date.
+2. Confirm the api-versions: compute 2024-07-01 and Container Apps jobs 2024-03-01, in `infra/gitlab/main.json` and `packages/executor/infra/compute.json`.
+3. Deploy `infra/gitlab/main.json` with `upgradeEgress` true, as the operator steps in [`infra/gitlab/README.md`](../../infra/gitlab/README.md#operator-steps) say.
+4. Through Azure Bastion, as the owner, wait for cloud-init to finish, then read the initial root password once from `/etc/gitlab/initial_root_password` and set a new one that only the owner holds.
+5. Create the `ventures` group. Create a group access token on it with the Owner role and the scopes `api` and `create_runner`, and store it in the executor's platform vault scope as `platform/gitlab-automation-token`. Do not paste it anywhere else.
+6. Run `office-gitlab-backup` once by hand, and check that the container holds `data/` and `config/` and the vault holds the three secrets.
+7. Redeploy with `upgradeEgress` false, then remove the NAT gateway and its public address.
+8. Sign out. The owner confirms the break-glass key in the console, which sets `owner_recoverable_verified_at`.
+
+## Live checks for PR-12h
+
+Run these in `dev` and record each number.
+
+| Check | How | Record |
+|---|---|---|
+| Idle stop | Leave the tool with no work for `provisioning.self_hosted_idle_minutes_before_stop` minutes, 30 at launch. | the Activity Log's backup run command and deallocate, with their times |
+| Start on the next merge request | From a fixture venture's sandbox, clone its project, push a branch with a `.gitlab-ci.yml`, and open a merge request while the VM is deallocated. | the start time, from the start call to GitLab answering its version API |
+| Clone, merge request and pipeline times | The same run, on the D2as_v5. | clone, merge request and pipeline seconds. If they miss, the Platform lead proposes a resize as a change plan. |
+| Perf: first pipeline from deallocated | The time from the merge request to the runner job's execution starting. | seconds, against 10 minutes. The fakes give 270 seconds of boot, VM and GitLab, plus the poll interval. |
+| Runner trigger | Record the executor's poll interval and that each pending CI job got one execution of its own venture's job. | the interval, the execution names |
+| Another venture's runner | Ask the executor to start venture B's job for venture A's CI job. | the refusal, and no `start` call in the Activity Log |
+| Restore | On a new VM from the template, restore the latest backup from the container, the configuration, and `gitlab-secrets.json` and the TLS files from Key Vault. Then sign in through Bastion and open a project and its pipelines. | the backup's name, and that the projects, merge requests and CI variables read back |
+| Port scan | From outside the company network, scan the VM's region for anything that answers for `gitlab.office.internal`, and look the name up in public DNS. | that nothing answers and the name does not resolve |
+| Version check | Let the executor read GitLab's releases API once without a token. | the reply's shape, and the verdict for the installed version |
+
+## Upgrade
+
+An upgrade is a change plan. It takes a backup first and names the restore as its rollback.
+
+1. Start the VM through the executor, so the power machine holds it up.
+2. Redeploy with `upgradeEgress` true and the new `gitlabVersion`, then run `office-gitlab-backup`.
+3. On the VM, install the pinned package: `apt-get install gitlab-ce=<version>`. Follow GitLab's upgrade path when the jump crosses a required stop.
+4. Check the version API answers with the new version, then redeploy with `upgradeEgress` false and remove the NAT gateway.
+
+## Restore
+
+1. Deploy the template into a new resource group with `upgradeEgress` true and the same `gitlabVersion` as the backup.
+2. Copy the latest `data/` archive into `/var/opt/gitlab/backups/` and unpack the latest `config/` archive into `/etc/gitlab/`.
+3. Write `gitlab-secrets.json` and the TLS key and certificate from Key Vault into `/etc/gitlab/`, then run `gitlab-ctl reconfigure` and `gitlab-backup restore BACKUP=<name>`.
+4. Run `gitlab-rake gitlab:check SANITIZE=true`, then redeploy with `upgradeEgress` false.

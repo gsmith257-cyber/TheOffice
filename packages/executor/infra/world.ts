@@ -24,11 +24,9 @@ export function world(o: { idleMinutes?: number; vm?: "deallocated" | "running";
 	const azure = new FakeAzure(clock, ARM_TOKEN);
 	azure.addVm("vm-gitlab", o.vm ?? "deallocated");
 	const gl = new FakeGitLab({ automationToken: AUTOMATION });
-	let upSince: number | null = o.vm === "running" ? 0 : null;
 	gl.reachable = () => {
-		const running = azure.power("vm-gitlab") === "running";
-		upSince = running ? (upSince ?? clock.now()) : null;
-		return upSince !== null && clock.now() - upSince >= (o.vm === "running" ? 0 : GITLAB_BOOT_MS);
+		const since = azure.runningSince("vm-gitlab");
+		return since !== null && clock.now() - since >= GITLAB_BOOT_MS;
 	};
 	const parsed = parseManifest(GITLAB_MANIFEST);
 	if (!parsed.ok) throw new Error(parsed.errors.join("; "));

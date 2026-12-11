@@ -48,6 +48,10 @@ export class FakeAzure implements Transport {
 		if (vm.power === "deallocating" && this.clock.now() >= vm.until) vm.power = "deallocated";
 		return vm.power;
 	}
+	// When the VM last reached running: its boot's end, or 0 for a VM added running. Null while it is not running.
+	runningSince(name: string): number | null {
+		return this.power(name) === "running" ? this.vms.get(name.toLowerCase())!.until : null;
+	}
 
 	async send(r: Request): Promise<unknown> {
 		this.received.push(r);

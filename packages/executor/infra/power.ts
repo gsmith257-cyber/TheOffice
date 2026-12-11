@@ -74,6 +74,17 @@ export function power(cfg: PowerConfig) {
 		}
 	}
 
+	// Wait until the VM reports one of `states`, and return the one it reached.
+	const reach = (what: string, ...states: string[]) =>
+		until(
+			what,
+			async () => {
+				const p = await powerState();
+				return states.includes(p) ? p : null;
+			},
+			startTimeoutMs,
+		);
+
 	function grant(holder: string): Lease {
 		const l = { id: ++leaseId, holder };
 		leases.set(l.id, l);
@@ -93,11 +104,11 @@ export function power(cfg: PowerConfig) {
 		if (state === "running" || state === "backing_up") return resume();
 		try {
 			let ps = await powerState();
-			if (ps === "deallocating" || ps === "stopping") ps = await until("the VM's stop", async () => ((p) => (p === "deallocated" || p === "stopped" ? p : null))(await powerState()), startTimeoutMs);
+			if (ps === "deallocating" || ps === "stopping") ps = await reach("the VM's stop", "deallocated", "stopped");
 			if (ps !== "running") {
 				state = "starting";
 				await call("vm.start");
-				await until("the VM's start", async () => ((await powerState()) === "running" ? true : null), startTimeoutMs);
+				await reach("the VM's start", "running");
 			}
 			const answer = await until("GitLab's answer", async () => (await cfg.gitlab(calls.version())) as { version?: unknown }, startTimeoutMs);
 			version = typeof answer.version === "string" ? answer.version : version;
@@ -153,7 +164,7 @@ export function power(cfg: PowerConfig) {
 		}
 		state = "deallocating";
 		await call("vm.deallocate");
-		await until("the VM's deallocation", async () => ((await powerState()) === "deallocated" ? true : null), startTimeoutMs).catch(() => undefined);
+		await reach("the VM's deallocation", "deallocated").catch(() => undefined);
 		state = "deallocated";
 	}
 

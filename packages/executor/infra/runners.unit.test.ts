@@ -81,7 +81,7 @@ test("the poll starts each venture's own runner job once per pending CI job, and
 	assert.ok(!w.azure.executions.some((e) => e.job === `job-${b.business.toLowerCase()}`));
 });
 
-test("Result: a fixture venture's sandbox clones its project, opens a merge request, and its pipeline runs on its own runner", async () => {
+test("Result: a fixture venture's sandbox clones its project, opens a merge request, and its pipeline runs on its own runner", async (t) => {
 	const w = world({ idleMinutes: 30 });
 	const { list, tokens } = await ventures(w, 2);
 	const [a, b] = list as [(typeof list)[0], (typeof list)[0]];
@@ -92,6 +92,7 @@ test("Result: a fixture venture's sandbox clones its project, opens a merge requ
 	await w.tool.tick();
 	assert.equal(w.azure.power("vm-gitlab"), "deallocated");
 	// The sandbox's work waits for the start, then clones, pushes and opens its merge request.
+	const asked = w.clock.now();
 	const mr = await sandbox(w, a.business, "npm test");
 	assert.ok(mr.pipeline, "the merge request has a pipeline");
 	assert.equal(w.azure.power("vm-gitlab"), "running");
@@ -105,6 +106,10 @@ test("Result: a fixture venture's sandbox clones its project, opens a merge requ
 	});
 	await new Promise((r) => setImmediate(r));
 	assert.deepEqual(ran, [{ job: `job-${a.business.toLowerCase()}`, project: a.project, ci_job: w.gl.jobs[0]!.id }]);
+	// Perf, against the fakes' boot times (90 s for the VM, 3 minutes for GitLab): the live number is the operator's.
+	const toPipeline = w.clock.now() - asked;
+	t.diagnostic(`from a deallocated VM to the first pipeline's runner: ${toPipeline / 1000} s of virtual time`);
+	assert.ok(toPipeline <= 10 * 60_000, "the first pipeline starts within 10 minutes");
 	assert.equal(w.gl.pipelines.find((p) => p.id === mr.pipeline!.id)?.status, "success");
 	assert.equal(w.gl.mergeRequests[0]?.state, "opened");
 	assert.ok(!w.azure.executions.some((e) => e.job === `job-${b.business.toLowerCase()}`), "venture B's runner never started");

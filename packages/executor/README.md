@@ -14,6 +14,7 @@
 | `executor.unit.test.ts` | the manifest schema (G-24, G-16), the bank allowlist (G-57), query keys, the body as sent, next-page links, and the start check (G-26) |
 | `entry.db.test.ts` | the entry's G-70 tests, `start` and `recover` after a crash, the mail host, and the `mail.subscriptions` cycle |
 | `host.unit.test.ts` | `serve`'s body cap, and that its answer leaves before the host's `after` finishes |
+| `infra/` | PR-12h's work on the internal GitLab. `power.ts` starts the VM when work needs it and resumes the waiting work once GitLab answers, then backs up and deallocates after the idle minutes. `runners.ts` starts each venture's runner job for its own pending CI jobs only. `version.ts` is the `self_hosted.version_check` cycle's verdict. `send.ts` sends their calls through `requestFor` and the adapter's `check`. `compute.json` and `releases.json` are the manifests of the ARM and GitLab-releases calls. `fake.ts` and `world.ts` are the fake Azure and the test world. The tests hold PR-12h's Result, Unit and Perf, and `template.unit.test.ts` checks `infra/gitlab/main.json`. |
 
 The manifest schema is in [`packages/core/connector/manifest.ts`](../core/connector/manifest.ts), so `control` checks the same rules when a connector moves from `tested` to `live`.
 
@@ -49,3 +50,4 @@ Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each
 - Reconciliation of an ambiguous call against the provider's effects feed: PR-09c.
 - Running `entry.ts`'s `start` and `host.ts`'s `serve` as the deployed executor process: PR-17.
 - A size limit on a request body. `requestFor` bounds a body's depth, not its size, and no build plan entry sets one yet.
+- In `infra/`: the change-plan Applier for ARM, reconciliation of an unanswered infrastructure call, and the hold re-check at the provider call, which [delivery](../../docs/spec/16-objectives-and-delivery.md) and `packages/control/infra/README.md` give PR-12h. Also the schedule that calls `runners.dispatch`, and wiring `versionCheck` into the loop's `self_hosted.version_check` cycle.

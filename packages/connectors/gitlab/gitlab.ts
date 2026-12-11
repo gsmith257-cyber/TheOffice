@@ -24,6 +24,15 @@ import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import { type Adapter, type Call, Disallowed, type Effect, type Request } from "../../executor/connector.ts";
 
+// An error answer from GitLab, with its HTTP status: the transport throws it, and the fake answers with it.
+export class GitLabError extends Error {
+	readonly status: number;
+	constructor(status: number, message: string) {
+		super(`gitlab: ${status} ${message}`);
+		this.status = status;
+	}
+}
+
 export const PROVIDER = "gitlab";
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
 export const HOST = "gitlab.office.internal";

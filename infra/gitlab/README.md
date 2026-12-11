@@ -1,0 +1,48 @@
+# The internal GitLab
+
+The company's own GitLab, reachable only inside the company network, as [the internal GitLab](../../docs/spec/18-venture-infrastructure.md#the-internal-gitlab) and the plan in [`spec/provisioning/company-gitlab.json`](../../spec/provisioning/company-gitlab.json) describe. [`main.json`](main.json) is an Azure Resource Manager template that holds all of it. [`docs/runbooks/gitlab.md`](../../docs/runbooks/gitlab.md) is the runbook.
+
+| Resource | Does |
+|---|---|
+| virtual network `vnet-office`, 10.40.0.0/16 | subnets `snet-tools` (10.40.1.0/24) for GitLab, `snet-runners` (10.40.2.0/24) for the runner jobs, and `snet-sandboxes` (10.40.3.0/24) for the developer and QA sandboxes. |
+| network security group `nsg-tools` | admits HTTPS to GitLab's address from the runner and sandbox subnets and the executor's range, and SSH from the owner's Bastion range. It denies every other inbound flow. Outbound it allows Storage and Key Vault for the backups, and the internet on 443 only while `upgradeEgress` is true. |
+| network security group `nsg-workers` | on the runner and sandbox subnets: admits nothing inbound, allows HTTPS to GitLab, denies the executor's range and the rest of the network, and allows HTTPS out for package registries. |
+| private DNS zone `office.internal` | its A record `gitlab` points at 10.40.1.10. Nothing is in public DNS. |
+| VM `vm-gitlab` | Standard_D2as_v5, Ubuntu 24.04, a 128 GB premium SSD, no public IP, SSH key login only, and a system-assigned identity. cloud-init installs the pinned `gitlab-ce` from GitLab's signed package repository, makes a self-signed certificate for `gitlab.office.internal`, turns off sign-up, and makes private the only visibility GitLab offers. |
+| storage account `gitlabbak<hash>`, container `gitlab-backups` | versioned, with 30 days of delete retention. Shared keys and public access are off, and only the tools subnet reaches it. |
+| Key Vault `kv-gitlab-<hash>` | the secrets file and the TLS key and certificate. RBAC only, purge protection on, and only the tools subnet reaches it. |
+| two role assignments | the VM's identity gets Storage Blob Data Contributor on the backup container and Key Vault Secrets Officer on the vault. |
+| Container Apps environment `cae-runners` | internal, in the runner subnet, Consumption profile. |
+| job `job-<business>` per venture | GitLab Runner with the shell executor. A manual trigger, one replica, no retry, an hour's timeout, the venture's runner token as its one secret, and no identity. `gitlab-runner run-single` takes one CI job and exits. |
+| NAT gateway `nat-upgrade-egress` and its address | exist only while `upgradeEgress` is true. |
+
+## Why these choices
+
+From Microsoft Learn, read 11 December 2026:
+
+- [VM states and billing](https://learn.microsoft.com/azure/virtual-machines/states-billing#power-states-and-billing): a deallocated VM bills only its disks, and a stopped one still bills compute. The executor deallocates (`packages/executor/infra/power.ts`).
+- [Default outbound access](https://learn.microsoft.com/azure/virtual-network/ip-services/default-outbound-access): a subnet with `defaultOutboundAccess` false has no implicit route out. The tools subnet sets it, so GitLab has no internet route at all except through the NAT gateway during an install or an upgrade.
+- [Jobs in Azure Container Apps](https://learn.microsoft.com/azure/container-apps/jobs): a manual job runs when its start API is called, and a start can override the template. Microsoft warns that an identity that can start a job can reference its secrets. Only the executor gets the Container Apps Jobs Operator role, and it starts with no override (`packages/executor/infra/runners.ts`).
+- [Self-hosted runners in Container Apps jobs](https://learn.microsoft.com/azure/container-apps/tutorial-ci-cd-runners-jobs): self-hosted runners only for private repositories, and no Docker inside the container.
+
+The runner trigger is the executor's scheduled poll, not a KEDA scaler. The poll reads each venture's pending CI jobs with the automation token and starts one execution per pending job, up to two a venture. A scaler would need GitLab's token inside the Container Apps environment and an identity there that can start jobs, which [runners](../../docs/spec/18-venture-infrastructure.md#runners) gives to the executor alone. The cost is the poll interval added to each pipeline's start.
+
+The backup runs before each stop that follows a run, not nightly. The VM is deallocated most of the night, and its data changes only while it runs, so a backup at each stop covers every change. `office-gitlab-backup` writes the backup archive and `/etc/gitlab` to the container, and the secrets file and TLS files to Key Vault. GitLab's backup leaves those out, per [backing up GitLab](https://github.com/gitlabhq/gitlabhq/blob/master/doc/administration/backup_restore/backup_gitlab.md).
+
+## Price
+
+The template's `price` metadata. With its network and backup storage, the plan's on-demand form is $31.66 a month.
+
+## Operator steps
+
+1. Confirm the api-versions in `main.json` and in `packages/executor/infra/compute.json`: compute 2024-07-01 and Container Apps jobs 2024-03-01.
+2. Deploy with `upgradeEgress` true, the owner's SSH key, the Bastion range, the executor's range and the pinned `gitlabVersion`.
+3. Follow the runbook's first start: wait for cloud-init, create the `ventures` group and the automation token, and store the token in the executor's platform vault scope.
+4. Redeploy with `upgradeEgress` false, and remove the NAT gateway and its address.
+5. Give the executor's identity a custom role on `vm-gitlab` that holds only `Microsoft.Compute/virtualMachines/read`, `start/action`, `deallocate/action`, `instanceView/read` and the `runCommands` read and write actions, so it cannot resize. Give it Container Apps Jobs Operator on each runner job. No other identity gets either.
+
+## Not here yet
+
+- The executor's change-plan Applier for this template, reconciliation of unanswered calls, and the hold re-check at the provider call.
+- Rotating each venture's runner token into its job's secret. PR-12e registers venture runners.
+- An alert when a backup fails. The power machine records the failure in `backups()` and still deallocates, since the disk keeps the data, and the next stop after a run backs up again.
