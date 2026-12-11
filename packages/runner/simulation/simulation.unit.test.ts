@@ -41,6 +41,8 @@ const DIGEST = {
 	test: { pass_at_least: 5 },
 };
 const POLICY = { refund_window_share_bps: 10_000, dispute_share_bps: 1_000, dispute_days: 120 };
+// A sandbox outcome without a failure's detail, which names exit codes and times that vary.
+const failureOf = (o: { ok: true } | { ok: false; failure: string }) => (o.ok ? o : { ok: false, failure: o.failure });
 
 test("with no holdbacks the runner's code returns exactly what the reference model returns", () => {
 	const cases: ReferenceInputs[] = [EXAMPLE, FIXED, { ...EXAMPLE, cac: { low: 60, mode: 90, high: 150 } }, { ...FIXED, months: 2, monthly_churn: 0.2 }, { ...FIXED, first_month_refund: 0.5 }];
@@ -127,13 +129,13 @@ test("the sandbox returns exactly what the code returns, with the CPU time it us
 test("a host that refuses the sandbox's namespaces fails the run closed as sandbox_unavailable, and never runs it unsandboxed", async () => {
 	// `false` stands in for unshare on a host whose user namespaces are off: it refuses whatever it is asked.
 	const out = await runSandboxed({ ...EXAMPLE, runs: 2_000, holdbacks: H }, 60, { unshare: "false" });
-	assert.deepEqual(out.ok ? out : { ok: out.ok, failure: out.failure }, { ok: false, failure: "sandbox_unavailable" });
+	assert.deepEqual(failureOf(out), { ok: false, failure: "sandbox_unavailable" });
 });
 
 test("Unit: a run past its CPU cap is stopped by the kernel and reported cpu_cap, before the wall-clock backstop", async () => {
 	const started = Date.now();
 	const out = await runSandboxed({ ...EXAMPLE, runs: 100_000_000, holdbacks: H }, 1);
-	assert.deepEqual(out.ok ? out : { ok: out.ok, failure: out.failure }, { ok: false, failure: "cpu_cap" });
+	assert.deepEqual(failureOf(out), { ok: false, failure: "cpu_cap" });
 	assert.ok(Date.now() - started < 12_000, `${Date.now() - started} ms`);
 });
 
@@ -141,7 +143,7 @@ test("the CPU cap is the run's own: about 2 CPU seconds of work stops at a cap o
 	// 2,500,000 runs of the example take about 1.8 CPU seconds here, whatever the machine's load.
 	const x: Inputs = { ...EXAMPLE, runs: 2_500_000, holdbacks: null };
 	const tight = await runSandboxed(x, 1);
-	assert.deepEqual(tight.ok ? tight : { ok: tight.ok, failure: tight.failure }, { ok: false, failure: "cpu_cap" });
+	assert.deepEqual(failureOf(tight), { ok: false, failure: "cpu_cap" });
 	const room = await runSandboxed(x, 3);
 	assert.ok(room.ok, JSON.stringify(room));
 	assert.ok(room.cpu_ms > 1_000 && room.cpu_ms < 3_000, `${room.cpu_ms} ms`);
@@ -152,7 +154,7 @@ test("Unit: a run that waits without using CPU is stopped at the wall-clock back
 	const mark = `wall-${process.pid}-${Date.now()}`;
 	const started = Date.now();
 	const out = await sandboxed("probe.ts", ["block", mark], "", 1);
-	assert.deepEqual(out.ok ? out : { ok: out.ok, failure: out.failure }, { ok: false, failure: "wall_cap" });
+	assert.deepEqual(failureOf(out), { ok: false, failure: "wall_cap" });
 	// Twice the cap plus 10 seconds: 12 seconds for a cap of 1.
 	assert.ok(Date.now() - started >= 12_000 && Date.now() - started < 20_000, `${Date.now() - started} ms`);
 	// The kernel kills the process-id namespace once unshare is stopped, so no process with the mark remains.

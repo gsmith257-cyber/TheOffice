@@ -18,7 +18,7 @@
 //   write, every read outside this folder, child processes and workers, and node:sqlite, which it does not cover, is
 //   not loaded.
 // - An empty environment, so no proxy, key or path reaches it, and a wall-clock stop as a backstop.
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { constants } from "node:os";
@@ -80,16 +80,22 @@ const wrap = (cpuSecondsMax: number, tools: Tools, command: string[]): string[] 
 // 128 plus the signal's number.
 const CPU_STOPS = [constants.signals.SIGXCPU, constants.signals.SIGKILL].map((s) => 128 + s);
 
+// The start of a process's stderr, and how it exited with it, for a failure's detail.
+function stderrOf(p: ChildProcess): (code: number | null, signal: NodeJS.Signals | null) => string {
+	let err = "";
+	p.stderr!.setEncoding("utf8").on("data", (d: string) => {
+		if (err.length < 500) err += d;
+	});
+	return (code, signal) => `exit ${code ?? signal}: ${err.slice(0, 500)}`;
+}
+
 // Why this host cannot start the sandbox, or null when it can.
 function unavailable(tools: Tools): Promise<string | null> {
 	const p = spawn("prlimit", wrap(1, tools, ["true"]), { env: ENV, stdio: ["ignore", "ignore", "pipe"] });
-	let err = "";
-	p.stderr.setEncoding("utf8").on("data", (d: string) => {
-		if (err.length < 4096) err += d;
-	});
+	const exited = stderrOf(p);
 	return new Promise((resolve) => {
 		p.on("error", (e) => resolve(e.message));
-		p.on("close", (code, signal) => resolve(code === 0 ? null : `exit ${code ?? signal}: ${err.slice(0, 500)}`));
+		p.on("close", (code, signal) => resolve(code === 0 ? null : exited(code, signal)));
 	});
 }
 
@@ -103,8 +109,8 @@ export async function sandboxed(entry: string, args: string[], stdin: string, cp
 	const wallMs = (2 * cpuSecondsMax + 10) * 1000;
 	const node = [process.execPath, "--permission", `--allow-fs-read=${INSIDE}`, "--no-experimental-sqlite", join(INSIDE, entry), ...args];
 	const child = spawn("prlimit", wrap(cpuSecondsMax, tools, node), { env: ENV, stdio: ["pipe", "pipe", "pipe"] });
+	const exited = stderrOf(child);
 	let out = "";
-	let err = "";
 	let stop: "wall" | "output" | null = null;
 	const kill = (why: "wall" | "output") => {
 		stop ??= why;
@@ -113,9 +119,6 @@ export async function sandboxed(entry: string, args: string[], stdin: string, cp
 	child.stdout.setEncoding("utf8").on("data", (d: string) => {
 		out += d;
 		if (out.length > OUTPUT_MAX) kill("output");
-	});
-	child.stderr.setEncoding("utf8").on("data", (d: string) => {
-		if (err.length < 4096) err += d;
 	});
 	const timer = setTimeout(() => kill("wall"), wallMs);
 	child.stdin.on("error", () => {});
@@ -130,7 +133,7 @@ export async function sandboxed(entry: string, args: string[], stdin: string, cp
 			if (stop === "wall") return resolve({ ok: false, failure: "wall_cap", detail: `stopped after ${wallMs} ms of wall time` });
 			if (stop === "output") return resolve({ ok: false, failure: "bad_output", detail: `the output is over ${OUTPUT_MAX} bytes` });
 			if (code !== null && CPU_STOPS.includes(code)) return resolve({ ok: false, failure: "cpu_cap", detail: `stopped at ${cpuSecondsMax} CPU seconds (exit ${code})` });
-			if (code !== 0 || signal) return resolve({ ok: false, failure: "crashed", detail: `exit ${code ?? signal}: ${err.slice(0, 500)}` });
+			if (code !== 0 || signal) return resolve({ ok: false, failure: "crashed", detail: exited(code, signal) });
 			resolve({ ok: true, output: out });
 		});
 	});

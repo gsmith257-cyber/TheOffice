@@ -37,10 +37,15 @@ function parse<T>(s: Schema, raw: unknown): T {
 	if (bad.length) throw new Refusal("invalid_record", bad[0]!);
 	return raw as T;
 }
-const refused = (e: unknown): { ok: false; reason: any; field: string | null } => {
-	if (e instanceof Refusal) return { ok: false, reason: e.reason, field: e.field };
-	throw e;
-};
+// Checks a body before its transaction, so a refused one takes no lock: a Refusal is the result.
+function checked<T>(f: () => T): Result<T> {
+	try {
+		return { ok: true, value: f() };
+	} catch (e) {
+		if (e instanceof Refusal) return { ok: false, reason: e.reason, field: e.field };
+		throw e;
+	}
+}
 
 // Filing needs a research worker whose hire names the task type (docs/spec/06-agents-and-models.md#hiring-workers). The
 // Research lead files no card, since an author never moves the idea (G-66) and the lead is the one role that does.
@@ -86,15 +91,11 @@ async function fileCard(c: Db, ctx: Ctx, card: Card & { key: string }, at: Insta
 
 // A creative's idea card.
 export async function fileIdeaCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at: Instant): Promise<Result<Filed>> {
-	let card: ReturnType<typeof parseCard>;
-	try {
-		card = parseCard(raw);
-	} catch (e) {
-		return refused(e);
-	}
+	const card = checked(() => parseCard(raw));
+	if (!card.ok) return card;
 	return tx(pool, async (c) => {
 		await mayFile(c, ctx, "research.idea_card");
-		return fileCard(c, ctx, card, at);
+		return fileCard(c, ctx, card.value, at);
 	});
 }
 
@@ -103,15 +104,13 @@ export async function fileIdeaCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at: In
 // the entity's research business, since the idea has no business before Incubate. The case is due at once: its review
 // date is the filing's day until Compliance's decision sets the next one, so openCase reads no time zone.
 export async function filePatternCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at: Instant): Promise<Result<Filed & { pattern_card: PatternCardId }>> {
-	let body: { pattern_card: { evidence: string[] }; idea_card: unknown };
-	let card: ReturnType<typeof parseCard>;
-	try {
-		body = parse(SHAPES.pattern, raw);
+	const parsed = checked(() => {
+		const body = parse<{ pattern_card: { evidence: string[] }; idea_card: unknown }>(SHAPES.pattern, raw);
 		if (!body.pattern_card.evidence.length) throw new Refusal("invalid_record", "$.pattern_card.evidence is empty");
-		card = parseCard(body.idea_card);
-	} catch (e) {
-		return refused(e);
-	}
+		return { body, card: parseCard(body.idea_card) };
+	});
+	if (!parsed.ok) return parsed;
+	const { body, card } = parsed.value;
 	return tx(pool, async (c) => {
 		await mayFile(c, ctx, "research.pattern_card");
 		const filed = await fileCard(c, ctx, card, at);
@@ -126,13 +125,13 @@ export async function filePatternCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at:
 
 // A record about one idea, filed by the worker the task type names while the idea is in the stage that needs it.
 async function fileAbout<T extends { idea: string }>(pool: pg.Pool, ctx: Ctx, x: { shape: Schema; raw: unknown; taskType: string; stage: string; check?: (body: T) => void }, body: (c: Db, b: T) => Promise<string>): Promise<Result<string>> {
-	let b: T;
-	try {
-		b = parse<T>(x.shape, x.raw);
+	const parsed = checked(() => {
+		const b = parse<T>(x.shape, x.raw);
 		x.check?.(b);
-	} catch (e) {
-		return refused(e);
-	}
+		return b;
+	});
+	if (!parsed.ok) return parsed;
+	const b = parsed.value;
 	return tx(pool, async (c) => {
 		await mayFile(c, ctx, x.taskType);
 		const idea = await lockIdea(c, ctx.entity, b.idea);
@@ -215,6 +214,15 @@ async function runOf(c: Db, ctx: Ctx, id: unknown, model: ModelRecordId): Promis
 	return r.rows[0];
 }
 const seedOf = () => crypto.getRandomValues(new Uint32Array(1))[0]!;
+// The simulation analyst's idea, locked in Simulate, and its latest model record, which must be the one named.
+async function simulating(c: Db, ctx: Ctx, ideaId: IdeaId, modelId: ModelRecordId) {
+	await mayFile(c, ctx, "research.simulation_report");
+	const idea = await lockIdea(c, ctx.entity, ideaId);
+	if (idea.stage !== "simulate") throw new Refusal("wrong_stage", idea.stage);
+	const model = await latestModel(c, idea.id);
+	if (model?.id !== modelId) throw new Refusal("model_changed", modelId);
+	return { idea, model };
+}
 // A base run, as simulation_run_one_base in migration 0034 reads it: a rerun of one has its variant too.
 const BASE_RUN = "variant ->> 'kind' = 'base' and rerun_of is null";
 
@@ -226,11 +234,7 @@ const BASE_RUN = "variant ->> 'kind' = 'base' and rerun_of is null";
 export async function submitSimulation(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, holdbacks: Holdbacks, s: Submission, at: Instant): Promise<Result<{ run: SimulationRunId; seed: number }>> {
 	if (!["base", "rerun", "sensitivity"].includes(s.kind) || (s.kind === "sensitivity" && (!ASSUMPTIONS.includes(s.assumption) || (s.at !== "low" && s.at !== "high")))) return { ok: false, reason: "invalid_field", field: "kind" };
 	return tx(pool, async (c) => {
-		await mayFile(c, ctx, "research.simulation_report");
-		const idea = await lockIdea(c, ctx.entity, s.idea);
-		if (idea.stage !== "simulate") throw new Refusal("wrong_stage", idea.stage);
-		const model = await latestModel(c, idea.id);
-		if (model?.id !== s.model) throw new Refusal("model_changed", s.model);
+		const { idea, model } = await simulating(c, ctx, s.idea, s.model);
 		if (model.record.shape !== "subscription") throw new Refusal("no_simulation_code", model.record.shape);
 		const sim = policy.research_team.simulation;
 		let run: Omit<RunRow, "id" | "idea" | "model" | "state" | "code_version" | "inputs" | "result"> = { variant: { kind: "base" }, rerun_of: null, seed: String(seedOf()), runs: sim.runs, cpu_seconds_max: sim.cpu_seconds_max, holdbacks };
@@ -279,18 +283,11 @@ function succeeded(r: RunRow): RunRow {
 // seed. control computes the Simulate rule and the test's error rates with power.ts's sum; the report holds no number
 // the analyst typed.
 export async function fileSimulationReport(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Reported>> {
-	let r: Report;
-	try {
-		r = parse<Report>(SHAPES.report, raw);
-	} catch (e) {
-		return refused(e);
-	}
+	const parsed = checked(() => parse<Report>(SHAPES.report, raw));
+	if (!parsed.ok) return parsed;
+	const r = parsed.value;
 	return tx(pool, async (c) => {
-		await mayFile(c, ctx, "research.simulation_report");
-		const idea = await lockIdea(c, ctx.entity, r.idea);
-		if (idea.stage !== "simulate") throw new Refusal("wrong_stage", idea.stage);
-		const model = await latestModel(c, idea.id);
-		if (model?.id !== r.model) throw new Refusal("model_changed", r.model);
+		const { idea, model } = await simulating(c, ctx, r.idea, r.model);
 		if (model.passes !== null) throw new Refusal("model_already_simulated", model.id);
 		const base = succeeded(await runOf(c, ctx, r.base_run, model.id));
 		if (base.variant.kind !== "base" || base.rerun_of !== null) throw new Refusal("invalid_record", "$.base_run is not a base run");
