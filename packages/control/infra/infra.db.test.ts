@@ -278,8 +278,9 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 	}
 });
 
-// Moves a ticket to an end state through the moves ticket_rules() allows, writing what control's moves write.
-async function end(ticket: TicketId, business: BusinessId, state: "closed" | "duplicate" | "wont_fix", other: TicketId) {
+// Moves a ticket to an end state, or to verifying, through the moves ticket_rules() allows, writing what control's moves
+// write.
+async function end(ticket: TicketId, business: BusinessId, state: "verifying" | "closed" | "duplicate" | "wont_fix", other: TicketId) {
 	const set = (sql: string, values: unknown[] = []) => s.admin.query(`update ticket set ${sql} where id = $1`, [ticket, ...values]);
 	// Triage gives an S1 its due time and its P0 task, a live developer.fix_s1_ticket task of its venture for it.
 	const type = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'developer.fix_s1_ticket', 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type")])).rows[0].id;
@@ -291,8 +292,20 @@ async function end(ticket: TicketId, business: BusinessId, state: "closed" | "du
 	const qa = newId("role");
 	await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, business]);
 	for (const move of ["state = 'in_progress', claimed_by = owner_role", "state = 'in_review', pull_request = 'PR 1'", "state = 'verifying', released_in = 'v1'"]) await set(move);
+	if (state === "verifying") return;
 	return set("state = 'closed', verified_by = $2, verified_on = 'v1'", [qa]);
 }
+
+// Batch 2 combine fixer F (final verifier v19): a ticket in verifying is open (core/tickets OPEN, as board's rules read
+// it), so an S1 whose fix shipped and waits for its check still opens the S1 path.
+test("PR-09b Unit: an S1 ticket in verifying is open, so a plan that cites it opens the S1 path", async () => {
+	const w = await world();
+	const [ticket, other] = [newId("ticket"), newId("ticket")] as [TicketId, TicketId];
+	await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $3, $4, 'S1'), ($2, $3, $4, 'S2')", [ticket, other, w.business, w.role.gm]);
+	await end(ticket, w.business, "verifying", other);
+	const plan = ok(await w.submit({ business: w.business, incident: ticket }));
+	assert.equal(ok(await w.x.approveIncident({ plan: plan.plan, by: w.role.ceo, at: T1 })).ticket, ticket);
+});
 
 // Board's S1 rules call a ticket open in core/tickets' OPEN states; infra reads the same state, not the event log.
 for (const state of ["closed", "duplicate", "wont_fix"] as const)
