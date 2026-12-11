@@ -376,13 +376,15 @@ async function delegated(w: W, over: Record<string, unknown> = {}, category: Cat
 }
 
 test("PR-09b B1: an owner stop or a hold over the plan stops its change before the applier, as it stops a capability", async () => {
-	const blocked = ["blocked", 0, 0, "delegated"];
+	// apply's own check stops the change before any attempt is written, not only the applier's check at the call.
+	const blocked = ["blocked", 0, 0, "delegated", 0];
+	const attemptsOf = async (plan: ChangePlanId) => (await s.admin.query("select count(*)::int as n from change_attempt where plan = $1", [plan])).rows[0].n;
 	// What each guard does to company hosting's plan and to the venture's. A hold on the venture's infra.change class
 	// covers the venture's plan, not company hosting's.
 	for (const [name, place, company] of [
 		["the owner stop of the entity", (w: W) => w.a.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.owner, at: hoursAfter(T1, 1) }), blocked],
 		["a treasury hold on the entity", (w: W) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller, at: hoursAfter(T1, 1) }), blocked],
-		["a hold on the venture's infra changes", (w: W) => w.a.placeHold({ scope: { scope: "action_class", business: w.business, kind: "infra.change" }, class: "compliance", by: w.role.controller, at: hoursAfter(T1, 1) }), ["ok", 1, 1, "applied"]],
+		["a hold on the venture's infra changes", (w: W) => w.a.placeHold({ scope: { scope: "action_class", business: w.business, kind: "infra.change" }, class: "compliance", by: w.role.controller, at: hoursAfter(T1, 1) }), ["ok", 1, 1, "applied", 1]],
 	] as const) {
 		const w = await world();
 		const { plan } = await delegated(w);
@@ -394,7 +396,7 @@ test("PR-09b B1: an owner stop or a hold over the plan stops its change before t
 		] as const) {
 			const azure = fakeAzure();
 			const r = await w.x.apply({ worker, target: start, applier: azure, at: hoursAfter(T1, 2) });
-			assert.deepEqual([reason(r), azure.calls.length, await resultsOf(p), await w.stateOf(p)], want, `${name}: ${p === plan ? "company hosting" : "the venture"}`);
+			assert.deepEqual([reason(r), azure.calls.length, await resultsOf(p), await w.stateOf(p), await attemptsOf(p)], want, `${name}: ${p === plan ? "company hosting" : "the venture"}`);
 		}
 	}
 });
