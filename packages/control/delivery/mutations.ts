@@ -25,7 +25,8 @@ const OBJ = "packages/core/objectives/objectives.ts";
 const TKT = "packages/core/tickets/tickets.ts";
 const DEL = "packages/control/delivery/delivery.ts";
 const BRD = "packages/console/board/board.ts";
-const m = (name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
+const JDG = "packages/core/accountability/followups.ts";
+const m =(name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
 
 const all: Mutation[] = [
 	// G-53: objectives and key results.
@@ -43,9 +44,10 @@ const all: Mutation[] = [
 	m("the database meets a falling target by rising", MIG, "when target > baseline then value >= target else value <= target", "when target > baseline then value >= target else value >= target", "delivery"),
 	m("control decides on stale readings", OBJ, "time(k.reading.as_of) < time(k.deadline) - maxAgeDays * 86_400_000 || ", "", "core", "delivery"),
 	m("the database takes another entity's business for a reading", MIG, "\tforeign key (business, entity) references business (id, entity),\n", "", "delivery"),
-	m("at risk ignores the policy's tolerance", OBJ, "k.pace - k.progress > p.kr_pace_tolerance_bps", "k.pace - k.progress > 2000", "core"),
-	m("at risk ignores the grace period", OBJ, "k.elapsed >= p.kr_grace_bps && ", "", "core"),
-	m("the grace counts on the key result's time", BRD, "elapsed: paceBps(o.start, o.deadline, at)", "elapsed: pace", "board"),
+	// PR-12f moved the at-risk rule to core accountability's judge(), which the board calls as detection does.
+	m("at risk ignores the policy's tolerance", JDG, "(elapsed - progress) * 10_000 > p.kr_pace_tolerance_bps", "(elapsed - progress) * 10_000 > 2000", "board"),
+	m("at risk ignores the grace period", JDG, "share(kr.startAt, kr.objectiveDeadline, now) * 10_000 >= p.kr_grace_bps && ", "", "board"),
+	m("the grace counts on the key result's time", BRD, "objectiveDeadline: o.deadline, lastDataAt", "objectiveDeadline: k.deadline, lastDataAt", "board"),
 	// SOD-11 and G-54: tickets.
 	m("core lets a fixer verify", TKT, "if (by !== null && t!.fixers.includes(by.role))", "if (false)", "core"),
 	m("the database drops the SOD-11 check", MIG, "alter table ticket add check (verified_by is null or verified_by <> all (fixers));\n", "", "delivery"),
@@ -72,7 +74,7 @@ const all: Mutation[] = [
 	m("customer data does not hold checkout", MIG, "breaks && array['checkout', 'customer_data'] and state", "breaks && array['checkout'] and state", "delivery"),
 	m("the hold refuses a restore under the write freeze", MIG, "\n\t\tand not (select w.frozen from public.write_freeze w) then", " then", "delivery"),
 	// The board and the portfolio.
-	m("progress ignores the reading", BRD, "const progress = progressBps(k, value);", "const progress = progressBps(k, null);", "board"),
+	m("progress ignores the reading", BRD, "progress: progressBps(k, value),", "progress: progressBps(k, null),", "board"),
 	m("the columns ignore status", BRD, "const cards = b.tickets.filter((t) => t.state === state);", "const cards = b.tickets.filter((t) => t.state !== state);", "board"),
 	m("the severity pill drops its class", BRD, '<span class="pill sev-${s.toLowerCase()}"', '<span class="pill"', "board"),
 	m("tasks in flight omit claimed and waiting", BRD, "where k.business = $1 and k.state in ${LIVE}", "where k.business = $1 and k.state = 'open'", "board"),
