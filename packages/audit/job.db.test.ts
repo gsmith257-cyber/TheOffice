@@ -8,6 +8,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { newId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
+import { fakeBlobService } from "./blob-service.fake.ts";
 import { type Scratch, scratch } from "./fixture.ts";
 import { type AuditPolicy, poolOptions, run, type Task } from "./job.ts";
 import { storedFeed } from "./reconcile.ts";
@@ -169,4 +170,23 @@ test("a finished run whose transcript was deleted without its record is recorded
 	assert.deepEqual(await purgedOf(run2), [{ run: run2, blob: transcriptName(run2), age_days: 31, found_gone: true }]);
 	await within("purge", s.clock.now);
 	assert.equal((await purgedOf(run2)).length, 1, "a second purge records nothing more");
+});
+
+test("a purge that stopped between a versioned transcript's two deletes is finished by the next purge, which records it once and not as found gone", async () => {
+	const svc = fakeBlobService({ stallVersionDelete: true });
+	const run3 = newId("agent_run");
+	const name = transcriptName(run3);
+	await (await blobTranscripts(svc.store).open(run3)).finish();
+	// The fake service creates every blob on 2 November 2026.
+	await s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, $2, $3, '2026-11-02T00:00:00Z', $4)", [run3, s.role, s.entity, "a".repeat(64)]);
+	const now = new Date("2026-12-12T00:00:00Z");
+	await assert.rejects(within("purge", now, svc.store), /timeout/);
+	assert.equal(svc.versions("runs", name).length, 1, "the stalled purge left the transcript's previous version");
+	assert.deepEqual(await purgedOf(run3), []);
+	const out = (await within("purge", now, svc.store)) as { type: string; run?: string }[];
+	assert.ok(out.some((o) => o.type === "transcript.purged" && o.run === run3), JSON.stringify(out));
+	assert.deepEqual(svc.versions("runs", name), [], "no version of the transcript is left");
+	assert.deepEqual(await purgedOf(run3), [{ run: run3, blob: name, age_days: 40 }]);
+	await within("purge", now, svc.store);
+	assert.equal((await purgedOf(run3)).length, 1, "a third purge records nothing more");
 });

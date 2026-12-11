@@ -72,9 +72,10 @@ export type PurgeRefusal = { run: string; code: Refused["code"]; message: string
 
 // The daily purge. Each transcript on day `retentionDays` or later with no hold open is deleted, then `transcript.purged`
 // records it, so no transaction waits on the store and a refused delete records nothing and is returned. A run that
-// stopped between a delete and its record left a finished run whose transcript is gone with no record: the next purge
-// records it, marked `found_gone`. A run's transcript exists once the runner stores its sha256, and only a purge removes
-// it after retention.
+// stopped partway through a delete left a version of the transcript, which keeps it listed, so the next purge finishes
+// the delete and records it then. A run that stopped between a delete and its record left a finished run with no
+// version and no record: the next purge records it, marked `found_gone`. A run's transcript exists once the runner
+// stores its sha256, and only a purge removes it after retention.
 export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Date): Promise<{ purged: string[]; refused: PurgeRefusal[] }> {
 	await applyHolds(ctx);
 	const open = await openHolds(ctx.db);

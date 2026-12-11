@@ -32,7 +32,8 @@ export class Refused extends Error {
 export interface BlobStore {
 	create(container: Container, name: string, body: Buffer): Promise<void>;
 	get(container: Container, name: string): Promise<Buffer | null>;
-	// Every blob whose name starts with `prefix`, by name.
+	// Every blob whose name starts with `prefix`, by name. A blob whose container keeps versions is listed while any version
+	// of it is stored, and is held if any of them is.
 	list(container: Container, prefix: string): Promise<BlobInfo[]>;
 	remove(container: Container, name: string): Promise<void>;
 	legalHold(container: Container, name: string, on: boolean): Promise<void>;
@@ -129,8 +130,11 @@ export const sha256 = (b: Buffer | string) => createHash("sha256").update(b).dig
 // the blob exists ("Specifying conditional headers for Blob service operations"); a blob version under an active
 // retention policy or a legal hold cannot be deleted, and on an account with versioning an overwrite makes a new version
 // ("Version-level WORM policies"); Set Blob Legal Hold is `PUT ?comp=legalhold` with `x-ms-legal-hold` ("Set Blob Legal
-// Hold"). `runs` lives in the transcripts account, which keeps versions, so a purge deletes the current blob and then
-// each version by its `versionid`. Only the Live step in infra/audit/README.md proves this adapter.
+// Hold"). `runs` lives in the transcripts account, which keeps versions: Delete Blob without `versionid` only turns the
+// current version into a previous one, and each previous version is deleted, or held, by its `versionid` ("Blob
+// versioning"; "Set Blob Legal Hold", URI parameters). So on `runs` a blob is listed while any version of it is stored,
+// a remove that stopped partway is finished by the next, and a hold goes on every stored version. Only the Live step in
+// infra/audit/README.md proves this adapter.
 // Also from Learn, read 11 December 2026: List Blobs returns `LegalHold` only when `include` names `legalhold` ("List
 // Blobs", Remarks), so every list asks for it. A delete refused by a legal hold or a retention policy is 409
 // BlobImmutableDueToLegalHold or BlobImmutableDueToPolicy ("Azure Blob Storage error codes"); a 403 is a missing role or
@@ -175,6 +179,7 @@ export function azureStore(f: Fetch, accounts: { audit: string; transcripts: str
 		} while (marker);
 		return out;
 	};
+	const versionsOf = async (c: Container, name: string) => (await listRaw(c, name, true)).flatMap((b) => (b.name === name && b.version ? [b.version] : []));
 	return {
 		async create(c, name, body) {
 			const r = await call("PUT", `${base(c)}/${name}`, { "x-ms-blob-type": "BlockBlob", "if-none-match": "*", "content-type": "application/octet-stream" }, body);
@@ -188,20 +193,32 @@ export function azureStore(f: Fetch, accounts: { audit: string; transcripts: str
 			return r.bytes();
 		},
 		async list(c, prefix) {
-			return (await listRaw(c, prefix, false)).map(({ name, created_at, legal_hold }) => ({ name, created_at, legal_hold }));
+			const out = new Map<string, BlobInfo>();
+			for (const { name, created_at, legal_hold } of await listRaw(c, prefix, c === "runs")) {
+				const seen = out.get(name);
+				out.set(name, { name, created_at: seen && seen.created_at < created_at ? seen.created_at : created_at, legal_hold: legal_hold || (seen?.legal_hold ?? false) });
+			}
+			return [...out.values()];
 		},
 		async remove(c, name) {
 			const first = await call("DELETE", `${base(c)}/${name}`);
-			if (first.status !== 202) throw refusal(first.status, `Delete Blob ${c}/${name}: ${first.status} ${await first.text()}`);
+			// On `runs`, a 404 is a remove that stopped after the current version; its previous versions are deleted below.
+			if (first.status !== 202 && !(c === "runs" && first.status === 404)) throw refusal(first.status, `Delete Blob ${c}/${name}: ${first.status} ${await first.text()}`);
 			if (c !== "runs") return;
-			for (const v of (await listRaw(c, name, true)).filter((b) => b.name === name && b.version)) {
-				const r = await call("DELETE", `${base(c)}/${name}?versionid=${encodeURIComponent(v.version ?? "")}`);
-				if (r.status !== 202) throw refusal(r.status, `Delete Blob ${c}/${name} version ${v.version}: ${r.status} ${await r.text()}`);
+			const versions = await versionsOf(c, name);
+			if (first.status === 404 && !versions.length) throw new Refused("missing", `${c}/${name} has no stored version`);
+			for (const v of versions) {
+				const r = await call("DELETE", `${base(c)}/${name}?versionid=${encodeURIComponent(v)}`);
+				if (r.status !== 202) throw refusal(r.status, `Delete Blob ${c}/${name} version ${v}: ${r.status} ${await r.text()}`);
 			}
 		},
 		async legalHold(c, name, on) {
-			const r = await call("PUT", `${base(c)}/${name}?comp=legalhold`, { "x-ms-legal-hold": String(on) });
-			if (r.status !== 200) throw refusal(r.status, `Set Blob Legal Hold ${c}/${name}: ${r.status} ${await r.text()}`);
+			const targets = c === "runs" ? (await versionsOf(c, name)).map((v) => `&versionid=${encodeURIComponent(v)}`) : [""];
+			if (!targets.length) throw new Refused("missing", `${c}/${name} has no stored version`);
+			for (const t of targets) {
+				const r = await call("PUT", `${base(c)}/${name}?comp=legalhold${t}`, { "x-ms-legal-hold": String(on) });
+				if (r.status !== 200) throw refusal(r.status, `Set Blob Legal Hold ${c}/${name}${t}: ${r.status} ${await r.text()}`);
+			}
 		},
 	};
 }
