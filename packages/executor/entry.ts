@@ -7,6 +7,7 @@
 //              `record` commits the call's provider.called row and checks the holds and stops, and its `send` sends
 //              only what was recorded. The two subscription writes run without a capability, as the mail adapter's
 //              writesWithoutCapability lists them; migration 0020 drops their capability_operation rows.
+//   backfill   the processor.backfill cycle's port: PR-12's feedCycle, through each receiver's executor `call`
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import type { Manifest } from "../core/connector/manifest.ts";
@@ -15,6 +16,8 @@ import type { Instant } from "../core/treasury/keys.ts";
 import { createSubscription, deltaRound, renewSubscription, type Wake } from "../connectors/m365-mail/inbound.ts";
 import { sha256 } from "../connectors/m365-mail/mail.ts";
 import { cursorOf, recordRound, tx } from "../connectors/m365-mail/store.ts";
+import type { ProcessorBackfill } from "../control/loop/store.ts";
+import { feedCycle } from "../runner/feed.ts";
 import type { Adapter } from "./connector.ts";
 import { type Config, type Executor, executor, type Outcome, Unrecovered } from "./executor.ts";
 
@@ -109,3 +112,7 @@ export function mailInbound(cfg: InboundConfig) {
 }
 
 export type MailInbound = ReturnType<typeof mailInbound>;
+
+// The processor.backfill cycle's port (packages/control/loop/store.ts): PR-12's feedCycle on each live processor
+// connector's receiver, whose `call` is the executor's, so every backfill read is recorded first (G-70).
+export const processorBackfill = (cfg: Parameters<typeof feedCycle>[0]): ProcessorBackfill => () => feedCycle(cfg);
