@@ -10,7 +10,11 @@ import { after, before, test } from "../db/db-test.ts";
 import { refusal, type Scratch, scratch } from "./fixture.ts";
 import { Refused } from "./store.ts";
 import { auditOpen } from "../control/loop/store.ts";
-import type { LegalEntityId } from "../core/ids.ts";
+import type { AccountCode } from "../control/ledger/chart.ts";
+import { closePeriod, pair, postEntry } from "../control/ledger/ledger.ts";
+import type { IsoDate } from "../control/ledger/statement.ts";
+import type { LegalEntityId, RoleId } from "../core/ids.ts";
+import { closeArchive, closeArchives } from "./close.ts";
 import { type FeedSource, reconcile } from "./reconcile.ts";
 import { breakName, dbLog, segmentName, verifyAll, writeSegments } from "./trail.ts";
 import { blobTranscripts, CitationRefused, purgeTranscripts, readTranscript, recordCitation, recordHold, recordRelease, transcriptName } from "./transcripts.ts";
@@ -193,6 +197,36 @@ test("G-73: besides the owner, a role reads only a run its own case or challenge
 	assert.equal((await refusal(recordCitation(s.control, byCase, { type: "challenge", id: request }, compliance))).code, "23503", "a challenge's citation names its challenger");
 	assert.equal((await refusal(recordCitation(s.control, byCase, { type: "compliance_case", id: newId("compliance_case") }, compliance))).code, "23503", "a case that does not exist cites nothing");
 	assert.equal(Number((await s.admin.query("select count(*) as n from transcript_citation")).rows[0].n), 2);
+});
+
+test("a closed period's ledger export is archived once in the accounting container, and the store refuses a second archive of it", async () => {
+	const ctx = { entity: s.entity as LegalEntityId, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [s.entity])).rows[0].id, role: s.role as RoleId };
+	const c = await s.control.connect();
+	try {
+		await postEntry(c, ctx, { effectiveOn: "2026-11-20" as IsoDate, memo: "hosting", legs: pair("5400" as AccountCode, "1000" as AccountCode, 1_200) });
+		await postEntry(c, ctx, { effectiveOn: "2026-11-03" as IsoDate, memo: "owner financing", legs: pair("1000" as AccountCode, "3000" as AccountCode, 50_000) });
+		await postEntry(c, ctx, { effectiveOn: "2026-12-01" as IsoDate, memo: "the next period", legs: pair("5400" as AccountCode, "1000" as AccountCode, 300) });
+		await closePeriod(c, ctx, "2026-11");
+	} finally {
+		c.release();
+	}
+	const [archived, ...more] = await closeArchives(s.ctx);
+	assert.deepEqual(more, [], "only the closed period is archived");
+	assert.equal(archived?.blob, "close/2026-11.json");
+	const body = JSON.parse((await s.store.get("accounting", "close/2026-11.json"))!.toString("utf8"));
+	assert.equal(body.period, "2026-11");
+	assert.equal(body.closed_by, (await s.admin.query("select event from closed_period where entity = $1", [s.entity])).rows[0].event);
+	assert.deepEqual(
+		body.entries.map((e: { effective_on: string; memo: string; postings: { account: string; amount_cents: number }[] }) => [e.effective_on, e.memo, e.postings.map((p) => [p.account, p.amount_cents])]),
+		[
+			["2026-11-03", "owner financing", [["1000", 50_000], ["3000", -50_000]]],
+			["2026-11-20", "hosting", [["5400", 1_200], ["1000", -1_200]]],
+		],
+		"the period's entries in date order, each with its postings; December's stays out",
+	);
+	assert.deepEqual(await closeArchives(s.ctx), [], "a second run archives nothing");
+	await assert.rejects(closeArchive(s.ctx, "2026-11"), (e) => e instanceof Refused && e.code === "exists", "the store refuses a second archive of the period");
+	await assert.rejects(closeArchive(s.ctx, "2026-12"), /2026-12 is not a closed period/, "an open period has no archive");
 });
 
 test("control's watchdog and the console read a break as open until the chain verifies again, and an unexplained effect as open until a treasury hold placed after it is released", async () => {

@@ -4,6 +4,7 @@
 //   verify        every audit.verify_interval_hours
 //   reconcile     every audit.reconcile_interval_hours, over twice that window, so a late effect is still read
 //   purge         daily: the general chain past audit.general_retention_days, then transcripts past their retention
+//   close         daily: the ledger export of each closed period not yet archived, to the accounting container
 // It prints one JSON line per outcome. A broken chain also leaves a breaks/ marker blob, which the job's own alert rule
 // in infra/audit/ matches and sends to the owner through the job's action group, not through control.
 //   DATABASE_URL=postgresql://office_audit@... AUDIT_ENTITY=ent_... AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net \
@@ -11,12 +12,13 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { closeArchives } from "./close.ts";
 import { gapFeed, LAUNCH_GAPS, reconcile } from "./reconcile.ts";
 import { azureStore, type BlobStore } from "./store.ts";
 import { purgeGeneral, verifyAll, writeSegments } from "./trail.ts";
 import { purgeTranscripts } from "./transcripts.ts";
 
-export const TASKS = ["segments", "verify", "reconcile", "purge"] as const;
+export const TASKS = ["segments", "verify", "reconcile", "purge", "close"] as const;
 export type Task = (typeof TASKS)[number];
 export type AuditPolicy = {
 	segment_minutes: number;
@@ -49,6 +51,8 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 					const runs = await purgeTranscripts(ctx, deps.policy.transcript_retention_days, deps.now);
 					return [{ type: "audit.general_purged", ...general }, ...runs.map((run) => ({ type: "transcript.purged", run }))];
 				}
+				case "close":
+					return (await closeArchives(ctx)).map((a) => ({ type: "audit.close_archived", ...a }));
 			}
 		} finally {
 			await lock.query("select pg_advisory_unlock(hashtext('theoffice audit job'))");

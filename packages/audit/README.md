@@ -4,7 +4,8 @@
 
 | File | Does |
 |---|---|
-| `job.ts` | the entry: `node packages/audit/job.ts segments\|verify\|reconcile\|purge`, one scheduled run each, under one advisory lock. It prints a JSON line per outcome. |
+| `job.ts` | the entry: `node packages/audit/job.ts segments\|verify\|reconcile\|purge\|close`, one scheduled run each, under one advisory lock. It prints a JSON line per outcome. |
+| `close.ts` | the monthly close archive: the ledger's export of each closed period, until a close package producer replaces it at `closeArchive` |
 | `trail.ts` | segments, verification and the general chain's purge |
 | `verify.ts` | `spec/audit/chain.ts`'s `verify`, read in pages from the database and the store |
 | `store.ts` | the storage port, `fileStore` (the fake that enforces the immutability policy) and `azureStore` (Blob REST, proven only by the Live step) |
@@ -19,6 +20,7 @@
 | checkpoint | `checkpoints/general/<seq>.json` in the accounting container: `{ chain, seq, hash }`, the head of the last purged general segment | by the purge, before `purge_general_events()` stores the same one in `chain_checkpoint` |
 | verdict | `audit.verified` `{ chain, head_seq, checkpoint_seq }` or `audit.chain_broken` `{ chain, seq, reason }` | every `audit.verify_interval_hours`, from the anchored checkpoint, in one snapshot. A database checkpoint that differs from the anchored one is `checkpoint_mismatch`, unless the database is one purge behind and still holds the anchored head. |
 | break marker | `breaks/<chain>/<seq>-<reason>.json` in the chain's container | before `audit.chain_broken`, once per distinct break. `infra/audit/`'s alert emails the owner on its Put Blob. |
+| close archive | `close/<period>.json` in the accounting container: the canonical JSON of `{ entity, period, closed_by, entries }`, each entry with its postings, read from `closed_period`, `journal_entry` and `posting` only | once per closed period, by the daily `close` run. The store refuses a second archive of a period. |
 | transcript | `transcripts/<run>.jsonl` in `runs` | by the runner, once, when the run finishes |
 | hold | `transcript.held` `{ run, hold, reason }` and `transcript.released` `{ run, hold }`, both `control`'s | a transcript is held while any hold on it has no release; the job sets and clears the blob's legal hold to match |
 
@@ -46,4 +48,4 @@
 - The window read of each launch connector's effects feed, in the executor, which holds the provider keys.
 - Citations: `recordCitation` is control's write, and no role tool calls it yet. A case or challenge that cites a run should call it in the transaction that records the citation, and place the transcript's legal hold there too. The independent reviewer's audit needs a record before it can cite.
 - The runner still uses its local store, and the console's `transcripts` port reads a file store in its test harness; the deploy wires `blobTranscripts(azureStore(...))` and `readTranscript` over it in their place. The console's Audit page ([`packages/console/audit/`](../console/audit/audit.ts)) shows each chain's head, last segment and last verdict, and every open `effect.unexplained`.
-- The archive of each monthly close package to the accounting container.
+- The rest of each monthly close package (bank statements, receipts and invoices, tax workpapers): its producer replaces the ledger export at `closeArchive` and writes the whole package there.
