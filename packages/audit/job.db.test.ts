@@ -191,6 +191,26 @@ test("a finished run whose transcript was deleted without its record is recorded
 	assert.equal((await purgedOf(run2)).length, 1, "a second purge records nothing more");
 });
 
+test("the sweep records only a run past its retention whose transcript is not stored, so a listed one is recorded once and a young one not at all", async () => {
+	const [listed, young] = [newId("agent_run"), newId("agent_run")];
+	const now = new Date();
+	s.clock.now = new Date(now.getTime() - 40 * 86_400_000);
+	await (await blobTranscripts(s.store).open(listed)).finish();
+	await s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, $2, $3, $4, $5), ($6, $2, $3, $7, $5)", [
+		listed,
+		s.role,
+		s.entity,
+		s.clock.now.toISOString(),
+		"a".repeat(64),
+		young,
+		new Date(now.getTime() - 5 * 86_400_000).toISOString(),
+	]);
+	s.clock.now = now;
+	await within("purge", now);
+	assert.deepEqual(await purgedOf(listed), [{ run: listed, blob: transcriptName(listed), age_days: 40 }]);
+	assert.deepEqual(await purgedOf(young), [], "a run inside its retention is not swept, stored or not");
+});
+
 test("a purge that stopped between a versioned transcript's two deletes is finished by the next purge, which records it once and not as found gone", async () => {
 	const svc = fakeBlobService({ stallVersionDelete: true });
 	const run3 = newId("agent_run");

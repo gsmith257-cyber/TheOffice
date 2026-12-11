@@ -183,3 +183,17 @@ test("the job asks the identity endpoint for audit-job's token by the client id 
 	assert.equal(new URL(asked[0]!).searchParams.get("client_id"), "client-1");
 	await assert.rejects(storageToken({ IDENTITY_ENDPOINT: "http://identity.test/msi/token", IDENTITY_HEADER: "h" }, async () => new Response("{}")), /AZURE_CLIENT_ID/);
 });
+
+test("a token request the identity endpoint never answers ends at its timeout", async () => {
+	// The request settles when its signal aborts, and holds the event loop open as its socket would, since the signal's own
+	// timer does not. A request with no timeout fails the test after 5 s instead of hanging it.
+	const stalled = (_url: unknown, init?: RequestInit) =>
+		new Promise<Response>((_, reject) => {
+			const socket = setTimeout(() => reject(new Error("the request was never aborted")), 5_000);
+			init?.signal?.addEventListener("abort", () => {
+				clearTimeout(socket);
+				reject(init.signal!.reason);
+			});
+		});
+	await assert.rejects(storageToken({ IDENTITY_ENDPOINT: "http://identity.test/msi/token", IDENTITY_HEADER: "h", AZURE_CLIENT_ID: "client-1" }, stalled as typeof fetch, 50), (e) => (e as Error).name === "TimeoutError");
+});

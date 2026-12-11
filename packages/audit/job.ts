@@ -84,13 +84,14 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 // A token for https://storage.azure.com/ from the Container Apps job's managed identity: IDENTITY_ENDPOINT with the
 // X-IDENTITY-HEADER of IDENTITY_HEADER and api-version 2019-08-01, and client_id naming audit-job, since without it the
 // endpoint asks for a system-assigned identity the job does not have ("Managed identities in Azure Container Apps", read
-// on Microsoft Learn 11 December 2026). infra/audit/ sets AZURE_CLIENT_ID to audit-job's client id.
-export async function storageToken(env: Record<string, string | undefined> = process.env, get: typeof fetch = fetch): Promise<string> {
+// on Microsoft Learn 11 December 2026). infra/audit/ sets AZURE_CLIENT_ID to audit-job's client id. The request ends
+// after `timeoutMs`, as each store call does.
+export async function storageToken(env: Record<string, string | undefined> = process.env, get: typeof fetch = fetch, timeoutMs = 30_000): Promise<string> {
 	if (!env.AZURE_CLIENT_ID) throw new Error("no managed identity: AZURE_CLIENT_ID is unset");
 	const q = new URLSearchParams({ resource: "https://storage.azure.com/", "api-version": "2019-08-01", client_id: env.AZURE_CLIENT_ID });
 	const r = await get(`${env.IDENTITY_ENDPOINT}?${q}`, {
 		headers: { "x-identity-header": env.IDENTITY_HEADER ?? "" },
-		signal: AbortSignal.timeout(30_000),
+		signal: AbortSignal.timeout(timeoutMs),
 	});
 	if (!r.ok) throw new Error(`managed identity token: ${r.status}`);
 	return ((await r.json()) as { access_token: string }).access_token;
