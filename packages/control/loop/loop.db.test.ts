@@ -653,7 +653,7 @@ test("cycle_run: a completed run holds its output and no reason, and a missed ru
 
 // Batch 2 combine (C-1): the watchdog finds a venture's director through staffing's pool, as control's open() does: a
 // director is a role over no business (docs/spec/06-agents-and-models.md#staffing-allowances).
-test("C-1: a GM's late task alerts the director whose staffing pool holds the venture, and the CEO while no pool holds it", async () => {
+test("C-1: a GM's late task alerts the director whose staffing pool holds the venture, and the CEO while no director's pool holds it, in the CEO pool too", async () => {
 	const w = await world();
 	const [gm, director] = [newId("role"), newId("role")];
 	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, null, 'director')", [gm, w.biz, director]);
@@ -668,6 +668,10 @@ test("C-1: a GM's late task alerts the director whose staffing pool holds the ve
 	try {
 		await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 0, $4, now())", [w.entity, route, director, w.role.ceo]);
 		assert.deepEqual([...(await w.l.snapshot(at(NOW))).directors], [], "a director with no venture in its pool supervises nothing");
+		// A venture in the CEO pool, whose staffing row names no pool, has no director: its GM's late task goes to the CEO.
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 0, $4, now())", [w.entity, route, w.biz, w.role.ceo]);
+		assert.deepEqual(await late(NOW + 30_000), [[{ title: "ceo", business: w.biz }]]);
+		await s.admin.query("delete from staffing_allowance where route = $1 and holder = 'venture'", [route]);
 		await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 0, $5, now())", [w.entity, route, w.biz, director, w.role.ceo]);
 		assert.deepEqual(await late(NOW + 60_000), [[{ title: "director", business: w.biz }]]);
 	} finally {
