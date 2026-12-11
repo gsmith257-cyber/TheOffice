@@ -11,7 +11,7 @@ import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
 import { planDigest } from "../../core/infra/plan.ts";
 import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
-import { check, itemKind, type Limits, nextSteps, parsePlan, type ProvisioningPlan, type ProvisioningStep, type StepState, teardownOrder, totals } from "../../core/provisioning/plan.ts";
+import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, parsePlan, type ProvisioningPlan, type ProvisioningStep, type StepState, teardownOrder, totals } from "../../core/provisioning/plan.ts";
 import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
@@ -382,11 +382,54 @@ export function provisioning(cfg: Config) {
 		return { ok: true, value: null };
 	}
 
-	// The daily subscription review, the loop's subscription.daily_review cycle (G-76). On the run's local day: review
-	// tasks for renewals near their notice deadline, on_no_decision for reviews nobody decided by it, ends of cancelled
-	// terms, and a cancel task for each subscription idle for idle_days_before_cancel. Each subscription is its own
-	// transaction. Returns the cycle's output.
-	async function review(r: { at: Instant }): Promise<{ renewal_due: string[]; cancel: string[]; no_decision: string[]; ended: string[] }> {
+	// G-76: a subscription bought outside a plan, whose request no step started, is registered once with defaults for
+	// what its request does not carry (18, Subscriptions and licenses): its request id as its plan, one seat, no notice
+	// and no data classes but a change plan's own. A change plan buys hosting or a domain, cancelled through the API, and
+	// renews when nobody decides; a purchase is a tool, cancelled on the billing page, and is cancelled. Its terms run
+	// from its first month's day, and it is idle from the day it registers.
+	async function registerOffPlan(at: Instant, today: string): Promise<string[]> {
+		const found = await pool.query(
+			`select s.id from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is null and s.state = 'active'
+			and not exists (select from reservation r join action_request q on q.id = r.action_request join provisioning_step p on p.action_request = q.id or p.change_plan = q.action ->> 'plan' where r.subscription = s.id)
+			order by s.id`,
+			[entity],
+		);
+		const registered: string[] = [];
+		for (const { id } of found.rows)
+			await tx(async (c) => {
+				const s = (
+					await c.query(
+						`select s.id, s.business, s.monthly_cents, s.min_term_months, to_char(${monthDay("s.id", "1")}, 'YYYY-MM-DD') as first_day, q.id as request, x.id is not null as change,
+						coalesce(x.body ->> 'provider', q.action ->> 'vendor') as vendor, coalesce(x.body -> 'data', '[]') as data,
+						exists (select from jsonb_array_elements(x.body -> 'resources') e where e ->> 'id' ilike '%/providers/Microsoft.DomainRegistration/domains/%') as domain
+						from subscription s join reservation r on r.subscription = s.id and r.month = 1 join action_request q on q.id = r.action_request
+						left join change_plan x on q.action ->> 'kind' = 'infra.change' and x.id = q.action ->> 'plan'
+						where s.id = $1 and s.registered_at is null for update of s`,
+						[id],
+					)
+				).rows[0];
+				if (!s) return;
+				const kind: ItemKind = s.change ? (s.domain ? "domain" : "hosting") : "tool";
+				const onNoDecision = MAY_RENEW.includes(kind) ? "renew" : "cancel";
+				const term = termMonths(s.min_term_months);
+				let k = 1;
+				while (addMonths(s.first_day, k * term) <= today) k++;
+				await c.query(
+					`update subscription set vendor = $2, plan_name = $3, seats = 1, unit_cents = $4, billing_period = 'month', cancellation = $5, notice_days = 0, data_classes = $6,
+					item_kind = $7, on_no_decision = $8, registered_at = $9, renews_on = $10, last_used_on = $11 where id = $1`,
+					[s.id, s.vendor, s.request, s.monthly_cents, s.change ? "api" : "billing_page", s.data, kind, onNoDecision, at, addMonths(s.first_day, k * term), today],
+				);
+				await append(c, "subscription.registered", s.business, { subscription: s.id, request: s.request, item_kind: kind, on_no_decision: onNoDecision, defaults: true });
+				registered.push(s.id);
+			});
+		return registered;
+	}
+
+	// The daily subscription review, the loop's subscription.daily_review cycle (G-76). On the run's local day: the
+	// register of subscriptions bought outside a plan, review tasks for renewals near their notice deadline,
+	// on_no_decision for reviews nobody decided by it, ends of cancelled terms, and a cancel task for each subscription
+	// idle for idle_days_before_cancel. Each subscription is its own transaction. Returns the cycle's output.
+	async function review(r: { at: Instant }): Promise<{ registered: string[]; renewal_due: string[]; cancel: string[]; no_decision: string[]; ended: string[] }> {
 		const today = day(r.at);
 		// An idle cancel task the role closed without cancelling starts a fresh idle window on the day the review sees it.
 		await tx((c) =>
@@ -396,8 +439,8 @@ export function provisioning(cfg: Config) {
 				[entity, today],
 			),
 		);
+		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[] };
 		const subs = (await pool.query(SUB, [entity])).rows as (Sub & Registered)[];
-		const out = { renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[] };
 		for (const due of reviewDay(subs, today, cfg.limits)) {
 			await tx(async (c) => {
 				const s = await lockSub(c, due.subscription);

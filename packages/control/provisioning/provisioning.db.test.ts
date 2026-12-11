@@ -335,8 +335,8 @@ test("Unit: a cancelled subscription's last month's charge settles it, and treas
 });
 
 // The loop's subscription.daily_review cycle, run on a local day.
-const cycleOf = (l: L) => loop({ pool: s.control, entity: l.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => null, beat: async () => {} });
-const runReview = async (l: L, day: string) => {
+const cycleOf = (l: Pick<W, "entity">) => loop({ pool: s.control, entity: l.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => null, beat: async () => {} });
+const runReview = async (l: Pick<W, "entity" | "p">, day: string) => {
 	const r = await cycleOf(l).reviewSubscriptions(dayAt(day), hoursAfter(dayAt(day), 1), l.p.review);
 	assert.equal(r.ok && r.state, "completed");
 	return (await s.admin.query("select output from cycle_run where entity = $1 and loop = 'subscription.daily_review' and planned_at = $2", [l.entity, dayAt(day)])).rows[0].output;
@@ -615,5 +615,44 @@ test("Unit: a step starts only by its accountable role, and only a subscription'
 	assert.equal(reason(await l.p.used({ subscription: newId("subscription") as SubscriptionId, by: l.role.gm, on: "2026-08-20" })), "unknown_subscription");
 	ok(await l.p.used({ subscription: data, by: l.role.gm, on: "2026-08-20" }));
 	assert.deepEqual([(await subRow(data)).state, (await s.admin.query("select to_char(last_used_on, 'YYYY-MM-DD') as d from subscription where id = $1", [data])).rows[0].d], ["active", "2026-08-20"]);
+});
+
+test("Unit: a subscription bought outside a plan is registered by the daily review with defaults, and gets its renewal review, its idle check, a decision and a cancellation", async () => {
+	const w = await world();
+	ok(await w.a.registerVendor({ vendor: "tool-x" as VendorKey, merchant: "Tool X", checkout_domain: "billing.tool-x.example", payment_ref: "card-on-file-1", at: T0 }));
+	ok(await w.a.recordQuote({ vendor: "tool-x" as VendorKey, quoted_at: T0, period: "month", unit_cents: 1500, min_term_months: 1, source: "billing page" }));
+	const terms = { period: "month", unit_cents: 1500, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "tool-x", account: "5400", category: "tools", ceilings: [], experiment: null, terms, expires_at: WEEK };
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	const sub = (await s.admin.query("select subscription from reservation where action_request = $1 and month = 1", [req.request])).rows[0].subscription as SubscriptionId;
+	// A change plan outside any plan buys hosting.
+	const change = ok(await w.x.submit({ requester: w.role.gm, task: w.task, plan: w.body("app"), category: "pilot", at: T1 }));
+	await board2(w, change.plan, change.approvers);
+	const hosting = (await s.admin.query("select r.subscription, r.action_request from reservation r join action_request q on q.id = r.action_request where q.action ->> 'plan' = $1 and r.month = 1", [change.plan])).rows[0];
+	// Treasury made the records; nothing has registered them yet.
+	assert.equal(reason(await w.p.cancel({ subscription: sub, by: w.worker, at: T1 })), "unknown_subscription");
+	// The next daily review registers them, with their terms anchored at their first month, 3 August.
+	assert.deepEqual(sorted((await runReview(w, "2026-08-04")).registered), sorted([sub, hosting.subscription]));
+	const kept = (await s.admin.query("select vendor, plan_name, cancellation, data_classes, item_kind, on_no_decision, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [hosting.subscription])).rows[0];
+	assert.deepEqual(kept, { vendor: "azure", plan_name: hosting.action_request, cancellation: "api", data_classes: ["business_internal"], item_kind: "hosting", on_no_decision: "renew", renews_on: "2026-09-03" });
+	const row = (await s.admin.query(
+		`select owner_role, vendor, plan_name, seats, unit_cents::int, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step,
+		to_char(renews_on, 'YYYY-MM-DD') as renews_on, to_char(last_used_on, 'YYYY-MM-DD') as last_used_on from subscription where id = $1`,
+		[sub],
+	)).rows[0];
+	assert.deepEqual(row, { owner_role: w.worker, vendor: "tool-x", plan_name: req.request, seats: 1, unit_cents: 1500, billing_period: "month", cancellation: "billing_page", notice_days: 0, data_classes: [], terms_case: null, item_kind: "tool", on_no_decision: "cancel", provisioning_plan: null, step: null, renews_on: "2026-09-03", last_used_on: "2026-08-04" });
+	assert.deepEqual((await runReview(w, "2026-08-05")).registered, [], "registered once");
+	// Its renewal review opens for its role, which renews it.
+	assert.ok((await runReview(w, "2026-08-20")).renewal_due.includes(sub));
+	assert.equal(await taskState(sub, "review_task"), "open");
+	ok(await w.p.decide({ subscription: sub, by: w.worker, decision: "renew", at: dayAt("2026-08-21") }));
+	assert.deepEqual(await subRow(sub), { state: "active", renews_on: "2026-10-03", ends_on: null });
+	// Unused for 30 days after it registered, it gets a cancel task, and its role cancels it. The hosting is in use.
+	ok(await w.p.used({ subscription: hosting.subscription, by: w.role.gm, on: "2026-09-01" }));
+	assert.deepEqual((await runReview(w, "2026-09-03")).cancel, [sub]);
+	ok(await w.p.cancel({ subscription: sub, by: w.worker, at: dayAt("2026-09-04") }));
+	assert.deepEqual([await subRow(sub), await taskState(sub, "cancel_task")], [{ state: "cancelled", renews_on: "2026-10-03", ends_on: "2026-10-03" }, "cancelled"]);
 });
 

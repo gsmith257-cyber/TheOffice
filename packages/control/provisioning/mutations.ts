@@ -62,6 +62,10 @@ const all: Mutation[] = [
 	{ name: "a retried accept stores a second plan", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored && !stored.same) return null;" },
 	{ name: "another plan under a taken label replaces nothing and is accepted", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored) return stored.id;" },
 	{ name: "any role starts a step", file: CONTROL, from: 'if (by !== s.owner_role) return refuse("not_accountable");\n\t\treturn { ok: true, value: { p, s, def } };', to: "return { ok: true, value: { p, s, def } };" },
+	// Subscriptions bought outside a plan are registered by the daily review.
+	{ name: "a subscription bought outside a plan is never registered", file: CONTROL, from: "registered: await registerOffPlan(r.at, today),", to: "registered: [] as string[]," },
+	{ name: "hosting bought outside a plan is cancelled when nobody decides", file: CONTROL, from: 'const onNoDecision = MAY_RENEW.includes(kind) ? "renew" : "cancel";', to: 'const onNoDecision = "cancel";' },
+	{ name: "an off-plan term runs from the day it registers", file: CONTROL, from: "at, addMonths(s.first_day, k * term), today]", to: "at, addMonths(today, term), today]" },
 	{ name: "any role reports a subscription's use", file: CONTROL, from: 'if (r.by !== s.owner_role) return refuse("not_accountable");\n\t\tawait pool.query("update subscription set last_used_on', to: 'await pool.query("update subscription set last_used_on' },
 ];
 
