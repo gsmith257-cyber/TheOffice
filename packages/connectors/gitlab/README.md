@@ -9,6 +9,7 @@ Build plan [PR-12h](../../../docs/spec/13-build-plan.md#pr-12h-internal-gitlab).
 | `transport.ts` | the HTTPS transport, which trusts the company network's CA and sends the automation token as `PRIVATE-TOKEN` |
 | `fake.ts` | a fake GitLab: projects, project and group tokens, runners, branches, merge requests, pipelines, jobs and the runner's job request, with the access rules GitLab documents |
 | `gitlab.unit.test.ts` | the Unit tests below |
+| `transport.unit.test.ts` | the transport against a local fake server: the URL `urlOf` builds, the vault's secret as `PRIVATE-TOKEN`, an error answer as `GitLabError` with its status and GitLab's `error` code, and a lost answer as `NoResponse` after one request |
 
 ## What `check` refuses
 

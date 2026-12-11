@@ -25,11 +25,14 @@ import type { BusinessId } from "../../core/ids.ts";
 import { type Adapter, type Call, Disallowed, type Effect, type Request } from "../../executor/connector.ts";
 
 // An error answer from GitLab, with its HTTP status: the transport throws it, and the fake answers with it.
+// code: GitLab's `error` when it gives one, such as `insufficient_scope` for a token it refuses.
 export class GitLabError extends Error {
 	readonly status: number;
-	constructor(status: number, message: string) {
+	readonly code: string | null;
+	constructor(status: number, message: string, code: string | null = null) {
 		super(`gitlab: ${status} ${message}`);
 		this.status = status;
+		this.code = code;
 	}
 }
 

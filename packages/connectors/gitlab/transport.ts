@@ -1,17 +1,19 @@
 // The HTTPS transport to the internal GitLab. It builds the URL only with urlOf, sends the automation token in the
 // PRIVATE-TOKEN header and the body as JSON, trusts only the company's internal CA (the instance's certificate is not
 // publicly signed, and the VM has no public name), and sends each request once. A lost answer is NoResponse, and an
-// error answer throws with its HTTP status, as the executor expects.
+// error answer throws with its HTTP status and GitLab's error code, as the executor expects.
+import type { Agent } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { NoResponse, type Request, type Transport, urlOf } from "../../executor/connector.ts";
 import { GitLabError } from "./gitlab.ts";
 
-export function gitlabTransport(o: { ca: string; timeoutMs?: number }): Transport {
+// agent: the connection pool, https's global one unless a test hands it a local server's.
+export function gitlabTransport(o: { ca: string; timeoutMs?: number; agent?: Agent }): Transport {
 	return {
 		send: (r: Request) =>
 			new Promise((resolve, reject) => {
 				const body = r.body ? JSON.stringify(r.body) : null;
-				const req = httpsRequest(urlOf(r), { method: r.method, ca: o.ca, timeout: o.timeoutMs ?? 30_000, headers: { "private-token": r.credential, ...(body ? { "content-type": "application/json" } : {}) } }, (res) => {
+				const req = httpsRequest(urlOf(r), { method: r.method, ca: o.ca, agent: o.agent, timeout: o.timeoutMs ?? 30_000, headers: { "private-token": r.credential, ...(body ? { "content-type": "application/json" } : {}) } }, (res) => {
 					let text = "";
 					res.setEncoding("utf8");
 					res.on("data", (c: string) => {
@@ -25,7 +27,9 @@ export function gitlabTransport(o: { ca: string; timeoutMs?: number }): Transpor
 							// A gateway's error page carries only its status.
 						}
 						const status = res.statusCode ?? 0;
-						if (status >= 400) reject(new GitLabError(status, String((json as { message?: unknown } | null)?.message ?? "")));
+						// GitLab answers an error with `message`, or, for a token it refuses, OAuth's `error` and its description.
+						const e = (json ?? {}) as { message?: unknown; error?: unknown; error_description?: unknown };
+						if (status >= 400) reject(new GitLabError(status, String(e.message ?? e.error_description ?? ""), typeof e.error === "string" ? e.error : null));
 						else resolve(json);
 					});
 					res.on("error", (e) => reject(new NoResponse(`gitlab: the answer to ${r.method} ${r.path} broke off: ${e.name}`)));
