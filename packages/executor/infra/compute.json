@@ -18,7 +18,7 @@
 		"job.executions": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/jobs/{job}/executions", "query": { "api-version": "2024-03-01" } }
 	},
 	"data_classes": ["business_internal"],
-	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["Virtual Machine Contributor on the GitLab VM", "Container Apps Jobs Operator on each runner job"] },
+	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["a custom role on the GitLab VM: read, start, deallocate, instance view, and run commands read, write and delete", "a custom role on each runner job: jobs/read, jobs/start/action and jobs/executions/read"] },
 	"automated_access": { "allowed": true, "clause": "the company's own subscription, under the Azure Resource Manager REST API", "checked_on": "2026-12-11" },
 	"price": "no charge for the calls; the VM is billed while allocated and the jobs while they run, per spec/provisioning/company-gitlab.json",
 	"rate_limits": "Resource Manager's per-subscription limits on reads and writes, answered 429 past them",
