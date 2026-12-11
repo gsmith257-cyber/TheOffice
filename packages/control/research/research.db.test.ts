@@ -14,6 +14,7 @@ import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";
 import { designOf, type Memo } from "./memo.ts";
 import { percent, POWER } from "./power.ts";
 import { type Ctx, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
+import { simulated, type Team, team } from "./team-fixture.ts";
 
 const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 // The launch policy with other error-rate limits.
@@ -55,6 +56,7 @@ before(async () => {
 	lead = { ...base, role: await role("research_lead") };
 	ceo = { ...base, role: await role("ceo") };
 	gm = { ...base, role: w.role };
+	crews.set(w.entity, await team(s, w));
 });
 after(async () => {
 	await s.drop();
@@ -65,13 +67,19 @@ const events = (type: string) => count("event where entity = $1 and type = $2", 
 const researchBusinesses = async () => (await s.admin.query("select id, name, state from business where entity = $1 and research", [w.entity])).rows;
 const stageOf = async (idea: IdeaId) => (await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage;
 let n = 0;
-// Import a memo under a new path and move it to Model.
+// Each entity's research workers, who file the model record and the simulation report a registration needs.
+const crews = new Map<string, Team>();
+// Import a memo under a new path and take it through Model into Simulate, with a model record whose test has the memo's
+// good and bad acquisition costs and a report that passed.
 async function modeled(markdown = DIGEST, by = lead): Promise<IdeaId> {
 	const { idea } = ok(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }));
 	ok(await moveIdea(s.control, by, operating, { idea, to: "model" }));
+	const { model } = (await s.admin.query("select facts from idea where id = $1", [idea])).rows[0].facts;
+	assert.equal(await simulated(s, crews.get(by.entity)!, idea, T0, { good: model.good_cac_cents, bad: model.bad_cac_cents, lead: by }), true);
 	return idea;
 }
-// A capital option for an idea needs it in Pitch. Nothing moves an idea past Test until PR-15c, so the fixture does.
+// A capital option for an idea needs it in Pitch. The fixture puts it there; team.db.test.ts takes an idea through the
+// independent reviewer's grade into Pitch.
 async function pitched(idea: IdeaId): Promise<IdeaId> {
 	await s.admin.query("update idea set stage = 'pitch' where id = $1", [idea]);
 	return idea;
@@ -86,6 +94,7 @@ async function venture(entity: LegalEntityId, state = "operating"): Promise<Busi
 async function company() {
 	const c = await world(s);
 	const base = { entity: c.entity, policyVersion: c.policyId as PolicyVersionId };
+	crews.set(c.entity, await team(s, c));
 	return { w: c, lead: { ...base, role: lead.role }, ceo: { ...base, role: ceo.role } };
 }
 // Run body while one office_control session holds the chain heads, as another control transaction does. body gets a
@@ -388,7 +397,7 @@ test("Unit: an experiment with a false-pass or false-fail rate above 20% is refu
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 5 }), T1), { ok: false, reason: "false_pass_above_limit", field: "2038" });
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 9, spend_ceiling_cents: 34_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "2038" });
 	assert.deepEqual([await count("experiment"), await count("forecast"), await count("ceiling")], before);
-	assert.equal(await stageOf(idea), "model");
+	assert.equal(await stageOf(idea), "simulate");
 	// The limits are the policy's: under 25% each, the same test registers.
 	const looser = limits(2_500, 2_500);
 	assert.equal((await registerExperiment(s.control, lead, looser, registration(idea, { pass_at_least: 5 }), T1)).ok, true);
@@ -439,7 +448,7 @@ test("the Test limit counts experiments, not ideas, on every registration", asyn
 	for (let i = 0; i < operating.loop.wip.test; i++) ok(await registerExperiment(s.control, l, operating, registration(a), T1));
 	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(a), T1), { ok: false, reason: "stage_full", field: "test" });
 	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(b), T1), { ok: false, reason: "stage_full", field: "test" });
-	assert.equal(await stageOf(b), "model");
+	assert.equal(await stageOf(b), "simulate");
 	// No result is recorded yet, so an experiment counts until its idea leaves Test.
 	ok(await moveIdea(s.control, l, operating, { idea: a, to: "archived", reason: "the digest is retested as another idea" }));
 	ok(await registerExperiment(s.control, l, operating, registration(b), T1));
@@ -449,6 +458,7 @@ test("Unit: research cannot edit an archived forecast", async () => {
 	const source = "research/archived.md";
 	const memo = ok(await importMemo(s.control, lead, operating, { source, markdown: DIGEST, at: T0 }));
 	ok(await moveIdea(s.control, lead, operating, { idea: memo.idea, to: "model" }));
+	assert.equal(await simulated(s, crews.get(w.entity)!, memo.idea, T0, { lead }), true);
 	const r = registration(memo.idea);
 	const reg = ok(await registerExperiment(s.control, lead, operating, r, T1));
 	// A later registration finds the research business the first one opened.
@@ -525,8 +535,8 @@ test("stage guards: the operability test, the owner's minutes, work-in-progress 
 	assert.deepEqual(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "archived" }), { ok: false, reason: "reason_required", field: "reason" });
 	ok(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "archived", reason: "needs 90 owner minutes a month" }));
 	assert.deepEqual(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "model" }), { ok: false, reason: "wrong_stage", field: "archived" });
-	// An idea in Screen cannot register: Test is entered from Model.
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(fresh.idea), T1), { ok: false, reason: "wrong_stage", field: "screen" });
+	// An idea in Screen cannot register: Test is entered from Simulate, with the latest model record's test.
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(fresh.idea), T1), { ok: false, reason: "no_model_record", field: fresh.idea });
 });
 
 test("an idea belongs to its entity: another entity's Research lead can neither move nor archive it", async () => {
@@ -605,11 +615,11 @@ test("an archive reason is cut at 500 code points, so an emoji at the cut is kep
 	}
 });
 
-test("Test is entered only by registering an experiment: a move names Model or archived", async () => {
+test("Test is entered only by registering an experiment: a move names Screen, Model, Simulate, Pitch or archived", async () => {
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);
-	for (const to of ["test", "pitch", "constructor"]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to } as never), { ok: false, reason: "invalid_field", field: "to" });
-	assert.equal(await stageOf(idea), "model");
+	for (const to of ["test", "incubate", "source", "constructor"]) assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to } as never), { ok: false, reason: "invalid_field", field: "to" });
+	assert.equal(await stageOf(idea), "simulate");
 });
 
 test("the capital memo is filed only by the CEO, in the computed order, with holding cash and the latest treasury review", async () => {

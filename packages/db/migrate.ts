@@ -22,7 +22,8 @@ const dir = join(dirname(fileURLToPath(import.meta.url)), "migrations");
 export type Result = { status: number; stdout: string; stderr: string };
 
 export function psql(url: string, sql: string): Result {
-	const r = spawnSync("psql", ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", url], { input: sql, encoding: "utf8" });
+	// The grant matrix test's output passed spawnSync's 1 MiB default with the research team's tables.
+	const r = spawnSync("psql", ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", url], { input: sql, encoding: "utf8", maxBuffer: 64 << 20 });
 	if (r.error) throw r.error;
 	return { status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
 }

@@ -37,6 +37,14 @@ export const CHECKS: Record<string, Check> = {
 		if (!o.failed_before || !o.passed_after) return "the regression test must fail before the fix and pass after it";
 		return o.ci === "green" ? null : `CI on the pull request is ${o.ci}, not green`;
 	},
+	// A simulation report is on the task's idea and model record, and its rerun is another run than its base run
+	// (docs/spec/10-research-and-ventures.md#the-research-team). control checks the runs themselves when it is filed.
+	"research.simulation_report": (input, output) => {
+		const i = input as { idea: string; model: string };
+		const o = output as { idea: string; model: string; base_run: string; rerun: string };
+		if (o.idea !== i.idea || o.model !== i.model) return `the report is on ${o.idea} and ${o.model}, and the task names ${i.idea} and ${i.model}`;
+		return o.rerun === o.base_run ? "the rerun names the base run itself" : null;
+	},
 };
 
 export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer }): Promise<Verdict> {

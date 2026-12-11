@@ -134,8 +134,10 @@ grant select on table event_type to office_console;
 grant select on table event_type to office_control;
 grant select on table event_type to office_executor;
 grant select on table event_type to office_runner;
+grant select on table evidence_pack to office_console;
+grant select, insert on table evidence_pack to office_control;
 grant select on table experiment to office_console;
-grant select, insert on table experiment to office_control;
+grant select, insert, update (graded_by, observed, passed, graded_at) on table experiment to office_control;
 grant select on table experiment to office_runner;
 grant select on table external_transaction to office_audit;
 grant select on table external_transaction to office_console;
@@ -156,7 +158,9 @@ grant select on table holdback to office_audit;
 grant select on table holdback to office_console;
 grant select, insert on table holdback to office_control;
 grant select on table idea to office_console;
-grant select, insert, update (stage, archived_reason) on table idea to office_control;
+grant select, insert, update (stage, archived_reason, owner_minutes_override) on table idea to office_control;
+grant select on table idea_card to office_console;
+grant select, insert on table idea_card to office_control;
 grant select on table improvement_item to office_console;
 grant select, insert on table improvement_item to office_control;
 grant select on table improvement_item to office_runner;
@@ -191,6 +195,9 @@ grant select on table metric to office_console;
 grant select, insert on table metric to office_control;
 grant select on table metric_reading to office_console;
 grant select, insert on table metric_reading to office_control;
+grant select on table model_record to office_console;
+grant select, insert on table model_record to office_control;
+grant select on table model_record to office_runner;
 grant select on table objective to office_console;
 grant select, insert, update (state, approved_by, reason, started_at, decided_at) on table objective to office_control;
 grant select on table objective to office_runner;
@@ -205,6 +212,8 @@ grant select, insert, update (cleared_at) on table owner_exception to office_con
 grant select on table owner_passkey to office_audit;
 grant select on table owner_passkey to office_console;
 grant select, insert (entity, credential_id, act, document) on table owner_passkey to office_control;
+grant select on table pattern_card to office_console;
+grant select, insert on table pattern_card to office_control;
 grant select on table payment_details to office_audit;
 grant select on table payment_details to office_console;
 grant select, insert on table payment_details to office_control;
@@ -243,6 +252,11 @@ grant select on table role to office_console;
 grant select, insert on table role to office_control;
 grant select on table role to office_executor;
 grant select on table role to office_runner;
+grant select on table simulation_report to office_console;
+grant select, insert on table simulation_report to office_control;
+grant select on table simulation_run to office_console;
+grant select, insert on table simulation_run to office_control;
+grant select, update (state, code_version, inputs, result, cpu_ms, failure, finished_at) on table simulation_run to office_runner;
 grant select on table staffing_allowance to office_console;
 grant select, insert, update (pool, amount_bps, set_by, set_at) on table staffing_allowance to office_control;
 grant select on table staffing_input to office_console;
@@ -343,6 +357,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('deposit.cleared', 'office_control', true, false),
 	('effect.unexplained', 'office_audit', false, false),
 	('envelope.moved', 'office_control', true, false),
+	('evidence_pack.filed', 'office_control', false, false),
+	('experiment.graded', 'office_control', false, false),
 	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),
 	('financing.recorded', 'office_control', true, false),
@@ -353,8 +369,10 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('forecast.archived', 'office_control', false, false),
 	('hold.placed', 'office_control', false, false),
 	('hold.released', 'office_control', false, false),
+	('idea.card_merged', 'office_control', false, false),
 	('idea.filed', 'office_control', false, false),
 	('idea.moved', 'office_control', false, false),
+	('idea.owner_minutes_overridden', 'office_control', false, false),
 	('improvement.decided', 'office_control', false, false),
 	('improvement.proposed', 'office_control', false, false),
 	('journal.posted', 'office_control', true, false),
@@ -365,6 +383,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('library.submitted', 'office_control', false, false),
 	('library.update_opened', 'office_control', false, false),
 	('library.withdrawn', 'office_control', false, false),
+	('model_record.filed', 'office_control', false, false),
 	('objective.transitioned', 'office_control', false, false),
 	('obligation.cancelled', 'office_control', true, false),
 	('obligation.opened', 'office_control', true, false),
@@ -376,6 +395,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('owner.passkey_removed', 'office_control', false, false),
 	('owner.resume', 'office_control', false, false),
 	('owner.stop', 'office_control', false, false),
+	('pattern_card.filed', 'office_control', false, false),
 	('period.closed', 'office_control', true, false),
 	('platform.deployed', 'office_control', false, false),
 	('policy.published', 'office_control', false, false),
@@ -389,6 +409,9 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),
 	('reservation.settled', 'office_control', true, false),
+	('simulation.finished', 'office_runner', false, false),
+	('simulation.reported', 'office_control', false, false),
+	('simulation.submitted', 'office_control', false, false),
 	('specialist.consulted', 'office_control', false, false),
 	('staffing.decided', 'office_control', false, false),
 	('staffing.requested', 'office_control', false, false),

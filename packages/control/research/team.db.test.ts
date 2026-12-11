@@ -1,0 +1,355 @@
+// The research team against Postgres (build plan PR-15c): idea and pattern cards, duplicates, Screen's exit, Model,
+// Simulate and its send-back, and the independent reviewer's grade into Pitch. The fixture finishes runs here;
+// packages/runner/simulation runs real ones. Each test has its own entity, so no stage limit carries over.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/team.db.test.ts
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { type IdeaId, newId, type SimulationRunId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
+import { latestModel, moveIdea, OPERABILITY, registerExperiment } from "./research.ts";
+import { digestModel, finish, holdbacks, ok, operating, PASSING, reviewed, simulated, type Team, team } from "./team-fixture.ts";
+import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, overrideOwnerMinutes, submitSimulation } from "./team.ts";
+
+const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
+const T1 = hoursAfter(T0, 30);
+const example = (name: string) => JSON.parse(readFileSync(new URL(`../../../task-types/research/${name}.eval.json`, import.meta.url), "utf8")).cases[0].output;
+const PATTERN = example("pattern_card");
+const PACK = example("evidence_pack");
+const CLAIM = "clm_01JF6Q3M8V0000000000000001";
+const NOT_COPIED = ["names", "trademarks", "logos", "text", "images", "designs", "data"];
+const refusal = (reason: string, field: string | null) => ({ ok: false, reason, field });
+
+let s: Scratch;
+before(async () => {
+	s = await scratch("team");
+});
+after(async () => {
+	await s.drop();
+});
+
+type Crew = { w: World; t: Team };
+const fresh = async (): Promise<Crew> => {
+	const w = await world(s);
+	return { w, t: await team(s, w) };
+};
+const count = async (sql: string, args: unknown[] = []) => Number((await s.admin.query(`select count(*) as n from ${sql}`, args)).rows[0].n);
+const stageOf = async (idea: IdeaId) => (await s.admin.query("select stage from idea where id = $1", [idea])).rows[0].stage;
+let n = 0;
+// An idea card with its own buyer and problem unless given.
+const card = (buyer = `independent bookkeepers, practice ${++n}`, problem = "chasing clients each month for missing receipts") => ({
+	buyer,
+	problem,
+	offer: "a receipt-chasing service that sends reminders and files what comes back",
+	why_now: "complaints about receipt chasing doubled in two bookkeeping forums this year (observed)",
+	evidence: ["ev_forum_2026_11"],
+	lens: "a manual service the agents could automate",
+});
+// The evidence pack example for an idea, with every operability line yes.
+const pack = (idea: IdeaId, change: (p: any) => void = () => {}) => {
+	const p = structuredClone(PACK);
+	p.idea = idea;
+	for (const line of OPERABILITY) p.operability[line] = { answer: "yes", evidence: [CLAIM] };
+	change(p);
+	return p;
+};
+const registration = (idea: IdeaId) => ({
+	experiment: newId("experiment"),
+	idea,
+	hypothesis: "Bookkeepers buy receipt chasing at an acquisition cost near $30, not $90.",
+	metric: "paid_acquisition",
+	pass_at_least: 6,
+	spend_ceiling_cents: 28_000,
+	window_days: 30,
+	refund_policy: "a full refund on request within 14 days of the first charge",
+});
+// A card idea moved through Screen into Model by `by`, with a pack that passes.
+async function modeling(x: Crew, by = x.t.lead): Promise<IdeaId> {
+	const { idea } = ok(await fileIdeaCard(s.control, x.t.creative, card(), T0));
+	ok(await moveIdea(s.control, by, operating, { idea, to: "screen" }));
+	ok(await fileEvidencePack(s.control, x.t.market, pack(idea), T0));
+	ok(await moveIdea(s.control, by, operating, { idea, to: "model" }));
+	return idea;
+}
+
+test("G-64 Unit: a pattern card without its full not-copied list is refused, by control and by the database", async () => {
+	const x = await fresh();
+	const tally = async () => [await count("idea where entity = $1", [x.w.entity]), await count("idea_card where entity = $1", [x.w.entity]), await count("pattern_card where entity = $1", [x.w.entity])];
+	for (const item of NOT_COPIED) {
+		const missing = structuredClone(PATTERN);
+		delete missing.pattern_card.not_copied[item];
+		assert.deepEqual(await filePatternCard(s.control, x.t.patterns, missing, T0), refusal("invalid_record", `$.pattern_card.not_copied.${item} is missing`));
+		const blank = structuredClone(PATTERN);
+		blank.pattern_card.not_copied[item] = " \t";
+		assert.deepEqual(await filePatternCard(s.control, x.t.patterns, blank, T0), refusal("invalid_record", `$.pattern_card.not_copied.${item} does not match its pattern`));
+	}
+	const none = structuredClone(PATTERN);
+	delete none.pattern_card.not_copied;
+	assert.deepEqual(await filePatternCard(s.control, x.t.patterns, none, T0), refusal("invalid_record", "$.pattern_card.not_copied is missing"));
+	assert.deepEqual(await tally(), [0, 0, 0]);
+	// The database refuses the same cards from office_control, so no path around control files one.
+	const { idea } = ok(await fileIdeaCard(s.control, x.t.creative, card(), T0));
+	const insert = (body: object) => s.control.query("insert into pattern_card (id, entity, idea, author, card, filed_at) values ($1, $2, $3, $4, $5, $6)", [newId("pattern_card"), x.w.entity, idea, x.t.patterns.role, body, T0]);
+	for (const item of NOT_COPIED) {
+		const body = structuredClone(PATTERN.pattern_card);
+		delete body.not_copied[item];
+		await assert.rejects(insert(body), { code: "23514" }, item);
+		body.not_copied[item] = "  ";
+		await assert.rejects(insert(body), { code: "23514" }, item);
+		body.not_copied[item] = 7;
+		await assert.rejects(insert(body), { code: "23514" }, item);
+	}
+	// Only a pattern analyst files one. The full card files the pattern card and an idea in Source for the agents' version.
+	assert.deepEqual(await filePatternCard(s.control, x.t.creative, PATTERN, T0), refusal("not_permitted", x.t.creative.role));
+	const filed = ok(await filePatternCard(s.control, x.t.patterns, PATTERN, T0));
+	assert.equal(filed.merged, false);
+	assert.equal(await stageOf(filed.idea), "source");
+	assert.deepEqual((await s.admin.query("select idea, author, card from pattern_card where id = $1", [filed.pattern_card])).rows, [{ idea: filed.idea, author: x.t.patterns.role, card: PATTERN.pattern_card }]);
+	assert.deepEqual(await tally(), [2, 2, 1]);
+});
+
+test("G-66 Unit: an idea's author cannot advance it, a merged card's filer included, whatever the title", async () => {
+	const x = await fresh();
+	// The Research lead may file a card, and then never moves that idea forward. Another Research lead may.
+	const mine = ok(await fileIdeaCard(s.control, x.t.lead, card(), T0));
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: mine.idea, to: "screen" }), refusal("own_idea", x.t.lead.role));
+	assert.equal(await stageOf(mine.idea), "source");
+	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: mine.idea, to: "screen" }));
+	// Archiving it is not advancing it.
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: mine.idea, to: "archived", reason: "a forum thread showed no budget" }));
+	// A creative moves no idea, and a duplicate the lead files makes the lead an author of the creative's idea.
+	const c = card();
+	const theirs = ok(await fileIdeaCard(s.control, x.t.creative, c, T0));
+	assert.deepEqual(await moveIdea(s.control, x.t.creative, operating, { idea: theirs.idea, to: "screen" }), refusal("not_permitted", x.t.creative.role));
+	const dup = ok(await fileIdeaCard(s.control, x.t.lead, { ...card(), buyer: c.buyer.toUpperCase(), problem: c.problem }, T0));
+	assert.deepEqual([dup.idea, dup.merged], [theirs.idea, true]);
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "screen" }), refusal("own_idea", x.t.lead.role));
+	// The other lead takes it to Simulate with a report that passed. The author can neither register its test nor move it
+	// to Pitch; the other lead does both.
+	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: theirs.idea, to: "screen" }));
+	ok(await fileEvidencePack(s.control, x.t.market, pack(theirs.idea), T0));
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "model" }), refusal("own_idea", x.t.lead.role));
+	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: theirs.idea, to: "model" }));
+	assert.equal(await simulated(s, x.t, theirs.idea, T0, { lead: x.t.lead2 }), true);
+	const r = registration(theirs.idea);
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, r, T1), refusal("own_idea", x.t.lead.role));
+	assert.equal(await count("experiment where idea = $1", [theirs.idea]), 0);
+	ok(await registerExperiment(s.control, x.t.lead2, operating, r, T1));
+	assert.deepEqual(ok(await gradeExperiment(s.control, x.t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 21_000, notes: "seven paid orders in the window" }, T1)), { passed: true });
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "pitch" }), refusal("own_idea", x.t.lead.role));
+	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: theirs.idea, to: "pitch" }));
+	assert.equal(await stageOf(theirs.idea), "pitch");
+});
+
+test("duplicates merge: cards with one buyer and problem, after case, width, spacing and punctuation, file one idea", async () => {
+	const x = await fresh();
+	const a = ok(await fileIdeaCard(s.control, x.t.creative, card("Small HVAC contractors", "missing local permit and code changes"), T0));
+	const b = ok(await fileIdeaCard(s.control, x.t.creative2, card("  small  ＨＶＡＣ contractors.", "Missing local-permit and code changes!"), T0));
+	assert.deepEqual([b.idea, b.merged], [a.idea, true]);
+	// The pattern analyst's idea card for the agents' version is the same idea, so its pattern card joins it.
+	const p = ok(await filePatternCard(s.control, x.t.patterns, PATTERN, T0));
+	assert.deepEqual([p.idea, p.merged], [a.idea, true]);
+	const other = ok(await fileIdeaCard(s.control, x.t.creative, card("Small HVAC contractors", "finding licensed helpers in peak season"), T0));
+	assert.equal(other.merged, false);
+	assert.equal(await count("idea where entity = $1", [x.w.entity]), 2);
+	assert.equal(await count("idea_card where idea = $1 and merged", [a.idea]), 2);
+	assert.equal(await count("idea_card where idea = $1 and not merged", [a.idea]), 1);
+	assert.equal(await count("event where entity = $1 and type = 'idea.card_merged'", [x.w.entity]), 2);
+	// An archived idea takes no more cards: the same buyer and problem file a new idea.
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: a.idea, to: "archived", reason: "the county feeds stopped" }));
+	const again = ok(await fileIdeaCard(s.control, x.t.creative2, card("small hvac contractors", "missing local permit and code changes"), T0));
+	assert.equal(again.merged, false);
+	assert.notEqual(again.idea, a.idea);
+	// The database holds one live idea per key.
+	const key = (await s.admin.query("select card_key from idea where id = $1", [again.idea])).rows[0].card_key;
+	assert.equal(key, "small hvac contractors\nmissing local permit and code changes");
+	await assert.rejects(s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at) values ($1, $2, $3, '{}', 'source', $4, now())", [newId("idea"), x.w.entity, key, x.t.creative.role]), { code: "23505" });
+	// A buyer with no letter or digit has no key.
+	assert.deepEqual(await fileIdeaCard(s.control, x.t.creative, card("-- !!", "anything"), T0), refusal("invalid_record", "$.buyer has no letter or digit"));
+	// Only a creative, a pattern analyst or the Research lead files an idea card, and a retired creative no longer does.
+	const retired = await x.t.worker("research.idea_card", "creative", "retired");
+	assert.deepEqual(await fileIdeaCard(s.control, retired, card(), T0), refusal("not_permitted", retired.role));
+	assert.deepEqual(await fileIdeaCard(s.control, x.t.market, card(), T0), refusal("not_permitted", x.t.market.role));
+});
+
+test("G-40: a card idea leaves Screen with an evidence pack in no excluded category, every line yes, the owner's minutes or the CEO's override, and its pattern card reviewed", async () => {
+	const x = await fresh();
+	const { idea, pattern_card } = ok(await filePatternCard(s.control, x.t.patterns, PATTERN, T0));
+	const out = () => moveIdea(s.control, x.t.lead, operating, { idea, to: "model" });
+	assert.deepEqual(await fileEvidencePack(s.control, x.t.market, pack(idea), T0), refusal("wrong_stage", "source"));
+	assert.deepEqual(await out(), refusal("wrong_stage", "source"));
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "screen" }));
+	assert.deepEqual(await out(), refusal("no_evidence_pack", idea));
+	// Who files a pack, and its evidence.
+	assert.deepEqual(await fileEvidencePack(s.control, x.t.creative, pack(idea), T0), refusal("not_permitted", x.t.creative.role));
+	assert.deepEqual(await fileEvidencePack(s.control, x.t.market, pack(idea, (p) => (p.operability.no_person.evidence = [])), T0), refusal("invalid_record", "$.operability.no_person.evidence is empty"));
+	// The latest pack decides, and code checks each line, whatever the pack's own verdict says.
+	const cases: [(p: any) => void, string, string][] = [
+		[(p) => (p.launch_constraints.excluded_category = "gambling"), "excluded_category", "gambling"],
+		[(p) => (p.launch_constraints.passes = false), "launch_constraints_failed", "launch_constraints"],
+		[(p) => (p.operability.compliance_path = { answer: "open", evidence: [] }), "operability_open", "compliance_path"],
+		[(p) => (p.operability.partners_api.answer = "no"), "operability_no", "partners_api"],
+		[(p) => (p.owner_minutes_per_month = operating.loop.owner_minutes_per_idea_per_month + 1), "owner_minutes_over_limit", "owner_minutes_per_month"],
+	];
+	for (const [change, reason, field] of cases) {
+		ok(await fileEvidencePack(s.control, x.t.market, pack(idea, change), T0));
+		assert.deepEqual(await out(), refusal(reason, field));
+	}
+	// The CEO may argue for the estimate over the limit, with a reason, while the idea is in Screen.
+	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.lead, { idea, reason: "the payout review is the only touch" }, T0), refusal("not_permitted", x.t.lead.role));
+	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "  " }, T0), refusal("invalid_field", "reason"));
+	ok(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "the payout review is the only touch" }, T0));
+	assert.equal(await count("event where entity = $1 and type = 'idea.owner_minutes_overridden'", [x.w.entity]), 1);
+	// Compliance reviews the pattern card in a case: open, or decided block, keeps the idea in Screen.
+	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
+	await reviewed(s, x.t, pattern_card, null);
+	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
+	await reviewed(s, x.t, pattern_card, "block");
+	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
+	// Another entity's allow does not count.
+	const y = await fresh();
+	await reviewed(s, y.t, pattern_card, "allow");
+	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
+	await reviewed(s, x.t, pattern_card, "allow");
+	ok(await out());
+	assert.equal(await stageOf(idea), "model");
+	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "late" }, T0), refusal("wrong_stage", "model"));
+});
+
+test("Model into Simulate: a model record with ordered ranges and simulation code, each later record naming the one it replaces", async () => {
+	const x = await fresh();
+	const idea = await modeling(x);
+	const file = (change: (m: any) => void) => fileModelRecord(s.control, x.t.quant, digestModel(idea, change), T0);
+	const into = () => moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" });
+	assert.deepEqual(await into(), refusal("no_model_record", idea));
+	assert.deepEqual(await fileModelRecord(s.control, x.t.creative, digestModel(idea), T0), refusal("not_permitted", x.t.creative.role));
+	assert.deepEqual(await file((m) => (m.simulation.cac_cents.low = 7_000)), refusal("invalid_record", "$.simulation.cac_cents is not low <= base <= high"));
+	assert.deepEqual(await file((m) => (m.test.good_cac_cents = 9_000)), refusal("invalid_record", "$.test.good_cac_cents is not below bad_cac_cents"));
+	// The reference sampler is exact to 700 sales a month: $140 a month at 20 cents is 700, at 19 cents 737.
+	assert.deepEqual(await file((m) => (m.simulation.cac_cents.low = 19)), refusal("design_out_of_range", "simulation.monthly_spend_cents"));
+	const other = ok(await file((m) => (m.shape = "other")));
+	assert.deepEqual(await into(), refusal("no_simulation_code", "other"));
+	assert.deepEqual(await file(() => {}), refusal("invalid_record", `$.replaces must name ${other}`));
+	const model = ok(await file((m) => ((m.replaces = other), (m.simulation.cac_cents.low = 20))));
+	ok(await into());
+	assert.deepEqual(await file((m) => (m.replaces = model)), refusal("wrong_stage", "simulate"));
+	assert.deepEqual((await latestModel(s.admin, idea))?.id, model);
+	// A record never changes.
+	const c = await s.control.connect();
+	try {
+		await assert.rejects(c.query("update model_record set record = '{}' where id = $1", [model]), { code: "42501" });
+	} finally {
+		c.release();
+	}
+});
+
+test("G-65: a run is submitted with a fresh seed and the policy's runs and cap, a rerun repeats it exactly, and the report needs both to agree", async () => {
+	const x = await fresh();
+	const idea = await modeling(x);
+	const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0));
+	const submit = (sub: object, by = x.t.sims) => submitSimulation(s.control, by, operating, holdbacks, { idea, model, ...sub } as never, T0);
+	assert.deepEqual(await submit({ kind: "base" }), refusal("wrong_stage", "model"));
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }));
+	assert.deepEqual(await submit({ kind: "base" }, x.t.quant), refusal("not_permitted", x.t.quant.role));
+	const base = ok(await submit({ kind: "base" }));
+	const row = async (id: SimulationRunId) => (await s.admin.query("select variant, rerun_of, seed, runs, cpu_seconds_max, holdbacks, state, submitted_by from simulation_run where id = $1", [id])).rows[0];
+	assert.deepEqual(await row(base.run), { variant: { kind: "base" }, rerun_of: null, seed: String(base.seed), runs: 20_000, cpu_seconds_max: 60, holdbacks, state: "submitted", submitted_by: x.t.sims.role });
+	const rerun = ok(await submit({ kind: "rerun", of: base.run }));
+	assert.deepEqual(await row(rerun.run), { ...(await row(base.run)), rerun_of: base.run });
+	const low = ok(await submit({ kind: "sensitivity", base: base.run, assumption: "cac_cents", at: "low" }));
+	assert.deepEqual((await row(low.run)).variant, { kind: "sensitivity", assumption: "cac_cents", at: "low" });
+	assert.equal(low.seed, base.seed);
+	assert.deepEqual(await submit({ kind: "sensitivity", base: base.run, assumption: "price", at: "low" }), refusal("invalid_field", "kind"));
+	const report = (runs: { base_run: string; rerun: string; sensitivity?: string[] }) =>
+		fileSimulationReport(s.control, x.t.sims, operating, { idea, model, sensitivity: [], most_sensitive: "cac_cents", notes: "the base run and its rerun", ...runs }, T0);
+	assert.deepEqual(await report({ base_run: base.run, rerun: rerun.run }), refusal("run_not_succeeded", base.run));
+	await finish(s, base.run, PASSING);
+	// A rerun that differs in its result, its code version or its seed does not reproduce the base run.
+	await finish(s, rerun.run, { ...PASSING, p_signal: 0.7201 });
+	assert.deepEqual(await report({ base_run: base.run, rerun: rerun.run }), refusal("rerun_mismatch", rerun.run));
+	const code = ok(await submit({ kind: "rerun", of: base.run }));
+	await finish(s, code.run, PASSING, "d".repeat(64));
+	assert.deepEqual(await report({ base_run: base.run, rerun: code.run }), refusal("rerun_mismatch", code.run));
+	const seeded = newId("simulation_run");
+	await s.admin.query(
+		"insert into simulation_run (id, entity, idea, model, variant, rerun_of, seed, runs, cpu_seconds_max, holdbacks, submitted_by, submitted_at) select $1, entity, idea, model, variant, id, (seed + 1) % 4294967296, runs, cpu_seconds_max, holdbacks, submitted_by, submitted_at from simulation_run where id = $2",
+		[seeded, base.run],
+	);
+	await finish(s, seeded as SimulationRunId, PASSING);
+	assert.deepEqual(await report({ base_run: base.run, rerun: seeded }), refusal("rerun_mismatch", seeded));
+	// A report names a base run, a rerun of it, and sensitivity runs on its seed.
+	const same = ok(await submit({ kind: "rerun", of: base.run }));
+	await finish(s, same.run, PASSING);
+	assert.deepEqual(await report({ base_run: same.run, rerun: base.run }), refusal("invalid_record", "$.base_run is not a base run"));
+	assert.deepEqual(await report({ base_run: base.run, rerun: same.run, sensitivity: [low.run] }), refusal("run_not_succeeded", low.run));
+	await finish(s, low.run, { ...PASSING, expected_loss: -40 });
+	assert.deepEqual(await report({ base_run: base.run, rerun: same.run, sensitivity: [same.run] }), refusal("invalid_record", `$.sensitivity ${same.run} is not a sensitivity run on the base run's seed`));
+	// control computes the rule from the base run: $97.50 expected against the $280 cap, and 72% against 50%.
+	const filed = ok(await report({ base_run: base.run, rerun: same.run, sensitivity: [low.run] }));
+	assert.deepEqual({ ...filed, report: null }, { report: null, expected_loss_cents: 9_750, loss_cap_cents: 28_000, signal_chance_bps: 7_200, min_signal_chance_bps: 5_000, passes: true });
+	assert.deepEqual(await report({ base_run: base.run, rerun: same.run }), refusal("model_already_simulated", model));
+	// A finished run never changes, even for the table's owner.
+	await assert.rejects(s.admin.query("update simulation_run set result = '{}' where id = $1", [base.run]), { code: "55000" });
+	// The report's numbers are held to the rule.
+	await assert.rejects(s.admin.query("update simulation_report set passes = false where id = $1", [filed.report]), { code: "23514" });
+});
+
+test("G-66 Simulate: a report that fails the rule never registers, and the lead sends the idea back to Model for a new record or archives it", async () => {
+	const x = await fresh();
+	const idea = await modeling(x);
+	// 49.99% chance of the signal is under the 50% minimum.
+	assert.equal(await simulated(s, x.t, idea, T0, { result: { ...PASSING, p_signal: 0.4999 } }), false);
+	const first = (await latestModel(s.admin, idea))!.id;
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(idea), T1), refusal("simulate_rule_failed", idea));
+	assert.equal(await stageOf(idea), "simulate");
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "model" }));
+	// The same record goes back into Simulate only with a new one that replaces it.
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }), refusal("model_already_simulated", first));
+	// An expected loss one cent over the cap fails too.
+	assert.equal(await simulated(s, x.t, idea, T0, { replaces: first, result: { ...PASSING, expected_loss: -280.01 } }), false);
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "model" }));
+	const second = (await latestModel(s.admin, idea))!.id;
+	assert.equal(await simulated(s, x.t, idea, T0, { replaces: second, result: { ...PASSING, expected_loss: -280 } }), true);
+	ok(await registerExperiment(s.control, x.t.lead, operating, registration(idea), T1));
+	assert.equal(await stageOf(idea), "test");
+	// An idea in Simulate with no report yet neither registers nor goes back.
+	const other = await modeling(x);
+	ok(await fileModelRecord(s.control, x.t.quant, digestModel(other), T0));
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: other, to: "simulate" }));
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: other, to: "model" }), refusal("no_simulation_report", other));
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(other), T1), refusal("no_simulation_report", other));
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: other, to: "archived", reason: "the sensitivity runs showed no margin" }));
+});
+
+test("G-40: the independent reviewer grades raw results once, the registered pass rule decides, and only a passing grade reaches Pitch", async () => {
+	const x = await fresh();
+	const idea = await modeling(x);
+	assert.equal(await simulated(s, x.t, idea, T0), true);
+	const r = registration(idea);
+	ok(await registerExperiment(s.control, x.t.lead, operating, r, T1));
+	const grade = (paid_orders: number, by = x.t.reviewer, experiment = r.experiment) => gradeExperiment(s.control, by, { experiment: experiment as never, paid_orders, spend_cents: 28_000, notes: "raw orders from the checkout export" }, T1);
+	assert.deepEqual(await grade(6, x.t.lead), refusal("not_permitted", x.t.lead.role));
+	assert.deepEqual(await grade(-1), refusal("invalid_field", "paid_orders"));
+	const unknown = newId("experiment");
+	assert.deepEqual(await grade(6, x.t.reviewer, unknown), refusal("unknown_experiment", unknown));
+	// Five orders against a rule of six fails, whatever the reviewer's notes say, and the idea stays in Test.
+	assert.deepEqual(ok(await grade(5)), { passed: false });
+	assert.deepEqual(await grade(9), refusal("already_graded", r.experiment));
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }), refusal("no_passing_grade", idea));
+	// The grade is final in the database too.
+	await assert.rejects(s.admin.query("update experiment set passed = true where id = $1", [r.experiment]), { code: "55000" });
+	const c = await s.control.connect();
+	try {
+		await assert.rejects(c.query("update experiment set hypothesis = 'h' where id = $1", [r.experiment]), { code: "42501" });
+	} finally {
+		c.release();
+	}
+	// A second experiment that makes its six passes, and the idea moves to Pitch.
+	const again = registration(idea);
+	ok(await registerExperiment(s.control, x.t.lead, operating, again, T1));
+	assert.deepEqual(ok(await grade(6, x.t.reviewer, again.experiment)), { passed: true });
+	assert.deepEqual((await s.admin.query("select graded_by, observed, passed from experiment where id = $1", [again.experiment])).rows[0], { graded_by: x.t.reviewer.role, observed: { paid_orders: 6, spend_cents: 28_000, notes: "raw orders from the checkout export" }, passed: true });
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }));
+	assert.equal(await stageOf(idea), "pitch");
+});

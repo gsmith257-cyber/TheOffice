@@ -1,0 +1,154 @@
+// The simulation runner's code and sandbox (build plan PR-15c, gate G-65). With no holdbacks its code returns what the
+// reference model returns, to the bit, and passes the reference's own checks. Holdbacks are exact to the cent. The
+// sandbox returns what the code returns, stops a run at its CPU cap, and closes the network, file writes, reads outside
+// its folder and child processes. Perf: 20,000 runs of the digest example in the sandbox in under 5 seconds.
+//   node --test packages/runner/simulation/simulation.unit.test.ts
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { availableParallelism, loadavg } from "node:os";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { type Inputs as ReferenceInputs, simulate as reference } from "../../../spec/research/simulate.ts";
+import { inputsOf } from "./run.ts";
+import { codeVersion, runSandboxed, sandboxCommand } from "./sandbox.ts";
+import { heldCents, type Holdbacks, type Inputs, simulate } from "./subscription.ts";
+
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+// The research document's $49 digest example, as spec/research/simulate.ts --example runs it.
+const EXAMPLE: ReferenceInputs = { price: 49, variable_cost: 9, monthly_spend: 140, months: 3, cac: { low: 30, mode: 60, high: 120 }, monthly_churn: 0.25, first_month_refund: 0.1, signal_sales: 5, runs: 20_000, seed: 42 };
+const FIXED = { ...EXAMPLE, cac: { low: 50, mode: 50, high: 50 }, monthly_churn: 0, first_month_refund: 0, months: 1, monthly_spend: 500 };
+const plain = (x: ReferenceInputs): Inputs => ({ ...x, holdbacks: null });
+// The launch treasury policy's holdbacks, with the digest's 30-day refund window, $15 dispute fee and $49 price.
+const H: Holdbacks = { refund_window_days: 30, refund_window_share_bps: 10_000, dispute_share_bps: 1_000, dispute_days: 120, dispute_fee_cents: 1_500, price_cents: 4_900 };
+// The digest example's model record, as task-types/research/model_record.eval.json files it.
+const DIGEST = {
+	price_cents: { low: 3_900, base: 4_900, high: 5_900, source: "forecast" },
+	variable_cost_cents: { low: 700, base: 900, high: 1_200, source: "forecast" },
+	cac_cents: { low: 3_000, base: 6_000, high: 12_000, source: "forecast" },
+	monthly_churn_bps: { low: 1_500, base: 2_500, high: 4_000, source: "forecast" },
+	first_month_refund_bps: { low: 500, base: 1_000, high: 2_000, source: "forecast" },
+	monthly_spend_cents: 14_000,
+	months: 3,
+	signal_sales: 5,
+	refund_window_days: 30,
+	dispute_fee_cents: 1_500,
+};
+const POLICY = { refund_window_share_bps: 10_000, dispute_share_bps: 1_000, dispute_days: 120 };
+
+test("with no holdbacks the runner's code returns exactly what the reference model returns", () => {
+	const cases: ReferenceInputs[] = [EXAMPLE, FIXED, { ...EXAMPLE, cac: { low: 60, mode: 90, high: 150 } }, { ...FIXED, months: 2, monthly_churn: 0.2 }, { ...FIXED, first_month_refund: 0.5 }];
+	for (let seed = 0; seed < 20; seed++) cases.push({ ...EXAMPLE, seed: seed * 2_654_435_761, runs: 500 });
+	for (const x of cases) assert.deepEqual(simulate(plain(x)), { ...reference(x), mean_held: 0 }, JSON.stringify(x));
+});
+
+test("the reference's --check passes, and its cases pass on the runner's code", () => {
+	const run = spawnSync(process.execPath, ["spec/research/simulate.ts", "--check"], { cwd: ROOT, encoding: "utf8" });
+	assert.equal(run.status, 0, run.stdout + run.stderr);
+	assert.equal(run.stdout.trim(), "ok: deterministic, accurate on the fixed case, and monotonic in acquisition cost");
+	const a = simulate(plain(EXAMPLE));
+	assert.deepEqual(simulate(plain(EXAMPLE)), a);
+	// A fixed $50 CAC, $500 spend, one month: 10 subscribers expected, so -$100, and P(at least 5 sales) = 0.9707.
+	const fixed = simulate(plain(FIXED));
+	assert.ok(Math.abs(fixed.mean_net + 100) <= 3, String(fixed.mean_net));
+	assert.ok(Math.abs(fixed.p_signal - 0.9707) <= 0.01, String(fixed.p_signal));
+	// Half refunded: -$300. 20% churn over two months: +$120.
+	assert.ok(Math.abs(simulate(plain({ ...FIXED, first_month_refund: 0.5 })).mean_net + 300) <= 3);
+	assert.ok(Math.abs(simulate(plain({ ...FIXED, monthly_churn: 0.2, months: 2 })).mean_net - 120) <= 5);
+	assert.ok(simulate(plain({ ...FIXED, cac: { low: 20, mode: 50, high: 80 } })).mean_net - fixed.mean_net > 10);
+	const dearer = simulate(plain({ ...EXAMPLE, cac: { low: 60, mode: 90, high: 150 } }));
+	assert.ok(dearer.mean_net < a.mean_net && dearer.p_signal < a.p_signal);
+});
+
+test("a payment holds its refund share until the refund window closes, then its dispute share and fee until day 120, each rounded up", () => {
+	assert.deepEqual([0, 29, 30, 119, 120, 400].map((age) => heldCents(H, age, false)), [4_900, 4_900, 1_990, 1_990, 0, 0]);
+	// A payment refunded in full holds the fee alone until the dispute window closes.
+	assert.deepEqual([0, 30, 119, 120].map((age) => heldCents(H, age, true)), [1_500, 1_500, 1_500, 0]);
+	// Shares round up to the cent: 10% of $49.99 is 499.9 cents, so 500, and half of it 2,499.5, so 2,500.
+	assert.equal(heldCents({ ...H, price_cents: 4_999 }, 30, false), 500 + 1_500);
+	assert.equal(heldCents({ ...H, price_cents: 4_999, refund_window_share_bps: 5_000 }, 0, false), 2_500);
+	// No refund window: the dispute share from the first day.
+	assert.equal(heldCents({ ...H, refund_window_days: 0 }, 0, false), 1_990);
+});
+
+test("holdbacks lower each run's net by what is still held at the window's end, and move nothing else", () => {
+	for (const x of [EXAMPLE, FIXED, { ...EXAMPLE, months: 6, seed: 7 }]) {
+		const [without, held] = [simulate(plain(x)), simulate({ ...x, holdbacks: H })];
+		assert.ok(held.mean_held > 0);
+		assert.ok(Math.abs(held.mean_net - (without.mean_net - held.mean_held)) < 1e-9, JSON.stringify(x));
+		assert.equal(held.p_signal, without.p_signal);
+		assert.ok(held.expected_loss <= without.expected_loss);
+	}
+	// One month at a fixed CAC with no refunds: each subscriber's payment is 30 days old at the window's end, past the
+	// refund window, so it holds 10% of $49 and the $15 fee, $19.90. The mean held is $19.90 a subscriber, and the mean
+	// subscriber count is (mean net + $500) / $40.
+	const [without, held] = [simulate(plain(FIXED)), simulate({ ...FIXED, holdbacks: H })];
+	assert.ok(Math.abs(held.mean_held - (19.9 * (without.mean_net + 500)) / 40) < 1e-9, String(held.mean_held));
+});
+
+test("the inputs come from the model record: cents to dollars, basis points to shares, and one assumption moved for a sensitivity run", () => {
+	const base = inputsOf(DIGEST, { kind: "base" }, 42, 20_000, POLICY);
+	assert.deepEqual(base, { ...EXAMPLE, holdbacks: H });
+	// With no holdbacks the digest record runs as the research document's example does.
+	assert.deepEqual(simulate({ ...base, holdbacks: null }), { ...reference(EXAMPLE), mean_held: 0 });
+	assert.deepEqual(inputsOf(DIGEST, { kind: "sensitivity", assumption: "cac_cents", at: "low" }, 42, 20_000, POLICY).cac, { low: 30, mode: 30, high: 30 });
+	const dear = inputsOf(DIGEST, { kind: "sensitivity", assumption: "price_cents", at: "high" }, 42, 20_000, POLICY);
+	assert.deepEqual([dear.price, dear.holdbacks!.price_cents, dear.cac], [59, 5_900, EXAMPLE.cac]);
+	assert.equal(inputsOf(DIGEST, { kind: "sensitivity", assumption: "monthly_churn_bps", at: "high" }, 42, 20_000, POLICY).monthly_churn, 0.4);
+});
+
+test("the sandbox returns exactly what the code returns, with the CPU time it used, under one code version", async () => {
+	const x: Inputs = { ...EXAMPLE, runs: 2_000, holdbacks: H };
+	const out = await runSandboxed(x, 60);
+	assert.ok(out.ok, JSON.stringify(out));
+	assert.deepEqual(out.result, simulate(x));
+	assert.ok(Number.isSafeInteger(out.cpu_ms) && out.cpu_ms >= 0);
+	assert.match(codeVersion(), /^[0-9a-f]{64}$/);
+	assert.equal(codeVersion(), codeVersion());
+});
+
+test("Unit: a run past its CPU cap is stopped by the kernel and reported cpu_cap, before the wall-clock backstop", async () => {
+	const started = Date.now();
+	const out = await runSandboxed({ ...EXAMPLE, runs: 100_000_000, holdbacks: H }, 1);
+	assert.deepEqual(out.ok ? out : { ok: out.ok, failure: out.failure }, { ok: false, failure: "cpu_cap" });
+	assert.ok(Date.now() - started < 12_000, `${Date.now() - started} ms`);
+});
+
+test("the sandbox closes the network, file writes, reads outside its folder and child processes, and passes no environment", async () => {
+	const server = createServer((socket) => socket.end());
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = (server.address() as { port: number }).port;
+	const probe = async (sandboxed: boolean): Promise<Record<string, unknown>> => {
+		const { command, args, env } = sandboxCommand("probe.ts", 10);
+		const [cmd, argv] = sandboxed ? [command, [...args, String(port)]] : [process.execPath, [args.at(-1)!, String(port)]];
+		const child = spawn(cmd, argv, { env: sandboxed ? env : process.env, stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		let err = "";
+		child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
+		child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
+		const code = await new Promise((resolve) => child.on("close", resolve));
+		assert.equal(code, 0, err);
+		return JSON.parse(out);
+	};
+	try {
+		// The same probe outside the sandbox reaches the port, so the sandbox is what closes it.
+		assert.equal((await probe(false)).tcp, "allowed");
+		const inside = await probe(true);
+		assert.notEqual(inside.tcp, "allowed");
+		assert.deepEqual({ ...inside, tcp: null }, { tcp: null, write: "ERR_ACCESS_DENIED", read: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED", env: ["PATH"] });
+	} finally {
+		server.close();
+		rmSync("/tmp/theoffice-sandbox-probe", { force: true });
+	}
+});
+
+test("Perf: 20,000 runs of the digest example finish in the sandbox in under 5 seconds", async (t) => {
+	const x = inputsOf(DIGEST, { kind: "base" }, 42, 20_000, POLICY);
+	const started = performance.now();
+	const out = await runSandboxed(x, 60);
+	const ms = performance.now() - started;
+	assert.ok(out.ok, JSON.stringify(out));
+	t.diagnostic(`20,000 runs: ${ms.toFixed(0)} ms wall, ${out.cpu_ms} ms CPU in the sandbox; load average ${loadavg().map((l) => l.toFixed(2)).join(" ")} on ${availableParallelism()} CPUs`);
+	assert.ok(ms < 5_000, `${ms} ms`);
+});
