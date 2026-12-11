@@ -8,7 +8,7 @@ import type pg from "pg";
 import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, type ModelRecordId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
-import { archiveReason, cut, designOf, digestOf, type Memo, type MemoReason, parseMemo, text } from "./memo.ts";
+import { archiveReason, cut, designOf, digestOf, type Line, type Memo, type MemoReason, OPERABILITY, parseMemo, text } from "./memo.ts";
 import { expectedSales, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
 export type Db = pg.PoolClient;
@@ -133,9 +133,7 @@ function screened(m: { owner_minutes_per_month: number }, policy: ResearchPolicy
 	if (m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month) throw new Refusal("owner_minutes_over_limit", "owner_minutes_per_month");
 }
 
-// The agent-operability lines (docs/spec/10-research-and-ventures.md#the-agent-operability-test).
-export const OPERABILITY = ["recurring_operations", "no_person", "partners_api", "stack_path", "obligations_priced", "compliance_path"] as const;
-type Pack = { launch_constraints: { passes: boolean; excluded_category: string }; owner_minutes_per_month: number; operability: Record<(typeof OPERABILITY)[number], { answer: "yes" | "no" | "open" }> };
+type Pack = { launch_constraints: { passes: boolean; excluded_category: string }; owner_minutes_per_month: number; operability: Record<Line, { answer: "yes" | "no" | "open" }> };
 
 // Screen's exit. A memo idea with a "no" operability line or a failed launch-constraint check never reaches Screen: the
 // import archives it. A card idea needs its latest evidence pack to pass the launch constraints in no excluded
@@ -212,7 +210,7 @@ const MOVES: Record<"screen" | "model" | "simulate" | "test" | "pitch" | "archiv
 };
 // What moveIdea takes: every move but into Test.
 export type Movable = Exclude<keyof typeof MOVES, "test">;
-const MOVABLE: readonly string[] = ["screen", "model", "simulate", "pitch", "archived"];
+const MOVABLE: readonly string[] = Object.keys(MOVES).filter((k) => k !== "test");
 
 export type IdeaRow = { id: IdeaId; stage: Stage; facts: Memo; card_key: string | null; owner_minutes_override: RoleId | null };
 export async function lockIdea(c: Db, entity: LegalEntityId, id: unknown): Promise<IdeaRow> {

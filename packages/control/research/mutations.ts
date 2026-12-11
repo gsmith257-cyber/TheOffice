@@ -249,7 +249,7 @@ const all: Mutation[] = [
 	{ name: "G-65 a report takes a rerun with another result", file: T, from: " || !isDeepStrictEqual(rerun.result, base.result)", to: "" },
 	{ name: "G-65 a report takes a rerun under another code version", file: T, from: " || rerun.code_version !== base.code_version", to: "" },
 	{ name: "G-65 a report takes a rerun on another seed", file: T, from: "rerun.seed !== base.seed || ", to: "" },
-	{ name: "G-65 a report takes a run that has not succeeded", file: T, from: '(r.state === "succeeded" ? r : assertRefused("run_not_succeeded", r.id))', to: "r" },
+	{ name: "G-65 a report takes a run that has not succeeded", file: T, from: '\tif (r.state !== "succeeded") throw new Refusal("run_not_succeeded", r.id);\n', to: "" },
 	{ name: "G-65 a finished run may change", file: RT, from: "\tif old.state <> 'submitted' then", to: "\tif false then" },
 	{ name: "G-66 an idea's author may advance it", file: R, from: "\tif (LIVE.indexOf(to as Stage) > LIVE.indexOf(idea.stage)) await notAuthor(c, ctx, idea.id);\n", to: "" },
 	{ name: "G-66 an idea's author may register its test", file: R, from: "\t\tawait notAuthor(c, ctx, idea.id);\n", to: "" },

@@ -13,8 +13,8 @@ import { type ExperimentId, type IdeaCardId, type IdeaId, type ModelRecordId, ne
 import { parseSchema, type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { openCase } from "../compliance/cases.ts";
-import { text } from "./memo.ts";
-import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, OPERABILITY, Refusal, type ResearchPolicy, type Result, researchBusiness, tx } from "./research.ts";
+import { OPERABILITY, text } from "./memo.ts";
+import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, Refusal, type ResearchPolicy, type Result, researchBusiness, tx } from "./research.ts";
 
 const output = (name: string): Schema => parseSchema(JSON.parse(readFileSync(new URL(`../../../task-types/research/${name}.json`, import.meta.url), "utf8")).output.schema);
 const field = (s: Schema, key: string): Schema => (s.type === "object" ? s.properties[key]! : assert(`${key} is not in an object schema`));
@@ -261,9 +261,9 @@ export function simulateRule(result: { expected_loss: number; p_signal: number }
 
 type Report = { idea: IdeaId; model: ModelRecordId; base_run: SimulationRunId; rerun: SimulationRunId; sensitivity: SimulationRunId[] };
 export type Reported = { report: SimulationReportId } & ReturnType<typeof simulateRule>;
-const succeeded = (r: RunRow): RunRow => (r.state === "succeeded" ? r : assertRefused("run_not_succeeded", r.id));
-function assertRefused(reason: "run_not_succeeded", id: string): never {
-	throw new Refusal(reason, id);
+function succeeded(r: RunRow): RunRow {
+	if (r.state !== "succeeded") throw new Refusal("run_not_succeeded", r.id);
+	return r;
 }
 
 // The simulation analyst's report on the idea's latest model record. Its base run and a rerun of it on the recorded seed

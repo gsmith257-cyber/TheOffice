@@ -9,7 +9,8 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { tx as caseTx, reopenCase } from "../compliance/cases.ts";
 import { hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
-import { latestModel, moveIdea, OPERABILITY, registerExperiment } from "./research.ts";
+import { OPERABILITY } from "./memo.ts";
+import { latestModel, moveIdea, registerExperiment } from "./research.ts";
 import { caseOf, digestModel, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, overrideOwnerMinutes, submitSimulation } from "./team.ts";
 
