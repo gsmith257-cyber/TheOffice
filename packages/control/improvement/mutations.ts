@@ -55,6 +55,9 @@ const all: Mutation[] = [
 	{ name: "F1: an alert raised again after it cleared adds no signal", file: IMP, from: "ref: `${a.key}@${at}`", to: "ref: a.key" },
 	{ name: "F2: an adhoc repeat after the third adds no signal", file: "core/tasks/adhoc.ts", from: "nth >= ADHOC_REPEATS", to: "nth === ADHOC_REPEATS", suite: "tasks" },
 	{ name: "F3: a person's rejection costs no usage", file: TASKS, from: "await runsUsage(c, r.entity, [x.task])", to: "0", suite: "tasks" },
+	{ name: "F4: the loop's review entry assigns nothing", file: "control/loop/store.ts", from: "async () => ({ assigned: await review({ entity, planned, at }) })", to: "async () => ({ assigned: [] })" },
+	{ name: "F4: the weekly improvement review's owner is an agent", file: "control/loop/cycles.ts", from: 'deadline: { minutes: 8 * 60 }, owner: "control" },', to: 'deadline: { minutes: 8 * 60 }, owner: "platform_lead" },' },
+	{ name: "F4: the review does not read its own record", file: IMP, from: '"select from improvement_review where entity = $1 and review = $2"', to: '"select from improvement_review where false"' },
 ];
 
 function copy(): string {

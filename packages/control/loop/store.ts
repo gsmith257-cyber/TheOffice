@@ -204,6 +204,10 @@ export function loop(cfg: LoopConfig) {
 			},
 			() => at,
 		);
+	// PR-15a's weekly improvement review, run as its cycle: improvement's review ranks the backlog and assigns builders,
+	// and its output is the assignments.
+	const reviewImprovements = (planned: Instant, at: Instant, review: (x: { entity: string; planned: Instant; at: Instant }) => Promise<readonly object[]>) =>
+		run("improvement.weekly_review", null, planned, async () => ({ assigned: await review({ entity, planned, at }) }), () => at);
 	// PR-12's processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
 	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
@@ -354,7 +358,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, reviewImprovements, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;

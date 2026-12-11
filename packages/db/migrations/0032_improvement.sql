@@ -32,6 +32,15 @@ create table improvement_signal (
 );
 create index improvement_signal_at on improvement_signal (entity, at);
 
+-- Each weekly review that ran, once per entity and planned time, written with its assignments, so a second run of the
+-- same review assigns nothing even when the first assigned none.
+create table improvement_review (
+	entity text not null references entity,
+	review timestamptz not null,
+	reviewed_at timestamptz not null,
+	primary key (entity, review)
+);
+
 -- The weekly review's assignment of an item to builders, once per item: its rank in the review, what ranked it, and the
 -- /pstack:poteto-mode task that cites the item id.
 create table improvement_assignment (
@@ -44,7 +53,8 @@ create table improvement_assignment (
 	task text not null check (task like '/pstack:poteto-mode %' and length(task) <= 20000 and strpos(task, item) > 0),
 	task_sha256 text not null check (task_sha256 ~ '^[0-9a-f]{64}$'),
 	assigned_at timestamptz not null,
-	unique (entity, review, rank)
+	unique (entity, review, rank),
+	foreign key (entity, review) references improvement_review
 );
 
 -- An item closes only with a linked pull request and its metric's value before and after: before as of the

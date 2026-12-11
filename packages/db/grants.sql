@@ -164,6 +164,8 @@ grant select, insert on table improvement_close to office_control;
 grant select on table improvement_item to office_console;
 grant select, insert on table improvement_item to office_control;
 grant select on table improvement_item to office_runner;
+grant select on table improvement_review to office_console;
+grant select, insert on table improvement_review to office_control;
 grant select on table improvement_signal to office_console;
 grant select, insert on table improvement_signal to office_control;
 grant select on table infra_grant to office_console;

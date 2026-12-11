@@ -116,6 +116,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `improvement_signal` | `control`, once per source record that shows an open improvement item's problem: the filing's own, and each repeat | nobody |
 | `improvement_assignment` | `control`, when the weekly improvement review assigns an item to builders, once per item | nobody |
 | `improvement_close` | `control`, once per assigned item, with its pull request and its metric's value before and after. A trigger refuses a before value read after the assignment. | nobody |
+| `improvement_review` | `control`, once per weekly improvement review that ran, with its assignments | nobody |
 
 ## Untrusted input
 

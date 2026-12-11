@@ -164,14 +164,17 @@ export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPoli
 
 	// The weekly improvement review: the open, unassigned items of the entity ranked by usage saved in the policy's window,
 	// and the top assign_per_review assigned to builders as /pstack:poteto-mode tasks. Run as the improvement.weekly_review
-	// cycle; a second call for the same planned time returns what the first assigned.
+	// cycle. The review's own row records that it ran, so a second call for the same planned time returns what the first
+	// assigned, none included.
 	async function review(x: { entity: string; planned: string; at: string }): Promise<Assignment[]> {
 		return tx(pool, async (c) => {
 			await c.query("select lock_chain_heads()");
 			await c.query("select pg_advisory_xact_lock(hashtext('theoffice improvement review'), hashtext($1))", [x.entity]);
-			const row = (r: Record<string, unknown>): Assignment => ({ item: String(r.item), rank: Number(r.rank), usage_bps: Number(r.usage_bps), signals: Number(r.signals), task_sha256: String(r.task_sha256) });
-			const done = (await c.query("select item, rank, usage_bps, signals, task_sha256 from improvement_assignment where entity = $1 and review = $2 order by rank", [x.entity, x.planned])).rows;
-			if (done.length) return done.map(row);
+			if ((await c.query("select from improvement_review where entity = $1 and review = $2", [x.entity, x.planned])).rowCount)
+				return (await c.query("select item, rank, usage_bps, signals, task_sha256 from improvement_assignment where entity = $1 and review = $2 order by rank", [x.entity, x.planned])).rows.map(
+					(r): Assignment => ({ item: String(r.item), rank: Number(r.rank), usage_bps: Number(r.usage_bps), signals: Number(r.signals), task_sha256: String(r.task_sha256) }),
+				);
+			await c.query("insert into improvement_review (entity, review, reviewed_at) values ($1, $2, $3)", [x.entity, x.planned, x.at]);
 			const since = new Date(Date.parse(x.at) - policy.rank_window_days * DAY_MS).toISOString();
 			const candidates = (
 				await c.query(

@@ -102,10 +102,11 @@ test("Result: a watchdog alert in a fixture becomes a ranked item, and the weekl
 	// than the ranking's window, which ranks below it.
 	const costly = await filed(w, { source: "rejected_result", key: "rejected/support.note/x", usage: 30, t: NOW - 2 * DAY });
 	const stale = await filed(w, { source: "incident", key: "incident/support.note/x", usage: 0, t: NOW - 40 * DAY });
-	// The weekly review runs as its loop cycle, and assigns two items under this policy.
+	// The weekly review runs as its loop cycle, through the loop's own entry, and assigns two items under this policy.
 	const imp = improvementControl({ pool: s.control, policy: policy({ assign_per_review: 2 }) });
-	const run = await w.l.run("improvement.weekly_review", null, at(REVIEW), async () => ({ assigned: await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) }) }), () => at(NOW));
+	const run = await w.l.reviewImprovements(at(REVIEW), at(NOW), imp.review);
 	assert.deepEqual(run.ok && run.state, "completed");
+	assert.deepEqual(await w.l.reviewImprovements(at(REVIEW), at(NOW + H), imp.review), { ok: false, reason: "already_recorded" });
 	const got = await assignments(w);
 	assert.deepEqual(
 		got.map((a) => [a.item, a.rank, Number(a.usage_bps), a.signals]),
@@ -195,6 +196,25 @@ test("the weekly review assigns at most the policy's number, once per planned ti
 	);
 	assert.deepEqual(await review(2), []);
 	assert.equal((await events(w, "improvement.decided")).length, 3);
+});
+
+test("a second run of the same planned review assigns nothing, even when the first assigned none", async () => {
+	const w = await world();
+	const imp = improvementControl({ pool: s.control, policy: policy() });
+	assert.deepEqual(await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) }), []);
+	await filed(w, { source: "incident", key: "incident/after-the-review", usage: 1, t: NOW + 60_000 });
+	assert.deepEqual(await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW + 120_000) }), []);
+	assert.deepEqual(await assignments(w), []);
+});
+
+test("the weekly improvement review is code: a missed review alerts the Platform lead, who answers for control's cycles", async () => {
+	const w = await world();
+	const l = loop({ pool: s.control, entity: w.entity, tz: TZ, live: { "improvement.weekly_review": at(REVIEW - DAY) }, limits: LIMITS, treasuryHold: async () => undefined, beat: async () => undefined });
+	const { raised } = await l.watch(at(REVIEW + 9 * H));
+	assert.deepEqual(
+		raised.filter((a) => a.check === "cycles").map((a) => [a.key, a.to.map((r) => r.title)]),
+		[[`cycles/improvement.weekly_review/-/${at(REVIEW)}`, ["platform_lead"]]],
+	);
 });
 
 test("Unit: an item closes only with a linked pull request and its metric's value before and after", async () => {

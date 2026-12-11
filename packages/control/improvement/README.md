@@ -22,6 +22,7 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/i
 |---|---|
 | `improvement_item` | once, when a problem is first filed: entity, business, source, the problem, the evidence, the proposed change and the metric |
 | `improvement_signal` | once per source record that shows the problem: the filing's own, then each repeat, with the usage it cost |
+| `improvement_review` | once per weekly review that ran, with its assignments |
 | `improvement_assignment` | once, when a weekly review assigns the item: its rank, the inputs that ranked it, and the builder task with its SHA-256 |
 | `improvement_close` | once, with the pull request, its merge time, and the metric's value before and after |
 
@@ -44,16 +45,18 @@ Each control source names the metric it moves, in `METRICS`, and registers it in
 
 ## The weekly review
 
-`review` runs as the `improvement.weekly_review` loop cycle. It ranks the open items without an assignment, filed by the
-review time, by:
+`review` runs as the `improvement.weekly_review` loop cycle, through the loop store's `reviewImprovements`. The cycle's
+owner is `control`, so a missed review alerts the Platform lead, who checks the assignments. It ranks the open items
+without an assignment, filed by the review time, by:
 
 1. usage saved: the sum of their signals' `usage_bps` in the last `loop.improvement.rank_window_days`
 2. how often the problem recurred: their signals in that window
 3. age: the oldest filing first
 4. the item id
 
-It assigns the first `loop.improvement.assign_per_review` and commits one `improvement.decided` per assignment. A
-second call for the same planned time returns the recorded assignments. No record holds owner-minutes per item, so they
+It assigns the first `loop.improvement.assign_per_review` and commits one `improvement.decided` per assignment, with an
+`improvement_review` row that records the review ran. A second call for the same planned time returns the recorded
+assignments, none included. No record holds owner-minutes per item, so they
 rank nothing yet.
 
 The assignment's task opens with `/pstack:poteto-mode` and the item id, then gives the outcome, the files and evidence,
