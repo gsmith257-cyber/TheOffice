@@ -73,3 +73,16 @@ test("Board: a task type in the tasks-in-flight table wraps at every width, so o
 	const wide = css.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
 	assert.match(wide, /table\.inflight (th \+ )?td[^{]*\{[^}]*overflow-wrap: anywhere/);
 });
+
+// An objective's statement and its recovery plan's cause and steps are agent-written, and can hold a long unbroken token
+// such as a path or a URL. One 136-character statement set the board 1,482 px wide at 1280 and 1,234 px at 390.
+test("Board: an objective's statement and its recovery plan wrap at every width, so one long token cannot widen the board", () => {
+	const css = readFileSync(new URL("../static/console.css", import.meta.url), "utf8");
+	const wide = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
+	const wraps = (selector: string) =>
+		[...wide.matchAll(/([^{}]+)\{([^}]*)\}/g)].some((m) => m[1]!.split(",").some((s) => s.trim() === selector) && /overflow-wrap: anywhere/.test(m[2]!));
+	assert.deepEqual(
+		[".objective-head h3", ".plan"].filter((s) => !wraps(s)),
+		[],
+	);
+});

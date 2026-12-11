@@ -233,7 +233,7 @@ tbody th { font-size: 0.93rem; font-weight: 600; color: var(--ink); border-botto
 .objectives, .krs, .holds-list, .columns ol { list-style: none; margin: 0; padding: 0; }
 .objective + .objective { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
 .objective-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
-.objective-head h3 { margin: 0; font-size: 1rem; text-wrap: balance; }
+.objective-head h3 { margin: 0; font-size: 1rem; text-wrap: balance; overflow-wrap: anywhere; }
 .objective > .sub { margin: 0.1rem 0 0.5rem; }
 .kr { margin-top: 0.6rem; max-width: 46rem; }
 .kr p { margin: 0.2rem 0 0; }
@@ -243,7 +243,7 @@ tbody th { font-size: 0.93rem; font-weight: 600; color: var(--ink); border-botto
 .bar .done { position: absolute; inset: 0 auto 0 0; width: var(--w); border-radius: 99px; background: var(--free); transition: width 240ms cubic-bezier(0.16, 1, 0.3, 1); }
 .kr.at-risk .bar .done { background: var(--committed); }
 /* A key result behind its pace line carries its recovery plan (accountability/README.md), or says none is filed yet. */
-.plan { margin-top: 0.5rem; }
+.plan { margin-top: 0.5rem; overflow-wrap: anywhere; }
 .plan p { text-wrap: pretty; }
 .plan-steps { margin: 0.3rem 0 0; padding-left: 1.2rem; text-wrap: pretty; }
 .plan-steps li + li { margin-top: 0.15rem; }
