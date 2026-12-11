@@ -27,13 +27,14 @@ export type Scope = { entity: string; business: string };
 export type Reading = { metric: string; value: number; as_of: string | null; source: Source };
 
 const OWNER = "the independent reviewer controls the definition; dashboard authors read only";
-// Settled ledger postings of the business, by effective day: a range takes the days after its start's and up to its
-// end's, so consecutive ranges never count a day twice.
+// Settled ledger postings of the business, by effective day. A day's postings count at the day's end, so a range takes
+// the days from its start's up to the day before its end's: a window counts its start day's postings with that day's
+// orders, and consecutive ranges never count a day twice.
 const ledger = (accounts: string) => `
 	select coalesce(-sum(p.amount_cents), 0)::bigint as value, max(j.effective_on)::timestamp at time zone 'UTC' as as_of
 	from posting p join journal_entry j on j.id = p.entry
 	where j.entity = $1 and p.business = $2 and p.account in (${accounts})
-	and j.effective_on > ($3::timestamptz at time zone 'UTC')::date and j.effective_on <= ($4::timestamptz at time zone 'UTC')::date`;
+	and j.effective_on >= ($3::timestamptz at time zone 'UTC')::date and j.effective_on < ($4::timestamptz at time zone 'UTC')::date`;
 const sales = "select charge, occurred_at from processor_event where entity = $1 and business = $2 and type = 'charge.succeeded' and occurred_at >= $3 and occurred_at < $4";
 const refunds = `select distinct on (r.charge) r.charge, r.occurred_at from processor_event r join (${sales}) s on s.charge = r.charge
 	where r.entity = $1 and r.business = $2 and r.type = 'charge.refunded' and r.occurred_at < $4 order by r.charge, r.occurred_at`;

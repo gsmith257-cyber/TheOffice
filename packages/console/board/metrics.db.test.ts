@@ -3,7 +3,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/board/metrics.db.test.ts
 import assert from "node:assert/strict";
 import { newId } from "../../core/ids.ts";
-import { METRICS } from "../../core/metrics/registry.ts";
+import { METRICS, readMetric } from "../../core/metrics/registry.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { client, type Harness, harness } from "../harness.ts";
 
@@ -72,6 +72,15 @@ test("PR-15b Unit, G-44: the API and the console return the same value for every
 	assert.deepEqual(Object.fromEntries([...shown].map(([k, x]) => [k, x.text])), { "venture.orders": "3", "venture.refunded_orders": "1", "venture.refund_rate_bps": "33.33%", "venture.net_revenue": "$98.00", "venture.contribution": "$93.44" });
 	// Each row names the metric by its display name, and shows its freshness as an age, as the registry says.
 	assert.match(page.html, /<th scope="row">Paid orders <span class="id">venture\.orders<\/span><\/th><td class="n"><data value="3" data-metric="venture\.orders">3<\/data><\/td><td><time datetime="[^"]+">24 h ago<\/time><\/td>/);
+});
+
+test("G-44: a ledger range counts its start day's postings with that day's orders, and consecutive ranges count each day once", async () => {
+	const scope = { entity: w.entity, business: biz };
+	const first = new Date((await w.s.admin.query("select min(occurred_at) as at from processor_event where business = $1", [biz])).rows[0].at).toISOString();
+	const read = async (from: string, to: string) => Object.fromEntries(await Promise.all(["venture.orders", "venture.net_revenue"].map(async (m) => [m, (await readMetric(w.s.admin, m, scope, from, to)).value])));
+	const now = new Date().toISOString();
+	assert.deepEqual(await read(first, now), { "venture.orders": 3, "venture.net_revenue": 9_800 });
+	assert.deepEqual(await read("-infinity", first), { "venture.orders": 0, "venture.net_revenue": 0 });
 });
 
 test("G-44: the API answers only for the signed-in entity's ventures", async () => {
