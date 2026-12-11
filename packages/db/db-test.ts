@@ -9,10 +9,11 @@
 import { after as nodeAfter, afterEach as nodeAfterEach, before as nodeBefore, beforeEach as nodeBeforeEach, test as nodeTest } from "node:test";
 
 const TIMEOUT_MS = 30_000;
-type Body = () => void | Promise<void>;
+// A hook may return what its body computed, as node:test's own hooks allow.
+const hook = (h: typeof nodeBefore) => (fn: () => unknown) => h(fn, { timeout: TIMEOUT_MS });
 
-export const test = (name: string, fn: Body) => nodeTest(name, { timeout: TIMEOUT_MS }, fn);
-export const before = (fn: Body) => nodeBefore(fn, { timeout: TIMEOUT_MS });
-export const after = (fn: Body) => nodeAfter(fn, { timeout: TIMEOUT_MS });
-export const beforeEach = (fn: Body) => nodeBeforeEach(fn, { timeout: TIMEOUT_MS });
-export const afterEach = (fn: Body) => nodeAfterEach(fn, { timeout: TIMEOUT_MS });
+export const test = (name: string, fn: () => void | Promise<void>) => nodeTest(name, { timeout: TIMEOUT_MS }, fn);
+export const before = hook(nodeBefore);
+export const after = hook(nodeAfter);
+export const beforeEach = hook(nodeBeforeEach);
+export const afterEach = hook(nodeAfterEach);

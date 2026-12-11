@@ -91,7 +91,7 @@ export async function readHire(db: pg.Pool | pg.ClientBase, role: string, now: n
 // The run would pass its worker's allowance on the hire's route this week: its tasks wait (06's limits and retirement).
 export const spent = (h: Hire, estimate_bps: number) => h.used_bps + estimate_bps > h.allowance_bps;
 // Only an active worker starts a run: a paused one waits for control to make it active, and a retired one runs nothing.
-export const mayStart = (h: Hire | null, estimate_bps: number) => !h || (h.state === "active" && !spent(h, estimate_bps));
+const mayStart =(h: Hire | null, estimate_bps: number) => !h || (h.state === "active" && !spent(h, estimate_bps));
 
 // The accounts named, or every plan account with null, as usage.ts counts them. The loop's watchdog reads them all, as
 // office_control, so its routes check counts each account as the runner places on it.

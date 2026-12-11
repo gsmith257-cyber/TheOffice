@@ -57,16 +57,12 @@ async function scoped(q: Q, entity: string, on: { business: string | null } | { 
 // record, so it passes: the briefing loader and the watchdog scope its work by the entity that opened each task. A
 // director's scope is the ventures its staffing pool holds (C-1), so of the businesses it owns and creates tasks of
 // only those; its tasks outside every business stay its own.
+const ROLES = `select r.id, r.business, b.entity, r.name = 'director' and $2::text is not null
+	and not exists (select from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool = r.id) as outside
+	from role r left join business b on b.id = r.business where r.id = any($1)`;
 async function rolesIn(q: Q, x: { entity: string; business: string | null }, roles: readonly (string | null)[]): Promise<Refusal | null> {
 	const ids = roles.filter((r): r is string => r !== null);
-	const found = new Map(
-		(
-			await q.query(
-				"select r.id, r.business, b.entity, r.name = 'director' and $2::text is not null and not exists (select from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool = r.id) as outside from role r left join business b on b.id = r.business where r.id = any($1)",
-				[ids, x.business],
-			)
-		).rows.map((r) => [r.id as string, r]),
-	);
+	const found = new Map((await q.query(ROLES, [ids, x.business])).rows.map((r) => [r.id as string, r]));
 	for (const id of ids) {
 		const r = found.get(id);
 		if (!r) return refuse("unknown_role", `no role ${id}`);
