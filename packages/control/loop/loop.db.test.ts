@@ -946,15 +946,38 @@ test("PR-12h: the runner dispatch runs each minute through its port and records 
 		/gitlab unreachable/,
 	);
 	assert.deepEqual((await w.l.watch(at(first + 5 * 60_000))).raised.filter((a) => a.check === "cycles"), [], "the 09:01 run is not due until 09:06");
-	const raised = (await w.l.watch(at(first + 6 * 60_000))).raised.filter((a) => a.check === "cycles");
-	assert.deepEqual(
-		raised.map((a) => [a.key, a.to]),
-		[[`cycles/runners.dispatch/-/${at(first + 60_000)}`, [{ title: "platform_lead", business: null }]]],
-	);
+	assert.deepEqual((await w.l.watch(at(first + 6 * 60_000))).raised.filter((a) => a.check === "cycles"), [], "a 5-minute outage alerts no one");
 	assert.deepEqual(await runsOf(w.entity, "runners.dispatch"), [
 		[at(first), "completed", { started, running: true }],
 		[at(first + 60_000), "missed", null],
 	]);
+	assert.deepEqual((await events(w.entity, "cycle.missed")).map((p) => [p.planned_at, p.missed]), [[at(first + 60_000), 1]]);
+	const raised = (await w.l.watch(at(first + 16 * 60_000))).raised.filter((a) => a.check === "cycles");
+	assert.deepEqual(
+		raised.map((a) => [a.key, a.to]),
+		[[`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`, [{ title: "platform_lead", business: null }]]],
+		"no run has completed for 15 minutes",
+	);
+	assert.deepEqual((await events(w.entity, "cycle.missed")).map((p) => [p.planned_at, p.missed]), [[at(first + 60_000), 1], [at(first + 11 * 60_000), 11]], "one row per pass for the latest run, with the runs it stands for");
+	// The executor is back: the next run completes and the outage's alert clears.
+	await w.l.dispatchRunners(at(first + 17 * 60_000), at(first + 17 * 60_000 + 20_000), dispatch);
+	assert.deepEqual((await w.l.watch(at(first + 23 * 60_000))).cleared, [`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`]);
+});
+
+test("PR-12h: an executor outage of the every-minute runner dispatch raises one alert, keyed by its start: the Platform lead after 15 minutes, the owner too after 2 hours, and an 8-day outage records one row a pass", async () => {
+	const start = NOW - 20 * 60_000;
+	const short = await world({ "runners.dispatch": at(start) });
+	const cyc = async (w: typeof short, t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "cycles").map((a) => [a.key, a.to.map((x) => x.title)]);
+	assert.deepEqual(await cyc(short, NOW), [[`cycles/runners.dispatch/-/outage/${at(start)}`, ["platform_lead"]]], "20 minutes down reaches the Platform lead only");
+	assert.deepEqual(await cyc(short, NOW + 15 * 60_000), [], "a later pass raises no new key");
+	assert.equal((await events(short.entity, "cycle.missed")).length, 2, "one row a pass");
+	const long = await world({ "runners.dispatch": at(NOW - 8 * 86_400_000) });
+	const t0 = performance.now();
+	assert.deepEqual(await cyc(long, NOW), [[`cycles/runners.dispatch/-/outage/${at(NOW - 8 * 86_400_000)}/owner`, ["platform_lead", "owner"]]]);
+	const took = performance.now() - t0;
+	assert.deepEqual((await events(long.entity, "cycle.missed")).map((p) => p.missed), [8 * 1440 - 4], "one row for the 8 days");
+	assert.deepEqual(await cyc(long, NOW + 15 * 60_000), [], "a later pass raises no new key");
+	assert.ok(took < 10_000, `${took.toFixed(0)} ms`);
 });
 
 test("PR-12h: the version check runs daily through its port and records the upgrades due once; a day whose port threw is recorded missed at 10:00, to the Platform lead", async () => {

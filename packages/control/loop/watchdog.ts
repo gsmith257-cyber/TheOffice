@@ -8,15 +8,17 @@ import { type Owner, type Planned, supervisor } from "./cycles.ts";
 export type Priority = "P0" | "P1" | "P2" | "P3";
 export type Recipient = { title: RoleTitle | "owner_batch"; business: string | null };
 export type Act =
-	| { act: "record_missed"; run: Planned }
+	// missed: for a coalescing cycle, the runs missed since its last completed one, which this one record stands for.
+	| { act: "record_missed"; run: Planned; missed?: number }
 	| { act: "treasury_hold" }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
 export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
-// A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
-export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null };
+// A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
+// cycle's runs are those since its last completed one.
+export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null; coalesce?: boolean };
 // type: its task type's name, which says what the task is: tasks carry no title. owner: its owner role's title, and
 // role: that role's id. created: when its task.created event was written; null for a task with none.
 export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; role: string; priority: Priority | null; state: string; created: number | null; deadline: number };
@@ -57,6 +59,10 @@ export type Limits = {
 	route_early_bps: number;
 	route_early_days: number;
 	second_miss_days: number;
+	// A coalescing cycle's outage: the Platform lead once no run has completed for this many minutes, the owner too after
+	// this many hours.
+	outage_alert_minutes: number;
+	outage_owner_hours: number;
 	idle_worker_days: number;
 	feed_max_age_hours: number;
 	open_tasks_per_role: number;
@@ -95,6 +101,10 @@ function cycles(s: Snapshot, l: Limits): Alert[] {
 	for (const [k, last] of latest) {
 		if (last.state === "completed") continue;
 		const same = due.filter((r) => `${r.cycle}/${r.business ?? "-"}` === k);
+		if (last.coalesce) {
+			out.push(outage(s, l, k, same, last));
+			continue;
+		}
 		const missed = same.filter((r) => r.state !== "completed" && r.planned > last.planned - l.second_miss_days * DAY);
 		const to = [at(supervisor(last.owner, last.business !== null && s.directors.has(last.business)), last.business)];
 		if (missed.length >= 2 && !to.some((r) => r.title === "owner")) to.push(at("owner"));
@@ -102,6 +112,21 @@ function cycles(s: Snapshot, l: Limits): Alert[] {
 		out.push({ check: "cycles", key: `cycles/${k}/${iso(last.planned)}`, to, subject: `${last.cycle} missed its deadline at ${when(last.deadline)}`, acts });
 	}
 	return out;
+}
+
+// A coalescing cycle, such as the every-minute runner dispatch, whose runs since the last completed one all missed: an
+// outage. The pass records one run missed, the latest, with the count it stands for, not one row a minute. The
+// Platform lead is alerted once no run has completed for outage_alert_minutes, keyed by the outage's start, so later
+// passes raise nothing new; the owner is added once it lasts outage_owner_hours. Before that the alert has no
+// recipient: the pass only records the run.
+function outage(s: Snapshot, l: Limits, k: string, open: readonly Run[], last: Run): Alert {
+	const start = open.reduce((a, r) => Math.min(a, r.planned), last.planned);
+	const age = s.now - start;
+	const owner = age >= l.outage_owner_hours * H;
+	const to = age < l.outage_alert_minutes * 60_000 ? [] : owner ? [at(supervisor(last.owner)), at("owner")] : [at(supervisor(last.owner))];
+	const { cycle, business, planned, deadline } = last;
+	const acts: Act[] = last.state === null ? [{ act: "record_missed", run: { cycle, business, planned, deadline }, missed: open.length }] : [];
+	return { check: "cycles", key: `cycles/${k}/outage/${iso(start)}${owner ? "/owner" : ""}`, to, subject: `${last.cycle} has completed no run since ${when(start)}: ${open.length} missed`, acts };
 }
 
 // The oldest P0 task still open: the CEO after p0_ceo_hours, the owner as well after p0_owner_hours.

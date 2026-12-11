@@ -229,15 +229,21 @@ export function loop(cfg: LoopConfig) {
 		const now = Date.parse(at);
 		// The research business is no venture (03): no business cycle runs for it.
 		const businesses = (await db.query("select id from business where entity = $1 and state <> all($2) and not research order by id", [entity, CLOSED])).rows.map((r) => String(r.id));
+		// A coalescing cycle's runs are planned from its last completed one, however old, so its outage keeps its start; its
+		// completed rows are not read.
+		const coalescing = registry.filter((c) => c.coalesce).map((c) => c.name);
+		const lastDone = new Map<string, number>();
+		for (const r of (await db.query("select loop, max(planned_at) as at from cycle_run where entity = $1 and loop = any($2) and state = 'completed' group by loop", [entity, coalescing])).rows) lastDone.set(r.loop, ms(r.at));
 		const recorded = new Map<string, "completed" | "missed">();
-		for (const r of (await db.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2", [entity, iso(now - LOOKBACK_MS)])).rows)
+		for (const r of (await db.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2 and (loop <> all($3) or state <> 'completed')", [entity, iso(now - LOOKBACK_MS), coalescing])).rows)
 			recorded.set(`${r.loop}/${r.business ?? "-"}/${ms(r.planned_at)}`, r.state);
 		const runs: Run[] = registry.flatMap((c) => {
 			const since = cfg.live[c.name];
 			if (!since) return [];
-			return plan(c, cfg.tz, Math.max(Date.parse(since), now - LOOKBACK_MS), now, businesses)
+			const from = c.coalesce ? Math.max(Date.parse(since), (lastDone.get(c.name) ?? -Infinity) + 1) : Math.max(Date.parse(since), now - LOOKBACK_MS);
+			return plan(c, cfg.tz, from, now, businesses)
 				.filter((p) => p.deadline <= now)
-				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
+				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null, ...(c.coalesce ? { coalesce: true } : {}) }));
 		});
 		// The ventures a director supervises: those whose staffing rows name a director's pool (06's staffing allowances).
 		const directors = new Set((await db.query("select distinct business from staffing_allowance where entity = $1 and holder = 'venture' and pool is not null", [entity])).rows.map((r) => String(r.business)));
@@ -341,7 +347,9 @@ export function loop(cfg: LoopConfig) {
 	async function watch(at: Instant): Promise<{ raised: Alert[]; cleared: string[] }> {
 		const r = await tx(pool, async (c) => {
 			await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
-			const alerts = pass(await snapshot(at, c), cfg.limits);
+			const all = pass(await snapshot(at, c), cfg.limits);
+			// An alert with no recipient only carries its acts, such as a short outage's missed run: it is never raised.
+			const alerts = all.filter((a) => a.to.length);
 			const before = await openAlerts(c);
 			const raised = alerts.filter((a) => !before.has(a.key));
 			if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at, c);
@@ -352,12 +360,12 @@ export function loop(cfg: LoopConfig) {
 			const retire = raised.flatMap((a) => a.acts.flatMap((x) => (x.act === "retire" ? [x.role] : [])));
 			if (retire.length) await retireIdle(c, entity, at, cfg.limits.idle_worker_days, retire);
 			const events: Pending[] = [];
-			for (const a of alerts)
+			for (const a of all)
 				for (const x of a.acts) {
 					if (x.act !== "record_missed") continue;
 					const id = newId("cycle_run") as CycleRunId;
 					if (await insertRun(c, { id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline, started: null, state: "missed", output: null, reason: "deadline passed", at }))
-						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed" } });
+						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed", ...(x.missed === undefined ? {} : { missed: x.missed }) } });
 				}
 			for (const a of raised)
 				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });

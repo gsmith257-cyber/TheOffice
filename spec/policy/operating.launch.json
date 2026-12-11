@@ -54,7 +54,9 @@
 			"staffing_wait_business_days": 1,
 			"route_early_bps": 8000,
 			"route_early_days": 4,
-			"second_miss_days": 7
+			"second_miss_days": 7,
+			"outage_alert_minutes": 15,
+			"outage_owner_hours": 2
 		}
 	},
 	"challenge": {

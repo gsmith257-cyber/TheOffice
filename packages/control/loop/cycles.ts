@@ -38,6 +38,8 @@ export type Cycle = {
 	owner: Owner;
 	// The dead-man's switch heartbeat a completed run writes (heartbeat.ts).
 	beat?: Heartbeat;
+	// Its missed runs coalesce into one outage, under the watchdog's outage rule, not one miss each (watchdog.ts outage).
+	coalesce?: true;
 };
 
 // The registry. Times are the launch defaults of docs/spec/14-operating-loop.md. The weekly owner batch runs in the
@@ -62,7 +64,7 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "compliance.case_review", scope: "entity", trigger: "daily", reads: "decided cases and their review dates", produces: "cases.reopened", output: { reopened: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "infra.plan_expiry", scope: "entity", trigger: "daily", reads: "change plans past their expiry", produces: "plans.expired", output: { expired: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "processor.backfill", scope: "entity", trigger: "daily", reads: "each live processor connector's last backfill, owner stops lifted since", produces: "processor.backfilled", output: { backfilled: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "07:00" }, owner: "control" },
-	{ name: "runners.dispatch", scope: "entity", trigger: "every minute", reads: "each venture's pending CI jobs on the internal GitLab, its runner job's executions", produces: "runners.dispatched", output: { started: "array", running: "boolean" }, period: { every: "minutes", minutes: 1 }, deadline: { minutes: 5 }, owner: "control" },
+	{ name: "runners.dispatch", scope: "entity", trigger: "every minute", reads: "each venture's pending CI jobs on the internal GitLab, its runner job's executions", produces: "runners.dispatched", output: { started: "array", running: "boolean" }, period: { every: "minutes", minutes: 1 }, deadline: { minutes: 5 }, owner: "control", coalesce: true },
 ];
 
 export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): Cycle | undefined => registry.find((c) => c.name === name);
