@@ -115,7 +115,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
 | `venture_evaluation` | `control`, each time it evaluates a venture's automatic `watch` trigger (G-42) | nobody |
 | `venture_recovery` | `control`, when the director authorizes a `watch` venture's recovery experiment, with its experiment and its treasury ceiling | nobody |
-| `venture_transition` | `control`, in the transaction of each venture move and its `venture.transitioned` event. A trigger refuses a change to `business.state` without one (G-42, G-43). | nobody |
+| `venture_transition` | `control`, only `business`, `from_state`, `event`, `to_state`, `decided_by`, `verified_by`, `evaluated_at`, `request`, `recovery` and `at`, in the transaction of each venture move and its `venture.transitioned` event. The database numbers each row in `id` and stamps `tx` with the inserting transaction, and a trigger refuses a change to `business.state` without a row from that transaction (G-42, G-43). | nobody |
 
 ## Untrusted input
 

@@ -175,6 +175,15 @@ test("03: a wind-down needs the CEO's approved venture.wind_down, and a hold sto
 	await s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, roles.compliance]);
 });
 
+test("03: control inserts a business only in incubating, the lifecycle's first state", async () => {
+	for (const later of ["operating", "watch", "turnaround", "winding_down", "commercially_closed", "financially_closed"]) {
+		await assert.rejects(s.control.query("insert into business (id, entity, name, state) values ($1, $2, 'Late start', $3)", [newId("business"), w.entity, later]), { code: "23514" }, later);
+	}
+	const id = newId("business") as BusinessId;
+	await s.control.query("insert into business (id, entity, name) values ($1, $2, 'Fresh start')", [id, w.entity]);
+	assert.equal(await state(id), "incubating");
+});
+
 test("Recovery: a watch venture's director authorizes a dated experiment with a ceiling and exit thresholds, and it exits only when they are met", async () => {
 	const biz = await venture("watch");
 	const dir = await director(biz);

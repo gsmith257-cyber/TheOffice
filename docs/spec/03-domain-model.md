@@ -135,6 +135,8 @@ A `returned` request is resubmitted as a new request with a new digest. A change
 
 Every state keeps an owner and an authorized support and refund path.
 
+A business starts in `incubating`, and only a transition moves it on. Migration 0033 refuses `control`'s insert of a business in any later state, and a change to `business.state` without its `venture_transition` row from the same transaction.
+
 There is no `paused` state. A pause is a hold placed by the owner, so the venture keeps its lifecycle state and resumes from it when the hold is released.
 
 An idea has no business until Incubate creates the venture's, so an experiment registered before then runs under its entity's research business. That is one `business` row per entity with `research` set. No role names or creates it: `control` looks it up when the Research lead registers an experiment, and opens it in that transaction the first time, with `research.business_opened`. It is not a venture: a check keeps its state at `incubating`, no lifecycle moves it, and the capital review leaves it out. No business cycle runs for it, it has no venture board or portfolio row, and the office puts its tasks in the shared Research room. No treasury rule changes: the research and pilot envelopes pay for tests, and each experiment's loss cap is its own ceiling on this business. See [research](../../packages/control/research/README.md#the-research-business).

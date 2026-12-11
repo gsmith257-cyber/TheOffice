@@ -117,16 +117,23 @@ export function checkRegistry(defs: readonly { name: string; source: string; [k:
 
 export const metricNamed = (name: string): MetricDef | undefined => METRICS.find((m) => m.name === name);
 
+const reading = (m: MetricDef, value: unknown, as_of: unknown): Reading => ({ metric: m.name, value: Number(value), as_of: as_of === null ? null : new Date(as_of as string).toISOString(), source: m.source });
+
 // One metric for one venture over [from, to). Cumulative to a time is from -infinity.
 export async function readMetric(q: Queryable, name: string, scope: Scope, from: string, to: string): Promise<Reading> {
 	const m = metricNamed(name);
 	if (!m) throw new Error(`no registered metric ${name}`);
 	const row = (await q.query(m.sql, [scope.entity, scope.business, from, to])).rows[0]!;
-	return { metric: m.name, value: Number(row.value), as_of: row.as_of === null ? null : new Date(row.as_of as string).toISOString(), source: m.source };
+	return reading(m, row.value, row.as_of);
 }
 
-// Every registered metric for one venture as of a time, in registry order: what the console and the API show.
-export const readMetrics = (q: Queryable, scope: Scope, at: string): Promise<Reading[]> => Promise.all(METRICS.map((m) => readMetric(q, m.name, scope, "-infinity", at)));
+// Every registered metric for one venture as of a time, in registry order: what the console and the API show. One
+// query: each definition gives one row, so their cross join is one row with a value and an as-of per metric.
+export async function readMetrics(q: Queryable, scope: Scope, at: string): Promise<Reading[]> {
+	const from = METRICS.map((m, i) => `(${m.sql}) m${i} (v${i}, a${i})`).join(",\n");
+	const row = (await q.query(`select * from ${from}`, [scope.entity, scope.business, "-infinity", at])).rows[0]!;
+	return METRICS.map((m, i) => reading(m, row[`v${i}`], row[`a${i}`]));
+}
 
 // A key result's latest stored reading (docs/spec/16-objectives-and-delivery.md#objectives), as a lateral subquery for a
 // caller's join: the one place outside control that names metric_reading.

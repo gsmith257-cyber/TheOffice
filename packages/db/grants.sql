@@ -288,7 +288,7 @@ grant select, insert on table venture_evaluation to office_control;
 grant select on table venture_recovery to office_console;
 grant select, insert on table venture_recovery to office_control;
 grant select on table venture_transition to office_console;
-grant select, insert on table venture_transition to office_control;
+grant select, insert (business, from_state, event, to_state, decided_by, verified_by, evaluated_at, request, recovery, at) on table venture_transition to office_control;
 grant select on table worker to office_console;
 grant select, insert, update (state, allowance_bps, task_types, retired_at, retired_reason) on table worker to office_control;
 grant select on table worker to office_runner;

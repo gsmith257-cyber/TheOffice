@@ -191,7 +191,8 @@ test("Board: none of the board's or the portfolio's reads, nor any function they
 		const plan = (await w.s.admin.query(`explain (format json) ${r.text}`, r.values)).rows[0]["QUERY PLAN"];
 		for (const m of JSON.stringify(plan).matchAll(/"Relation Name":"(\w+)"/g)) relations.add(m[1]!);
 	}
-	assert.equal(reads.length, 8);
+	// The board's venture, its metrics, objectives, tickets, recent closes, tasks and holds; the portfolio's ventures and objectives.
+	assert.equal(reads.length, 9);
 	assert.ok(relations.has("ticket") && relations.has("task"), [...relations].join(", "));
 	assert.ok(!relations.has("event"), [...relations].join(", "));
 	// EXPLAIN cannot see into a function with a SET clause, such as checkout_held(): Postgres does not inline it, so its
