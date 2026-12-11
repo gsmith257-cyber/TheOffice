@@ -68,5 +68,9 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 export type Runners = ReturnType<typeof runners>;
 
 // The runners.dispatch cycle's port (packages/control/loop/store.ts dispatchRunners): a dispatch while GitLab answers.
-// A tool that is off or still starting has no CI job to start, and the poll never starts it.
-export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">) => async (): Promise<Started[]> => (tool.state() === "running" || tool.state() === "backing_up" ? ci.dispatch() : []);
+// A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says whether the
+// VM ran at this minute, which the watchdog's backups check counts.
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">) => async (): Promise<{ started: Started[]; running: boolean }> => {
+	const running = tool.state() === "running" || tool.state() === "backing_up";
+	return { started: running ? await ci.dispatch() : [], running };
+};

@@ -175,8 +175,22 @@ export function power(cfg: PowerConfig) {
 		unrecorded.push(b);
 	}
 
+	// A restarted executor, or one whose start failed, has not seen the VM: the minute's check reads its power state. A VM
+	// found running may have been worked on by the process before, so it counts as changed since the last backup, and its
+	// idle minutes count from now. A VM still moving between states is read again at the next check.
+	async function observe(): Promise<void> {
+		const ps = await powerState();
+		if (ps === "running") {
+			state = "running";
+			ranSinceBackup = true;
+			lastActive = clock.now();
+		}
+		observed = ps === "running" || ps === "deallocated";
+	}
+
 	// The minute's check: stop an idle VM, or back up a busy one whose last backup is a day old.
 	async function step(): Promise<void> {
+		if (!observed && state === "deallocated") await observe();
 		if (state !== "running") return;
 		const busy = Boolean(await cfg.busy?.());
 		if (busy) ranSinceBackup = true;

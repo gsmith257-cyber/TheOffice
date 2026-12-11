@@ -43,6 +43,9 @@ export type Snapshot = {
 	money: { planned: number; problems: readonly string[] } | null;
 	// Each self-hosted tool's latest backup, from its backup.finished event (PR-12h).
 	backups: readonly { tool: string; at: number; ok: boolean; command: string }[];
+	// The minutes each self-hosted tool's VM was seen running since its latest good backup (`since`, null with none), by
+	// the runner dispatch's runs (PR-12h).
+	ran: readonly { tool: string; since: number | null; minutes: number }[];
 };
 
 export type Limits = {
@@ -182,10 +185,18 @@ function money(s: Snapshot): Alert[] {
 	return [{ check: "money", key: `money/${iso(s.money.planned)}`, to: [at("owner")], subject: `the money invariant check failed: ${s.money.problems.join("; ")}`, acts: [{ act: "treasury_hold" }] }];
 }
 
+// The executor backs a running VM up once its last backup is 24 hours old, under the work once the idle minutes and the
+// backup's own run pass after that, so a VM that has run 26 hours with no good backup means that rule failed.
+const STALE_MINUTES = 26 * 60;
+
 // G-79: a self-hosted tool whose latest backup failed, keyed by that backup, so each failure alerts and a later good
-// backup clears it.
+// backup clears it; and one whose VM has run more than 26 hours since its last good backup, keyed by that backup.
 function backups(s: Snapshot): Alert[] {
-	return s.backups.filter((b) => !b.ok).map((b) => ({ check: "backups", key: `backups/${b.tool}/${iso(b.at)}`, to: [at("platform_lead")], subject: `the ${b.tool} backup ${b.command} failed at ${when(b.at)}`, acts: [] }));
+	const failed: Alert[] = s.backups.filter((b) => !b.ok).map((b) => ({ check: "backups", key: `backups/${b.tool}/${iso(b.at)}`, to: [at("platform_lead")], subject: `the ${b.tool} backup ${b.command} failed at ${when(b.at)}`, acts: [] }));
+	const stale: Alert[] = s.ran
+		.filter((r) => r.minutes > STALE_MINUTES)
+		.map((r) => ({ check: "backups", key: `backups/${r.tool}/stale/${r.since === null ? "-" : iso(r.since)}`, to: [at("platform_lead")], subject: `the ${r.tool} VM has run ${Math.floor(r.minutes / 60)} hours with no good backup${r.since === null ? "" : ` since ${when(r.since)}`}`, acts: [] }));
+	return [...failed, ...stale];
 }
 
 export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups };

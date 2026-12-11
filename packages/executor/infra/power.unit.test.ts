@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Disallowed, requestFor } from "../connector.ts";
 import type { Backup } from "./power.ts";
+import { dispatchPort } from "./runners.ts";
 import { COMPUTE } from "./send.ts";
 import { AUTOMATION, GITLAB_BOOT_MS, world } from "./world.ts";
 
@@ -206,6 +207,24 @@ test("a restarted executor that finds the VM off counts the day from its start a
 	const up = await twoHoursOfWork(failed);
 	assert.deepEqual(triggers(failed), ["idle:ok"]);
 	assert.ok(failed.recorded[0]!.at <= up + H, "the failed backup left the data unsaved, so the day counts from it");
+});
+
+test("a restarted executor that finds the VM running with no work reads its power state at the first tick: the dispatch port sees it, and it backs up and deallocates after the idle minutes", async () => {
+	const restart = Date.parse("2026-12-11T09:00:00Z");
+	const w = world({ idleMinutes: 30, vm: "running", lastBackup: { at: restart - H, ok: true } });
+	const port = dispatchPort({ dispatch: async () => [{ ok: true, business: w.newVenture(), ci_job: 1, execution: null }] }, w.tool);
+	w.clock.advance(60_000);
+	await w.tool.tick();
+	assert.equal(w.tool.state(), "running");
+	assert.equal((await port()).started.length, 1, "the runner poll reads GitLab while the VM runs");
+	for (let i = 0; i < 48 * 6; i++) {
+		w.clock.advance(10 * 60_000);
+		await w.tool.tick();
+	}
+	assert.deepEqual([w.azure.power("vm-gitlab"), w.tool.state()], ["deallocated", "deallocated"]);
+	assert.deepEqual(ops(w), ["backup", "deallocate"], "the process before it may have worked on the VM, so the stop backs it up");
+	assert.deepEqual(triggers(w), ["stop:ok"]);
+	assert.ok(w.recorded[0]!.at <= restart + 41 * 60_000, "the idle minutes count from the first tick");
 });
 
 test("a failed backup is recorded as failed, the VM still deallocates, and the stop after the next run backs up again", async () => {

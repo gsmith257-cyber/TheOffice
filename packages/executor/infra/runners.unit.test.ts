@@ -92,12 +92,14 @@ test("the runners.dispatch cycle's port calls nothing while the tool is off, so 
 	await w.tool.tick();
 	assert.equal(w.tool.state(), "deallocated");
 	const before = w.azure.received.length;
-	assert.deepEqual(await port(), [], "a deallocated GitLab has no CI job to start");
+	assert.deepEqual(await port(), { started: [], running: false }, "a deallocated GitLab has no CI job to start");
 	assert.equal(w.azure.received.length, before, "no call reached Azure");
 	assert.equal(w.azure.power("vm-gitlab"), "deallocated");
 	await w.tool.use("sandbox-b", async () => undefined);
+	const ran = await port();
+	assert.equal(ran.running, true);
 	assert.deepEqual(
-		(await port()).map((s) => [s.business, s.ok]),
+		ran.started.map((s) => [s.business, s.ok]),
 		[[a.business, true]],
 		"the merge request's job, pending since before the stop",
 	);

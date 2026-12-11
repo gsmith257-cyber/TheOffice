@@ -13,7 +13,7 @@ const DAY = 24 * H;
 const NOW = Date.parse("2026-12-09T15:00:00.000Z");
 const TZ = "America/Denver";
 
-const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null, backups: [] };
+const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null, backups: [], ran: [] };
 const fire = (check: keyof typeof CHECKS, s: Partial<Snapshot>): Alert[] => CHECKS[check]({ ...empty, ...s }, L);
 const to = (a: readonly Alert[]) => a.flatMap((x) => x.to.map((r) => r.title)).sort();
 const run = (over: Partial<Run> = {}): Run => ({ cycle: "reconcile.daily", business: null, planned: NOW - 10 * H, deadline: NOW - 3 * H, owner: "controller", state: null, ...over });
@@ -299,4 +299,15 @@ test("G-79: a self-hosted tool whose latest backup failed alerts the Platform le
 	assert.deepEqual(fire("backups", { backups: [{ ...failed, ok: true }] }), []);
 	assert.deepEqual(fire("backups", { backups: [] }), []);
 	assert.equal(pass({ ...empty, backups: [failed] }, L).filter((x) => x.check === "backups").length, 1, "the pass runs the check");
+});
+
+test("G-79: a self-hosted tool whose VM has run more than 26 hours since its last good backup alerts the Platform lead, keyed by that backup (PR-12h)", () => {
+	const good = NOW - 30 * H;
+	const ran = (minutes: number, since: number | null = good) => fire("backups", { backups: [{ tool: "gitlab", at: good, ok: true, command: "office-backup-a" }], ran: [{ tool: "gitlab", since, minutes }] });
+	assert.deepEqual(ran(26 * 60), [], "26 hours of running is within the executor's ceiling");
+	const a = ran(26 * 60 + 1);
+	assert.deepEqual(to(a), ["platform_lead"]);
+	assert.equal(a[0]?.key, `backups/gitlab/stale/${new Date(good).toISOString()}`);
+	assert.match(String(a[0]?.subject), /the gitlab VM has run 26 hours with no good backup since 2026-12-08 09:00 UTC/);
+	assert.equal(ran(27 * 60, null)[0]?.key, "backups/gitlab/stale/-", "with no good backup on record");
 });

@@ -894,6 +894,36 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 	}
 });
 
+test("G-79: the backups check counts the minutes the runner dispatch found the GitLab VM running since its last good backup, and alerts the Platform lead past 26 hours (PR-12h)", async () => {
+	const w = await world();
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		const record = backupRecord({ pool: executor, entity: w.entity, tool: "gitlab", vm: "vm-gitlab" });
+		const good = NOW - 40 * H;
+		await record({ at: good, ok: true, command: "office-backup-a", trigger: "stop" });
+		// Dispatch runs a minute apart, as the executor records them, each saying whether the VM ran.
+		const runs = (from: number, n: number, running: boolean) =>
+			s.admin.query(
+				`insert into cycle_run (id, loop, planned_at, entity, business, deadline, started_at, state, output, reason, recorded_at)
+				select id, 'runners.dispatch', p, $1, null, p + interval '5 minutes', p, 'completed', $4::jsonb, null, p from unnest($2::text[], $3::timestamptz[]) as x(id, p)`,
+				[w.entity, Array.from({ length: n }, () => newId("cycle_run")), Array.from({ length: n }, (_, i) => at(from + i * 60_000)), JSON.stringify({ started: [], running })],
+			);
+		await runs(NOW - 42 * H, 120, true);
+		await runs(NOW - 30 * H, 26 * 60, true);
+		await runs(NOW - 4 * H, 60, false);
+		const stale = async (t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "backups").map((a) => [a.key, a.to]);
+		assert.deepEqual(await stale(NOW), [], "26 hours of running since the good backup, and the minutes before it do not count");
+		await runs(NOW - 2 * H, 1, true);
+		assert.deepEqual(await stale(NOW), [[`backups/gitlab/stale/${at(good)}`, [{ title: "platform_lead", business: null }]]]);
+		await record({ at: NOW - H, ok: true, command: "office-backup-b", trigger: "idle" });
+		assert.deepEqual((await w.l.watch(at(NOW + H))).cleared, [`backups/gitlab/stale/${at(good)}`]);
+	} finally {
+		await close(executor);
+	}
+});
+
 // PR-12h's cycles on the internal GitLab, each through its executor port, as processor.backfill runs: here with ports
 // that return what the executor's would (packages/executor/infra/runners.ts dispatchPort, version.ts versionCheck).
 const runsOf = async (entity: LegalEntityId, cycle: string) => (await s.admin.query("select planned_at, state, output from cycle_run where entity = $1 and loop = $2 order by planned_at", [entity, cycle])).rows.map((r) => [at(r.planned_at.getTime()), r.state, r.output]);
@@ -905,7 +935,7 @@ test("PR-12h: the runner dispatch runs each minute through its port and records 
 	let calls = 0;
 	const dispatch = async () => {
 		calls++;
-		return started;
+		return { started, running: true };
 	};
 	const r = await w.l.dispatchRunners(at(first), at(first + 20_000), dispatch);
 	assert.equal(r.ok && r.state, "completed");
@@ -922,7 +952,7 @@ test("PR-12h: the runner dispatch runs each minute through its port and records 
 		[[`cycles/runners.dispatch/-/${at(first + 60_000)}`, [{ title: "platform_lead", business: null }]]],
 	);
 	assert.deepEqual(await runsOf(w.entity, "runners.dispatch"), [
-		[at(first), "completed", { started }],
+		[at(first), "completed", { started, running: true }],
 		[at(first + 60_000), "missed", null],
 	]);
 });

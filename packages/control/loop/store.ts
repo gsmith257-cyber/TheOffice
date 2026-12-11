@@ -44,8 +44,9 @@ export type ProcessorBackfill = () => Promise<readonly object[]>;
 
 // The internal GitLab's cycle ports, which run in the executor's process (PR-12h): the self_hosted.version_check
 // cycle's upgrades due (packages/executor/infra/version.ts versionCheck), and the runners.dispatch cycle's runner
-// executions started (packages/executor/infra/runners.ts dispatchPort).
+// executions started, with whether the VM ran at that minute (packages/executor/infra/runners.ts dispatchPort).
 export type GitLabPort = () => Promise<readonly object[]>;
+export type DispatchPort = () => Promise<{ started: readonly object[]; running: boolean }>;
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
@@ -213,7 +214,7 @@ export function loop(cfg: LoopConfig) {
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
 	// PR-12h's daily version check and runner dispatch, each run as its cycle through its executor port, the same way.
 	const checkVersions = (planned: Instant, at: Instant, check: GitLabPort) => run("self_hosted.version_check", null, planned, async () => ({ upgrades: await check() }), () => at);
-	const dispatchRunners = (planned: Instant, at: Instant, dispatch: GitLabPort) => run("runners.dispatch", null, planned, async () => ({ started: await dispatch() }), () => at);
+	const dispatchRunners = (planned: Instant, at: Instant, dispatch: DispatchPort) => run("runners.dispatch", null, planned, dispatch, () => at);
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
@@ -296,6 +297,7 @@ export function loop(cfg: LoopConfig) {
 			...(await watchStaffing(db, entity, at)),
 			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
 			backups: await latestBackups(db),
+			ran: await ranSinceGoodBackup(db, now),
 		};
 	}
 
@@ -303,6 +305,20 @@ export function loop(cfg: LoopConfig) {
 	async function latestBackups(db: pg.Pool | pg.ClientBase): Promise<Snapshot["backups"]> {
 		const rows = (await db.query("select distinct on (payload ->> 'tool') payload from event where entity = $1 and type = 'backup.finished' order by payload ->> 'tool', seq desc", [entity])).rows;
 		return rows.map(({ payload: p }) => ({ tool: String(p.tool), at: Date.parse(p.at), ok: p.ok === true, command: String(p.command) }));
+	}
+
+	// The minutes the runner dispatch found the GitLab VM running since its latest good backup, within the lookback: the
+	// one self-hosted tool whose running the loop sees (PR-12h).
+	async function ranSinceGoodBackup(db: pg.Pool | pg.ClientBase, now: number): Promise<Snapshot["ran"]> {
+		const r = (
+			await db.query(
+				`with good as (select max((payload ->> 'at')::timestamptz) as at from event where entity = $1 and type = 'backup.finished' and payload ->> 'tool' = 'gitlab' and payload ->> 'ok' = 'true')
+				select good.at as since, (select count(*)::int from cycle_run r where r.entity = $1 and r.loop = 'runners.dispatch' and r.state = 'completed' and r.output ->> 'running' = 'true'
+					and r.planned_at > coalesce(good.at, '-infinity') and r.planned_at >= $2) as minutes from good`,
+				[entity, iso(now - LOOKBACK_MS)],
+			)
+		).rows[0];
+		return r.minutes ? [{ tool: "gitlab", since: r.since === null ? null : ms(r.since), minutes: r.minutes }] : [];
 	}
 
 	// The open alerts, by key: the latest watchdog.alert of each key says open or cleared.
