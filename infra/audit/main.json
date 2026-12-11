@@ -30,6 +30,11 @@
 			"type": "string",
 			"metadata": { "description": "The image the tasks run: the repository at its root, with pnpm install --frozen-lockfile done, on the Node version CI uses." }
 		},
+		"registryServer": {
+			"type": "string",
+			"defaultValue": "",
+			"metadata": { "description": "The login server of the private Azure Container Registry that holds jobImage, such as example.azurecr.io, or empty for a public image. When set, the jobs pull as audit-job, which the operator grants AcrPull on that registry." }
+		},
 		"auditEntity": {
 			"type": "string",
 			"metadata": { "description": "The entity id the job audits, AUDIT_ENTITY." }
@@ -369,6 +374,7 @@
 					"scheduleTriggerConfig": { "cronExpression": "[variables('jobs')[copyIndex()].cron]", "parallelism": 1, "replicaCompletionCount": 1 },
 					"replicaTimeout": "[variables('jobs')[copyIndex()].timeout]",
 					"replicaRetryLimit": 1,
+					"registries": "[if(empty(parameters('registryServer')), createArray(), createArray(createObject('server', parameters('registryServer'), 'identity', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')))))]",
 					"secrets": [{ "name": "database-url", "value": "[parameters('databaseUrl')]" }]
 				},
 				"template": {

@@ -122,6 +122,53 @@ test("a scheduled Container Apps job runs each task as audit-job, on its policy 
 	assert.equal(env.TRANSCRIPTS_ACCOUNT_URL!.value, "[format('https://{0}.blob.core.windows.net', variables('transcripts'))]");
 });
 
+// The ARM template functions the jobs' registries expression uses, evaluated so the test runs it for each value of
+// registryServer. A resource id evaluates to its call's text, so two ids compare equal when they name the same resource.
+function arm(expr: string, params: Record<string, unknown>): unknown {
+	const s = expr.slice(1, -1);
+	let i = 0;
+	const fns: Record<string, (...a: unknown[]) => unknown> = {
+		if: (c, a, b) => (c ? a : b),
+		empty: (v) => (v as string | unknown[]).length === 0,
+		parameters: (n) => params[n as string],
+		variables: (n) => main.variables[n as string],
+		createArray: (...a) => a,
+		createObject: (...a) => Object.fromEntries(a.flatMap((_, k) => (k % 2 ? [] : [[a[k], a[k + 1]]]))),
+		resourceId: (...a) => `resourceId(${a.join(", ")})`,
+	};
+	const value = (): unknown => {
+		while (s[i] === " ") i++;
+		if (s[i] === "'") {
+			const end = s.indexOf("'", i + 1);
+			const v = s.slice(i + 1, end);
+			i = end + 1;
+			return v;
+		}
+		const name = /^[A-Za-z]+/.exec(s.slice(i))![0];
+		i += name.length + 1;
+		const args: unknown[] = [];
+		while (s[i] !== ")") {
+			args.push(value());
+			while (s[i] === " " || s[i] === ",") i++;
+		}
+		i++;
+		return fns[name]!(...args);
+	};
+	return value();
+}
+
+// "Microsoft.App jobs" 2026-07-01, RegistryCredentials, and "Azure Container Apps image pull with managed identity" (read
+// on Microsoft Learn 11 December 2026): a registry entry's `identity` is the user-assigned identity's resource id, which
+// needs AcrPull on the registry.
+test("the jobs pull jobImage with audit-job's identity from the registry registryServer names, and set no registry by default", () => {
+	assert.equal(main.parameters.registryServer!.defaultValue, "");
+	const [job] = of("Microsoft.App/jobs") as (Resource & { identity: { userAssignedIdentities: Record<string, object> } })[];
+	const registries = (job!.properties.configuration as { registries: string }).registries;
+	assert.deepEqual(arm(registries, { registryServer: "" }), []);
+	const identity = arm(Object.keys(job!.identity.userAssignedIdentities)[0]!, {});
+	assert.deepEqual(arm(registries, { registryServer: "office.azurecr.io" }), [{ server: "office.azurecr.io", identity }]);
+});
+
 // "Managed identities in Azure Container Apps" (read on Microsoft Learn 11 December 2026): with no client_id the token
 // service asks for a system-assigned identity, and the job has only audit-job.
 test("the job asks the identity endpoint for audit-job's token by the client id the template gives it", async () => {
