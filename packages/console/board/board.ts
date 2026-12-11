@@ -2,7 +2,7 @@
 // Read-only projections, as office_console, of what control records for objectives, tickets and tasks: the board
 // offers no command. Every venture and record is the signed-in entity's; another entity's business is not found.
 import type pg from "pg";
-import { judge } from "../../core/accountability/followups.ts";
+import { judge, pace } from "../../core/accountability/followups.ts";
 import { paceBps, progressBps } from "../../core/objectives/objectives.ts";
 import { holdsCheckout, type Severity, type TicketState } from "../../core/tickets/tickets.ts";
 import { type AccountabilityPolicy, monthOf } from "../../control/accountability/accountability.ts";
@@ -14,7 +14,9 @@ export type BoardPolicy = AccountabilityPolicy;
 // A recovery plan filed on a key result's follow-up, and whether the role above accepted it (G-62).
 export type RecoveryPlan = { followup: string; cause: string; forecast: string; steps: { what: string; owner: string; by: string }[]; accepted: boolean };
 // atRisk and stale are detection's objective_at_risk and objective_no_data for the key result now.
-export type KeyResultView = { id: string; metric: string; baseline: number; target: number; deadline: string; value: number | null; asOf: string | null; progress: number; pace: number; atRisk: boolean; stale: boolean; plan: RecoveryPlan | null };
+// progress: the bar's width, in basis points clamped to 0..10000. share: the planned change achieved, unclamped, as
+// judge() reads it; below 0 when the metric moved away from its target.
+export type KeyResultView = { id: string; metric: string; baseline: number; target: number; deadline: string; value: number | null; asOf: string | null; progress: number; share: number; pace: number; atRisk: boolean; stale: boolean; plan: RecoveryPlan | null };
 export type ObjectiveView = { id: string; level: string; statement: string; state: string; deadline: string; krs: KeyResultView[] };
 export type TicketCard = { id: string; summary: string | null; kind: string; severity: Severity; state: TicketState; owner: string; filedAt: string; dueAt: string | null; p0: boolean; holdsCheckout: boolean };
 // A task is held by the role whose run is open on it, and by its owner while no run is.
@@ -64,9 +66,10 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 		const k = { baseline: Number(x.baseline), target: Number(x.target), deadline: iso(x.kr_deadline) };
 		const value = x.value === null ? null : Number(x.value);
 		const asOf = x.as_of ? iso(x.as_of) : null;
-		const judged = o.state === "active" ? judge({ id: x.kr, owner: "", ...k, current: value ?? k.baseline, startAt: o.start, objectiveDeadline: o.deadline, lastDataAt: asOf ?? o.start }, policy, at) : null;
+		const kr = { id: x.kr, owner: "", ...k, current: value ?? k.baseline, startAt: o.start, objectiveDeadline: o.deadline, lastDataAt: asOf ?? o.start };
+		const judged = o.state === "active" ? judge(kr, policy, at) : null;
 		const plan = x.plan ? { followup: x.followup, cause: x.plan.cause, forecast: x.plan.forecast, steps: x.plan.steps, accepted: x.accepted } : null;
-		o.krs.push({ id: x.kr, metric: x.metric, ...k, value, asOf, progress: progressBps(k, value), pace: paceBps(o.start, k.deadline, at), atRisk: judged === "objective_at_risk", stale: judged === "objective_no_data", plan });
+		o.krs.push({ id: x.kr, metric: x.metric, ...k, value, asOf, progress: progressBps(k, value), share: pace(kr, at).progress, pace: paceBps(o.start, k.deadline, at), atRisk: judged === "objective_at_risk", stale: judged === "objective_no_data", plan });
 	}
 	return [...out.values()];
 }
@@ -202,9 +205,11 @@ function recovery(k: KeyResultView): Html {
 function keyResult(k: KeyResultView, started: boolean): Html {
 	const reading = k.value === null ? "no reading yet" : h`${count(k.value)} as of ${date(k.asOf!)}`;
 	const pace = started ? `pace ${fraction(k.pace)}` : "pace starts when approved";
+	// The same unclamped share judge() reads, so a key result marked behind says how far, even when it went backwards.
+	const come = k.share < 0 ? `moved away from its target by ${Math.floor(-k.share * 100)}% of the planned change` : `${Math.floor(k.share * 100)}% of the way`;
 	return h`<li class="kr${k.atRisk ? " at-risk" : ""}"><div class="kr-head"><span class="metric">${k.metric.replaceAll("_", " ")}</span><span class="kr-figures">${reading} <span class="sub">from ${count(k.baseline)} to ${count(k.target)} by ${date(k.deadline)}</span></span></div>
-<div class="bar" role="img" aria-label="${fraction(k.progress)} of the way to the target, ${pace}"><span class="done" style="--w:${k.progress / 100}%"></span>${started ? h`<span class="pace" style="--at:${k.pace / 100}%"></span>` : ""}</div>
-<p class="sub">${fraction(k.progress)} of the way, ${pace}${k.atRisk ? h` · <strong class="late">behind its pace line</strong>` : ""}${k.stale ? h` · <strong class="late">no reading in its data window</strong>` : ""}</p>${k.atRisk ? recovery(k) : ""}</li>`;
+<div class="bar" role="img" aria-label="${come}${k.share < 0 ? "" : " to the target"}, ${pace}"><span class="done" style="--w:${k.progress / 100}%"></span>${started ? h`<span class="pace" style="--at:${k.pace / 100}%"></span>` : ""}</div>
+<p class="sub">${come}, ${pace}${k.atRisk ? h` · <strong class="late">behind its pace line</strong>` : ""}${k.stale ? h` · <strong class="late">no reading in its data window</strong>` : ""}</p>${k.atRisk ? recovery(k) : ""}</li>`;
 }
 
 const KIND: Record<string, string> = { unassigned: "Unassigned task", stalled: "Stalled task", capacity: "Short of workers", overdue_ticket: "Overdue ticket", objective_at_risk: "Key result behind pace", objective_no_data: "Key result without data" };

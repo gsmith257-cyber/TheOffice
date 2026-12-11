@@ -225,6 +225,13 @@ test("Board: a key result is judged by detection's own rule: the grace share is 
 	// A reading dated after the board's instant is not yet known at it.
 	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "paying_customers", value: 90, as_of: daysAgo(-10.5) })).ok);
 	assert.deepEqual([(await kr(daysAgo(-10))).stale, (await kr(daysAgo(-11))).stale], [true, false]);
+	// A reading below the baseline moved the key result away from its target: the board says how far, with judge()'s
+	// unclamped share, where a clamped figure would read "0% of the way" beside "behind its pace line".
+	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "paying_customers", value: -15, as_of: daysAgo(-11.5) })).ok);
+	const away = await kr(daysAgo(-11.6));
+	assert.deepEqual([away.share, away.atRisk], [-0.15, true]);
+	const page = boardPage((await boardOf(w.consolePool, w.entity, f.other, daysAgo(-11.6), accountability, "America/Denver"))!, "board").html;
+	assert.match(page.split("Reach 100 playlist customers by summer")[1]!, /^<\/h3>[\s\S]*?<p class="sub">moved away from its target by 15% of the planned change, pace 41%/);
 });
 
 test("Board: an at-risk key result shows its latest recovery plan, awaiting the role above until it accepts", async () => {

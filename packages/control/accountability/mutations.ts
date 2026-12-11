@@ -106,6 +106,7 @@ const all: Mutation[] = [
 	{ name: "a late escalate is no lapse", file: CONTROL, from: "const late = v.handUp !== null && Date.parse(at) > Date.parse(iso(f.due_at)) &&", to: "const late = false &&" },
 	{ name: "the role above escalates a follow-up it does not hold", file: ACTIONS, from: 'if (a.action === "escalate" && x.by !== fu.accountable) return no(', to: "if (false) return no(" },
 	{ name: "the role above escalates a follow-up it does not hold (core suite)", file: ACTIONS, from: 'if (a.action === "escalate" && x.by !== fu.accountable) return no(', to: "if (false) return no(", core: true },
+	{ name: "the board's figure is the clamped progress, not judge()'s share", file: "console/board/board.ts", from: "share: pace(kr, at).progress,", to: "share: progressBps(k, value) / 10_000,", suite: "board" },
 	{ name: "the CEO's review opens no owner exception", file: CONTROL, from: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tawait c.query(', to: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tif (act) return;\n\t\t\tawait c.query(' },
 ];
 
