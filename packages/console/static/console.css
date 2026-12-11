@@ -266,6 +266,7 @@ time { white-space: nowrap; }
 .tickets-panel > .sub, .kr .sub { text-wrap: pretty; }
 table.tickets th[scope="row"] { font-weight: 400; min-width: 14rem; }
 table.tickets .summary { font-weight: 600; overflow-wrap: anywhere; }
+table.inflight th + td { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
 	.columns { grid-template-columns: 1fr; overflow-x: visible; }
 	.column ol { max-height: none; }

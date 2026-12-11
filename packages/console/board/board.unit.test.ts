@@ -65,3 +65,11 @@ test("Board: no text in the console's stylesheet is set under 12px", () => {
 	const small = [...css.matchAll(/([^{}]+)\{[^}]*font-size: ([\d.]+)rem/g)].filter((m) => Number(m[2]) * root < 12).map((m) => m[1]!.trim());
 	assert.deepEqual(small, []);
 });
+
+// A task type can be one long unbroken name. At 1280 px a 210-character type set the tasks-in-flight table 1,817 px
+// wide, past its panel, and squeezed each task id to three characters a line.
+test("Board: a task type in the tasks-in-flight table wraps at every width, so one long name cannot widen the table", () => {
+	const css = readFileSync(new URL("../static/console.css", import.meta.url), "utf8");
+	const wide = css.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
+	assert.match(wide, /table\.inflight (th \+ )?td[^{]*\{[^}]*overflow-wrap: anywhere/);
+});
