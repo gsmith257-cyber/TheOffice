@@ -110,6 +110,8 @@ class Refused extends Error {
 const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
 	throw new Refused(blockers ? { ok: false, reason, blockers } : { ok: false, reason });
 };
+// 0025's hold_checkout refused a provider.called row flagged as a hosted checkout: an S1 holds the business's checkout.
+const checkoutRefused = (e: unknown) => (e as { code?: string }).code === "23514" && String((e as Error).message).startsWith("checkout is held");
 
 // A runbook call's answer was lost, or its capability expired once claimed.
 class Lost extends Error {}
@@ -282,6 +284,9 @@ export function executor(cfg: Config) {
 	async function called(run: Running, call: Step, req: Request, claim: boolean): Promise<string> {
 		return tx(async (c) => {
 			const { p, a, conn } = run;
+			// An operation the manifest flags as a hosted checkout says so in its row, as recordCall's rows do, so 0025's
+			// hold_checkout refuses the row while an S1 holds the business's checkout, and the call answers blocked.
+			const checkout = conn.manifest.operations[call.operation]?.checkout === true;
 			const id = await append(c, "provider.called", a, {
 				action_request: p.request,
 				capability: p.capability,
@@ -290,7 +295,8 @@ export function executor(cfg: Config) {
 				operation: call.operation,
 				request_sha256: requestDigest(req),
 				...(call.restore ? { restore: call.restore } : {}),
-			});
+				...(checkout ? { checkout: true } : {}),
+			}).catch((e: unknown) => (checkout && checkoutRefused(e) ? refuse("blocked", [{ blocker: "checkout_held", business: conn.business }]) : Promise.reject(e)));
 			const all = await holds(c);
 			const now = iso(clock.now());
 			if (claim) {
@@ -404,7 +410,7 @@ export function executor(cfg: Config) {
 			const held = await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]).then(
 				() => false,
 				async (e: unknown) => {
-					if (!checkout || (e as { code?: string }).code !== "23514" || !String((e as Error).message).startsWith("checkout is held")) throw e;
+					if (!checkout || !checkoutRefused(e)) throw e;
 					await db.query("rollback to savepoint checkout_hold");
 					return true;
 				},
