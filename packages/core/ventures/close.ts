@@ -2,6 +2,7 @@
 // its record. A count of null means no record exists yet to read it from, and refuses as `record_missing`, so a close
 // never passes on a check nobody could make. Taxes filed stays an owner exception and is not checked here.
 import type { CloseProblem } from "./lifecycle.ts";
+import { DAY_MS } from "./triggers.ts";
 
 export type CloseRecords = {
 	// commercially_closed: sales and acquisition stopped, renewals cancelled, customers notified.
@@ -19,8 +20,6 @@ export type CloseRecords = {
 	open_suspense: number;
 	live_connectors: number;
 };
-
-const DAY_MS = 86_400_000;
 
 // The dispute window stays open for dispute_days after the last sale (docs/spec/05-treasury.md#receipts-and-holdbacks).
 export const disputeWindowOpen = (lastSaleAt: string | null, days: number, at: string): boolean => lastSaleAt !== null && Date.parse(at) < Date.parse(lastSaleAt) + days * DAY_MS;

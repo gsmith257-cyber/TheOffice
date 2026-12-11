@@ -15,7 +15,7 @@ export type VenturePolicy = {
 };
 
 const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
+export const DAY_MS = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 // The payment feed as of its last completed sync. Only a fresh one lets a trigger be judged: a stale or missing feed

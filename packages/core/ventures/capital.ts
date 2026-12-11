@@ -1,6 +1,6 @@
 // G-18's owner-capital predicate (docs/spec/10-research-and-ventures.md#additional-owner-capital): the CEO may propose
 // more owner cash only when every condition holds. Pure: control counts the facts from records.
-import type { VenturePolicy } from "./triggers.ts";
+import { DAY_MS, type VenturePolicy } from "./triggers.ts";
 
 export type CapitalFacts = {
 	// Unrelated paying customers. Null while no record says which customers are unrelated.
@@ -14,8 +14,6 @@ export type CapitalFacts = {
 	use: { purpose: string; stop_condition: string } | null;
 };
 export type CapitalRefusal = "record_missing" | "too_few_customers" | "too_soon" | "too_few_orders" | "contribution_not_positive" | "unreconciled" | "open_issue" | "no_use" | "no_downside_limit" | "no_concentration_limit" | "limit_unchecked";
-
-const DAY_MS = 86_400_000;
 
 export function mayProposeOwnerCapital(f: CapitalFacts, p: VenturePolicy["owner_capital"], at: string): { ok: true } | { ok: false; reasons: CapitalRefusal[] } {
 	const reasons: CapitalRefusal[] = [];
