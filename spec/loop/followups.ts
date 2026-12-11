@@ -15,7 +15,8 @@ export interface Org {
 
 export interface Task {
 	id: string;
-	scope: { business: string } | { department: string };
+	// The company's own work, outside every business and department, is the CEO's.
+	scope: { business: string } | { department: string } | { company: true };
 	priority: Priority;
 	state: "open" | "claimed" | "waiting" | "done" | "failed" | "cancelled";
 	createdAt: string;
@@ -72,7 +73,7 @@ const OPEN_TICKET = new Set(["new", "triaged", "in_progress", "in_review", "veri
 
 // The role accountable for a scope's work.
 export function accountableFor(scope: Task["scope"], org: Org): string {
-	return "business" in scope ? org.gmOf[scope.business] : org.deptLead[scope.department];
+	return "business" in scope ? org.gmOf[scope.business] : "department" in scope ? org.deptLead[scope.department] : org.ceo;
 }
 
 // The role above. A missing director collapses to the CEO, and the CEO answers to the owner.
