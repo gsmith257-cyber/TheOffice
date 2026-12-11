@@ -27,11 +27,12 @@ import { fileURLToPath } from "node:url";
 import type { Inputs, Result } from "./subscription.ts";
 
 const DIR = fileURLToPath(new URL(".", import.meta.url));
-// The files the sandboxed process loads. Their SHA-256 is the code version a run records.
+// The files the sandboxed process loads, with the Node version that runs them. Their SHA-256 is the code version a run
+// records, so a rerun under another Node is not taken as the same code.
 const CODE = ["child.ts", "subscription.ts"] as const;
-export const codeVersion = (): string =>
+export const codeVersion = (node = process.version): string =>
 	createHash("sha256")
-		.update(JSON.stringify(CODE.map((f) => [f, readFileSync(join(DIR, f), "utf8")])))
+		.update(JSON.stringify([["node", node], ...CODE.map((f) => [f, readFileSync(join(DIR, f), "utf8")])]))
 		.digest("hex");
 
 export type Failure = "sandbox_unavailable" | "cpu_cap" | "wall_cap" | "crashed" | "bad_output";

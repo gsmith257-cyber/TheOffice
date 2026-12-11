@@ -31,8 +31,8 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/ru
   rounds up to the cent, as the treasury's does. The expected loss is measured on this cash path, so the Simulate rule
   sees the cash the test really ties up. With no holdbacks the code returns exactly what the reference returns, which
   `simulation.unit.test.ts` checks to the bit over 25 input sets, and it passes the reference's `--check` cases.
-- **Code version.** The SHA-256 of `child.ts` and `subscription.ts`, the files the sandboxed process loads. A rerun
-  reproduces its run only under the same code version.
+- **Code version.** The SHA-256 of `child.ts` and `subscription.ts`, the files the sandboxed process loads, and the
+  Node version that runs them, the runner's own. A rerun reproduces its run only under the same code version.
 - **The record.** One update from `submitted` to `succeeded`, with the code version, the inputs as run, the CPU time
   and the result, or to `failed`, with the failure. A trigger refuses any later change, so a second runner that reaches
   the same run records nothing. The run's `simulation.finished` event names the submitter's role as its actor, so the

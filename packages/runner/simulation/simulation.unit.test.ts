@@ -111,6 +111,9 @@ test("the sandbox returns exactly what the code returns, with the CPU time it us
 	assert.ok(Number.isSafeInteger(out.cpu_ms) && out.cpu_ms >= 0);
 	assert.match(codeVersion(), /^[0-9a-f]{64}$/);
 	assert.equal(codeVersion(), codeVersion());
+	// The Node version that runs the code is part of it, since its floating point and sort may change.
+	assert.equal(codeVersion(), codeVersion(process.version));
+	assert.notEqual(codeVersion(), codeVersion("v0.0.0"));
 });
 
 test("a host that refuses the sandbox's namespaces fails the run closed as sandbox_unavailable, and never runs it unsandboxed", async () => {
