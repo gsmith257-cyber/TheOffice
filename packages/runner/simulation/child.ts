@@ -1,7 +1,7 @@
 // The sandboxed process of one simulation run (sandbox.ts starts it): it reads the run's inputs as JSON on stdin, runs
 // the subscription code, and writes the result and the CPU time it used as JSON on stdout. Node's permission model lets
-// it read only this folder: it can write no file and start no process, and it runs in a network namespace with no
-// interface but loopback.
+// it read only this folder: it can write no file and start no process. It runs in network, mount and process-id
+// namespaces of its own, as sandbox.ts says.
 import { type Inputs, simulate } from "./subscription.ts";
 
 let input = "";

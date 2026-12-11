@@ -1,18 +1,27 @@
 // Runs one simulation in a sandbox (build plan PR-15c, gate G-65): a separate process the runner can stop, with no
-// network and no file writes, stopped by the kernel at the CPU cap.
+// network, no file writes and no other process in reach, stopped by the kernel at the CPU cap.
 //
 // - `prlimit --cpu=N:N+1` sets RLIMIT_CPU: at N CPU seconds the kernel sends SIGXCPU, which ends a Node process, and at
 //   N+1 SIGKILL. CPU time, not wall time, so a busy machine does not fail a run that is within its cap.
-// - `unshare --user --map-root-user --net` puts the process in a new network namespace, with no interface but a loopback
-//   that is down, as an unprivileged user. A kernel setting or an AppArmor rule can turn unprivileged user namespaces
-//   off at any time, so each run first starts the same wrapper around `true`. If that fails, the run fails closed as
-//   `sandbox_unavailable` and never runs unsandboxed.
-// - `node --permission --allow-fs-read=<this folder>`: Node's permission model refuses every file write, every read
-//   outside this folder, child processes and workers.
+// - `unshare --user --map-root-user --net --mount --pid --fork --kill-child` runs it as the runner's own uid, mapped to
+//   root inside a new user namespace, in new network, mount and process-id namespaces. The network namespace has no
+//   interface but a loopback that is down. No process outside the process-id namespace can be seen or signalled from
+//   inside, and when the runner stops unshare the kernel kills everything inside. A kernel setting or an AppArmor rule
+//   can turn unprivileged user namespaces off at any time, so each run first starts the same wrapper around `true`. If
+//   that fails, the run fails closed as `sandbox_unavailable` and never runs unsandboxed.
+// - In the mount namespace a shell binds this folder read-only at /run/sim, then mounts empty file systems over /run,
+//   /var/run and /tmp, where services keep their Unix sockets. A Unix socket anywhere else stays reachable, since Node
+//   22's permission model does not cover connections. The shell stays the namespace's first process and runs Node as
+//   its child: the first process of a process-id namespace ignores SIGXCPU, so Node there would run on to the hard
+//   limit, and unshare would report the SIGKILL as its own failure.
+// - `node --permission --allow-fs-read=/run/sim --no-experimental-sqlite`: Node's permission model refuses every file
+//   write, every read outside this folder, child processes and workers, and node:sqlite, which it does not cover, is
+//   not loaded.
 // - An empty environment, so no proxy, key or path reaches it, and a wall-clock stop as a backstop.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { constants } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Inputs, Result } from "./subscription.ts";
@@ -46,14 +55,29 @@ function parseOutput(text: string): Outcome {
 export type Tools = { unshare: string };
 const TOOLS: Tools = { unshare: "unshare" };
 const ENV = { PATH: "/usr/bin:/bin" };
-// prlimit's arguments that run `command` under the CPU cap in a new user and network namespace.
-const wrap = (cpuSecondsMax: number, tools: Tools, command: string[]): string[] => [`--cpu=${cpuSecondsMax}:${cpuSecondsMax + 1}`, "--", tools.unshare, "--user", "--map-root-user", "--net", "--", ...command];
-
-// The process that runs one file of this folder in the sandbox, and its environment. The sandbox test runs its probe
-// with the same command.
-export function sandboxCommand(entry: string, cpuSecondsMax: number, tools = TOOLS): { command: string; args: string[]; env: Record<string, string> } {
-	return { command: "prlimit", args: wrap(cpuSecondsMax, tools, [process.execPath, "--permission", `--allow-fs-read=${DIR}`, join(DIR, entry)]), env: ENV };
-}
+// Where the sandbox reads this folder.
+const INSIDE = "/run/sim";
+const EMPTY = "mount -n -t tmpfs -o size=64k,mode=755 tmpfs";
+// The shell's script: $0 is this folder and the rest is the command it runs as its child, from /run/sim with only PATH
+// set, since the shell adds PWD. `-n` keeps mount from writing the host's /run/mount. On most hosts /var/run is a link
+// to /run.
+const SHELL = `${EMPTY} /run && mkdir ${INSIDE} && mount -n --bind "$0" ${INSIDE} && mount -n -o remount,ro,bind ${INSIDE} && { [ -L /var/run ] || ${EMPTY} /var/run; } && ${EMPTY} /tmp && cd ${INSIDE} && { env -i PATH="$PATH" "$@"; exit $?; }`;
+// prlimit's arguments that run `command` under the CPU cap in the namespaces above.
+const wrap = (cpuSecondsMax: number, tools: Tools, command: string[]): string[] => [
+	`--cpu=${cpuSecondsMax}:${cpuSecondsMax + 1}`,
+	"--",
+	tools.unshare,
+	...["--user", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child"],
+	"--",
+	"sh",
+	"-c",
+	SHELL,
+	DIR,
+	...command,
+];
+// A process the CPU cap stopped: Node ends at SIGXCPU, and SIGKILL follows one CPU second later. The shell exits with
+// 128 plus the signal's number.
+const CPU_STOPS = [constants.signals.SIGXCPU, constants.signals.SIGKILL].map((s) => 128 + s);
 
 // Why this host cannot start the sandbox, or null when it can.
 function unavailable(tools: Tools): Promise<string | null> {
@@ -68,28 +92,33 @@ function unavailable(tools: Tools): Promise<string | null> {
 	});
 }
 
-export async function runSandboxed(inputs: Inputs, cpuSecondsMax: number, tools = TOOLS): Promise<Outcome> {
+export type Ran = { ok: true; output: string } | { ok: false; failure: Failure; detail: string };
+
+// Runs `entry`, a file of this folder, in the sandbox with `args` and `stdin`, and returns its output. Every run takes
+// this path, and the sandbox tests probe it with their own entries.
+export async function sandboxed(entry: string, args: string[], stdin: string, cpuSecondsMax: number, tools = TOOLS): Promise<Ran> {
 	const refused = await unavailable(tools);
 	if (refused !== null) return { ok: false, failure: "sandbox_unavailable", detail: refused };
 	const wallMs = (2 * cpuSecondsMax + 10) * 1000;
-	const { command, args, env } = sandboxCommand("child.ts", cpuSecondsMax, tools);
-	const child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+	const node = [process.execPath, "--permission", `--allow-fs-read=${INSIDE}`, "--no-experimental-sqlite", join(INSIDE, entry), ...args];
+	const child = spawn("prlimit", wrap(cpuSecondsMax, tools, node), { env: ENV, stdio: ["pipe", "pipe", "pipe"] });
 	let out = "";
 	let err = "";
-	let wall = false;
+	let stop: "wall" | "output" | null = null;
+	const kill = (why: "wall" | "output") => {
+		stop ??= why;
+		child.kill("SIGKILL");
+	};
 	child.stdout.setEncoding("utf8").on("data", (d: string) => {
 		out += d;
-		if (out.length > OUTPUT_MAX) child.kill("SIGKILL");
+		if (out.length > OUTPUT_MAX) kill("output");
 	});
 	child.stderr.setEncoding("utf8").on("data", (d: string) => {
 		if (err.length < 4096) err += d;
 	});
-	const timer = setTimeout(() => {
-		wall = true;
-		child.kill("SIGKILL");
-	}, wallMs);
+	const timer = setTimeout(() => kill("wall"), wallMs);
 	child.stdin.on("error", () => {});
-	child.stdin.end(JSON.stringify(inputs));
+	child.stdin.end(stdin);
 	return new Promise((resolve) => {
 		child.on("error", (e) => {
 			clearTimeout(timer);
@@ -97,10 +126,16 @@ export async function runSandboxed(inputs: Inputs, cpuSecondsMax: number, tools 
 		});
 		child.on("close", (code, signal) => {
 			clearTimeout(timer);
-			if (wall) return resolve({ ok: false, failure: "wall_cap", detail: `stopped after ${wallMs} ms of wall time` });
-			if (signal === "SIGXCPU" || (signal === "SIGKILL" && out.length <= OUTPUT_MAX)) return resolve({ ok: false, failure: "cpu_cap", detail: `stopped at ${cpuSecondsMax} CPU seconds (${signal})` });
+			if (stop === "wall") return resolve({ ok: false, failure: "wall_cap", detail: `stopped after ${wallMs} ms of wall time` });
+			if (stop === "output") return resolve({ ok: false, failure: "bad_output", detail: `the output is over ${OUTPUT_MAX} bytes` });
+			if (code !== null && CPU_STOPS.includes(code)) return resolve({ ok: false, failure: "cpu_cap", detail: `stopped at ${cpuSecondsMax} CPU seconds (exit ${code})` });
 			if (code !== 0 || signal) return resolve({ ok: false, failure: "crashed", detail: `exit ${code ?? signal}: ${err.slice(0, 500)}` });
-			resolve(parseOutput(out));
+			resolve({ ok: true, output: out });
 		});
 	});
+}
+
+export async function runSandboxed(inputs: Inputs, cpuSecondsMax: number, tools = TOOLS): Promise<Outcome> {
+	const ran = await sandboxed("child.ts", [], JSON.stringify(inputs), cpuSecondsMax, tools);
+	return ran.ok ? parseOutput(ran.output) : ran;
 }

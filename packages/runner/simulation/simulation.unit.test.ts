@@ -1,18 +1,20 @@
 // The simulation runner's code and sandbox (build plan PR-15c, gate G-65). With no holdbacks its code returns what the
 // reference model returns, to the bit, and passes the reference's own checks. Holdbacks are exact to the cent. The
-// sandbox returns what the code returns, stops a run at its CPU cap, and closes the network, file writes, reads outside
-// its folder and child processes. Perf: 20,000 runs of the digest example in the sandbox in under 5 seconds.
+// sandbox returns what the code returns, stops a run at its CPU cap, and closes the network, Unix sockets under /tmp,
+// other processes, node:sqlite, file writes, reads outside its folder and child processes. Perf: 20,000 runs of the
+// digest example in the sandbox in under 5 seconds.
 //   node --test packages/runner/simulation/simulation.unit.test.ts
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { availableParallelism, loadavg } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { type Inputs as ReferenceInputs, simulate as reference } from "../../../spec/research/simulate.ts";
 import { inputsOf } from "./run.ts";
-import { codeVersion, runSandboxed, sandboxCommand } from "./sandbox.ts";
+import { codeVersion, runSandboxed, sandboxed } from "./sandbox.ts";
 import { heldCents, type Holdbacks, type Inputs, simulate } from "./subscription.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -124,30 +126,36 @@ test("Unit: a run past its CPU cap is stopped by the kernel and reported cpu_cap
 	assert.ok(Date.now() - started < 12_000, `${Date.now() - started} ms`);
 });
 
-test("the sandbox closes the network, file writes, reads outside its folder and child processes, and passes no environment", async () => {
+test("the sandbox closes the network, Unix sockets under /tmp, other processes, node:sqlite, file writes, reads outside its folder and child processes, and passes no environment", async () => {
+	// What the probe tries to reach is this test's own: a TCP port and a Unix socket it listens on, and a process it
+	// started. Services keep their sockets under /tmp and /run, which the sandbox hides.
 	const server = createServer((socket) => socket.end());
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const port = (server.address() as { port: number }).port;
-	const probe = async (sandboxed: boolean): Promise<Record<string, unknown>> => {
-		const { command, args, env } = sandboxCommand("probe.ts", 10);
-		const [cmd, argv] = sandboxed ? [command, [...args, String(port)]] : [process.execPath, [args.at(-1)!, String(port)]];
-		const child = spawn(cmd, argv, { env: sandboxed ? env : process.env, stdio: ["ignore", "pipe", "pipe"] });
-		let out = "";
-		let err = "";
-		child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
-		child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
-		const code = await new Promise((resolve) => child.on("close", resolve));
-		assert.equal(code, 0, err);
-		return JSON.parse(out);
-	};
+	const dir = mkdtempSync("/tmp/theoffice-sandbox-");
+	const unix = createServer((socket) => socket.end());
+	await new Promise<void>((resolve) => unix.listen(join(dir, "probe.sock"), resolve));
+	const sleeper = spawn("sleep", ["60"], { stdio: "ignore" });
+	const args = [String((server.address() as { port: number }).port), join(dir, "probe.sock"), String(sleeper.pid)];
 	try {
-		// The same probe outside the sandbox reaches the port, so the sandbox is what closes it.
-		assert.equal((await probe(false)).tcp, "allowed");
-		const inside = await probe(true);
+		// The same probe outside the sandbox reaches each of them, so the sandbox is what closes them.
+		const child = spawn(process.execPath, [fileURLToPath(new URL("probe.ts", import.meta.url)), ...args], { stdio: ["ignore", "pipe", "ignore"] });
+		let out = "";
+		child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
+		assert.equal(await new Promise((resolve) => child.on("close", resolve)), 0);
+		const { tcp, unix: socket, kill, sqlite } = JSON.parse(out);
+		assert.deepEqual({ tcp, socket, kill, sqlite }, { tcp: "allowed", socket: "allowed", kill: "allowed", sqlite: "allowed" });
+		// Inside, through the path every run takes.
+		const ran = await sandboxed("probe.ts", args, "", 10);
+		assert.ok(ran.ok, JSON.stringify(ran));
+		const inside = JSON.parse(ran.output);
 		assert.notEqual(inside.tcp, "allowed");
-		assert.deepEqual({ ...inside, tcp: null }, { tcp: null, write: "ERR_ACCESS_DENIED", read: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED", env: ["PATH"] });
+		const closed = { unix: "ENOENT", kill: "ESRCH", sqlite: "ERR_UNKNOWN_BUILTIN_MODULE", write: "ERR_ACCESS_DENIED", read: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED" };
+		assert.deepEqual({ ...inside, tcp: null }, { tcp: null, ...closed, env: ["PATH"] });
 	} finally {
+		sleeper.kill("SIGKILL");
 		server.close();
+		unix.close();
+		rmSync(dir, { recursive: true, force: true });
 		rmSync("/tmp/theoffice-sandbox-probe", { force: true });
 	}
 });

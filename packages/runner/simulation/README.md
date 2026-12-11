@@ -10,7 +10,7 @@ starts an agent CLI.
 |---|---|
 | `subscription.ts` | the subscription simulation: `spec/research/simulate.ts`, the reference model, with holdbacks added to the cash path. Plain seeded code with no I/O. |
 | `child.ts` | the sandboxed process: inputs as JSON on stdin, the result and its CPU time as JSON on stdout |
-| `sandbox.ts` | starts `child.ts` in the sandbox, checks that the host can make it, and reads the outcome |
+| `sandbox.ts` | starts a file of this folder in the sandbox, after checking that the host can make it, and reads `child.ts`'s outcome |
 | `run.ts` | `runSubmitted`: builds the inputs from the model record, runs them, and records the run |
 | `probe.ts` | a process the sandbox test runs in place of `child.ts`, which tries each way out |
 
@@ -43,10 +43,10 @@ A run fails with one of these:
 | Failure | When |
 |---|---|
 | `sandbox_unavailable` | the host refused the sandbox's namespaces, checked before each run. The run never starts unsandboxed. |
-| `cpu_cap` | the process reached the run's CPU cap, and the kernel stopped it |
+| `cpu_cap` | the process reached the run's CPU cap, and the kernel stopped it: the shell exits 128 plus SIGXCPU or SIGKILL |
 | `wall_cap` | the process ran past twice its CPU cap plus 10 seconds of wall time |
 | `crashed` | the process exited with an error |
-| `bad_output` | the output is not JSON holding a result, with every field a finite number, and its CPU time |
+| `bad_output` | the output is over 1 MiB, or is not JSON holding a result, with every field a finite number, and its CPU time |
 
 ## The sandbox
 
@@ -55,22 +55,31 @@ Each run is a separate process:
 - `prlimit --cpu=N:N+1` sets the CPU limit, `research_team.simulation.cpu_seconds_max`. At N CPU seconds the kernel
   sends SIGXCPU, and at N+1 SIGKILL. The limit counts CPU time, not wall time, so a busy machine does not fail a run that
   is within its cap.
-- `unshare --user --map-root-user --net` puts the process in new user and network namespaces, as an unprivileged user,
-  with no interface but a loopback that is down.
-- `node --permission --allow-fs-read=<this folder>`: Node's permission model refuses every file write, every read
-  outside this folder, child processes and workers.
-- The environment holds only `PATH`.
+- `unshare --user --map-root-user --net --mount --pid --fork --kill-child` runs the process as the runner's own uid,
+  mapped to root inside its own user namespace, in new network, mount and process-id namespaces. The network namespace
+  has no interface but a loopback that is down. No process outside the process-id namespace is visible or can be
+  signalled from inside, and when the runner stops a run, the kernel kills every process inside.
+- In the mount namespace a shell binds this folder read-only at `/run/sim`, then mounts empty file systems over `/run`,
+  `/var/run` and `/tmp`, so no Unix socket under them can be reached. A Unix socket elsewhere, such as under `/home` or
+  `/var/lib`, stays reachable: Node 22's permission model does not cover connections. The shell stays the namespace's
+  first process and runs Node as its child, since the first process of a process-id namespace ignores SIGXCPU.
+- `node --permission --allow-fs-read=/run/sim --no-experimental-sqlite`: Node's permission model refuses every file
+  write, every read outside this folder, child processes and workers. It does not cover `node:sqlite`, so that module
+  is not loaded.
+- The environment holds only `PATH`, and the process starts in `/run/sim`.
 
-Before each run, `sandbox.ts` starts the same `prlimit` and `unshare` wrapper around `true`. If that fails, the run is
-recorded failed as `sandbox_unavailable`. A kernel setting or an AppArmor rule can turn unprivileged user namespaces off
-at any time, so the runner checks every run rather than once.
+Before each run, `sandbox.ts` starts the same wrapper around `true`. If that fails, the run is recorded failed as
+`sandbox_unavailable`. A kernel setting or an AppArmor rule can turn unprivileged user namespaces off at any time, so
+the runner checks every run rather than once. `sandboxed` is the one path that starts a sandboxed process: a run's
+`child.ts` and the sandbox test's `probe.ts` both take it.
 
 ### What the host needs (an operator step for production)
 
 The runner's production host must provide all of these, or every simulation fails `sandbox_unavailable`:
 
 - Linux with util-linux's `prlimit` and `unshare` in `/usr/bin` or `/bin`.
-- Unprivileged user namespaces, with a network namespace inside one. Some distributions restrict them. Ubuntu 24.04,
+- Unprivileged user namespaces, with network, mount and process-id namespaces inside one, and tmpfs and bind mounts
+  in its mount namespace. Some distributions restrict them. Ubuntu 24.04,
   for example, does so through AppArmor unless a profile or the `kernel.apparmor_restrict_unprivileged_userns` setting
   allows them. A container host may also refuse them through its seccomp profile.
 - Node.js 22.18 or later, whose permission model the sandbox uses.

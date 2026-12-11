@@ -54,7 +54,7 @@ Four rules hold. They are gates G-64 to G-66 in the [gate register](15-gates.md)
 
 Until the `runner` exists, the owner can run each specialty as its own session, with the same output templates in `research/`.
 
-Build plan PR-15c builds the team. The five specialties' task types and output schemas are in [`task-types/research/`](../../task-types/research/), and `control` files each record against its schema in [`packages/control/research/`](../../packages/control/research/README.md). The simulation runner is [`packages/runner/simulation/`](../../packages/runner/simulation/README.md). It runs each simulation in a sandbox with no network and no file writes, and fails a run closed when the host cannot make that sandbox.
+Build plan PR-15c builds the team. The five specialties' task types and output schemas are in [`task-types/research/`](../../task-types/research/), and `control` files each record against its schema in [`packages/control/research/`](../../packages/control/research/README.md). The simulation runner is [`packages/runner/simulation/`](../../packages/runner/simulation/README.md). It runs each simulation in a sandbox with no IP network, no file writes, no other process in reach and no Unix socket under `/tmp` or `/run`, and fails a run closed when the host cannot make that sandbox.
 
 ## The agent-operability test
 
