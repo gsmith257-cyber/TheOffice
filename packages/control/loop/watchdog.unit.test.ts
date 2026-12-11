@@ -218,6 +218,11 @@ test("G-33: a skipped local midnight is the first instant of its day, so a daily
 	assert.equal(utc(zoned("2027-09-05", "00:00", "America/Santiago")), "2027-09-05T04:00:00.000Z");
 	assert.equal(utc(zoned("2027-03-14", "00:00", "America/Havana")), "2027-03-14T05:00:00.000Z");
 	assert.equal(utc(zoned("2027-03-14", "02:30", "America/New_York")), "2027-03-14T07:30:00.000Z");
+	// Lord Howe's gap is 30 minutes, 02:00 to 02:30 on 3 October 2027 (UTC+10:30 to UTC+11): 02:15 is 02:45.
+	assert.equal(utc(zoned("2027-10-03", "02:15", "Australia/Lord_Howe")), "2027-10-02T15:45:00.000Z");
+	// West of UTC the first guess lands before the change, so the gap is added: Caracas skipped 02:30 to 03:00 on
+	// 1 May 2016 (UTC-04:30 to UTC-04:00), so 02:45 is 03:15.
+	assert.equal(utc(zoned("2016-05-01", "02:45", "America/Caracas")), "2016-05-01T07:15:00.000Z");
 	const review = cycleNamed("compliance.case_review");
 	assert.ok(review);
 	for (const [tz, from, planned, deadline] of [
