@@ -134,9 +134,12 @@ create table transcript_citation (
 	reader text not null references role,
 	cited_at timestamptz(3) not null default now(),
 	primary key (run, record_type, record_id, reader),
-	compliance_case text generated always as (case when record_type = 'compliance_case' then record_id end) stored references compliance_case,
-	challenge text generated always as (case when record_type = 'challenge' then record_id end) stored,
-	foreign key (challenge, reader) references challenge (action_request, challenger)
+	compliance_case text references compliance_case,
+	challenge text,
+	foreign key (challenge, reader) references challenge (action_request, challenger),
+	-- The record's own column holds record_id, so its foreign key checks it, and the other is null.
+	check (record_id = case record_type when 'compliance_case' then compliance_case when 'challenge' then challenge end),
+	check (num_nonnulls(compliance_case, challenge) = 1)
 );
 
 reset role;

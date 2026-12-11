@@ -113,7 +113,11 @@ export class CitationRefused extends Error {
 // record that does not exist, and a challenge row whose reader is not its challenger.
 export async function recordCitation(control: pg.Pool | pg.ClientBase, run: string, record: { type: string; id: string }, reader: string): Promise<void> {
 	if (!Object.values(CITING).some((types) => types.includes(record.type))) throw new CitationRefused(record.type);
-	await control.query("insert into transcript_citation (run, record_type, record_id, reader) values ($1, $2, $3, $4) on conflict do nothing", [run, record.type, record.id, reader]);
+	await control.query(
+		`insert into transcript_citation (run, record_type, record_id, reader, compliance_case, challenge)
+		values ($1, $2, $3, $4, case when $2 = 'compliance_case' then $3 end, case when $2 = 'challenge' then $3 end) on conflict do nothing`,
+		[run, record.type, record.id, reader],
+	);
 }
 
 // session: the owner's console session, which an owner command's event names (docs/spec/17-audit-and-transcripts.md).
