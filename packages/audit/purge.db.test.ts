@@ -50,7 +50,8 @@ test("the table's owner, outside purge_general_events(), cannot delete, update o
 test("the function refuses a cut that is not a written segment's end, and cannot delete an accounting event or a general event above its checkpoint", async () => {
 	const [first] = await segmentEnds();
 	assert.ok(first);
-	for (const [seq, hash] of [[first.to_seq - 1, first.hash], [first.to_seq, "f".repeat(64)], [10_000, first.hash]] as const)
+	const inside = (await s.audit.query("select hash from event where chain = 'general' and seq = $1", [first.to_seq - 1])).rows[0].hash as string;
+	for (const [seq, hash] of [[first.to_seq - 1, first.hash], [first.to_seq - 1, inside], [first.to_seq, "f".repeat(64)], [10_000, first.hash]] as const)
 		assert.equal((await refusal(s.audit.query("select purge_general_events($1, $2)", [seq, hash]))).code, "22023", `seq ${seq}`);
 	// A body that deletes more than the checkpoint allows, as the owner could install, still meets the bounds trigger.
 	const original = (await s.admin.query("select pg_get_functiondef('purge_general_events'::regproc) as def")).rows[0].def as string;

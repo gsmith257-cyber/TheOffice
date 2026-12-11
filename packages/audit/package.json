@@ -5,7 +5,8 @@
 	"type": "module",
 	"scripts": {
 		"test": "tsc -p . && node --test \"*.unit.test.ts\"",
-		"test:db": "node --test --test-force-exit --test-concurrency=1 \"*.db.test.ts\""
+		"test:db": "node --test --test-force-exit --test-concurrency=1 \"*.db.test.ts\"",
+		"perf": "node --max-old-space-size=6144 perf.ts"
 	},
 	"dependencies": {
 		"pg": "8.23.1"

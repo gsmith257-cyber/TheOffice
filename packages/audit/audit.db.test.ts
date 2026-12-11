@@ -111,7 +111,11 @@ test("a transcript under 30 days cannot be deleted, a held one survives its rete
 	await assert.rejects(async () => (await writer.open(runs[0]!)).finish(), (e) => e instanceof Refused && e.code === "exists", "a second transcript for a run is refused");
 	s.clock.now = new Date(Date.now() + 10 * 86_400_000);
 	await assert.rejects(s.store.remove("runs", transcriptName(runs[0]!)), (e) => e instanceof Refused && e.code === "retained");
-	assert.deepEqual(await purgeTranscripts(s.ctx, 30, s.clock.now), [], "nothing is purged before day 30");
+	// The job itself keeps them, not only the store's refusal: it attempts no delete.
+	let attempts = 0;
+	const spy = { ...s.ctx, store: { ...s.store, remove: (c: "runs", n: string) => (attempts++, s.store.remove(c, n)) } };
+	assert.deepEqual(await purgeTranscripts(spy, 30, s.clock.now), [], "nothing is purged before day 30");
+	assert.equal(attempts, 0, "no delete is attempted before day 30");
 	await recordHold(s.control, s.entity, runs[1]!, "case_a", "cited by an open compliance case");
 	await recordHold(s.control, s.entity, runs[2]!, "case_b", "an S1 incident");
 	await recordRelease(s.control, s.entity, runs[2]!, "case_b");
