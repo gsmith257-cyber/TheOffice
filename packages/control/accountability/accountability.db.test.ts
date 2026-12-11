@@ -18,7 +18,7 @@ import { taskControl } from "../tasks/tasks.ts";
 import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, world as treasuryWorld } from "../treasury/fixture.ts";
 import { boardOf, boardPage } from "../../console/board/board.ts";
-import { accountability } from "./accountability.ts";
+import { accountability, monthOf } from "./accountability.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const TZ = "America/Denver";
@@ -59,7 +59,7 @@ async function world() {
 		caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER },
 	});
 	await tc.sync();
-	const acc = accountability({
+	const cfg = {
 		pool: s.control,
 		entity: w.entity,
 		roles: { ceo: role.ceo, owner: role.owner, leads: {} },
@@ -67,7 +67,8 @@ async function world() {
 		policy: operating.accountability,
 		open_tasks_per_role: operating.loop.wip.open_tasks_per_role,
 		tasks: tc,
-	});
+	};
+	const acc = accountability(cfg);
 	const l = loop({
 		pool: s.control,
 		entity: w.entity,
@@ -116,7 +117,7 @@ async function world() {
 			);
 		return request;
 	};
-	return { ...w, biz, tty, role, tc, acc, l, append, task, claim, hire };
+	return { ...w, biz, tty, role, tc, cfg, acc, l, append, task, claim, hire };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -124,6 +125,21 @@ const open = async (w: { entity: LegalEntityId }) =>
 	(await s.admin.query("select id, kind, item, acting_role, level, acted_until from followup where entity = $1 and closed_at is null order by opened_at, kind, item", [w.entity])).rows;
 const events = async (w: { entity: LegalEntityId }, type: string) => (await s.admin.query("select payload from event where entity = $1 and type = $2 order by seq", [w.entity, type])).rows.map((r) => r.payload);
 const act = (w: World, followup: string, by: RoleId, action: unknown, t: number) => w.acc.act({ followup, by, action, at: at(t) });
+// A fixture row written by the superuser with the triggers off, for a record no control path here makes cheaply.
+const raw = async (sql: string, params: unknown[]) => {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query(sql, params);
+		await c.query("commit");
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+};
 
 test("Result: a fixture GM ignores a stalled task; the follow-up reaches the CEO with no director active, then the owner's batch", async () => {
 	const w = await world();
@@ -284,7 +300,12 @@ test("decide: a role's decide tool on a fup_ id records the typed action as act 
 	const key = "7".repeat(64);
 	const run = newId("agent_run");
 	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{decide}')", [run, late, w.role.gm, w.entity, createHash("sha256").update(key).digest("hex")]);
-	const decide = (decision: unknown) => toolServer({ pool: s.control, authority: null, now: () => at(t1 + 3 * H), accountability: w.acc }).call({ run, key, tool: "decide", input: { request: g.id, decision } });
+	// The call and its act wait at most 5 s for a lock, so an act that left the call's transaction for its own, and waited
+	// on the locks that transaction holds, fails here instead of hanging the suite.
+	const u = new URL(s.url);
+	u.username = "office_control";
+	const timed = new pg.Pool({ connectionString: u.toString(), max: 2, options: "-c lock_timeout=5000" });
+	const decide = (decision: unknown) => toolServer({ pool: timed, authority: null, now: () => at(t1 + 3 * H), accountability: accountability({ ...w.cfg, pool: timed }) }).call({ run, key, tool: "decide", input: { request: g.id, decision } });
 	assert.deepEqual(await decide({ action: "comment", text: "on it" }), { ok: false, refused: "not_an_action", message: `control refused the action: a follow-up takes one of assign, hire, unblock, replan, extend, recovery_plan, accept, escalate; a comment closes nothing` });
 	assert.equal((await s.admin.query("select count(*)::int as n from followup_action where followup = $1", [g.id])).rows[0].n, 0);
 	assert.deepEqual(await decide({ action: "extend", deadline: at(t1 + 3.5 * H) }), { ok: true, result: { followup: g.id, n: 1, until: at(t1 + 3.5 * H) } });
@@ -292,6 +313,7 @@ test("decide: a role's decide tool on a fup_ id records the typed action as act 
 	assert.deepEqual((await events(w, "followup.acted")).map((e) => [e.followup, e.action, e.by]), [[g.id, "extend", w.role.gm]]);
 	// A second extension through decide is refused as act refuses it, and the next pass closes the answered follow-up.
 	assert.equal(((await decide({ action: "extend", deadline: at(t1 + 4 * H) })) as { refused: string }).refused, "second_extension");
+	await close(timed);
 	await w.l.watch(at(t1 + 3.2 * H));
 	assert.ok(!(await open(w)).some((x) => x.id === g.id));
 });
@@ -379,25 +401,17 @@ test("Unit: the database's assign gives a company task only to an active worker 
 		`insert into followup (id, task, acting_role, entity, business, kind, source, item, priority, level, opened_at, held_since, due_at) values ($1, $2, $3, $4, null, 'unassigned', 'task', $2, 'P1', 0, now(), now(), now() + interval '1 day')`,
 		[fup, task, lead, w.entity],
 	);
-	// Department workers, written with the staffing triggers off: the fixture needs no hire behind them.
+	// Department workers with no hire behind them.
 	const route = `dept-${lead.slice(-10).toLowerCase()}`;
 	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
 	const worker = async (entity: LegalEntityId, department: string) => {
 		const role = newId("role") as RoleId;
 		await s.admin.query("insert into role values ($1, null, 'worker')", [role]);
-		const c = await s.admin.connect();
-		try {
-			await c.query("begin");
-			await c.query("set local session_replication_role = replica");
-			await c.query(
-				`insert into worker (role, entity, business, department, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
-				values ($1, $2, null, $3, 'support', array['support.note'], 'fast', $4, 100, 'active', $5, 'stfreq_fixture', now())`,
-				[role, entity, department, route, lead],
-			);
-			await c.query("commit");
-		} finally {
-			c.release();
-		}
+		await raw(
+			`insert into worker (role, entity, business, department, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
+			values ($1, $2, null, $3, 'support', array['support.note'], 'fast', $4, 100, 'active', $5, 'stfreq_fixture', now())`,
+			[role, entity, department, route, lead],
+		);
 		return role;
 	};
 	const assign = (n: number, to: RoleId) =>
@@ -568,6 +582,112 @@ test("G-63: an escalate after the due time is a lapse, and the fourth in the mon
 	assert.deepEqual(turns, [[0, "lapsed"], [1, null]]);
 	assert.deepEqual((await events(w, "followup.escalated")).filter((e) => e.followup === f.id).map((e) => e.lapsed), [true]);
 	assert.deepEqual(await reviews(), [4]);
+});
+
+test("Unit: detection judges a key result by the readings dated at or before the pass, never a later one", async () => {
+	const w = await world();
+	const t0 = Date.now();
+	const [objective, kr] = [newId("objective"), newId("key_result")];
+	await s.admin.query("insert into metric (name, description) values ('acct_signups', 'signups, for the accountability tests') on conflict do nothing");
+	await raw(
+		"insert into objective (id, business, deadline, entity, level, statement, owner_role, state, approved_by, proposed_at, started_at) values ($1, $2, $3, $4, 'venture', 'Reach 100 signups', $5, 'active', $6, $7, $7)",
+		[objective, w.biz, at(t0 + 90 * 24 * H), w.entity, w.role.gm, w.role.ceo, at(t0 - 30 * 24 * H)],
+	);
+	await raw("insert into key_result (id, objective, metric, target, deadline, baseline) values ($1, $2, 'acct_signups', 100, $3, 0)", [kr, objective, at(t0 + 90 * 24 * H)]);
+	// At the pass the latest reading is ten days old, so the key result has no data; the one dated a day later is not yet known.
+	await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ('acct_signups', $1, $2, 10, $3), ('acct_signups', $1, $2, 40, $4)", [w.entity, w.biz, at(t0 - 10 * 24 * H), at(t0 + 24 * H)]);
+	await w.l.watch(at(t0));
+	assert.deepEqual((await open(w)).map((x) => [x.kind, x.item, x.acting_role]), [["objective_no_data", kr, w.role.gm]]);
+});
+
+test("Unit: a hire holds its follow-up only while its request stands, and only an active worker's claim releases it", async () => {
+	const w = await world();
+	const t0 = Date.now();
+	const tasks = [];
+	for (let i = 0; i < 5; i++) tasks.push(await w.task({ owner: w.role.gm, priority: "P2", deadline: t0 + 30 * 24 * H }));
+	await w.l.watch(at(t0 + 25 * H));
+	const capacity = (await open(w)).find((x) => x.kind === "capacity")!;
+	const request = await w.hire(null);
+	assert.ok((await act(w, capacity.id, w.role.gm, { action: "hire", request }, t0 + 25.5 * H)).ok);
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [tasks.slice(0, 2)]);
+	// The hire's worker claims work, but it is paused: no active worker of the hire has claimed.
+	const hired = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [hired, w.biz]);
+	await raw(
+		`insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
+		select $1, entity, business, skill, task_types, tier, route, allowance_bps, 'paused', $2, id, now() from staffing_request where id = $3`,
+		[hired, w.role.gm, request],
+	);
+	await w.claim(tasks[2]!, hired, 60);
+	await w.l.watch(at(t0 + 26 * H));
+	assert.ok((await open(w)).some((x) => x.id === capacity.id), "a paused worker's claim releases nothing");
+	// The hire's approval is refused: it holds nothing, and the next pass closes the answered follow-up.
+	const refused = newId("action_request");
+	await raw("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, '{}', 'rejected')", [refused, tasks[0], w.role.gm, "0".repeat(64)]);
+	await raw("update staffing_request set decider = 'ceo', facts = '{}', action_request = $2 where id = $1", [request, refused]);
+	await w.l.watch(at(t0 + 27 * H));
+	assert.ok(!(await open(w)).some((x) => x.id === capacity.id), "a rejected hire holds nothing");
+});
+
+test("Unit: assign refuses a worker that already holds the most open tasks a role may", async () => {
+	const w = await world();
+	await w.hire(w.role.worker);
+	const t0 = Date.now();
+	await w.task({ owner: w.role.gm, priority: "P1", deadline: t0 + 48 * H });
+	await w.l.watch(at(t0 + 5 * H));
+	const [f] = await open(w);
+	// The worker's open tasks, with no task.created event, so detection leaves them alone.
+	const ids = Array.from({ length: operating.loop.wip.open_tasks_per_role }, () => newId("task"));
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, priority) select unnest($1::text[]), $2, $3, $4, $5, 'P3'", [ids, w.biz, w.tty, w.role.worker, at(t0 + 30 * 24 * H)]);
+	assert.equal(((await act(w, f.id, w.role.gm, { action: "assign", worker: w.role.worker }, t0 + 5.5 * H)) as { reason: string }).reason, "no_room");
+});
+
+test("Unit: a P0 follow-up that reaches the owner is due within the P0 hour, not the week", async () => {
+	const w = await world();
+	const t0 = Date.now();
+	const id = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, priority) values ($1, null, $2, $3, $4, 'P0')", [id, w.tty, w.role.ceo, at(t0 + 30 * 24 * H)]);
+	await w.append("task.created", null, { task: id }, w.role.ceo, id);
+	await w.l.watch(at(t0 + H));
+	await w.l.watch(at(t0 + 2.5 * H));
+	const ox = (await s.admin.query("select deadline, opened_at from owner_exception where act like $1", [`%${id}%`])).rows;
+	assert.deepEqual(ox.map((r) => Date.parse(r.deadline) - Date.parse(r.opened_at)), [operating.accountability.followup_due_hours.P0 * H]);
+});
+
+test("Unit: G-63's month is the control plane's: a UTC month's first hours are still the month before in Denver", () => {
+	assert.equal(monthOf("2026-12-01T06:30:00Z", TZ).month, "2026-11");
+	assert.equal(monthOf("2026-12-01T07:00:00Z", TZ).month, "2026-12");
+});
+
+test("Unit: a wait is progress: a claimed task that waited within its last two leases is not stalled", async () => {
+	const w = await world();
+	const task = await w.task({ owner: w.role.worker, priority: "P1", deadline: Date.now() + 30 * 24 * H });
+	// One-minute leases. The database keeps an event's time to the second, so the wait comes three seconds later.
+	await w.claim(task, w.role.worker, 1);
+	await new Promise((r) => setTimeout(r, 3000));
+	await w.append("task.waiting", w.biz, { task }, w.role.worker, task);
+	const when = async (type: string) => Date.parse((await s.admin.query("select at from event where entity = $1 and correlation = $2 and type = $3", [w.entity, task, type])).rows[0].at);
+	const [claimed, waited] = [await when("task.claimed"), await when("task.waiting")];
+	assert.ok(waited - claimed >= 2000, `${waited - claimed} ms`);
+	// Past two leases after the claim, and short of two after the wait.
+	await w.l.watch(at(claimed + 121_500));
+	assert.deepEqual(await open(w), []);
+});
+
+test("G-63: a lapse counts in the month its turn ended, not the month it began", async () => {
+	const w = await world();
+	const [y, m] = dayOf(Date.now(), TZ).split("-").map(Number) as [number, number];
+	const month = m >= 11 ? `${y + 1}-${String(m - 10).padStart(2, "0")}` : `${y}-${String(m + 2).padStart(2, "0")}`;
+	const first = zoned(`${month}-01`, "00:00", TZ);
+	const reviews = async () => (await s.admin.query("select t.input from task t join task_type y on y.id = t.task_type where y.name = 'ceo.review_manager' and t.input ->> 'manager' = $1", [w.role.gm])).rows.map((r) => r.input);
+	// Three follow-ups open four hours before the month and lapse in it; a fourth opens in it and lapses a pass later.
+	for (let i = 0; i < 3; i++) await w.task({ owner: w.role.gm, priority: "P1", deadline: first + 30 * 24 * H });
+	await w.l.watch(at(first - 4 * H));
+	await w.task({ owner: w.role.gm, priority: "P1", deadline: first + 30 * 24 * H });
+	await w.l.watch(at(first + 21 * H));
+	assert.deepEqual(await reviews(), []);
+	await w.l.watch(at(first + 46 * H));
+	assert.deepEqual(await reviews(), [{ manager: w.role.gm, month, lapses: 4 }]);
 });
 
 // Each test gets 30 s (db-test.ts), so the seeding, the opening pass and the escalating pass are three tests on one world.

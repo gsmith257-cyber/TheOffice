@@ -222,6 +222,9 @@ test("Board: a key result is judged by detection's own rule: the grace share is 
 	const late = await kr(daysAgo(-10));
 	assert.deepEqual([late.atRisk, late.stale], [false, true], "11 days without a reading: no data, as detection opens objective_no_data and not objective_at_risk");
 	assert.match(boardPage((await boardOf(w.consolePool, w.entity, f.other, daysAgo(-10), accountability, "America/Denver"))!, "board").html.split("Reach 100 playlist customers by summer")[1]!, /^<\/h3>[\s\S]*?<li class="kr">[\s\S]*?no reading in its data window/);
+	// A reading dated after the board's instant is not yet known at it.
+	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "paying_customers", value: 90, as_of: daysAgo(-10.5) })).ok);
+	assert.deepEqual([(await kr(daysAgo(-10))).stale, (await kr(daysAgo(-11))).stale], [true, false]);
 });
 
 test("Board: an at-risk key result shows its latest recovery plan, awaiting the role above until it accepts", async () => {
