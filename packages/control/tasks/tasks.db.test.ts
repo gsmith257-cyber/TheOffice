@@ -1568,3 +1568,29 @@ test("business_mismatch: a director over no business opens and owns a task of a 
 	assert.equal(refusal(await note(y, director, gmX)), "business_mismatch");
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[forGm.task, own.task, portfolio.task, child.task]]);
 });
+
+// Batch 2 combine stage C: a director's scope is its pool's ventures (C-1), so it opens, owns and creates no task of a
+// venture outside its pool, and one the CEO moves out of its pool leaves its scope at once. A director with no pool
+// supervises nothing. Its portfolio task, outside every business, stays its own.
+test("business_mismatch: a director opens, owns and creates tasks only of the ventures in its pool, and a portfolio task outside every business stays allowed", async () => {
+	const [x, y] = [newId("business"), newId("business")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Pool Shop', 'operating'), ($2, $3, 'Outside Shop', 'operating')", [x, y, w.entity]);
+	const [gmX, gmY, director, other, idle] = [await role(x, "gm"), await role(y, "gm"), await role(null, "director"), await role(null, "director"), await role(null, "director")];
+	await pooled(director, x);
+	await pooled(other, y);
+	await pooled(idle);
+	const note = (business: string | null, owner: string, creator: string | null) =>
+		tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority: "P2" });
+	const ok = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
+	const opened = [await ok(await note(x, gmX, director)), await ok(await note(x, director, director)), await ok(await note(null, director, director)), await ok(await note(null, idle, idle))];
+	assert.deepEqual(
+		[await note(y, gmY, director), await note(y, director, director), await note(y, director, null), await note(y, director, gmY), await note(x, idle, idle), await note(x, gmX, idle)].map(refusal),
+		Array(6).fill("business_mismatch"),
+	);
+	// The CEO moves x to the other director's pool: the first director's scope no longer holds it.
+	await moveTo(other, x);
+	assert.equal(refusal(await note(x, director, director)), "business_mismatch");
+	assert.equal(refusal(await note(x, gmX, director)), "business_mismatch");
+	opened.push(await ok(await note(x, other, other)), await ok(await note(null, director, director)));
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [opened]);
+});

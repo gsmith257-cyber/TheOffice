@@ -54,15 +54,25 @@ async function scoped(q: Q, entity: string, on: { business: string | null } | { 
 
 // The roles a task names, its owner and its creator, exist and are of the task's entity. A role over a business is its
 // business's entity's, and owns or creates only that business's tasks. A role over no business has no entity of
-// record, so it passes: the briefing loader and the watchdog scope its work by the entity that opened each task.
+// record, so it passes: the briefing loader and the watchdog scope its work by the entity that opened each task. A
+// director's scope is the ventures its staffing pool holds (C-1), so of the businesses it owns and creates tasks of
+// only those; its tasks outside every business stay its own.
 async function rolesIn(q: Q, x: { entity: string; business: string | null }, roles: readonly (string | null)[]): Promise<Refusal | null> {
 	const ids = roles.filter((r): r is string => r !== null);
-	const found = new Map((await q.query("select r.id, r.business, b.entity from role r left join business b on b.id = r.business where r.id = any($1)", [ids])).rows.map((r) => [r.id as string, r]));
+	const found = new Map(
+		(
+			await q.query(
+				"select r.id, r.business, b.entity, r.name = 'director' and $2::text is not null and not exists (select from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool = r.id) as outside from role r left join business b on b.id = r.business where r.id = any($1)",
+				[ids, x.business],
+			)
+		).rows.map((r) => [r.id as string, r]),
+	);
 	for (const id of ids) {
 		const r = found.get(id);
 		if (!r) return refuse("unknown_role", `no role ${id}`);
 		if (r.entity && r.entity !== x.entity) return refuse("entity_mismatch", `role ${id} belongs to ${r.entity}, not ${x.entity}`);
 		if (r.business && r.business !== x.business) return refuse("business_mismatch", `role ${id} is over ${r.business}, so it owns and creates no task ${x.business ? `of ${x.business}` : "outside any business"}`);
+		if (r.outside) return refuse("business_mismatch", `director ${id}'s staffing pool does not hold ${x.business}, so it owns and creates no task of it`);
 	}
 	return null;
 }
