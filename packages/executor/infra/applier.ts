@@ -33,41 +33,45 @@ const terminal = (s: string): s is Terminal => (TERMINAL as readonly string[]).i
 export function azureApplier(cfg: ApplierConfig): Applier & { lookup(call: ApplyCall): Promise<Applied | null> } {
 	const pollMs = cfg.pollMs ?? 15_000;
 	const timeoutMs = cfg.timeoutMs ?? 30 * 60_000;
+	// The deployment's path parameters, from the change's resource id and idempotency key.
 	const params = (call: ApplyCall) => {
 		const m = /^\/subscriptions\/([^/]+)\/resourcegroups\/([^/]+)\//i.exec(call.resource);
 		if (!m) throw new Error(`${call.resource} is not an Azure resource id`);
 		return { subscription: m[1]!, group: m[2]!, deployment: deploymentName(call.idempotency_key) };
 	};
-	const read = async (call: ApplyCall) => {
-		const got = (await cfg.send({ operation: "deployment.get", params: params(call), query: {}, body: null, key: null })) as { id?: unknown; properties?: { provisioningState?: unknown } };
+	type Params = ReturnType<typeof params>;
+	const read = async (p: Params) => {
+		const got = (await cfg.send({ operation: "deployment.get", params: p, query: {}, body: null, key: null })) as { id?: unknown; properties?: { provisioningState?: unknown } };
 		return { id: String(got.id ?? ""), state: String(got.properties?.provisioningState ?? "") };
 	};
-	const finish = async (call: ApplyCall, id: string, state: Terminal): Promise<Applied> => {
-		await cfg.record({ idempotency_key: call.idempotency_key, resource: call.resource, name: params(call).deployment, id, state, at: cfg.clock.now() });
+	const finish = async (call: ApplyCall, p: Params, id: string, state: Terminal): Promise<Applied> => {
+		await cfg.record({ idempotency_key: call.idempotency_key, resource: call.resource, name: p.deployment, id, state, at: cfg.clock.now() });
 		return { receipt: id, outcome: state === "Succeeded" ? "succeeded" : "failed" };
 	};
 	return {
 		async apply(call, recheck) {
+			const p = params(call);
 			const d = cfg.deployment(call);
-			if (!d) return { receipt: `no-template/${params(call).deployment}`, outcome: "failed" };
+			if (!d) return { receipt: `no-template/${p.deployment}`, outcome: "failed" };
 			const refused = await recheck();
 			if (refused) return { outcome: "refused", refused };
-			await cfg.send({ operation: "deployment.put", params: params(call), query: {}, body: { properties: { mode: "Incremental", template: d.template, parameters: d.parameters } }, key: call.idempotency_key });
+			await cfg.send({ operation: "deployment.put", params: p, query: {}, body: { properties: { mode: "Incremental", template: d.template, parameters: d.parameters } }, key: call.idempotency_key });
 			const until = cfg.clock.now() + timeoutMs;
 			for (;;) {
-				const s = await read(call);
-				if (terminal(s.state)) return finish(call, s.id, s.state);
-				if (cfg.clock.now() >= until) throw new Error(`deployment ${params(call).deployment} is still ${s.state || "unknown"} after ${timeoutMs / 60_000} minutes`);
+				const s = await read(p);
+				if (terminal(s.state)) return finish(call, p, s.id, s.state);
+				if (cfg.clock.now() >= until) throw new Error(`deployment ${p.deployment} is still ${s.state || "unknown"} after ${timeoutMs / 60_000} minutes`);
 				await cfg.clock.sleep(pollMs);
 			}
 		},
 		// The change's deployment, if it ended: null while it runs or when no deployment of that name exists.
 		async lookup(call) {
-			const s = await read(call).catch((e: unknown) => {
+			const p = params(call);
+			const s = await read(p).catch((e: unknown) => {
 				if ((e as { status?: number }).status === 404) return null;
 				throw e;
 			});
-			return s && terminal(s.state) ? finish(call, s.id, s.state) : null;
+			return s && terminal(s.state) ? finish(call, p, s.id, s.state) : null;
 		},
 	};
 }

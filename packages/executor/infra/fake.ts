@@ -72,12 +72,11 @@ export class FakeAzure implements Transport {
 	failDeployments = false;
 	private deployment(id: string, r: Request): unknown {
 		const now = this.clock.now();
+		const d = this.deployments.get(id);
 		if (r.method === "PUT") {
-			const d = this.deployments.get(id);
 			this.deployments.set(id, { body: r.body, until: now + this.deployMs, puts: (d?.puts ?? 0) + 1 });
 			return { id, properties: { provisioningState: "Accepted" } };
 		}
-		const d = this.deployments.get(id);
 		if (r.method !== "GET" || !d) throw new ArmError(404, "DeploymentNotFound");
 		return { id, properties: { provisioningState: now < d.until ? "Running" : this.failDeployments ? "Failed" : "Succeeded" } };
 	}

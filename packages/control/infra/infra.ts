@@ -358,7 +358,7 @@ export function infra(cfg: Config) {
 			]);
 			const results = (await c.query("select resource, receipt, outcome from change_result where plan = $1", [p.id])).rows;
 			let state = p.state;
-			if (p.state === "delegated" && done.applied.outcome === "failed") {
+			if (p.state === "delegated" && applied.outcome === "failed") {
 				state = await step(c, p, "fail");
 				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: r.target.resource, receipt: applied.receipt }, r.worker);
 			} else if (p.state === "delegated" && p.body.resources.every((x) => results.some((y) => y.resource === x.id && y.outcome === "succeeded"))) {

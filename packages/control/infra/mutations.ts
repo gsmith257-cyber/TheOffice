@@ -25,7 +25,7 @@ const all: Mutation[] = [
 	{ name: "the issuer needs no infra delegation", file: "infra/infra.ts", from: 'if (!d || d.revoked) return refuse("no_delegation");', to: "" },
 	{ name: "a worker of no business takes a venture's grant", file: "infra/infra.ts", from: 'if (worker.business !== p.body.business) return refuse("not_a_worker");', to: "" },
 	{ name: "an applied plan's grant stays live", file: "infra/infra.ts", from: " and p.state = 'delegated'\", [r.worker, entity]", to: '", [r.worker, entity]' },
-	{ name: "a failed apply leaves the plan delegated", file: "infra/infra.ts", from: 'p.state === "delegated" && done.applied.outcome === "failed"', to: "false" },
+	{ name: "a failed apply leaves the plan delegated", file: "infra/infra.ts", from: 'p.state === "delegated" && applied.outcome === "failed"', to: "false" },
 	{ name: "the record leaves out the executor's result", file: "infra/infra.ts", from: "from change_result where plan = $1 order by resource", to: "from change_result where false and plan = $1 order by resource" },
 	{ name: "a hold or an owner stop leaves the change to the applier", file: "infra/infra.ts", from: 'if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };', to: "" },
 	{ name: "apply checks nothing before the applier", file: "infra/infra.ts", from: 'const stopped = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);\n\t\tif (!stopped.ok) return stopped;\n\t\tif (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };', to: "" },
