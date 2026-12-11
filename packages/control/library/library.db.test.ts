@@ -187,7 +187,7 @@ test("the database refuses each break of the item and reuse rules that control's
 	);
 });
 
-test("G-81: a person's acceptance of a reusable result needs its search record too, and a library rejection files its improvement", async () => {
+test("G-81: a reusable result with no search record is judged `library` before any reviewer, and files its improvement", async () => {
 	const w = await world(s, types.dir);
 	const t = await w.task("compliance.legal_documents", w.biz.biz_a, "compliance");
 	const run = await w.ran(t, "compliance");
