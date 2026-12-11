@@ -124,8 +124,7 @@ card, sit under the entity's research business: one `business` row per entity, w
 Build plan PR-15c. Each specialty files one record, whose shape is its task type's output schema in
 [`task-types/research/`](../../../task-types/research/): `team.ts` reads each schema and validates against it, so the
 schema is the one source, and adds the rules a schema cannot state. Filing needs an active research worker whose hire
-names the task type ([hiring workers](../../../docs/spec/06-agents-and-models.md#hiring-workers)). The Research lead may
-also file idea cards.
+names the task type ([hiring workers](../../../docs/spec/06-agents-and-models.md#hiring-workers)).
 
 | Rule | Enforced by |
 |---|---|
