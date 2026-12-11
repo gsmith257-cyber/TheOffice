@@ -3,6 +3,7 @@
 // rewrite after the last segment passes until the next segment anchors it, and transcripts keep, purge and record reads.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/audit/audit.db.test.ts
 import assert from "node:assert/strict";
+import pg from "pg";
 import { copy, rehashFrom, TAMPERINGS } from "../../spec/audit/cases.ts";
 import { canonical, type Event, segments } from "../../spec/audit/chain.ts";
 import { newId } from "../core/ids.ts";
@@ -15,7 +16,7 @@ import { closePeriod, pair, postEntry } from "../control/ledger/ledger.ts";
 import type { IsoDate } from "../control/ledger/statement.ts";
 import type { LegalEntityId, RoleId } from "../core/ids.ts";
 import { closeArchive, closeArchives } from "./close.ts";
-import { type FeedSource, reconcile } from "./reconcile.ts";
+import { explained, type FeedSource, reconcile } from "./reconcile.ts";
 import { breakName, dbLog, segmentName, verifyAll, writeSegments } from "./trail.ts";
 import { blobTranscripts, CitationRefused, purgeTranscripts, readTranscript, recordCitation, recordHold, recordRelease, transcriptName } from "./transcripts.ts";
 
@@ -268,4 +269,60 @@ test("control's watchdog and the console read a break as open until the chain ve
 	await hold("hold.placed", later);
 	await hold("hold.released", later);
 	assert.deepEqual((await open()).unexplained, [], "the release of a treasury hold placed after it closes the effect");
+});
+
+test("an effect is explained only once the trail also holds a provider.called row for its capability", async () => {
+	// The executor records the call before its execution, so the trail lacks the call only when a row went missing. The
+	// rows go in by hand, past the head, in a transaction that is rolled back.
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		const txn = newId("external_transaction");
+		await c.query("insert into external_transaction (id, entity, provider, provider_ref, amount_cents) values ($1, $2, 'stripe', 'ch_v8', 900)", [txn, s.entity]);
+		await c.query("set local session_replication_role = replica");
+		const row = (seq: number, type: string, payload: unknown) =>
+			c.query(
+				`insert into event (id, chain, seq, type, at, entity, actor, policy_version, payload, prev_hash, hash)
+				values ($1, 'general', $2, $3, now(), $4, 'office_executor', (select id from policy_version where entity = $4), $5, repeat('0', 64), md5($1) || md5($3))`,
+				[newId("event"), seq, type, s.entity, JSON.stringify(payload)],
+			);
+		await row(1_000_001, "action.executed", { transaction: txn, capability: "cap_v8" });
+		const effect = { connector: "processor", provider: "stripe", kind: "charge", ref: "ch_v8", at: new Date().toISOString(), amount_cents: 900 };
+		const db = c as unknown as pg.Pool;
+		assert.deepEqual([...(await explained(db, [effect]))], [], "a transaction and its execution without the call are not the whole story");
+		await row(1_000_002, "provider.called", { capability: "cap_v8", operation: "charges" });
+		assert.deepEqual([...(await explained(db, [effect]))], ["stripe:ch_v8"]);
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+});
+
+async function storedRun(): Promise<string> {
+	const run = newId("agent_run");
+	const w = await blobTranscripts(s.store).open(run);
+	await w.write(`{"type":"result","run":"${run}"}\n`);
+	await w.finish();
+	return run;
+}
+
+test("a read whose transcript.viewed record fails returns no text", async () => {
+	s.clock.now = new Date();
+	const run = await storedRun();
+	const control = s.control;
+	const recordFails = { query: (sql: string, args?: unknown[]) => (sql.includes("'transcript.viewed'") ? Promise.reject(new Error("the record did not commit")) : control.query(sql, args)) } as unknown as pg.Pool;
+	await assert.rejects(readTranscript(recordFails, s.store, s.entity, { role: s.role }, run, "case review"), /the record did not commit/);
+});
+
+test("a transcript with two holds stays held when one is released, and goes once both are", async () => {
+	s.clock.now = new Date();
+	const run = await storedRun();
+	await recordHold(s.control, s.entity, run, "case_c", "cited by an open compliance case");
+	await recordHold(s.control, s.entity, run, "case_d", "an S1 incident");
+	await recordRelease(s.control, s.entity, run, "case_c");
+	s.clock.now = new Date(Date.now() + 31 * 86_400_000);
+	assert.ok(!(await purgeTranscripts(s.ctx, 30, s.clock.now)).purged.includes(run), "case_d still holds it");
+	assert.ok(await s.store.get("runs", transcriptName(run)));
+	await recordRelease(s.control, s.entity, run, "case_d");
+	assert.ok((await purgeTranscripts(s.ctx, 30, s.clock.now)).purged.includes(run));
 });

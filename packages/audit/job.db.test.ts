@@ -12,6 +12,7 @@ import { type Scratch, scratch } from "./fixture.ts";
 import { type AuditPolicy, poolOptions, run, type Task } from "./job.ts";
 import { storedFeed } from "./reconcile.ts";
 import { type BlobStore, fileStore } from "./store.ts";
+import { segmentName } from "./trail.ts";
 import { blobTranscripts, transcriptName } from "./transcripts.ts";
 
 const POLICY: AuditPolicy = { segment_minutes: 15, verify_interval_hours: 24, reconcile_interval_hours: 24, general_retention_days: 365, transcript_retention_days: 30 };
@@ -47,6 +48,21 @@ test("the segments task finishes on the entry's pool when there are new events t
 	assert.ok(Array.isArray(out), String(out));
 	assert.deepEqual(out, [{ type: "audit.segment_written", chain: "general", from_seq: 1, to_seq: 5 }]);
 	assert.deepEqual(await within("segments", new Date()), [{ type: "audit.segment_written", chain: "general", from_seq: 6, to_seq: 6 }], "the next run anchors the job's own record");
+});
+
+test("a segments run that stopped after its blob and before its record leaves a blob the next run records as it is", async () => {
+	await s.events(3);
+	const listed = async () => (await s.store.list("general", "segments/general/")).map((b) => b.name);
+	const before = new Set(await listed());
+	// The run's pool fails every query it sends outside its own connections, as a run stopped before its append would.
+	const stopped = { connect: () => db.connect(), query: async () => Promise.reject(new Error("the run stopped")) } as unknown as pg.Pool;
+	await assert.rejects(run("segments", { db: stopped, store: s.store, entity: s.entity, policy: POLICY, now: new Date() }), /the run stopped/);
+	const left = (await listed()).filter((n) => !before.has(n));
+	assert.equal(left.length, 1, "the stopped run left its blob");
+	await s.events(2);
+	const out = (await within("segments", new Date())) as { chain: string; from_seq: number; to_seq: number }[];
+	assert.deepEqual(out.map((o) => segmentName("general", o.from_seq, o.to_seq)), left, "the next run records the blob it finds, not a new one to the head");
+	assert.deepEqual((await listed()).filter((n) => !before.has(n)), left);
 });
 
 test("a transcript delete the store refuses is printed, one line each, and recorded as nothing", async () => {
@@ -104,7 +120,7 @@ test("reconcile reports a gap for a live connector the executor has never read, 
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture'), ($3, $4, 'Other')", [business, s.entity, otherBusiness, other]);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'probe', 'live'), ($3, $2, 'probe', 'proposed'), ($4, $5, 'probe', 'live')", [live, business, proposed, elsewhere, otherBusiness]);
 	const out = (await within("reconcile", new Date())) as { type: string; connector?: string; gap?: string }[];
-	const mine = out.filter((o) => [live, proposed, elsewhere].includes(o.connector ?? ""));
+	const mine = out.filter((o) => ([live, proposed, elsewhere] as string[]).includes(o.connector ?? ""));
 	assert.deepEqual(mine.map((o) => [o.type, o.connector]), [["audit.feed_gap", live]], JSON.stringify(out));
 	assert.match(mine[0]!.gap!, new RegExp(`has not read ${live}'s effects feed from `));
 });

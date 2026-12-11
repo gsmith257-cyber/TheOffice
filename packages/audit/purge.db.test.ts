@@ -3,11 +3,12 @@
 // verify_chains(), which the unfreeze runs, starts from that checkpoint.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/audit/purge.db.test.ts
 import assert from "node:assert/strict";
+import { canonical } from "../../spec/audit/chain.ts";
 import { auditOpen } from "../control/loop/store.ts";
-import type { LegalEntityId } from "../core/ids.ts";
+import { type LegalEntityId, newId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { refusal, type Scratch, scratch } from "./fixture.ts";
-import { anchoredCheckpoint, purgeGeneral, verifyAll, writeSegments } from "./trail.ts";
+import { anchoredCheckpoint, checkpointName, purgeGeneral, verifyAll, writeSegments } from "./trail.ts";
 
 let s: Scratch;
 before(async () => {
@@ -68,6 +69,56 @@ test("the function refuses a cut that is not a written segment's end, and cannot
 		await s.admin.query(`set role office_owner; ${original}; reset role`);
 	}
 	assert.equal(Number((await s.audit.query("select count(*) as n from chain_checkpoint")).rows[0].n), 0, "the refused purges stored no checkpoint");
+});
+
+// Run `sql` as the audit job inside a transaction that is rolled back, after `setup` statements run as the superuser.
+const asAudit = async (setup: string[], sql: string, args: unknown[]) => {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		for (const q of setup) await c.query(q);
+		await c.query("set local session authorization office_audit");
+		return await c.query(sql, args);
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+};
+
+test("the function refuses a cut whose event no longer has the anchored hash, refuses while writes are frozen, and waits for an append in flight", async () => {
+	const [first] = await segmentEnds();
+	assert.ok(first);
+	const purge = "select purge_general_events($1, $2)";
+	const changed = await refusal(asAudit(["set local session_replication_role = replica", `update event set hash = repeat('b', 64) where chain = 'general' and seq = ${first.to_seq}`, "set local session_replication_role = origin"], purge, [first.to_seq, first.hash]));
+	assert.equal(changed.code, "22023");
+	assert.match(changed.message, /does not have the anchored hash/);
+	const frozen = await refusal(asAudit(["update write_freeze set frozen = true"], purge, [first.to_seq, first.hash]));
+	assert.equal(frozen.code, "55000");
+	assert.match(frozen.message, /writes are frozen/);
+	const inFlight = await s.control.connect();
+	try {
+		await inFlight.query("begin");
+		await inFlight.query("select append_event($1, 'task.created', $2, null, (select id from policy_version where entity = $2), '{}')", [newId("event"), s.entity]);
+		const waited = await refusal(asAudit(["set local lock_timeout = '1s'"], purge, [first.to_seq, first.hash]));
+		assert.equal(waited.code, "55P03", "the purge waits for the general head an append holds");
+	} finally {
+		await inFlight.query("rollback");
+		inFlight.release();
+	}
+	assert.equal(Number((await s.audit.query("select count(*) as n from chain_checkpoint")).rows[0].n), 0, "no refused purge stored a checkpoint");
+});
+
+test("an anchored checkpoint whose seq the database holds with another hash is a checkpoint_mismatch, not a pending purge", async () => {
+	const t = await scratch("pending");
+	try {
+		await t.events(10);
+		await writeSegments(t.ctx);
+		await t.store.create("accounting", checkpointName(5), Buffer.from(canonical({ chain: "general", seq: 5, hash: "c".repeat(64) })));
+		const [, general] = await verifyAll(t.ctx);
+		assert.deepEqual(general?.break, { seq: 5, reason: "checkpoint_mismatch" });
+	} finally {
+		await t.drop();
+	}
 });
 
 test("a purge that would delete an event a foreign key cites fails whole, and verification reads the pending purge as no break", async () => {

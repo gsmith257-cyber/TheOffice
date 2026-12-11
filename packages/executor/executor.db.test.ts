@@ -792,3 +792,16 @@ test("G-71: the executor reads a window of the effects feed through the adapter,
 		await close(audit);
 	}
 });
+
+test("G-71: a window read that builds a call on an operation other than the manifest's effects_feed is refused and sends nothing", async () => {
+	const w = await world();
+	const { ex, fake, clock } = await w.start();
+	// An adapter whose window read asks for a purchase lookup, a read the manifest allows but not its effects feed.
+	Object.assign(fake, { effects: { ...fake.effects, window: () => fake.lookup("k_v9") } });
+	const since = new Date(clock.now() - 3_600_000).toISOString() as Instant;
+	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
+	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: false, reason: "disallowed" });
+	assert.equal(fake.received.length, 0, "nothing reached the provider");
+	const rows = (await s.admin.query("select type from event where entity = $1 and type in ('provider.called', 'effects.read')", [w.entity])).rows;
+	assert.deepEqual(rows, [], "no call and no read was recorded");
+});
