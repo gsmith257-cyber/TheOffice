@@ -67,7 +67,7 @@ const all: Mutation[] = [
 		to: "",
 		also: { from: "\t\treturn {\n\t\t\tok: true,\n\t\t\tvalue: (db?: Db) =>", to: '\t\tif (d.kind === "infra.change" && plan && (await one(pool, "select from change_plan where id = $1", [plan.id]))) return { ok: false, reason: "plan_exists" };\n\t\treturn {\n\t\t\tok: true,\n\t\t\tvalue: (db?: Db) =>' },
 	},
-	{ name: "apply skips treasury's recheck", file: "infra/infra.ts", from: "const checked = await recheckAll(c, q.id, r.at);", to: 'const checked: RecheckResult = "ok";' },
+	{ name: "apply skips treasury's recheck", file: "infra/infra.ts", from: "const checked = await recheckAll(c, q.id, at);", to: 'const checked: RecheckResult = "ok";' },
 	{ name: "a reservation no longer open only defers the change", file: "infra/infra.ts", from: 'if (checked === "unknown_reservation") {', to: "if (false) {" },
 	{ name: "a stale feed fails the plan for good", file: "infra/infra.ts", from: 'if (checked === "unknown_reservation") {', to: 'if (checked !== "ok") {' },
 	{ name: "treasury's recheck judges only the open reservations", file: "infra/infra.ts", from: '"select id from reservation where action_request = $1"', to: "\"select id from reservation where action_request = $1 and state = 'open'\"" },
