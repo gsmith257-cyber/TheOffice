@@ -244,12 +244,15 @@ test("control's watchdog and the console read a break as open until the chain ve
 			c.release();
 		}
 	};
+	// The test makes the accounting events it tampers with, so it passes alone as well as after the tests above.
+	await s.events(3, "reservation.settled");
+	const seq = Number((await s.admin.query("select max(seq) as n from event where chain = 'accounting'")).rows[0].n);
 	await verifyAll(s.ctx);
 	assert.deepEqual((await open()).broken, []);
-	await tamper("update event set payload = payload || '{\"x\": 1}' where chain = 'accounting' and seq = 3");
+	await tamper(`update event set payload = payload || '{"x": 1}' where chain = 'accounting' and seq = ${seq}`);
 	await verifyAll(s.ctx);
-	assert.deepEqual((await open()).broken.map((b) => [b.chain, b.seq, b.reason]), [["accounting", 3, "hash_mismatch"]]);
-	await tamper("update event set payload = payload - 'x' where chain = 'accounting' and seq = 3");
+	assert.deepEqual((await open()).broken.map((b) => [b.chain, b.seq, b.reason]), [["accounting", seq, "hash_mismatch"]]);
+	await tamper(`update event set payload = payload - 'x' where chain = 'accounting' and seq = ${seq}`);
 	await verifyAll(s.ctx);
 	assert.deepEqual((await open()).broken, [], "a later audit.verified closes the break");
 
