@@ -31,15 +31,18 @@ export function world(o: { idleMinutes?: number; vm?: "deallocated" | "running";
 	const parsed = parseManifest(GITLAB_MANIFEST);
 	if (!parsed.ok) throw new Error(parsed.errors.join("; "));
 	const adapter = gitlab({ now: clock.now });
-	const glSend = direct(parsed.value, gl, () => AUTOMATION, adapter.check);
-	const arm = direct(COMPUTE, azure, () => ARM_TOKEN);
+	// The owner stop over the company's tools, which the executor reads before each call.
+	const stop = { on: false };
+	const stopped = () => stop.on;
+	const glSend = direct(parsed.value, gl, { credential: () => AUTOMATION, stopped, check: adapter.check });
+	const arm = direct(COMPUTE, azure, { credential: () => ARM_TOKEN, stopped });
 	const ventures: Venture[] = [];
 	const ci = runners({ gitlab: glSend, arm, ventures: () => ventures });
 	// The backups the executor recorded, as the record port received them.
 	const recorded: Backup[] = [];
 	const record = o.record ?? (async (b: Backup) => void recorded.push(b));
 	const tool = power({ vm: VM, location: "eastus", arm, gitlab: glSend, clock, idleMinutes: o.idleMinutes ?? 30, backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * 60_000 }, record, busy: o.busy ?? ci.busy, lastBackup: o.lastBackup ?? null });
-	return { clock, azure, gl, glSend, arm, ventures, ci, tool, recorded, newVenture: () => newId("business") };
+	return { clock, azure, gl, glSend, arm, stop, stopped, ventures, ci, tool, recorded, newVenture: () => newId("business") };
 }
 
 // The runner job's image: `gitlab-runner run-single` with the venture's runner token takes one job, runs it, and

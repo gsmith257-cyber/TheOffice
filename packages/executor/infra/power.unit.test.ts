@@ -5,8 +5,9 @@ import { test } from "node:test";
 import { Disallowed, requestFor } from "../connector.ts";
 import type { Backup } from "./power.ts";
 import { dispatchPort } from "./runners.ts";
-import { COMPUTE } from "./send.ts";
-import { AUTOMATION, GITLAB_BOOT_MS, world } from "./world.ts";
+import { COMPUTE, direct, OwnerStopped, RELEASES } from "./send.ts";
+import { versionCheck } from "./version.ts";
+import { AUTOMATION, GITLAB_BOOT_MS, jobOf, world } from "./world.ts";
 
 const H = 3_600_000;
 const triggers = (w: ReturnType<typeof world>) => w.recorded.map((b) => `${b.trigger}:${b.ok ? "ok" : "failed"}`);
@@ -288,6 +289,24 @@ test("a backup first deletes the ended backup commands a process before it left,
 	await w.tool.tick();
 	assert.deepEqual(triggers(w), ["stop:ok"], "the VM held 25 commands, so without the sweep this backup could not start");
 	assert.deepEqual([...w.azure.commands.keys()], ["office-backup-running"]);
+});
+
+test("under an owner stop the tool's start, its minute's check, the runner poll, a runner's registration and the version check send nothing (spec 07)", async () => {
+	const w = world({ vm: "running" });
+	w.ventures.push({ business: w.newVenture(), project: 1, job: jobOf("job-a") });
+	const sent: unknown[] = [];
+	const releases = direct(RELEASES, { send: async (r) => void sent.push(r) }, { credential: () => "", stopped: w.stopped });
+	const check = versionCheck({ releases, current: async () => "17.5.2", policy: { max_minor_releases_behind: 2, security_patch_days: 7 }, now: w.clock.now });
+	w.stop.on = true;
+	await assert.rejects(w.tool.tick(), OwnerStopped);
+	await assert.rejects(w.tool.acquire("sandbox-a"), OwnerStopped);
+	await assert.rejects(w.ci.dispatch(), OwnerStopped);
+	await assert.rejects(w.ci.register(w.newVenture(), "runner-a"), OwnerStopped);
+	await assert.rejects(check(), OwnerStopped);
+	assert.deepEqual([w.azure.received.length, w.gl.received.length, sent.length], [0, 0, 0]);
+	w.stop.on = false;
+	await w.tool.tick();
+	assert.equal(w.tool.state(), "running", "once the stop lifts, the check reads the VM again");
 });
 
 test("the compute manifest has no resize: a size change is refused before it is built", () => {

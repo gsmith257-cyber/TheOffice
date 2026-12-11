@@ -58,7 +58,7 @@ const fromVault = async () => {
 	if (problem) throw new Error(problem);
 	return VAULT.secret;
 };
-const send = () => direct(manifest, transport, fromVault, gitlab({ now: () => NOW }).check);
+const send = () => direct(manifest, transport, { credential: fromVault, stopped: () => false, check: gitlab({ now: () => NOW }).check });
 
 test("a token mint goes to the URL urlOf builds, with the vault's secret as GitLab's token header and the body as JSON, once", async () => {
 	seen.length = 0;

@@ -18,7 +18,7 @@ function world(opts: { template?: boolean } = {}) {
 	const clock = virtualClock("2026-12-11T00:00:00.000Z");
 	const azure = new FakeAzure(clock, TOKEN);
 	const recorded: Deployed[] = [];
-	const applier = azureApplier({ send: direct(DEPLOYMENTS, azure, () => TOKEN), clock, deployment: () => (opts.template === false ? null : { template, parameters: { vmSize: { value: call.size } } }), record: async (d) => void recorded.push(d) });
+	const applier = azureApplier({ send: direct(DEPLOYMENTS, azure, { credential: () => TOKEN, stopped: () => false }), clock, deployment: () => (opts.template === false ? null : { template, parameters: { vmSize: { value: call.size } } }), record: async (d) => void recorded.push(d) });
 	const puts = () => azure.received.filter((r) => r.method === "PUT");
 	return { clock, azure, recorded, applier, puts };
 }
