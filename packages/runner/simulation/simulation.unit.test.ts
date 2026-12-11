@@ -177,6 +177,20 @@ test("a setup step that fails, in any pass of the loop or in binding Node's fold
 	}
 });
 
+test("an old root with a mount stacked on it is detached whole, so the run starts and returns what the code returns", async () => {
+	// A host's root can hold mounts stacked on one another. pivot_root's shim stacks one on the old root at /old, inside
+	// the sandbox's own mount namespace, so a single umount of /old would leave the old root and fail the setup.
+	const x: Inputs = { ...EXAMPLE, runs: 2_000, holdbacks: H };
+	const stacked = shimmed({ pivot_root: 'PATH=/usr/bin:/bin:/usr/sbin:/sbin pivot_root "$@" || exit 1\nexec mount -n -t tmpfs -o size=4k tmpfs /old' });
+	try {
+		const out = await runSandboxed(x, 60, stacked);
+		assert.ok(out.ok, JSON.stringify(out));
+		assert.deepEqual(out.result, simulate(x));
+	} finally {
+		rmSync(stacked.dir, { recursive: true, force: true });
+	}
+});
+
 test("the CPU cap is the run's own: about 2 CPU seconds of work stops at a cap of 1 and finishes at a cap of 3", async () => {
 	// 2,500,000 runs of the example take about 1.8 CPU seconds here, whatever the machine's load.
 	const x: Inputs = { ...EXAMPLE, runs: 2_500_000, holdbacks: null };

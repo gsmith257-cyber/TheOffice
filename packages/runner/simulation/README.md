@@ -77,7 +77,9 @@ Each run is a separate process:
 
 Before each run, `sandbox.ts` starts the same wrapper around `node --version`, which builds the same root, Node's folder
 included. If that fails, the run is recorded failed as `sandbox_unavailable`. Each setup step, each pass of the loop over
-`/bin`, `/lib`, `/lib64` and `/sbin` included, must succeed, or the shell exits before Node starts. A kernel setting or an AppArmor rule can turn unprivileged user namespaces off at any time, so
+`/bin`, `/lib`, `/lib64` and `/sbin` included, must succeed, or the shell exits before Node starts. The old root can
+hold mounts stacked on one another, so the shell unmounts `/old` until nothing is mounted there. A unit test stacks a
+mount on it inside the sandbox's own namespace and checks that the run still starts. A kernel setting or an AppArmor rule can turn unprivileged user namespaces off at any time, so
 the runner checks every run rather than once. `sandboxed` is the one path that starts a sandboxed process: a run's
 `child.ts` and the sandbox test's `probe.ts` both take it.
 
