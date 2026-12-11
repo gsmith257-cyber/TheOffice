@@ -11,6 +11,7 @@ import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
 import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
 import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
 import { archive } from "../research/research.ts";
+import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 
 export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" };
@@ -68,12 +69,12 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 		return b.state;
 	}
 	// A role's titles for a move on this venture. A business role acts only for its own venture. The venture's director
-	// is the director whose staffing pool holds it, by the pool query tasks.ts's supervisorOf runs, and the CEO stands in
+	// is the director whose staffing pool holds it, by tasks.ts's lookup that supervisorOf runs, and the CEO stands in
 	// only while the venture is in the CEO pool (docs/spec/04-authority.md).
 	async function titles(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId, role: RoleId): Promise<Title[]> {
 		const r = (
 			await c.query(
-				"select r.name, r.business, b.entity, (select a.pool from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool is not null limit 1) as director from role r left join business b on b.id = r.business where r.id = $1",
+				`select r.name, r.business, b.entity, ${directorOfSql("$2")} as director from role r left join business b on b.id = r.business where r.id = $1`,
 				[role, business],
 			)
 		).rows[0];

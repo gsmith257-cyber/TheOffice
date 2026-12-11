@@ -109,12 +109,16 @@ function recorded(x: { via: string; accepted: boolean; reason: string | null; re
 	return x.via === "schema" ? { via: "schema", accepted: false, reason: x.reason ?? "" } : { via: "check", accepted: x.accepted, reason: x.reason };
 }
 
+// The venture's director, as a scalar subquery for the business that `business` names, or null for a venture in the CEO
+// pool: the one lookup of it, which supervisorOf and packages/control/ventures run.
+export const directorOfSql = (business: string) => `(select a.pool from staffing_allowance a where a.business = ${business} and a.holder = 'venture' and a.pool is not null limit 1)`;
+
 // Where work goes up from a role: the supervisor of the role (cycles.ts supervisor()), in the business the work is for.
 // A venture's director is the role whose staffing pool holds it: the pool its venture rows name, at most one
 // (docs/spec/06-agents-and-models.md#staffing-allowances, C-1). A venture in the CEO pool has none. Work at a cap goes
 // here, and packages/control/accountability reads each GM's director from it.
 export async function supervisorOf(c: pg.ClientBase | pg.Pool, role: string, business: string | null) {
-	const r = (await c.query("select name, (select a.pool from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool is not null limit 1) as director from role where id = $1", [role, business])).rows[0];
+	const r = (await c.query(`select name, ${directorOfSql("$2")} as director from role where id = $1`, [role, business])).rows[0];
 	const title = supervisor(r.name as Owner, r.director !== null);
 	return { title, business, ...(title === "director" ? { role: r.director as string } : {}) };
 }
