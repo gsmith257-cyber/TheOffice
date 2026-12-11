@@ -359,6 +359,8 @@ export function infra(cfg: Config) {
 		for (const { id } of open.rows) {
 			const o = await t.release({ key: `${plan}/free/${id}`, reservation: id, at });
 			if (o.kind === "rejected") return { ok: false, reason: "treasury_rejected", treasury: o.reason };
+			// A key treasury has seen whose reservation is still open is a release it refused before: still refused.
+			if (o.kind === "duplicate" && (await one(pool, "select from reservation where id = $1 and state = 'open'", [id]))) return { ok: false, reason: "treasury_rejected", treasury: "refused_before" };
 		}
 		return { ok: true, value: null };
 	}

@@ -14,7 +14,7 @@
 | `run.ts` | one run, start to finish |
 | `sandbox.ts` | the managed settings that install the sandbox hooks |
 | `eval.ts` | the evaluation runner of G-36 |
-| `feed.ts` | the processor backfill's schedule in the feed cycle |
+| `feed.ts` | the processor backfill's schedule in the feed cycle, which the loop runs as `processor.backfill` |
 | `fake-cli.ts` | a fake `claude` and `codex` for the tests. No test starts a real CLI or uses an account. |
 | `perf.ts` | the Perf item: overhead per tool call |
 | `scheduler/schedule.ts` | PR-12b's scheduler round: the queue by priority class and deadline, each item placed by `usage.ts`, P3 only late in an account's week |
@@ -32,7 +32,7 @@ Each run's MCP server is `packages/control/tools/mcp.ts`, started with the run's
 
 ## The feed cycle
 
-`feedCycle` runs in the executor's process, as `office_executor`, because the backfill reads Stripe through the executor's `call`. For each live processor connector it runs `backfill` from a day before the last cycle's backfill finished, or Stripe's 30 days for the first, and once for each lifted owner stop that covered the connector's business, from the stop's start. A finished backfill leaves a `backfill_run` row. A refused one leaves none, so the next cycle runs it again. `feedCycle` exists and its tests run it, but nothing calls it yet: PR-09a's loop calls it once that loop runs the feed cycle on each bank feed sync.
+`feedCycle` runs in the executor's process, as `office_executor`, because the backfill reads Stripe through the executor's `call`. For each live processor connector it runs `backfill` from a day before the last cycle's backfill finished, or Stripe's 30 days for the first, and once for each lifted owner stop that covered the connector's business, from the stop's start. A finished backfill leaves a `backfill_run` row. A refused one leaves none, so the next cycle runs it again. Each cycle covers one entity's connectors, since the loop runs one per entity: the operating loop's daily `processor.backfill` [cycle](../../docs/spec/14-operating-loop.md#cycles), whose `backfillProcessors` in `packages/control/loop/store.ts` records the run as `office_control` and calls `feedCycle` through the executor entry's port, `processorBackfill` in [`packages/executor/entry.ts`](../executor/entry.ts). A cycle that throws records no run, so the watchdog records it missed at 07:00 and alerts the Platform lead. A second run of a day that completed calls nothing. `feed.db.test.ts` runs the cycle through the port against the fake Stripe.
 
 ## Commands
 

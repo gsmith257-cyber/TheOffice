@@ -58,7 +58,7 @@ after(async () => {
 	await s.drop();
 });
 
-async function world() {
+async function world(tz = "UTC") {
 	const salesClock = { t: SALE_AT };
 	const fake = new FakeStripe(SECRET, () => salesClock.t);
 	const clock = virtualClock(new Date(Date.parse(T1) + 1000).toISOString());
@@ -66,7 +66,7 @@ async function world() {
 	clients.push(w.db);
 	// Compliance acts as itself: policy's automatic case work runs under the compliance role. The owner records the
 	// human decision on a referred case.
-	const cx = { entity: w.entity, policyVersion: w.ctx.policyVersion, role: w.role.compliance };
+	const cx = { entity: w.entity, policyVersion: w.ctx.policyVersion, role: w.role.compliance, tz };
 	const ox = { ...cx, role: w.role.owner };
 	const task = (await s.admin.query("select id from task where business = $1", [w.business])).rows[0]?.id as TaskId;
 	return { ...w, fake, cx, ox, task };
@@ -179,6 +179,21 @@ test("Result in production: checkout also needs counsel's confirmation of every 
 	assert.equal(decisions, 2);
 	assert.equal((await events(w, "case.decided", (await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_4", T1)).case)).length, 3, "the refused run decided nothing");
 });
+
+// A review date is a local day in the loop's time zone, which reopenDue reads as a local day too. Each run is on 1
+// January local: 2 January in UTC in New York and Los Angeles, 31 December in UTC in Tokyo.
+for (const [tz, hm, at] of [
+	["America/New_York", "22:30", "2027-01-02T03:30:00.000Z"],
+	["America/Los_Angeles", "20:00", "2027-01-02T04:00:00.000Z"],
+	["Asia/Tokyo", "08:00", "2026-12-31T23:00:00.000Z"],
+] as const)
+	test(`G-49: a gate run at ${hm} on 1 January in ${tz} sets the launch case's review date 30 local days on, 31 January`, async () => {
+		const w = await world(tz);
+		const run = await runLaunchGate(s.control, w.cx, w.receiver, onceOf(w), "rehearsal_1", at as Instant);
+		const [decided] = await events(w, "case.decided", run.case);
+		assert.equal(decided.review_on, "2027-01-31");
+		assert.equal((await s.admin.query("select review_on::text as d from compliance_case where id = $1", [run.case])).rows[0].d, "2027-01-31");
+	});
 
 test("G-49: a pass stands for the playbook versions it ran under, and until the launch case reopens at its review date", async () => {
 	const w = await world();
@@ -577,6 +592,7 @@ test("G-48: a decided case reopens at its review date and when a source it cites
 	await decideByCounsel(w, citing.case, "allow", [], "2027-06-01");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-06T23:59:59.000Z" as Instant, "2027-01-06", []), []);
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", []), [dated.case]);
+	assert.deepEqual((await events(w, "case.reopened", dated.case)).map((e) => e.reason), ["review_date"], "reopened on its review date");
 	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
 	assert.deepEqual((await activeHolds(dated.case)).map((h) => h.kind), ["mail.send"], "the reopened case holds its action again");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", ["cfr-16-316.2p"]), [], "a source it does not cite");

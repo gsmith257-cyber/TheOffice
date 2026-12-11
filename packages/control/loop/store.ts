@@ -37,6 +37,10 @@ type Pending = { type: string; business: string | null; payload: object };
 
 export type Recorded = { ok: true; run: CycleRunId; state: "completed" | "missed" } | { ok: false; reason: "unknown_cycle" | "already_recorded" };
 
+// The processor.backfill cycle's port: PR-12's feedCycle, which runs in the executor's process as office_executor
+// because each backfill reads Stripe through the executor's `call`. It returns each backfill it ran.
+export type ProcessorBackfill = () => Promise<readonly object[]>;
+
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
 const CLOSED = ["commercially_closed", "financially_closed"];
@@ -136,9 +140,12 @@ export function loop(cfg: LoopConfig) {
 		return r;
 	}
 
-	// One run end to end: started, its body, then its output. A body that throws records nothing, so the watchdog
-	// records the run missed at its deadline.
+	// One run end to end: started, its body, then its output. A run already recorded completed does nothing, so a second
+	// run of the same planned time calls no body. A body that throws records nothing, so the watchdog records the run
+	// missed at its deadline.
 	async function run(name: string, business: string | null, planned: Instant, body: () => Promise<unknown>, now: () => Instant): Promise<Recorded> {
+		const done = await pool.query("select from cycle_run where entity = $1 and loop = $2 and business is not distinct from $3::text and planned_at = $4 and state = 'completed'", [entity, name, business, planned]);
+		if (done.rowCount) return { ok: false, reason: "already_recorded" };
 		const started = now();
 		await start(name, business, planned, started);
 		const output = await body();
@@ -185,6 +192,9 @@ export function loop(cfg: LoopConfig) {
 			},
 			() => at,
 		);
+	// PR-12's processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
+	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
+	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
@@ -331,7 +341,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;
