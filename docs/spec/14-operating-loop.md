@@ -191,19 +191,21 @@ A follow-up closes only through a typed action. A comment alone closes nothing.
 | recovery plan | for an objective at risk: the cause, the actions with owners and dates, and a new forecast. The role above must accept it. |
 | escalate | hand the work up with the reason the role cannot fix it |
 
-After an action, the next watchdog pass checks the item again. The follow-up closes when the condition clears, and otherwise stays open until the action's own deadline.
+After an action, the next watchdog pass checks the item again. The follow-up closes when the condition clears, and otherwise stays open until the action's own deadline. That deadline is the new deadline for `extend`, the key result's deadline for an accepted recovery plan, and the follow-up's due time counted from the action for the others. A follow-up whose condition clears with no action stays open: its holder records the action that cleared it, or the follow-up climbs at its due time. Only the holder and the role above act on a follow-up. `control` records each action with its `followup.acted` event, and the database makes `assign`'s and `extend`'s moves on the task.
+
+A task's progress is its claim, a wait, and its runs starting or finishing. Its lease is the one its latest claim recorded, and a claim that recorded none is judged by its deadline alone. A task opened before priority classes existed counts as P2.
 
 ### When the accountable role does not act
 
 - A follow-up is due 1 hour after it opens for P0 work, 24 hours for P1, 48 hours for P2, and 96 hours for P3. Objectives count as P2.
 - A follow-up past its due time with no action moves to the role above, with a fresh due time. The role above now acts on the work and on the manager: it assigns help, approves more allowance, takes the work over, or changes the plan.
 - A third follow-up on the same item within 7 days opens one level up from the start, because the manager's fixes are not holding.
-- When a follow-up at the CEO goes unanswered, it reaches the owner: at once for P0 work, otherwise in the weekly batch.
+- When a follow-up at the CEO goes unanswered, it reaches the owner: at once for P0 work, otherwise in the weekly batch. It opens an owner exception, due within the P0 follow-up hour for P0 work and within 7 days otherwise, and climbs no further.
 - The weekly capital review lists every follow-up that reached the CEO and every objective at risk.
 
 ### Managing the managers
 
-Each manager has a record: follow-ups received, acted on in time, escalated and repeated, and the hit rate of its objectives. The role above sees it on the board. When more than `accountability.manager_review_lapses_per_month` of a manager's follow-ups pass their due time in a month, 3 at launch, the role above must review that manager. It can change the manager's playbook through the improvement loop, narrow its scope, or replace the role instance.
+Each manager has a record: follow-ups received, acted on in time, escalated and repeated, and the hit rate of its objectives. The role above sees it on the board. When more than `accountability.manager_review_lapses_per_month` of a manager's follow-ups pass their due time in a month, 3 at launch, the role above must review that manager. It can change the manager's playbook through the improvement loop, narrow its scope, or replace the role instance. The month is the control plane's. The lapse past the limit opens one review: a `ceo.review_manager` or `director.review_manager` task, company work of no business due in 7 days, and for the CEO an owner exception.
 
 Escalating within the due time counts as acting. Only letting a follow-up pass its due time counts against a manager, so a role is never penalized for raising a real problem.
 
