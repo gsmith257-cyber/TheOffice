@@ -44,8 +44,8 @@ A run fails with one of these:
 
 | Failure | When |
 |---|---|
-| `sandbox_unavailable` | the host refused the sandbox's namespaces, checked before each run. The run never starts unsandboxed. |
-| `cpu_cap` | the process reached the run's CPU cap, and the kernel stopped it: the shell exits 128 plus SIGXCPU, or 128 plus SIGKILL after at least the cap plus one second of wall time |
+| `sandbox_unavailable` | the host could not build the sandbox, checked before each run with the run's own setup. The run never starts unsandboxed. |
+| `cpu_cap` | the process reached the run's CPU cap, and the kernel stopped it: the shell exits 128 plus SIGXCPU, or 128 plus SIGKILL after the process used at least the cap in CPU time, as the shell's `times` reads it |
 | `wall_cap` | the process ran past twice its CPU cap plus 10 seconds of wall time |
 | `crashed` | the process exited with an error, killed itself, or ran out of its 256 MiB heap or 512 MiB data limit |
 | `bad_output` | the output is over 1 MiB, or is not JSON holding a result, with every field a finite number, and its CPU time |
@@ -70,12 +70,14 @@ Each run is a separate process:
   namespace's first process and runs Node as its child, since the first process of a process-id namespace ignores
   SIGXCPU.
 - `node --permission --allow-fs-read=/run/sim --no-experimental-sqlite`: Node's permission model refuses every file
-  write, every read outside this folder, child processes and workers. It does not cover `node:sqlite`, so that module
-  is not loaded.
+  write, every read by a path outside this folder, child processes and workers. It does not cover `node:sqlite`, so
+  that module is not loaded. It checks the path only, and Node follows a symlink inside this folder. In the new root
+  such a link can reach only `/usr` and Node's folder, and placing one takes write access to the checkout.
 - The environment holds only `PATH`, and the process starts in `/run/sim`.
 
-Before each run, `sandbox.ts` starts the same wrapper around `true`. If that fails, the run is recorded failed as
-`sandbox_unavailable`. A kernel setting or an AppArmor rule can turn unprivileged user namespaces off at any time, so
+Before each run, `sandbox.ts` starts the same wrapper around `node --version`, which builds the same root, Node's folder
+included. If that fails, the run is recorded failed as `sandbox_unavailable`. Each setup step, each pass of the loop over
+`/bin`, `/lib`, `/lib64` and `/sbin` included, must succeed, or the shell exits before Node starts. A kernel setting or an AppArmor rule can turn unprivileged user namespaces off at any time, so
 the runner checks every run rather than once. `sandboxed` is the one path that starts a sandboxed process: a run's
 `child.ts` and the sandbox test's `probe.ts` both take it.
 

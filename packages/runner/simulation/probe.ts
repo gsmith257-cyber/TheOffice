@@ -11,10 +11,15 @@ import { connect, createServer } from "node:net";
 
 const [port, sockets, pid, listens] = process.argv.slice(2);
 // Block mode waits for at most a minute, then exits 3, so a missing wall-clock stop fails the test that runs it. Kill
-// mode sends itself SIGKILL, and alloc mode holds 1 GiB of buffers outside the heap, then exits.
+// mode sends itself SIGKILL after the milliseconds given, and alloc mode holds 1 GiB of buffers outside the heap, then
+// exits. Spin mode ignores SIGXCPU and makes garbage without end, so the collector's threads add CPU time beside its
+// own and only the kernel's SIGKILL stops it.
 if (port === "block") setTimeout(() => process.exit(3), 60_000);
-else if (port === "kill") process.kill(process.pid, "SIGKILL");
-else if (port === "alloc") {
+else if (port === "kill") setTimeout(() => process.kill(process.pid, "SIGKILL"), Number(process.argv[3] ?? 0));
+else if (port === "spin") {
+	process.on("SIGXCPU", () => {});
+	for (let held: object[] = []; ; held = []) for (let i = 0; i < 100_000; i++) held.push({ i });
+} else if (port === "alloc") {
 	const held: Buffer[] = [];
 	for (let i = 0; i < 1024; i++) held.push(Buffer.alloc(1 << 20, 1));
 	process.stdout.write(`held ${held.length} MiB`);

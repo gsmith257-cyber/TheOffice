@@ -6,10 +6,10 @@
 //   node --test packages/runner/simulation/simulation.unit.test.ts
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { availableParallelism, homedir, loadavg } from "node:os";
-import { join } from "node:path";
+import { availableParallelism, homedir, loadavg, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { type Inputs as ReferenceInputs, simulate as reference } from "../../../spec/research/simulate.ts";
@@ -139,9 +139,40 @@ test("Unit: a run past its CPU cap is stopped by the kernel and reported cpu_cap
 	assert.ok(Date.now() - started < 12_000, `${Date.now() - started} ms`);
 });
 
-test("a process that kills itself, or holds 1 GiB, is a crash: SIGKILL reads cpu_cap only after the cap plus a second of wall time", async () => {
-	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["kill"], "", 1)), { ok: false, failure: "crashed" });
+test("a SIGKILL reads cpu_cap only when the process used its CPU cap: the kernel's is, and a process's own or 1 GiB is a crash", async () => {
+	// The kernel's SIGKILL, one CPU second past the cap, for a process that ignores SIGXCPU. The collector's threads add
+	// CPU time beside its own, so it gets there in less wall time than CPU time.
+	const spun = await sandboxed("probe.ts", ["spin"], "", 1);
+	assert.deepEqual(failureOf(spun), { ok: false, failure: "cpu_cap" });
+	assert.match(spun.ok ? "" : spun.detail, /exit 137 /);
+	// Its own, with almost no CPU time but more wall time than the cap plus a second.
+	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["kill", "2500"], "", 1)), { ok: false, failure: "crashed" });
 	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["alloc"], "", 5)), { ok: false, failure: "crashed" });
+});
+
+// An unshare that runs the real one with `shims` first on PATH, so that one step of the sandbox's setup fails as it
+// might on another host. Each shim is a shell script that fails or runs the real command.
+function shimmed(shims: Record<string, string>): { unshare: string; dir: string } {
+	const dir = mkdtempSync(join(tmpdir(), "theoffice-sandbox-shim-"));
+	mkdirSync(join(dir, "bin"));
+	for (const [name, body] of Object.entries(shims)) writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\nPATH=/usr/bin:/bin:/usr/sbin:/sbin exec ${name} "$@"\n`, { mode: 0o755 });
+	writeFileSync(join(dir, "unshare"), `#!/bin/sh\nPATH=${join(dir, "bin")}:$PATH exec unshare "$@"\n`, { mode: 0o755 });
+	return { unshare: join(dir, "unshare"), dir };
+}
+
+test("a setup step that fails, in any pass of the loop or in binding Node's folder, fails the run closed as sandbox_unavailable", async (t) => {
+	const x: Inputs = { ...EXAMPLE, runs: 2_000, holdbacks: H };
+	// The loop's first pass, /bin, fails whether the host has it as a link or a folder; the passes after it succeed.
+	const loop = shimmed(Object.fromEntries(["ln", "mkdir"].map((c) => [c, 'for a; do last=$a; done; [ "$last" = bin ] && exit 1'])));
+	const node = dirname(process.execPath);
+	const bind = shimmed({ mount: `for a; do [ "$a" = "${node}" ] && exit 32; done` });
+	try {
+		assert.deepEqual(failureOf(await runSandboxed(x, 60, loop)), { ok: false, failure: "sandbox_unavailable" });
+		if (node.startsWith("/usr/")) return t.skip("Node's folder is under /usr, which every setup binds");
+		assert.deepEqual(failureOf(await runSandboxed(x, 60, bind)), { ok: false, failure: "sandbox_unavailable" });
+	} finally {
+		for (const s of [loop, bind]) rmSync(s.dir, { recursive: true, force: true });
+	}
 });
 
 test("the CPU cap is the run's own: about 2 CPU seconds of work stops at a cap of 1 and finishes at a cap of 3", async () => {
@@ -193,7 +224,9 @@ test("the sandbox closes the network, Unix sockets, other processes, node:sqlite
 	const args = [String((server.address() as { port: number }).port), dirs.map((d) => join(d, "probe.sock")).join(","), String(sleeper.pid), listens.join(",")];
 	const all = (v: string) => dirs.map(() => v);
 	try {
-		// The same probe outside the sandbox reaches each of them, so the sandbox is what closes them.
+		// The same probe outside the sandbox reaches each of them, so the sandbox is what closes them. A run of this test
+		// that was killed can leave its own socket behind.
+		rmSync(own, { force: true });
 		const child = spawn(process.execPath, [fileURLToPath(new URL("probe.ts", import.meta.url)), ...args], { cwd: fileURLToPath(new URL(".", import.meta.url)), stdio: ["ignore", "pipe", "ignore"] });
 		let out = "";
 		child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
