@@ -1,0 +1,47 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a used tool renews at the same price",
+			"input": {
+				"subscription": "sub_01JF6Q3M8V0000000000000001",
+				"reason": "renewal",
+				"deadline": "2027-01-11"
+			},
+			"output": {
+				"subscription": "sub_01JF6Q3M8V0000000000000001",
+				"recommendation": "renew",
+				"reason": "Used on 27 of the last 30 days by the digest job. $29 a month is the lowest plan that covers 10,000 calls, and no vendor in the registry offers the data."
+			},
+			"accepted": true
+		},
+		{
+			"name": "an idle seat is cancelled",
+			"input": {
+				"subscription": "sub_01JF6Q3M8V0000000000000002",
+				"reason": "idle",
+				"deadline": "2027-01-11"
+			},
+			"output": {
+				"subscription": "sub_01JF6Q3M8V0000000000000002",
+				"recommendation": "cancel",
+				"reason": "No connector call and no vendor-reported use in 30 days. Cancelling saves $12 a month; the billing page cancels with no notice period."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a note about another subscription",
+			"input": {
+				"subscription": "sub_01JF6Q3M8V0000000000000001",
+				"reason": "renewal",
+				"deadline": "2027-01-11"
+			},
+			"output": {
+				"subscription": "sub_01JF6Q3M8V0000000000000003",
+				"recommendation": "renew",
+				"reason": "Renew it."
+			},
+			"accepted": false
+		}
+	]
+}

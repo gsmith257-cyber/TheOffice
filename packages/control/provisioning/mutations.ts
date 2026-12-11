@@ -1,0 +1,103 @@
+// Plant one PR-12g defect at a time (G-74 to G-76) in a copy of the packages, specs and task types the tests read, and
+// check that this package's tests fail: the pure ones in packages/core/provisioning and the database ones here.
+// Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/provisioning/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+// The file is a path from the repository root.
+type Mutation = { name: string; file: string; from: string; to: string };
+const CONTROL = "packages/control/provisioning/provisioning.ts";
+const PLAN = "packages/core/provisioning/plan.ts";
+const SUBS = "packages/core/provisioning/subscription.ts";
+
+const all: Mutation[] = [
+	// Unit: each broken plan is refused with the model's code.
+	{ name: "a broken plan is accepted", file: CONTROL, from: "if (problems.length) return refuse(problems[0]!.code, { problems });", to: "" },
+	{ name: "a refusal names a code of its own", file: CONTROL, from: "return refuse(problems[0]!.code, { problems });", to: 'return refuse("invalid_plan", { problems });' },
+	{ name: "a tool may renew with nobody deciding", file: PLAN, from: 'problems.push({ step: s.id, code: "renew_not_allowed" });', to: 'problems.push({ step: s.id, code: "invalid_amount" });' },
+	// Result: change plans at the board, two owner exceptions in one batch, subscriptions in the register.
+	{ name: "a change step starts at another price than its plan's", file: CONTROL, from: 'if (!sameCost(def, r.body.cost.terms) || r.body.business !== p.business) return refuse("step_mismatch");', to: "" },	{ name: "owner exceptions open one at a time", file: CONTROL, from: "for (const id of next.exceptions) await openException(", to: "for (const id of next.exceptions.slice(0, 1)) await openException(" },
+	{ name: "an owner exception opens before the others are ready", file: PLAN, from: "const batch = owner.every((s) => ready.includes(s)) ? owner.map((s) => s.id) : [];", to: "const batch = owner.filter((s) => ready.includes(s)).map((s) => s.id);" },
+	{ name: "a reserved change plan registers no subscription", file: CONTROL, from: "if (sub && !s.subscription) await register(c, p, s, sub, r.at);\n\t\t\t\t\tif (plan === \"applied\")", to: "if (plan === \"applied\")" },
+	{ name: "the register records no item kind's renewal rule", file: CONTROL, from: "itemKind(step), step.on_no_decision ?? \"cancel\", p.id,", to: "itemKind(step), \"cancel\", p.id," },
+	// Unit: a card charge that matches no active subscription opens a suspense item.
+	{ name: "a charge for a cancelled subscription's last month opens suspense", file: "packages/control/ledger/ledger.ts", from: "s.state in ('active', 'renewal_due')\n", to: "s.state in ('active', 'renewal_due') and false\n" },
+	{ name: "a charge past a cancelled subscription's end settles", file: "packages/control/ledger/ledger.ts", from: "< s.ends_on))))`", to: "< s.ends_on + 10000))))`" },
+	// Unit: an undecided review follows on_no_decision at the notice deadline.
+	{ name: "on_no_decision is ignored", file: SUBS, from: 'trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });', to: 'trigger: "deadline_cancel" });' },
+	{ name: "the undecided review waits a day past its deadline", file: SUBS, from: 'if (s.state === "renewal_due" && today >= deadline)', to: 'if (s.state === "renewal_due" && today > deadline)' },
+	{ name: "the review opens a day late", file: SUBS, from: "daysBetween(today, deadline) <= limits.renewal_review_days)", to: "daysBetween(today, deadline) < limits.renewal_review_days)" },
+	{ name: "the review task goes to the role above", file: CONTROL, from: "business: s.business, owner: s.owner_role, creator: null,", to: "business: s.business, owner: (await c.query(\"select id from role where name = 'director'\")).rows[0].id, creator: null," },
+	// Unit: a subscription idle for idle_days_before_cancel opens a cancel task.
+	{ name: "the idle check is off by a day", file: SUBS, from: "daysBetween(s.last_used_on, today) >= limits.idle_days_before_cancel)", to: "daysBetween(s.last_used_on, today) > limits.idle_days_before_cancel)" },
+	{ name: "an open cancel task gets a second one", file: SUBS, from: "&& !s.cancel_task_open && daysBetween", to: "&& daysBetween" },
+	// Teardown: reverse order, the dispute window.
+	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },
+	{ name: "teardown ignores the dispute window", file: CONTROL, from: "if (!nothing && def.after_dispute_window && waiting) {", to: "if (false) {" },
+	{ name: "teardown starts while the venture runs", file: CONTROL, from: ')).rows[0]?.state !== "winding_down") return refuse("not_winding_down");', to: ')).rows[0]?.state === "never") return refuse("not_winding_down");' },
+];
+
+// The packages the tests import, with each package's node_modules linked to the original, and the files they read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-provisioning-mutant-"));
+	for (const p of ["core", "db", "control", "runner", "console"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	for (const d of ["spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<string | null> {
+	const failed: string[] = [];
+	for (const [rel, files] of [["packages/core/provisioning", ["provisioning.test.ts"]], ["packages/control/provisioning", ["provisioning.db.test.ts"]]] as const) {
+		try {
+			await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...files], { cwd: join(dir, rel), env: process.env, maxBuffer: 1 << 26 });
+		} catch (err) {
+			const out = String((err as { stdout?: string }).stdout ?? err);
+			const names = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]!);
+			failed.push(...(names.length ? names : [`${rel} failed`]));
+		}
+	}
+	return failed.length ? failed.join("; ") : null;
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	const source = readFileSync(join(repo, m.file), "utf8");
+	const count = source.split(m.from).length - 1;
+	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, m.file), source.replace(m.from, () => m.to));
+		const failed = await suite(dir);
+		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+const baseline = copy();
+const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
+const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

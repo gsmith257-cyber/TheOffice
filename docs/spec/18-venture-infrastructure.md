@@ -55,6 +55,8 @@ The rules `control` checks, which `checkPlan` implements:
 
 The example plan commits $110.58 at the horizon. Two owner exceptions take 25 minutes: the support mailbox and the data provider's account.
 
+`control` runs these same checks, imported from `spec/provisioning/plan.ts`, and refuses a plan with the first problem's code. It also refuses `renew_not_allowed`: a step may set `on_no_decision` to renew only when it creates hosting, a domain or a mailbox. A step may also give the vendor's `notice_days` and mark itself `after_dispute_window` for the teardown. An accepted plan opens all its owner exceptions in one transaction, once every one of them is ready, so they reach the owner in one weekly batch. A change plan step starts only through a change plan at its step's price, which goes to the [review board](16-objectives-and-delivery.md#infrastructure-changes), and a purchase step only through a purchase request at its step's price.
+
 ## The standard stack
 
 | Need | Default | Path |
@@ -143,8 +145,8 @@ Every recurring charge and every license is a subscription (`sub_`). Each record
 
 | From | Trigger | To |
 |---|---|---|
-| none | its purchase settles, or its account is verified | `active` |
-| `active` | `provisioning.renewal_review_days` before the renewal | `renewal_due`, with a review task for the accountable role |
+| none | treasury reserves its purchase or its change plan's cost, in the same transaction (G-75) | `active` |
+| `active` | `provisioning.renewal_review_days` before the notice deadline, which is the renewal date when the vendor asks no notice | `renewal_due`, with a review task for the accountable role, due at the deadline |
 | `renewal_due` | the role decides to renew | `active`, with the next term reserved |
 | `renewal_due` | the role decides to cancel, or the notice deadline passes and `on_no_decision` is cancel | `cancelled`, ending at the term's end |
 | `renewal_due` | the notice deadline passes and `on_no_decision` is renew | `active`, with a follow-up to the role above |
@@ -153,7 +155,9 @@ Every recurring charge and every license is a subscription (`sub_`). Each record
 
 The rules:
 
-- No recurring charge runs without a subscription record. A card charge that matches no active subscription goes to suspense, which blocks new reservations until the Controller resolves it. See [feed freshness](05-treasury.md#feed-freshness).
+- No recurring charge runs without a subscription record. A card charge that matches no active subscription goes to suspense, which blocks new reservations until the Controller resolves it. See [feed freshness](05-treasury.md#feed-freshness). The ledger matches a charge to a subscription's first open month, by amount, merchant and the day of its receipt plus one month for each later month, and offers that month only while the subscription is `active` or `renewal_due`, or `cancelled` with the month's day before its term's end. So a charge for an ended subscription, or for a month past a cancelled one's end, goes to suspense even when treasury still holds a reservation for it.
+- The provisioning step that created a subscription fills in its register fields once, from the plan's step: vendor, plan, unit price, cancellation, notice days, data classes, terms case, item kind and `on_no_decision`, which defaults to cancel. A database trigger allows only the moves in the table above and keeps those fields as first written.
+- `control` runs the daily review as the `subscription.daily_review` cycle: it opens review tasks (`procurement.subscription_review`), applies `on_no_decision` on the deadline day, ends cancelled subscriptions at their term's end, releases the reservations past that end, and opens cancel tasks for idle subscriptions.
 - An undecided renewal review is a follow-up, and it climbs the [accountability chain](14-operating-loop.md#accountability) like any other.
 - A subscription unused for `provisioning.idle_days_before_cancel`, 30 at launch, opens a cancel task for its role. Usage comes from the vendor's API where it reports usage, and otherwise from the connector's calls.
 - Compliance reviews each license's terms before its purchase. A per-person seat that several agents share breaks most terms of that kind. An agent may use a license only when its terms allow automated use or name the company as the licensee. Assets shipped in a product also need the right to redistribute.
@@ -171,6 +175,8 @@ When a venture moves to `winding_down`, the GM runs the plan's teardown in rever
 5. Archive the brand kit, the designs and any reusable code in the [company library](19-company-library.md#brands). They are company property and are never deleted.
 
 Gate G-43 already refuses to close a venture with a live subscription or connector.
+
+`control` runs the teardown from the plan it accepted, and refuses it while the venture is not `winding_down`. A step comes down only once every step that needs it is down. A step that created nothing, because it never started or its change plan never applied, is down at once. A step marked `after_dispute_window` waits for the window. Otherwise its subscription is cancelled, a change plan step's resources leave through a removal plan that goes to the review board like any other, and any other step's teardown is its role's act, which the role reports. Each run changes only what moved since the last.
 
 ## Who does what
 

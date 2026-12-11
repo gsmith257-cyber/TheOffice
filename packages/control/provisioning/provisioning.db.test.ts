@@ -1,0 +1,386 @@
+// Build plan PR-12g, gates G-74 to G-76, on Postgres. Each run creates its own database and drops it.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/provisioning/provisioning.db.test.ts
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "../../db/db-test.ts";
+import type { DecisionOutcome } from "../../core/authority/decision.ts";
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { parseBoardPolicy } from "../../core/infra/board.ts";
+import type { Applier } from "../../core/infra/grant.ts";
+import { type ChangePlanBody, parsePlan, parseResourceId, type ResourceId } from "../../core/infra/plan.ts";
+import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
+import { type Instant, type VendorKey } from "../../core/treasury/keys.ts";
+import { BROKEN } from "../../../spec/provisioning/broken.ts";
+import { checkPlan } from "../../../spec/provisioning/plan.ts";
+import { reads } from "../../console/read.ts";
+import { authority } from "../authority/authority.ts";
+import { infra } from "../infra/infra.ts";
+import { importStatement, openSuspense } from "../ledger/ledger.ts";
+import type { LineKey } from "../ledger/statement.ts";
+import { loop } from "../loop/store.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { taskControl } from "../tasks/tasks.ts";
+import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
+import { openTreasury, treasury } from "../treasury/treasury.ts";
+import { provisioning, REVIEW_TASK_TYPE } from "./provisioning.ts";
+
+const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"));
+const operating = read("spec/policy/operating.launch.json");
+const horizon = read("spec/treasury/policy.launch.json").forecast_horizon_months;
+const limits = { forecast_horizon_months: horizon, ...operating.provisioning };
+const example = read("spec/provisioning/example.json");
+const gitlab = read("spec/provisioning/company-gitlab.json");
+const board = ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseBoardPolicy(operating.review_board));
+const owner = generateKeyPairSync("ed25519");
+const signing = generateKeyPairSync("ed25519");
+
+let s: Scratch;
+before(async () => {
+	s = await scratch("provisioning");
+});
+after(async () => {
+	await s.drop();
+});
+
+// Monday 3 August 2026, UTC: far enough back that the bank lines below are past by the database clock.
+const T0 = "2026-08-03T00:00:00.000Z" as Instant;
+const T1 = hoursAfter(T0, 1);
+const WEEK = hoursAfter(T0, 24 * 7);
+const dayAt = (day: string) => `${day}T00:00:00.000Z` as Instant;
+const approve = (): DecisionOutcome => ({ outcome: "approved", expires_at: WEEK });
+const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${JSON.stringify(r)}`));
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "controller", "independent_reviewer", "platform_lead", "qa"];
+const ARM = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg-digest/providers/";
+const rid = (path: string): ResourceId => ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseResourceId(ARM + path, "id"));
+const RESOURCES: Record<string, string> = {
+	runner: "Microsoft.App/jobs/digest-runner",
+	app: "Microsoft.App/containerApps/digest-app",
+	db: "Microsoft.DBforPostgreSQL/flexibleServers/office-pg/databases/digest",
+	domain: "Microsoft.DomainRegistration/domains/digest-example",
+	dns: "Microsoft.Network/dnszones/digest-example",
+};
+
+// A fake Azure Resource Manager that records each call.
+const fakeAzure = (): Applier & { calls: string[] } => {
+	const calls: string[] = [];
+	return { calls, apply: async (c) => (calls.push(`${c.change} ${c.resource}`), { receipt: `arm-op-${calls.length}`, outcome: "succeeded" }) };
+};
+
+// One entity with a funded treasury, one venture with a GM and a procurement worker, a role for each title, owner-signed
+// spend and infra delegations, Azure in the vendor registry, the task-type registry, and provisioning over infra.
+async function world() {
+	const entity = newId("legal_entity") as LegalEntityId;
+	const business = newId("business") as BusinessId;
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
+	// The launch policy with a wider velocity cap: at $100 a day the example's reservations would spread over several days.
+	const policy = { ...(vectors.policy as object), velocity_cap: { window_hours: 24, max_cents: 1_000_000 } };
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, policy]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Digest')", [business, entity]);
+	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
+	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" ? business : null, t]);
+	const worker = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, business]);
+	const tty = newId("task_type");
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	const task = newId("task") as TaskId;
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, business, tty, role.gm]);
+	await openTreasury(s.control, entity);
+	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, T0);
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	for (const t of ["ceo", "director", "gm"] as const) for (const k of ["spend", "infra"]) ok(await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	for (const t of ["controller", "independent_reviewer", "platform_lead"] as const) ok(await a.delegate(signDocument({ role: role[t], kind: "infra", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	ok(await a.registerVendor({ vendor: "azure" as VendorKey, merchant: "Microsoft Azure", checkout_domain: "portal.azure.com", payment_ref: "card-on-file-1", at: T0 }));
+	const x = infra({ pool: s.control, entity, authority: a, board, tz: "UTC" });
+	const tasks = taskControl({
+		pool: s.control,
+		registry: loadTaskTypes(),
+		policy: operating.loop.ladder,
+		briefingCap: operating.loop.briefing_max_tokens,
+		review: async () => ({ reviewer: role.qa, accepted: true, reason: null }),
+		tz: "UTC",
+		caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
+	});
+	await tasks.sync();
+	// The provider check the owner's accounts pass: the data provider's account is verified and enters the registry.
+	const verified: string[] = [];
+	const p = provisioning({
+		pool: s.control,
+		entity,
+		tz: "UTC",
+		infra: x,
+		tasks,
+		limits,
+		verify: async ({ step }) => {
+			verified.push(step);
+			if (step === "data_account") {
+				ok(await a.registerVendor({ vendor: "data-api" as VendorKey, merchant: "Example Data", checkout_domain: "billing.example-data.com", payment_ref: "card-on-file-1", at: T1 }));
+				ok(await a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: T1, period: "month", unit_cents: 2900, min_term_months: 1, source: "billing page" }));
+			}
+			return true;
+		},
+	});
+	const plan = { ...structuredClone(example), business };
+	// A change plan for a step, drafted by its role, at the step's price.
+	const body = (step: string, change = "create"): ChangePlanBody => {
+		const st = example.steps.find((x: { id: string }) => x.id === step);
+		const parsed = parsePlan({
+			entity,
+			business,
+			provider: "azure",
+			region: "eastus2",
+			resources: [{ id: rid(RESOURCES[step]!), change, size: "consumption" }],
+			cost: { terms: { period: "month", unit_cents: change === "remove" ? 0 : st.monthly_cents, min_term_months: change === "remove" ? 0 : st.min_term_months, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, price_source: "Azure Retail Prices API", priced_on: "2026-08-01" },
+			lifetime: { removal_condition: "the venture winds down" },
+			data: ["business_internal"],
+			network: { public_endpoint: false, egress: [] },
+			rollback: "remove it again",
+			test: "the resource answers its health check",
+			incident: null,
+			expires_at: "2026-08-31T00:00:00.000Z",
+		});
+		return parsed.ok ? parsed.value : assert.fail(parsed.errors.join("; "));
+	};
+	const stateOf = async (id: ProvisioningPlanId) => (await s.admin.query("select step, state from provisioning_step where plan = $1", [id])).rows.reduce((m, r) => ({ ...m, [r.step]: r.state }), {} as Record<string, string>);
+	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf };
+}
+type W = Awaited<ReturnType<typeof world>>;
+
+// The board's two of three, the routed spend approver, treasury's reservation, and for `applied` the GM's grant to the
+// venture worker and the fake Azure call.
+async function board2(w: W, plan: ChangePlanId, approvers: readonly string[], applied = false) {
+	ok(await w.x.vote({ plan, by: w.role.controller, ballot: { vote: "approve" }, at: T1 }));
+	ok(await w.x.vote({ plan, by: w.role.independent_reviewer, ballot: { vote: "approve" }, at: T1 }));
+	if (approvers.length) ok(await w.x.decideSpend({ plan, approver: w.role[approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.x.reserve({ plan, at: T1 }));
+	if (applied) await applyIt(w, plan, T1);
+}
+async function applyIt(w: W, plan: ChangePlanId, at: Instant) {
+	ok(await w.x.delegate({ plan, by: w.role.gm, worker: w.worker, expires_at: hoursAfter(at, 24), at }));
+	const target = (await s.admin.query("select body -> 'resources' -> 0 as r from change_plan where id = $1", [plan])).rows[0].r;
+	ok(await w.x.apply({ worker: w.worker, target: { resource: target.id, change: target.change, size: target.size }, applier: fakeAzure(), at }));
+}
+
+// The example plan run in dev up to its register: the GM accepts it, the owner's two accounts open in one batch, the
+// configure steps report, the change plans go to the board (the domain all the way to applied, so DNS can start), and
+// the data plan is bought once its account is verified.
+async function launched() {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	for (const step of ["repo", "checkout"]) ok(await w.p.configured({ plan, step, by: w.role.gm, at: T1 }));
+	const changes: Record<string, ChangePlanId> = {};
+	for (const step of ["runner", "app", "db", "domain"]) {
+		const c = ok(await w.p.startChange({ plan, step, body: w.body(step), task: w.task, category: "pilot", at: T1 }));
+		changes[step] = c.change_plan;
+		if (step === "app") await board2(w, c.change_plan, c.approvers);
+		if (step === "domain") await board2(w, c.change_plan, c.approvers, true);
+	}
+	ok(await w.p.advance({ plan, at: T1 }));
+	const dns = ok(await w.p.startChange({ plan, step: "dns", body: w.body("dns"), task: w.task, category: "pilot", at: T1 }));
+	changes.dns = dns.change_plan;
+	await board2(w, dns.change_plan, dns.approvers);
+	// The owner does the batch: both accounts in one sitting.
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const terms = { period: "month", unit_cents: 2900, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", request: req.request, at: T1 }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	ok(await w.p.advance({ plan, at: T1 }));
+	return { ...w, id: plan, changes, request: req.request as ActionRequestId };
+}
+type L = Awaited<ReturnType<typeof launched>>;
+const subOf = async (l: L, step: string) => (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = $2", [l.id, step])).rows[0].subscription as SubscriptionId;
+
+test("Result: the example plan runs in dev: change plans at the board, two owner exceptions in one batch, subscriptions in the register", async () => {
+	const w = await world();
+	const accepted = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	assert.deepEqual([accepted.committed_cents, accepted.owner_minutes], [11058, 25]);
+	// Both owner exceptions opened in the plan's first advance, in one transaction, and the owner's batch shows both.
+	const ox = (await s.admin.query("select x.id, x.opened_at, x.packet ->> 'vendor' as vendor, p.step from owner_exception x join provisioning_step p on p.owner_exception = x.id where p.plan = $1 order by p.step", [accepted.plan])).rows;
+	assert.deepEqual(ox.map((r) => [r.step, r.vendor]), [["data_account", "an example data API"], ["mailbox", "Microsoft 365, the existing tenant"]]);
+	assert.equal(ox[0].opened_at.getTime(), ox[1].opened_at.getTime(), "opened in one transaction");
+	const batch = await reads(s.control, w.entity).batch(T1);
+	assert.deepEqual(batch.map((b) => b.exception).sort(), ox.map((r) => r.id).sort());
+	assert.ok(batch.every((b) => b.businessName === "Digest" && /owner minutes\)\. 1\. /.test(b.act)));
+
+	const l = await launched();
+	const st = await l.stateOf(l.id);
+	assert.deepEqual(st, { repo: "done", runner: "started", app: "started", db: "started", domain: "done", dns: "started", mailbox: "done", sending: "pending", data_account: "done", data_plan: "done", checkout: "done", checks: "pending" });
+	assert.deepEqual(l.verified.sort(), ["data_account", "mailbox"]);
+	const boardStates = (await s.admin.query("select c.id, c.state from change_plan c where c.id = any($1)", [Object.values(l.changes)])).rows.reduce((m, r) => ({ ...m, [r.id]: r.state }), {} as Record<string, string>);
+	assert.deepEqual(Object.fromEntries(Object.entries(l.changes).map(([k, v]) => [k, boardStates[v]])), { runner: "submitted", app: "reserved", db: "submitted", domain: "applied", dns: "reserved" });
+	const register = await l.p.registered();
+	assert.deepEqual(
+		register.map((r) => [r.step, r.state, r.vendor, r.item_kind, r.unit_cents, r.renews_on, r.on_no_decision]),
+		[["app", "active", "azure", "hosting", 300, "2026-09-03", "cancel"], ["data_plan", "active", "data-api", "license", 2900, "2026-09-03", "cancel"], ["dns", "active", "azure", "hosting", 50, "2026-09-03", "cancel"], ["domain", "active", "azure", "domain", 109, "2027-08-03", "renew"]],
+	);
+	const data = (await s.admin.query("select owner_role, terms_case, cancellation, notice_days from subscription where id = $1", [await subOf(l, "data_plan")])).rows[0];
+	assert.deepEqual(data, { owner_role: l.role.gm, terms_case: "case_data_terms", cancellation: "billing_page", notice_days: 0 });
+	// A second advance changes nothing, and the register's fields are written once.
+	ok(await l.p.advance({ plan: l.id, at: hoursAfter(T1, 5) }));
+	assert.deepEqual(await l.stateOf(l.id), st);
+	await assert.rejects(s.control.query("update subscription set vendor = 'other' where id = $1", [await subOf(l, "app")]), { code: "23514" });
+});
+
+test("Unit: each broken plan in spec/provisioning/check.ts is refused by control with the model's code, and stores nothing", async () => {
+	const w = await world();
+	for (const b of BROKEN) {
+		const raw = structuredClone(b.base === "gitlab" ? gitlab : w.plan);
+		b.mutate(raw);
+		const r = await w.p.accept({ by: w.role.gm, plan: raw, at: T1 });
+		assert.equal(r.ok, false, b.name);
+		const codes = r.ok ? [] : (r.problems ?? []).map((x) => x.code);
+		assert.ok(codes.includes(b.code), `${b.name}: got [${codes}], want ${b.code}`);
+		assert.equal(r.ok ? "" : r.reason, codes[0]);
+		assert.deepEqual(codes, checkPlan(raw, limits).map((x) => x.code), b.name);
+	}
+	const tool = structuredClone(w.plan);
+	tool.steps.find((x: { id: string }) => x.id === "data_plan").on_no_decision = "renew";
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: tool, at: T1 })), "renew_not_allowed");
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: { ...w.plan, steps: "none" }, at: T1 })), "invalid_plan");
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: { ...w.plan, business: newId("business") }, at: T1 })), "unknown_business");
+	assert.equal((await s.admin.query("select count(*)::int as n from provisioning_plan where entity = $1", [w.entity])).rows[0].n, 0);
+	// The company GitLab plan is the entity's, with no venture.
+	const company = ok(await w.p.accept({ by: w.role.platform_lead, plan: gitlab, at: T1 }));
+	assert.equal((await s.admin.query("select business from provisioning_plan where id = $1", [company.plan])).rows[0].business, null);
+});
+
+test("Unit: a step starts only on its own path once its needs are done, and a failed step stops only what needs it", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	assert.equal(reason(await w.p.startChange({ plan, step: "dns", body: w.body("dns"), task: w.task, category: "pilot", at: T1 })), "not_ready");
+	assert.equal(reason(await w.p.startChange({ plan, step: "repo", body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
+	assert.equal(reason(await w.p.startChange({ plan, step: "db", body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
+	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: w.role.qa, at: T1 })), "not_accountable");
+	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	const app = ok(await w.p.startChange({ plan, step: "app", body: w.body("app"), task: w.task, category: "pilot", at: T1 }));
+	assert.equal(reason(await w.p.startChange({ plan, step: "app", body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "wrong_state");
+	ok(await w.x.vote({ plan: app.change_plan, by: w.role.controller, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
+	ok(await w.x.vote({ plan: app.change_plan, by: w.role.independent_reviewer, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
+	ok(await w.p.advance({ plan, at: T1 }));
+	const st = await w.stateOf(plan);
+	assert.deepEqual([st.app, st.checks, st.runner, st.db], ["failed", "blocked", "pending", "pending"]);
+});
+
+test("Unit: a card charge that matches no active subscription opens a suspense item, and one that matches does not", async () => {
+	const l = await launched();
+	const sub = await subOf(l, "data_plan");
+	// The vendor's receipt on the day it charged, as the executor records it.
+	const cap = newId("capability");
+	await s.admin.query("insert into capability (id, action_request, nonce, expires_at, payload, signature) values ($1, $2, $1, now() + interval '10 minutes', '{}', 'fixture')", [cap, l.request]);
+	await s.admin.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [newId("receipt"), l.request, cap, "2026-08-03T12:00:00Z"]);
+	// The role cancels: the term ends on its renewal day, 3 September, and the months past it are released.
+	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: T1 }));
+	const db = await s.control.connect();
+	try {
+		const ctx = { entity: l.entity, policyVersion: (await db.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id, role: l.role.controller };
+		const assignee = { owner: l.role.controller, deadline: "2026-11-20" };
+		const line = (key: string, postedOn: string) => ({ key: createHash("sha256").update(key).digest("hex") as LineKey, postedOn, amount: -2900, description: `EXAMPLE DATA ${key}` }) as never;
+		// The month inside the term matches its subscription and settles it: no suspense.
+		assert.deepEqual(await importStatement(db, ctx, [line("august", "2026-08-04")], "2026-08-05T00:00:00.000Z" as Instant, assignee as never), { matched: 1, suspense: 0, duplicates: 0 });
+		// Treasury reserves forward on that charge and does not know of the cancellation: month 4, 3 November, is open.
+		const open = (await db.query("select array_agg(month order by month) as m from reservation where subscription = $1 and state = 'open'", [sub])).rows[0].m;
+		assert.deepEqual(open, [4]);
+		// The vendor charges on 4 November anyway. The month falls past the term's end, so it matches no active subscription.
+		assert.deepEqual(await importStatement(db, ctx, [line("november", "2026-11-04")], new Date().toISOString() as Instant, assignee as never), { matched: 0, suspense: 1, duplicates: 0 });
+		assert.deepEqual((await openSuspense(db, l.entity)).map((x) => Math.abs(x.amount)), [2900]);
+	} finally {
+		db.release();
+	}
+	// G-75: the open item blocks new reservations until the Controller resolves it.
+	const terms = { period: "once", unit_cents: 1200, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	ok(await l.a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: hoursAfter(T1, 2), period: "once", unit_cents: 1200, min_term_months: 0, source: "billing page" }));
+	const req = ok(await l.a.submit({ requester: l.worker, task: l.task, draft: { kind: "purchase", entity: l.entity, business: l.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK }, at: hoursAfter(T1, 2) }));
+	ok(await l.a.decide({ request: req.request, approver: l.role[req.approvers[0] as RoleTitle], outcome: approve(), at: hoursAfter(T1, 2) }));
+	assert.deepEqual(await l.a.reserve({ request: req.request, at: hoursAfter(T1, 2) }), { ok: false, reason: "treasury_rejected", treasury: "open_suspense" });
+});
+
+// The loop's subscription.daily_review cycle, run on a local day.
+const cycleOf = (l: L) => loop({ pool: s.control, entity: l.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => null, beat: async () => {} });
+const runReview = async (l: L, day: string) => {
+	const r = await cycleOf(l).reviewSubscriptions(dayAt(day), hoursAfter(dayAt(day), 1), l.p.review);
+	assert.equal(r.ok && r.state, "completed");
+	return (await s.admin.query("select output from cycle_run where entity = $1 and loop = 'subscription.daily_review' and planned_at = $2", [l.entity, dayAt(day)])).rows[0].output;
+};
+const sorted = (xs: readonly string[]) => [...xs].sort();
+
+test("Unit: a renewal review left undecided becomes due at its notice deadline, and the subscription follows its on_no_decision", async () => {
+	const l = await launched();
+	const [app, dns, data, domain] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan"), await subOf(l, "domain")];
+	for (const id of [app, dns, data, domain]) await l.p.used({ subscription: id, on: "2027-08-01" });
+	// 14 days before the monthly items renew on 3 September, each review task opens for its role, due at the deadline.
+	assert.deepEqual((await runReview(l, "2026-08-19")).renewal_due, []);
+	assert.deepEqual(sorted((await runReview(l, "2026-08-20")).renewal_due), sorted([app, dns, data]));
+	const t = (await s.admin.query("select t.owner_role, t.deadline, t.input, tt.name from subscription s join task t on t.id = s.review_task join task_type tt on tt.id = t.task_type where s.id = $1", [data])).rows[0];
+	assert.deepEqual([t.owner_role, t.deadline.toISOString(), t.input, t.name], [l.role.gm, "2026-09-03T00:00:00.000Z", { subscription: data, reason: "renewal", deadline: "2026-09-03" }, REVIEW_TASK_TYPE]);
+	assert.equal(REVIEW_TASK_TYPE, "procurement.subscription_review");
+	// The GM decides the app's review; the platform lead cannot decide it for the GM.
+	assert.equal(reason(await l.p.decide({ subscription: app, by: l.role.platform_lead, decision: "renew", at: dayAt("2026-08-21") })), "not_accountable");
+	ok(await l.p.decide({ subscription: app, by: l.role.gm, decision: "renew", at: dayAt("2026-08-21") }));
+	// Nobody decides the others. On the deadline each follows its on_no_decision: hosting and a tool are cancelled and
+	// end at their term's end.
+	assert.deepEqual((await runReview(l, "2026-09-02")).no_decision, []);
+	assert.deepEqual(sorted((await runReview(l, "2026-09-03")).no_decision), sorted([dns, data]));
+	assert.deepEqual((await s.admin.query("select state, to_char(ends_on, 'YYYY-MM-DD') as ends_on from subscription where id = $1", [data])).rows[0], { state: "cancelled", ends_on: "2026-09-03" });
+	const decided = (await s.admin.query("select payload from event where entity = $1 and type = 'subscription.renewal_decided' and payload ->> 'subscription' = $2", [l.entity, data])).rows.map((r) => r.payload);
+	assert.deepEqual(decided, [{ subscription: data, decision: "cancel", by: null, undecided: true }]);
+	assert.deepEqual((await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [app])).rows[0], { state: "active", renews_on: "2026-10-03" });
+	// The domain renews with nobody deciding, for another twelve months.
+	assert.ok((await runReview(l, "2027-07-19")).renewal_due.every((x: string) => x !== domain));
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	assert.deepEqual((await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [domain])).rows[0], { state: "active", renews_on: "2028-08-03" });
+	assert.equal(reason(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-08-04") })), "wrong_state");
+});
+
+test("Unit: a subscription idle for provisioning.idle_days_before_cancel opens one cancel task for its role", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan"]) await l.p.used({ subscription: await subOf(l, st), on: "2026-09-01" });
+	// Use only moves forward: the domain was last used on the day it was registered, 3 August.
+	await l.p.used({ subscription: domain, on: "2026-07-01" });
+	assert.equal(operating.provisioning.idle_days_before_cancel, 30);
+	assert.deepEqual((await runReview(l, "2026-09-01")).cancel, []);
+	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [domain]);
+	const t = (await s.admin.query("select t.owner_role, t.input ->> 'reason' as reason from subscription s join task t on t.id = s.cancel_task where s.id = $1", [domain])).rows[0];
+	assert.deepEqual(t, { owner_role: l.role.gm, reason: "idle" });
+	assert.deepEqual((await runReview(l, "2026-09-05")).cancel, [], "one cancel task while it is open");
+});
+
+test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, removal plans through the board, and the dispute window waited for", async () => {
+	const l = await launched();
+	// The app goes live too, so one step leaves through a removal plan before the window ends.
+	await applyIt(l, l.changes.app!, T1);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	const subState = async (step: string) => (await s.admin.query("select state from subscription where id = $1", [await subOf(l, step)])).rows[0].state;
+	const removal = (step: string) => l.body(step, "remove");
+	const run = (at: Instant) => l.p.teardown({ plan: l.id, task: l.task, category: "pilot", disputeWindowEnds: WEEK, removal, at });
+	assert.equal(reason(await run(T1)), "not_winding_down");
+	await s.admin.query("update business set state = 'winding_down' where id = $1", [l.business]);
+	// Reverse order: what nothing needs comes down first. Steps that created nothing are done at once, even under the
+	// window, and the repository waits for the runner and the app that need it.
+	const first = ok(await run(hoursAfter(T1, 2)));
+	assert.deepEqual(first, { repo: "none", runner: "done", app: "started", db: "done", domain: "waiting", dns: "done", mailbox: "started", sending: "done", data_account: "started", data_plan: "done", checkout: "started", checks: "done" });
+	assert.deepEqual([await subState("app"), await subState("dns"), await subState("data_plan"), await subState("domain")], ["cancelled", "cancelled", "cancelled", "active"]);
+	const appRemoval = (await s.admin.query("select c.id, c.body -> 'resources' -> 0 ->> 'change' as change, c.state from provisioning_step p join change_plan c on c.id = p.removal_plan where p.plan = $1 and p.step = 'app'", [l.id])).rows[0];
+	assert.deepEqual([appRemoval.change, appRemoval.state], ["remove", "submitted"]);
+	// A role reports its own teardown; nobody else can.
+	assert.equal(reason(await l.p.tornDown({ plan: l.id, step: "checkout", by: l.role.platform_lead, at: T1 })), "not_accountable");
+	ok(await l.p.tornDown({ plan: l.id, step: "checkout", by: l.role.gm, at: T1 }));
+	// The removal plan passes the board and applies; the repository can come down next.
+	const hop = (await s.admin.query("select h.approvers from approval_hop h join action_request q on q.id = h.action_request where q.action ->> 'plan' = $1 order by h.hop desc limit 1", [appRemoval.id])).rows[0];
+	await board2(l, appRemoval.id, hop?.approvers ?? []);
+	await applyIt(l, appRemoval.id, hoursAfter(T1, 3));
+	const second = ok(await run(hoursAfter(T1, 4)));
+	assert.deepEqual([second.app, second.repo, second.checkout, second.domain], ["done", "started", "done", "waiting"]);
+	// Past the dispute window the domain is cancelled and leaves through its own removal plan.
+	const late = ok(await run(hoursAfter(WEEK, 1)));
+	assert.equal(late.domain, "started");
+	assert.equal(await subState("domain"), "cancelled");
+	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "tearing_down");
+});

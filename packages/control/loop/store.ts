@@ -206,6 +206,10 @@ export function loop(cfg: LoopConfig) {
 	// PR-12's processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
 	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
+	// PR-12g's daily subscription review, provisioning's review() (packages/control/provisioning): review tasks, the
+	// notice deadlines nobody decided, ended terms and idle cancel tasks, on the run's local day.
+	const reviewSubscriptions = (planned: Instant, at: Instant, review: (r: { at: Instant }) => Promise<{ renewal_due: readonly string[]; cancel: readonly string[] }>) =>
+		run("subscription.daily_review", null, planned, () => review({ at }), () => at);
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
@@ -352,7 +356,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask, reviewSubscriptions };
 }
 
 export type Loop = ReturnType<typeof loop>;

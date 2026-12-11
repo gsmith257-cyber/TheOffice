@@ -87,8 +87,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
 | `followup` | `control` | nobody |
 | `library_item` | `control` | nobody |
-| `provisioning_plan` | `control` | nobody |
-| `subscription` | `control` | `control`, only `renews_on`, when it renews |
+| `provisioning_plan` | `control`, when its checks pass | `control`, only `state`, when the venture's teardown starts |
+| `subscription` | `control`, through treasury, in the transaction that reserves its purchase (G-75) | `control`, only `renews_on`, `state`, `ends_on`, `last_used_on`, `review_task`, `cancel_task`, `owner_role`, `vendor`, `plan_name`, `seats`, `unit_cents`, `billing_period`, `cancellation`, `notice_days`, `data_classes`, `terms_case`, `item_kind`, `on_no_decision`, `provisioning_plan`, `step` and `registered_at`. A trigger allows only the lifecycle's moves and writes the register's fields once. |
 | `journal_entry` | `control` | nobody. A correction is a reversal and a new entry. |
 | `posting` | `control`, with its journal entry | nobody |
 | `account` | the migrations, with the launch chart of accounts | nobody. A new account is a new migration. |
@@ -113,6 +113,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
+| `provisioning_step` | `control`, with its plan | `control`, only `state`, `change_plan`, `owner_exception`, `action_request`, `subscription`, `reason`, `teardown` and `removal_plan`, as the step runs through its path and comes down at wind-down |
 
 ## Untrusted input
 
