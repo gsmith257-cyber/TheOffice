@@ -2,7 +2,7 @@
 // Read-only projections, as office_console, of what control records for objectives, tickets and tasks: the board
 // offers no command. Every venture and record is the signed-in entity's; another entity's business is not found.
 import type pg from "pg";
-import { latestReadingSql, readMetrics, type Reading } from "../../core/metrics/registry.ts";
+import { latestReadingSql, type MetricDef, metricNamed, readMetrics, type Reading } from "../../core/metrics/registry.ts";
 import { type AtRiskPolicy, atRisk, paceBps, progressBps } from "../../core/objectives/objectives.ts";
 import { holdsCheckout, type Severity, type TicketState } from "../../core/tickets/tickets.ts";
 import { type Html, h, money, role } from "../page.ts";
@@ -118,17 +118,19 @@ const STAGE: Record<string, string> = { incubating: "Incubating", operating: "Op
 const stage = (s: string) => h`<span class="pill${s === "operating" ? " ok" : s === "watch" || s === "turnaround" ? " warn" : s === "winding_down" ? " stop" : ""}">${STAGE[s] ?? s}</span>`;
 const date = (s: string) => h`<time datetime="${s}">${s.slice(0, 10)}</time>`;
 const count = (n: number) => n.toLocaleString("en-US");
-// A registered metric's value as the owner reads it; the <data> element carries the registry's number itself.
-const shown = (m: Reading) => (m.metric.endsWith("_bps") ? `${(m.value / 100).toFixed(2)}%` : m.metric.endsWith("orders") ? count(m.value) : money(m.value));
-function metricsPanel(b: Board): Html {
-	return h`<section class="panel" aria-labelledby="metrics"><h2 id="metrics">Metrics <span class="sub">since launch, from the metric registry</span></h2>
-<div class="table-wrap"><table class="metrics"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">As of</th><th scope="col">Source</th></tr></thead><tbody>
-${b.metrics.map((m) => h`<tr><th scope="row">${m.metric}</th><td class="n"><data value="${String(m.value)}" data-metric="${m.metric}">${shown(m)}</data></td><td>${m.as_of ? date(m.as_of) : h`<span class="sub">no records yet</span>`}</td><td>${m.source}</td></tr>`)}</tbody></table></div></section>`;
-}
 // A span of time as the owner reads it: minutes under two hours, hours under two days, then days.
 function span(ms: number): string {
 	const m = Math.max(0, Math.round(Math.abs(ms) / 60_000));
 	return m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
+}
+// A metric's value as the owner reads it, by its registered unit; the <data> element carries the registry's number itself.
+const UNIT: Record<MetricDef["unit"], (n: number) => string> = { count, cents: money, bps: (n) => `${(n / 100).toFixed(2)}%` };
+const shown = (metric: string, n: number) => UNIT[metricNamed(metric)?.unit ?? "count"](n);
+const label = (metric: string) => metricNamed(metric)?.label ?? metric;
+function metricsPanel(b: Board): Html {
+	return h`<section class="panel" aria-labelledby="metrics"><h2 id="metrics">Metrics <span class="sub">since launch, from the metric registry</span></h2>
+<div class="table-wrap"><table class="metrics"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Age</th><th scope="col">Source</th></tr></thead><tbody>
+${b.metrics.map((m) => h`<tr><th scope="row">${label(m.metric)} <span class="id">${m.metric}</span></th><td class="n"><data value="${String(m.value)}" data-metric="${m.metric}">${shown(m.metric, m.value)}</data></td><td>${m.as_of ? h`<time datetime="${m.as_of}">${span(Date.parse(b.at) - Date.parse(m.as_of))} ago</time>` : h`<span class="sub">no records yet</span>`}</td><td>${m.source}</td></tr>`)}</tbody></table></div></section>`;
 }
 function due(t: { dueAt: string | null }, at: string): Html {
 	if (!t.dueAt) return h`<span class="sub">next planned release</span>`;
@@ -140,9 +142,9 @@ const fraction = (n: number) => `${Math.floor(n / 100)}%`;
 
 // A draft has not started, so it has no pace line yet.
 function keyResult(k: KeyResultView, started: boolean): Html {
-	const reading = k.value === null ? "no reading yet" : h`${count(k.value)} as of ${date(k.asOf!)}`;
+	const reading = k.value === null ? "no reading yet" : h`${shown(k.metric, k.value)} as of ${date(k.asOf!)}`;
 	const pace = started ? `pace ${fraction(k.pace)}` : "pace starts when approved";
-	return h`<li class="kr${k.atRisk ? " at-risk" : ""}"><div class="kr-head"><span class="metric">${k.metric.replaceAll("_", " ")}</span><span class="kr-figures">${reading} <span class="sub">from ${count(k.baseline)} to ${count(k.target)} by ${date(k.deadline)}</span></span></div>
+	return h`<li class="kr${k.atRisk ? " at-risk" : ""}"><div class="kr-head"><span class="metric">${label(k.metric)}</span><span class="kr-figures">${reading} <span class="sub">from ${shown(k.metric, k.baseline)} to ${shown(k.metric, k.target)} by ${date(k.deadline)}</span></span></div>
 <div class="bar" role="img" aria-label="${fraction(k.progress)} of the way to the target, ${pace}"><span class="done" style="--w:${k.progress / 100}%"></span>${started ? h`<span class="pace" style="--at:${k.pace / 100}%"></span>` : ""}</div>
 <p class="sub">${fraction(k.progress)} of the way, ${pace}${k.atRisk ? h` · <strong class="late">behind its pace line</strong>` : ""}</p></li>`;
 }

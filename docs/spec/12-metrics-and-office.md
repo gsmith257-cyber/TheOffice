@@ -16,6 +16,8 @@ Each metric in `packages/core/metrics` declares:
 | `source` | the ledger, never memory |
 | `freshness` | as of the last reconciliation. Shown with its age. |
 | `owner` | the independent reviewer controls the definition. Dashboard authors read only. |
+| `label` | Contribution, the display name the console shows |
+| `unit` | cents. The console formats each value by its unit: a count, dollars, or a percentage of basis points. |
 
 ## Views
 

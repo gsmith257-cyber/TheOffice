@@ -8,6 +8,8 @@ export type Source = (typeof SOURCES)[number];
 
 export type MetricDef = {
 	name: string;
+	// The display name the console shows.
+	label: string;
 	definition: string;
 	denominator: string;
 	window: string;
@@ -39,6 +41,7 @@ const refunds = `select distinct on (r.charge) r.charge, r.occurred_at from proc
 export const METRICS: readonly MetricDef[] = [
 	{
 		name: "venture.orders",
+		label: "Paid orders",
 		definition: "paid orders: charges the processor reports as succeeded",
 		denominator: "none. It is a count.",
 		window: "the range asked for; the watch trigger asks for each sufficiently sampled window",
@@ -51,6 +54,7 @@ export const METRICS: readonly MetricDef[] = [
 	},
 	{
 		name: "venture.refunded_orders",
+		label: "Refunded orders",
 		definition: "paid orders in the range that were refunded in part or in full, by the end of the range",
 		denominator: "none. It is a count.",
 		window: "the range asked for",
@@ -63,6 +67,7 @@ export const METRICS: readonly MetricDef[] = [
 	},
 	{
 		name: "venture.refund_rate_bps",
+		label: "Refund rate",
 		definition: "refunded orders per paid order, in basis points, rounded down",
 		denominator: "paid orders in the range; zero orders gives zero",
 		window: "the range asked for",
@@ -76,6 +81,7 @@ export const METRICS: readonly MetricDef[] = [
 	},
 	{
 		name: "venture.net_revenue",
+		label: "Net revenue",
 		definition: "revenue after refunds and discounts",
 		denominator: "none. It is a sum.",
 		window: "the range asked for, by the ledger's effective day",
@@ -88,6 +94,7 @@ export const METRICS: readonly MetricDef[] = [
 	},
 	{
 		name: "venture.contribution",
+		label: "Contribution",
 		definition: "net revenue after refunds and discounts, minus attributable delivery, payment fees, acquisition and inference",
 		denominator: "none. It is a sum. Per-subscriber variants divide by active subscribers.",
 		window: "a sufficiently sampled window, as defined in research, or the range asked for",
@@ -112,7 +119,7 @@ export function checkRegistry(defs: readonly { name: string; source: string; [k:
 		seen.add(d.name);
 		if (d.source === "brain") problems.push(`${d.name}: brain_source`);
 		else if (!(SOURCES as readonly string[]).includes(d.source)) problems.push(`${d.name}: unknown_source ${d.source}`);
-		for (const k of ["definition", "denominator", "window", "inclusion", "freshness", "owner", "sql"]) if (typeof d[k] !== "string" || !(d[k] as string).trim()) problems.push(`${d.name}: missing ${k}`);
+		for (const k of ["label", "definition", "denominator", "window", "inclusion", "freshness", "owner", "sql"]) if (typeof d[k] !== "string" || !(d[k] as string).trim()) problems.push(`${d.name}: missing ${k}`);
 	}
 	return problems;
 }

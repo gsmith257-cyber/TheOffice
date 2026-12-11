@@ -70,6 +70,8 @@ test("PR-15b Unit, G-44: the API and the console return the same value for every
 		"venture.contribution": 9_344,
 	});
 	assert.deepEqual(Object.fromEntries([...shown].map(([k, x]) => [k, x.text])), { "venture.orders": "3", "venture.refunded_orders": "1", "venture.refund_rate_bps": "33.33%", "venture.net_revenue": "$98.00", "venture.contribution": "$93.44" });
+	// Each row names the metric by its display name, and shows its freshness as an age, as the registry says.
+	assert.match(page.html, /<th scope="row">Paid orders <span class="id">venture\.orders<\/span><\/th><td class="n"><data value="3" data-metric="venture\.orders">3<\/data><\/td><td><time datetime="[^"]+">24 h ago<\/time><\/td>/);
 });
 
 test("G-44: the API answers only for the signed-in entity's ventures", async () => {
