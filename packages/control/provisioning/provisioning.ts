@@ -276,8 +276,9 @@ export function provisioning(cfg: Config) {
 	const lockSub = async (c: pg.Pool | pg.ClientBase, id: string): Promise<Sub | undefined> => (await c.query(`${SUB} and s.id = $2 for update of s`, [entity, id])).rows[0];
 
 	// A renewal decided: renew reserves nothing here, since treasury keeps max(horizon, term) months reserved as each
-	// charge posts; cancel ends the subscription at its term's end. `by` is null when the notice deadline decided.
-	async function decided(c: pg.ClientBase, s: Sub, decision: "renew" | "cancel", by: RoleId | null, at: Instant): Promise<void> {
+	// charge posts; cancel ends the subscription at its term's end. `by` is null when the notice deadline decided, and
+	// `given` is the local day the cancellation counts as given to the vendor.
+	async function decided(c: pg.ClientBase, s: Sub, decision: "renew" | "cancel", by: RoleId | null, at: Instant, given: string): Promise<void> {
 		// Undecided when by is null. Combine item: PR-12f's follow-up record joins here too.
 		const payload = { subscription: s.id, decision, by, ...(by === null ? { undecided: true } : {}) };
 		if (decision === "renew") {
@@ -286,13 +287,16 @@ export function provisioning(cfg: Config) {
 			await append(c, "subscription.renewal_decided", s.business, { ...payload, renews_on: next });
 		} else {
 			await append(c, "subscription.renewal_decided", s.business, payload);
-			await cancelled(c, s, by, at);
+			await cancelled(c, s, by, at, given);
 		}
 	}
 
-	async function cancelled(c: pg.ClientBase, s: Sub, by: RoleId | null, at: Instant): Promise<void> {
-		await c.query("update subscription set state = 'cancelled', ends_on = renews_on where id = $1", [s.id]);
-		await append(c, "subscription.cancelled", s.business, { subscription: s.id, ends_on: s.renews_on, by, at });
+	// A cancellation given by the notice deadline ends the term at its renewal date. One given after it is too late to
+	// stop the next term, which the vendor bills, so the subscription ends at that term's end (18, Teardown step 1).
+	async function cancelled(c: pg.ClientBase, s: Sub, by: RoleId | null, at: Instant, given: string): Promise<void> {
+		const ends = given > noticeDeadline(s.renews_on, s.notice_days) ? addMonths(s.renews_on, termMonths(s.min_term_months)) : s.renews_on;
+		await c.query("update subscription set state = 'cancelled', ends_on = $2 where id = $1", [s.id, ends]);
+		await append(c, "subscription.cancelled", s.business, { subscription: s.id, ends_on: ends, by, at });
 	}
 
 	// The months past a cancelled subscription's end that treasury reserved before the cancellation (a charge after it
@@ -324,7 +328,7 @@ export function provisioning(cfg: Config) {
 			if (!s) return refuse("unknown_subscription");
 			if (s.state !== "renewal_due") return refuse("wrong_state");
 			if (r.by !== s.owner_role) return refuse("not_accountable");
-			await decided(c, s, r.decision, r.by, r.at);
+			await decided(c, s, r.decision, r.by, r.at, day(r.at));
 			await closeTasks(c, s, r.decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);
 			return { ok: true, value: null };
 		});
@@ -339,8 +343,8 @@ export function provisioning(cfg: Config) {
 			if (!s) return refuse("unknown_subscription");
 			if (s.state !== "active" && s.state !== "renewal_due") return refuse("wrong_state");
 			if (r.by !== s.owner_role) return refuse("not_accountable");
-			if (s.state === "renewal_due") await decided(c, s, "cancel", r.by, r.at);
-			else await cancelled(c, s, r.by, r.at);
+			if (s.state === "renewal_due") await decided(c, s, "cancel", r.by, r.at, day(r.at));
+			else await cancelled(c, s, r.by, r.at, day(r.at));
 			await closeTasks(c, s, [s.review_task, s.cancel_task]);
 			return { ok: true, value: null };
 		});
@@ -378,8 +382,10 @@ export function provisioning(cfg: Config) {
 					await append(c, "subscription.renewal_due", s.business, { subscription: s.id, review_task: t.task, deadline: due.deadline });
 					out.renewal_due.push(s.id);
 				} else if (due.act === "no_decision" && s.state === "renewal_due") {
-					// G-76: an undecided review follows on_no_decision. Combine item: PR-12f's follow-up record joins here.
-					await decided(c, s, due.trigger === "deadline_renew" ? "renew" : "cancel", null, r.at);
+					// G-76: an undecided review follows on_no_decision. Combine item: PR-12f's follow-up record joins here. The
+					// default answers as the deadline day ends, so a review on the day after it gives a cancellation in time,
+					// and a later review gives it late.
+					await decided(c, s, due.trigger === "deadline_renew" ? "renew" : "cancel", null, r.at, addDays(today, -1));
 					out.no_decision.push(s.id);
 				} else if (due.act === "end" && s.state === "cancelled") {
 					await c.query("update subscription set state = 'ended' where id = $1", [s.id]);

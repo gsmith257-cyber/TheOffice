@@ -17,7 +17,7 @@ import { checkPlan } from "../../../spec/provisioning/plan.ts";
 import { reads } from "../../console/read.ts";
 import { authority } from "../authority/authority.ts";
 import { infra } from "../infra/infra.ts";
-import { importStatement, openSuspense } from "../ledger/ledger.ts";
+import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
 import type { LineKey } from "../ledger/statement.ts";
 import { loop } from "../loop/store.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
@@ -71,7 +71,7 @@ const fakeAzure = (): Applier & { calls: string[] } => {
 
 // One entity with a funded treasury, one venture with a GM and a procurement worker, a role for each title, owner-signed
 // spend and infra delegations, Azure in the vendor registry, the task-type registry, and provisioning over infra.
-async function world() {
+async function world(minTerm = 1) {
 	const entity = newId("legal_entity") as LegalEntityId;
 	const business = newId("business") as BusinessId;
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
@@ -117,7 +117,7 @@ async function world() {
 			verified.push(step);
 			if (step === "data_account") {
 				ok(await a.registerVendor({ vendor: "data-api" as VendorKey, merchant: "Example Data", checkout_domain: "billing.example-data.com", payment_ref: "card-on-file-1", at: T1 }));
-				ok(await a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: T1, period: "month", unit_cents: 2900, min_term_months: 1, source: "billing page" }));
+				ok(await a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: T1, period: "month", unit_cents: 2900, min_term_months: minTerm, source: "billing page" }));
 			}
 			return true;
 		},
@@ -165,9 +165,11 @@ async function applyIt(w: W, plan: ChangePlanId, at: Instant) {
 
 // The example plan run in dev up to its register: the GM accepts it, the owner's two accounts open in one batch, the
 // configure steps report, the change plans go to the board (the domain all the way to applied, so DNS can start), and
-// the data plan is bought once its account is verified.
-async function launched() {
-	const w = await world();
+// the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is the data plan's
+// minimum term.
+async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void = () => {}, minTerm = 1) {
+	const w = await world(minTerm);
+	mut(w.plan);
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	for (const step of ["repo", "checkout"]) ok(await w.p.configured({ plan, step, by: w.role.gm, at: T1 }));
 	const changes: Record<string, ChangePlanId> = {};
@@ -184,7 +186,7 @@ async function launched() {
 	// The owner does the batch: both accounts in one sitting.
 	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
 	ok(await w.p.advance({ plan, at: T1 }));
-	const terms = { period: "month", unit_cents: 2900, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const terms = { period: "month", unit_cents: 2900, min_term_months: minTerm, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
 	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
 	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
 	ok(await w.p.startPurchase({ plan, step: "data_plan", request: req.request, at: T1 }));
@@ -424,3 +426,59 @@ test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, 
 	assert.equal(await subState("domain"), "cancelled");
 	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "tearing_down");
 });
+
+const step = (p: { steps: Record<string, unknown>[] }, id: string) => p.steps.find((x) => x.id === id)!;
+const months = async (sub: SubscriptionId) => (await s.admin.query("select month, state from reservation where subscription = $1 order by month", [sub])).rows.map((r) => `${r.month}:${r.state}`);
+const subRow = async (sub: SubscriptionId) => (await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on from subscription where id = $1", [sub])).rows[0];
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+// The bank feed synced at `at`, so treasury reserves then.
+const freshFeed = async (l: L, at: Instant) => assert.equal((await treasury(s.control, l.entity).post({ type: "feed.synced", id: `feed/${at}` as never, at })).kind, "applied");
+// The months treasury rejected for a subscription, with the reason.
+const rejected = async (l: L, sub: SubscriptionId) =>
+	(await s.admin.query("select payload -> 'fields' ->> 'month' as month, payload ->> 'reason' as reason from event where entity = $1 and type = 'treasury.rejected' and payload -> 'fields' ->> 'subscription' = $2 order by seq", [l.entity, sub])).rows.map((r) => `${r.month}:${r.reason}`);
+const ctxOf = async (l: L) => ({ entity: l.entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id, role: l.role.controller });
+// One bank statement of `lines`, exported at `exportedAt`.
+async function statement(l: L, lines: { key: string; postedOn: string; amount: number; description: string }[], exportedAt: string) {
+	const db = await s.control.connect();
+	try {
+		const parsed = lines.map((x) => ({ ...x, key: createHash("sha256").update(x.key).digest("hex") as LineKey }));
+		return await importStatement(db, (await ctxOf(l)) as never, parsed as never, exportedAt as Instant, { owner: l.role.controller, deadline: "2026-12-20" } as never);
+	} finally {
+		db.release();
+	}
+}
+
+test("Unit: a cancellation after the vendor's notice deadline ends at the next term's end, and treasury keeps that term reserved", async () => {
+	const l = await launched((p) => {
+		for (const id of ["app", "dns"]) step(p, id).notice_days = 10;
+		step(p, "domain").notice_days = 30;
+	});
+	const [app, dns, domain] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "domain")];
+	// The app and DNS renew on 3 September with 10 days' notice: the deadline is 24 August. A cancellation that day saves
+	// the next term; one a day later does not, so the vendor bills 3 September and the term ends on 3 October.
+	// DNS is the Platform lead's. Company roles name no entity, so the plan took the first in this shared database.
+	const lead = (await s.admin.query("select owner_role from subscription where id = $1", [dns])).rows[0].owner_role;
+	ok(await l.p.cancel({ subscription: dns, by: lead, at: dayAt("2026-08-24") }));
+	ok(await l.p.cancel({ subscription: app, by: l.role.gm, at: dayAt("2026-08-25") }));
+	assert.deepEqual(await subRow(dns), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
+	assert.deepEqual(await subRow(app), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-10-03" });
+	assert.deepEqual([await openMonths(dns), await openMonths(app)], [[1], [1, 2]]);
+	// The domain's year renews on 3 August 2027 with 30 days' notice. Cancelled after its deadline, the next year is
+	// owed, so none of its months is released.
+	await freshFeed(l, dayAt("2027-07-10"));
+	ok(await l.p.cancel({ subscription: domain, by: l.role.gm, at: dayAt("2027-07-10") }));
+	assert.deepEqual(await subRow(domain), { state: "cancelled", renews_on: "2027-08-03", ends_on: "2028-08-03" });
+	assert.deepEqual(await openMonths(domain), range(1, 12));
+});
+
+test("Unit: the charge for a month that a late cancellation still owes settles, and nothing goes to suspense", async () => {
+	const l = await launched((p) => void (step(p, "data_plan").notice_days = 10));
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	// Cancelled on 30 August, after the deadline of 24 August: September's term is billed.
+	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: dayAt("2026-08-30") }));
+	assert.deepEqual(await charge("september", "2026-09-04", "2026-09-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await months(sub), ["1:settled", "2:settled", "3:released", "4:released"]);
+});
+
