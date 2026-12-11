@@ -118,8 +118,12 @@ export async function fileAlerts(c: pg.ClientBase, entity: string, alerts: reado
 	}
 }
 
+// The plan usage, by the runner's ledger, of the entity's runs that the ids name and of the runs of the tasks they name.
+export const runsUsage = async (c: pg.ClientBase, entity: string, ids: readonly string[]): Promise<number> =>
+	Number((await c.query("select coalesce(sum(coalesce(u.used_bps, u.estimate_bps, 0)), 0) as n from plan_usage u join agent_run r on r.id = u.run where r.entity = $2 and (r.id = any($1) or r.task = any($1))", [ids, entity])).rows[0].n);
+
 // An agent's propose_improvement, in the tool call's transaction. Every evidence id names a task, run or event of the
-// run's entity, and the item's usage is what the cited runs, and the runs of the cited tasks, cost by the runner's ledger.
+// run's entity, and the item's usage is what the cited runs, and the runs of the cited tasks, cost.
 export async function propose(c: pg.ClientBase, run: { id: string; role: string; task: string; entity: string }, p: Proposal, at: string): Promise<{ ok: true; value: { item: string } } | Refusal> {
 	if (!(await c.query("select from metric where name = $1", [p.metric])).rowCount) return refuse("unregistered_metric", `no registered metric ${p.metric}`);
 	const found = new Set(
@@ -133,9 +137,7 @@ export async function propose(c: pg.ClientBase, run: { id: string; role: string;
 	);
 	const missing = p.evidence.find((e) => !found.has(e));
 	if (missing) return refuse("unknown_evidence", `no task, run or event ${missing} in this entity`);
-	const usage = Number(
-		(await c.query("select coalesce(sum(coalesce(u.used_bps, u.estimate_bps, 0)), 0) as n from plan_usage u join agent_run r on r.id = u.run where r.entity = $2 and (r.id = any($1) or r.task = any($1))", [p.evidence, run.entity])).rows[0].n,
-	);
+	const usage = await runsUsage(c, run.entity, p.evidence);
 	const business = (await c.query("select business from task where id = $1", [run.task])).rows[0]?.business ?? null;
 	const r = await file(c, {
 		entity: run.entity,

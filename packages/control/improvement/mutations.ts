@@ -54,6 +54,7 @@ const all: Mutation[] = [
 	// Fix round 1 (f1): one plant per fixed finding.
 	{ name: "F1: an alert raised again after it cleared adds no signal", file: IMP, from: "ref: `${a.key}@${at}`", to: "ref: a.key" },
 	{ name: "F2: an adhoc repeat after the third adds no signal", file: "core/tasks/adhoc.ts", from: "nth >= ADHOC_REPEATS", to: "nth === ADHOC_REPEATS", suite: "tasks" },
+	{ name: "F3: a person's rejection costs no usage", file: TASKS, from: "await runsUsage(c, r.entity, [x.task])", to: "0", suite: "tasks" },
 ];
 
 function copy(): string {

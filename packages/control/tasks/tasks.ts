@@ -13,7 +13,7 @@ import { validate } from "../../core/tasks/schema.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
-import { type Filing, file } from "../improvement/improvement.ts";
+import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 import { reviewMissed } from "../loop/store.ts";
 
@@ -448,8 +448,8 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
 			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });
-			// A person's rejection, the owner's included, is an owner correction of the work.
-			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, 0, stamp()));
+			// A person's rejection, the owner's included, is an owner correction of the work, and saves what the task's runs cost.
+			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, await runsUsage(c, r.entity, [x.task]), stamp()));
 		});
 		return { ok: true };
 	}

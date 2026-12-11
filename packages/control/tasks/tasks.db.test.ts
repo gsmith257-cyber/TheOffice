@@ -335,7 +335,7 @@ test("PR-15a: a rejected result, a person's rejection and an incident each file 
 	const item = async (key: string) =>
 		(
 			await s.admin.query(
-				"select i.source, i.metric, t.name as task_type, array(select g.ref from improvement_signal g where g.item = i.id order by g.ref) as refs from improvement_item i left join task_type t on t.id = i.task_type where i.source_key = $1",
+				"select i.source, i.metric, t.name as task_type, array(select g.ref from improvement_signal g where g.item = i.id order by g.ref) as refs, (select coalesce(sum(g.usage_bps), 0)::int from improvement_signal g where g.item = i.id) as usage from improvement_item i left join task_type t on t.id = i.task_type where i.source_key = $1",
 				[key],
 			)
 		).rows;
@@ -358,8 +358,10 @@ test("PR-15a: a rejected result, a person's rejection and an incident each file 
 	const counsel = await role(null, "counsel");
 	const o = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.b, owner: w.workerB, input: { business: w.b }, deadline: deadline(), priority: "P1" });
 	assert.ok(o.ok, JSON.stringify(o));
+	// The task's two runs cost plan usage: the rejection's signal carries their sum.
+	for (const bps of [12, 30]) await usage(await ran(o.task, w.workerB, "note.result", undefined), bps);
 	assert.equal(refusal(await tc.acceptByPerson({ task: o.task, by: counsel, accepted: false, reason: "the totals are wrong" })), "ok");
-	assert.deepEqual((await item(`rejected/support.signoff/${w.b}`)).map((r) => [r.source, r.refs]), [["rejected_result", [o.task]]]);
+	assert.deepEqual((await item(`rejected/support.signoff/${w.b}`)).map((r) => [r.source, r.refs, r.usage]), [["rejected_result", [o.task], 42]]);
 	// A money incident.
 	await tc.ladder({ task_type: "support.note", entity: w.entity, business: w.b }, { kind: "incident", class: "money", ref: "inc-note-b" }, null);
 	assert.deepEqual((await item(`incident/support.note/${w.b}`)).map((r) => [r.source, r.metric, r.refs]), [["incident", "task_type_incidents", ["inc-note-b"]]]);
@@ -537,6 +539,11 @@ test("a task of a type outside the registry reaches done on the owner's recorded
 });
 
 // Fix round 2: the re-verifier's findings, as tests.
+// The plan usage a run cost, on an account of the tests' own.
+async function usage(run: string, used_bps: number) {
+	await s.admin.query("insert into plan_account (id, tool, route_order) select 'usage-a', 'claude-code', coalesce(max(route_order), 0) + 1 from plan_account on conflict (id) do nothing");
+	await s.admin.query("insert into plan_usage (run, account, priority, estimate_bps, used_bps) values ($1, 'usage-a', 'P1', $2, $2)", [run, used_bps]);
+}
 async function role(business: string | null, name: string) {
 	const id = newId("role");
 	await s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);
