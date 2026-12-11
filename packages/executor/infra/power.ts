@@ -15,7 +15,10 @@
 // work, so a backup runs before each stop that follows work, and none is due for a VM that was off. A VM that never
 // sits idle is backed up once its last backup, or its start, is `backupEveryMs` old: at the first quiet moment, or
 // under the work once `idleMinutes` more pass. Every backup goes to `record`, failed ones included, so a failure
-// reaches the watchdog; a backup whose record fails is kept and recorded at the next tick.
+// reaches the watchdog; a backup whose record fails is kept and recorded at the next tick. A restarted executor counts
+// the day from the last recorded backup (`lastBackup`), never from its own start. It treats a VM it finds running as
+// changed since that backup, since the process before it may have worked on it, and a VM it finds off as unchanged
+// since a good backup and changed since a failed one.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type { Clock } from "../connector.ts";
 import { armParams, type Send } from "./send.ts";
@@ -24,6 +27,8 @@ export type PowerState = "deallocated" | "starting" | "running" | "backing_up" |
 export type Lease = { readonly id: number; readonly holder: string };
 // trigger: before a stop, at a quiet moment once the last backup is a day old, or forced under the work after that.
 export type Backup = { at: number; ok: boolean; command: string; trigger: "stop" | "idle" | "forced" };
+// The latest backup on record when the executor starts (record.ts latestBackup), or null when none is.
+export type LastBackup = Pick<Backup, "at" | "ok"> | null;
 
 export type PowerConfig = {
 	// The VM's Azure resource id.
@@ -40,6 +45,7 @@ export type PowerConfig = {
 	record: (b: Backup) => Promise<void>;
 	// The longest a running VM goes without a backup before one runs while it works: 24 hours.
 	backupEveryMs?: number;
+	lastBackup?: LastBackup;
 	busy?: () => boolean | Promise<boolean>;
 	pollMs?: number;
 	startTimeoutMs?: number;
@@ -61,9 +67,9 @@ export function power(cfg: PowerConfig) {
 	let waiters: { holder: string; resolve: (l: Lease) => void; reject: (e: Error) => void }[] = [];
 	let lastActive = clock.now();
 	// Work has run since the last good backup began.
-	let ranSinceBackup = false;
+	let ranSinceBackup = cfg.lastBackup?.ok === false;
 	// When the last backup began, or the VM started with nothing left to back up: the day counts from here.
-	let backedUpAt = clock.now();
+	let backedUpAt = cfg.lastBackup?.at ?? clock.now();
 	let version: string | null = null;
 	let leaseId = 0;
 	const backups: Backup[] = [];
@@ -125,7 +131,7 @@ export function power(cfg: PowerConfig) {
 				state = "starting";
 				await call("vm.start");
 				await reach("the VM's start", "running");
-			}
+			} else ranSinceBackup = true;
 			const answer = await until("GitLab's answer", async () => (await cfg.gitlab(calls.version())) as { version?: unknown }, startTimeoutMs);
 			version = typeof answer.version === "string" ? answer.version : version;
 			state = "running";

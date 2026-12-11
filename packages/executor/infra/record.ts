@@ -3,7 +3,13 @@
 // heads and the entity's latest policy. The watchdog's backups check reads each tool's latest one.
 import type pg from "pg";
 import { type LegalEntityId, newId } from "../../core/ids.ts";
-import type { Backup } from "./power.ts";
+import type { Backup, LastBackup } from "./power.ts";
+
+// The tool's latest backup.finished, which a restarted executor hands to power() as `lastBackup`.
+export async function latestBackup(cfg: { pool: pg.Pool; entity: LegalEntityId; tool: string }): Promise<LastBackup> {
+	const p = (await cfg.pool.query("select payload from event where entity = $1 and type = 'backup.finished' and payload ->> 'tool' = $2 order by seq desc limit 1", [cfg.entity, cfg.tool])).rows[0]?.payload;
+	return p ? { at: Date.parse(p.at), ok: p.ok === true } : null;
+}
 
 export function backupRecord(cfg: { pool: pg.Pool; entity: LegalEntityId; tool: string; vm: string }): (b: Backup) => Promise<void> {
 	return async (b) => {

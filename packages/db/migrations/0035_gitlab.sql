@@ -12,4 +12,8 @@ insert into capability_operation values
 -- stopped before any call went is withdrawn, so it is no longer in flight, and a retry starts the same row again.
 alter table change_attempt add column withdrawn_at timestamptz(3);
 
+-- A restarted executor counts a self-hosted tool's backup day from the last backup.finished it appended, so it reads
+-- those rows (docs/spec/07-security.md). Its column grant still limits what it reads of one.
+create policy event_executor_backups on event for select to office_executor using (type = 'backup.finished');
+
 reset role;

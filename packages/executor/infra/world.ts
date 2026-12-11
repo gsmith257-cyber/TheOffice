@@ -7,7 +7,7 @@ import { parseManifest } from "../../core/connector/manifest.ts";
 import { newId } from "../../core/ids.ts";
 import { virtualClock } from "../fake.ts";
 import { FakeAzure } from "./fake.ts";
-import { type Backup, power } from "./power.ts";
+import { type Backup, type LastBackup, power } from "./power.ts";
 import { runners, type Venture } from "./runners.ts";
 import { COMPUTE, direct } from "./send.ts";
 
@@ -19,7 +19,7 @@ export const ARM_TOKEN = "arm-token-a";
 // GitLab's own boot after the VM reports running.
 export const GITLAB_BOOT_MS = 3 * 60_000;
 
-export function world(o: { idleMinutes?: number; vm?: "deallocated" | "running"; busy?: () => boolean; record?: (b: Backup) => Promise<void> } = {}) {
+export function world(o: { idleMinutes?: number; vm?: "deallocated" | "running"; busy?: () => boolean; record?: (b: Backup) => Promise<void>; lastBackup?: LastBackup } = {}) {
 	const clock = virtualClock("2026-12-11T09:00:00Z");
 	const azure = new FakeAzure(clock, ARM_TOKEN);
 	azure.addVm("vm-gitlab", o.vm ?? "deallocated");
@@ -38,7 +38,7 @@ export function world(o: { idleMinutes?: number; vm?: "deallocated" | "running";
 	// The backups the executor recorded, as the record port received them.
 	const recorded: Backup[] = [];
 	const record = o.record ?? (async (b: Backup) => void recorded.push(b));
-	const tool = power({ vm: VM, location: "eastus", arm, gitlab: glSend, clock, idleMinutes: o.idleMinutes ?? 30, backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * 60_000 }, record, busy: o.busy ?? ci.busy });
+	const tool = power({ vm: VM, location: "eastus", arm, gitlab: glSend, clock, idleMinutes: o.idleMinutes ?? 30, backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * 60_000 }, record, busy: o.busy ?? ci.busy, lastBackup: o.lastBackup ?? null });
 	return { clock, azure, gl, glSend, arm, ventures, ci, tool, recorded, newVenture: () => newId("business") };
 }
 

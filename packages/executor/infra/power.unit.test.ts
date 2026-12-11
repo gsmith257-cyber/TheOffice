@@ -174,6 +174,40 @@ test("a VM whose work never pauses is backed up under the work once the idle min
 	assert.deepEqual(triggers(w), ["forced:ok", "stop:ok"]);
 });
 
+// Work every 20 minutes for two hours, so the tool never idles 30 minutes: the backups it took meanwhile.
+async function twoHoursOfWork(w: ReturnType<typeof world>): Promise<number> {
+	await w.tool.use("sandbox-a", async () => undefined);
+	const up = w.clock.now();
+	for (let i = 0; i < 6; i++) {
+		w.clock.advance(20 * 60_000);
+		await w.tool.use("sandbox-a", async () => undefined);
+		await w.tool.tick();
+	}
+	return up;
+}
+
+test("a restarted executor counts the day from the last recorded backup: restarted 23 hours after it, a busy VM backs up within the hour, not a day later", async () => {
+	const restart = Date.parse("2026-12-11T09:00:00Z");
+	const w = world({ idleMinutes: 30, vm: "running", lastBackup: { at: restart - 23 * H, ok: true } });
+	assert.equal(w.clock.now(), restart);
+	const up = await twoHoursOfWork(w);
+	assert.deepEqual(triggers(w), ["idle:ok"]);
+	const at = w.recorded[0]!.at;
+	assert.ok(at >= restart + H && at <= up + H, "the first quiet moment once the recorded backup is 24 hours old");
+	assert.deepEqual(ops(w), ["backup"], "the VM it found running was not started again");
+});
+
+test("a restarted executor that finds the VM off counts the day from its start after a good backup, and from the failed one after a failure", async () => {
+	const restart = Date.parse("2026-12-11T09:00:00Z");
+	const good = world({ idleMinutes: 30, lastBackup: { at: restart - 23 * H, ok: true } });
+	await twoHoursOfWork(good);
+	assert.deepEqual(triggers(good), [], "the data has not changed since the good backup, so the day counts from the start");
+	const failed = world({ idleMinutes: 30, lastBackup: { at: restart - 23 * H, ok: false } });
+	const up = await twoHoursOfWork(failed);
+	assert.deepEqual(triggers(failed), ["idle:ok"]);
+	assert.ok(failed.recorded[0]!.at <= up + H, "the failed backup left the data unsaved, so the day counts from it");
+});
+
 test("a failed backup is recorded as failed, the VM still deallocates, and the stop after the next run backs up again", async () => {
 	const w = world({ idleMinutes: 30 });
 	w.azure.failCommands = true;

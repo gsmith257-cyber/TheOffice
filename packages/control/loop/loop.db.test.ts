@@ -9,7 +9,7 @@ import { after, before, test } from "../../db/db-test.ts";
 import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
-import { backupRecord } from "../../executor/infra/record.ts";
+import { backupRecord, latestBackup } from "../../executor/infra/record.ts";
 import { authority } from "../authority/authority.ts";
 import { close, fund, type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { dayOf, zoned } from "./cycles.ts";
@@ -873,6 +873,8 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
 	try {
 		const record = backupRecord({ pool: executor, entity: w.entity, tool: "gitlab", vm: "vm-gitlab" });
+		const last = () => latestBackup({ pool: executor, entity: w.entity, tool: "gitlab" });
+		assert.equal(await last(), null, "a restarted executor with no backup on record");
 		await record({ at: NOW - 2 * H, ok: true, command: "office-backup-a", trigger: "stop" });
 		assert.deepEqual((await w.l.watch(at(NOW - H))).raised, [], "a good backup raises nothing");
 		await record({ at: NOW - H, ok: false, command: "office-backup-b", trigger: "forced" });
@@ -882,6 +884,9 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 			[[`backups/gitlab/${at(NOW - H)}`, [{ title: "platform_lead", business: null }], `the gitlab backup office-backup-b failed at ${minute(NOW - H)}`]],
 		);
 		assert.deepEqual((await events(w.entity, "backup.finished")).map((p) => [p.vm, p.trigger, p.ok]), [["vm-gitlab", "stop", true], ["vm-gitlab", "forced", false]]);
+		// Another tool's backup is not this tool's: a restart of the executor reads the gitlab one it recorded last.
+		await backupRecord({ pool: executor, entity: w.entity, tool: "wiki", vm: "vm-wiki" })({ at: NOW - H / 2, ok: true, command: "office-backup-w", trigger: "stop" });
+		assert.deepEqual(await last(), { at: NOW - H, ok: false });
 		await record({ at: NOW + H, ok: true, command: "office-backup-c", trigger: "stop" });
 		assert.deepEqual((await w.l.watch(at(NOW + 2 * H))).cleared, [`backups/gitlab/${at(NOW - H)}`]);
 	} finally {
