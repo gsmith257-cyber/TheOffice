@@ -1,7 +1,7 @@
 // A fake Azure Resource Manager for the executor's infrastructure work, on the executor's clock. It keeps what the
 // rules depend on: a VM's power state as the instance view reports it (PowerState/deallocated, starting, running,
 // deallocating), which a start or a deallocate moves only after its boot or stop time; run commands on a running VM,
-// which finish after their run time; and Container Apps job executions, each handed to `onExecution`, the job's image.
+// which finish after their run time, at most 25 of them kept; and Container Apps job executions, each handed to `onExecution`, the job's image.
 // Every request needs the identity's token, and each is kept in `received`.
 import { type Clock, type Request, type Transport } from "../connector.ts";
 
@@ -19,6 +19,7 @@ type Command = { script: string; state: "Running" | "Succeeded" | "Failed"; unti
 export type Execution = { job: string; name: string; at: number; status: "Running" | "Succeeded" | "Failed"; body: unknown };
 
 export class FakeAzure implements Transport {
+	static readonly RUN_COMMANDS = 25;
 	readonly received: Request[] = [];
 	readonly vms = new Map<string, Vm>();
 	readonly commands = new Map<string, Command>();
@@ -96,9 +97,16 @@ export class FakeAzure implements Transport {
 			if (power === "running" || power === "starting") Object.assign(vm, { power: "deallocating", until: now + this.stopMs });
 			return {};
 		}
+		if (rest === "/runCommands" && r.method === "GET") return { value: [...this.commands.keys()].map((name) => ({ name })) };
 		const cmd = /^\/runCommands\/([^/]+)$/.exec(rest);
+		if (cmd && r.method === "DELETE") {
+			this.commands.delete(cmd[1]!);
+			return {};
+		}
 		if (cmd && r.method === "PUT") {
 			if (power !== "running") throw new ArmError(409, "VMNotRunning");
+			// Azure keeps at most 25 managed run commands on a VM, and refuses to create another.
+			if (!this.commands.has(cmd[1]!) && this.commands.size >= FakeAzure.RUN_COMMANDS) throw new ArmError(409, "OperationNotAllowed");
 			const script = String((r.body as { properties?: { source?: { script?: unknown } } } | null)?.properties?.source?.script ?? "");
 			this.commands.set(cmd[1]!, { script, state: "Running", until: now + this.commandMs, exitCode: this.failCommands ? 1 : 0 });
 			return { name: cmd[1], properties: { provisioningState: "Creating" } };

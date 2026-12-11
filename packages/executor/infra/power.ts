@@ -147,25 +147,38 @@ export function power(cfg: PowerConfig) {
 		}
 	}
 
+	const DONE: Record<string, boolean> = { Succeeded: true, Failed: false, TimedOut: false, Canceled: false };
+	// A backup command's end: whether it succeeded, or null while it runs.
+	async function ended(name: string): Promise<boolean | null> {
+		const view = (await call("vm.run_command_view", { command: name })) as { properties?: { instanceView?: { executionState?: string; exitCode?: number | null } } };
+		const s = view.properties?.instanceView?.executionState ?? "";
+		return s in DONE ? DONE[s]! && view.properties?.instanceView?.exitCode === 0 : null;
+	}
+
+	// Azure keeps at most 25 managed run commands on a VM and refuses another, so each backup command is deleted once it
+	// ends. Before a backup, every ended backup command still on the VM goes too: one whose delete failed, or one a process
+	// before this one left. One still running is left alone, since a delete would stop it. A failed sweep leaves the backup
+	// to run: if the VM is full, its own call fails and is recorded.
+	async function sweep(): Promise<void> {
+		const list = (await call("vm.run_command_list").catch(() => null)) as { value?: { name?: unknown }[] } | null;
+		for (const c of list?.value ?? []) {
+			const name = typeof c.name === "string" ? c.name : "";
+			if (name.startsWith("office-backup-") && (await ended(name).catch(() => null)) !== null) await call("vm.run_command_delete", { command: name }).catch(() => undefined);
+		}
+	}
+
 	async function backup(trigger: Backup["trigger"]): Promise<void> {
 		const at = clock.now();
 		const name = `office-backup-${new Date(at).toISOString().replace(/[-:.]/g, "").slice(0, 15)}`;
-		const done = { Succeeded: true, Failed: false, TimedOut: false, Canceled: false } as Record<string, boolean>;
 		backedUpAt = at;
 		// A lease held through the backup works on after it; one granted during it marks the same (grant).
 		ranSinceBackup = leases.size > 0;
 		let ok = false;
+		await sweep();
 		try {
 			await call("vm.run_command", { command: name }, { location: cfg.location, properties: { source: { script: cfg.backup.script }, asyncExecution: true, timeoutInSeconds: Math.ceil(cfg.backup.timeoutMs / 1000) } });
-			ok = await until(
-				"the backup",
-				async () => {
-					const view = (await call("vm.run_command_view", { command: name })) as { properties?: { instanceView?: { executionState?: string; exitCode?: number | null } } };
-					const s = view.properties?.instanceView?.executionState ?? "";
-					return s in done ? done[s]! && view.properties?.instanceView?.exitCode === 0 : null;
-				},
-				cfg.backup.timeoutMs,
-			);
+			ok = await until("the backup", () => ended(name), cfg.backup.timeoutMs);
+			await call("vm.run_command_delete", { command: name }).catch(() => undefined);
 		} catch {
 			ok = false;
 		}

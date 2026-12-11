@@ -11,7 +11,8 @@ import { AUTOMATION, GITLAB_BOOT_MS, world } from "./world.ts";
 const H = 3_600_000;
 const triggers = (w: ReturnType<typeof world>) => w.recorded.map((b) => `${b.trigger}:${b.ok ? "ok" : "failed"}`);
 
-const ops = (w: ReturnType<typeof world>) => w.azure.received.filter((r) => r.method !== "GET").map((r) => (r.path.includes("/runCommands/") ? "backup" : r.path.split("/").at(-1)));
+// The calls that change the VM, a backup command's delete left out.
+const ops = (w: ReturnType<typeof world>) => w.azure.received.filter((r) => r.method !== "GET" && r.method !== "DELETE").map((r) => (r.path.includes("/runCommands/") ? "backup" : r.path.split("/").at(-1)));
 
 test("a start request while the VM is deallocated starts it once, and every waiting work item resumes", async () => {
 	const w = world();
@@ -66,7 +67,7 @@ test("after the idle minutes with no lease, the tool backs up, then deallocates 
 		w.tool.backups().map((b) => b.ok),
 		[true],
 	);
-	assert.match(String(w.azure.commands.values().next().value?.script), /office-gitlab-backup/);
+	assert.match(JSON.stringify(w.azure.received.find((r) => r.method === "PUT" && r.path.includes("/runCommands/"))?.body), /office-gitlab-backup/);
 });
 
 test("CI work keeps the tool up while no lease is held", async () => {
@@ -262,6 +263,31 @@ test("a backup whose record fails is kept, the tick reports the failure, and the
 		got.map((b) => `${b.trigger}:${b.ok}`),
 		["stop:true"],
 	);
+});
+
+test("a month of daily stops keeps the VM under Azure's 25 managed run commands: each backup command is deleted once it ends", async () => {
+	const w = world({ idleMinutes: 30 });
+	for (let day = 0; day < 30; day++) {
+		await w.tool.use("sandbox-a", async () => undefined);
+		w.clock.advance(30 * 60_000);
+		await w.tool.tick();
+		w.clock.advance(23 * H);
+	}
+	assert.deepEqual(new Set(triggers(w)), new Set(["stop:ok"]));
+	assert.equal(w.recorded.length, 30, "one backup a day");
+	assert.equal(w.azure.commands.size, 0);
+	assert.equal(w.azure.received.filter((r) => r.method === "DELETE").length, 30);
+});
+
+test("a backup first deletes the ended backup commands a process before it left, and leaves a running one alone", async () => {
+	const w = world({ idleMinutes: 30 });
+	for (let i = 0; i < 24; i++) w.azure.commands.set(`office-backup-old${i}`, { script: "", state: "Succeeded", until: 0, exitCode: 0 });
+	w.azure.commands.set("office-backup-running", { script: "", state: "Running", until: Number.MAX_SAFE_INTEGER, exitCode: 0 });
+	await w.tool.use("sandbox-a", async () => undefined);
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.deepEqual(triggers(w), ["stop:ok"], "the VM held 25 commands, so without the sweep this backup could not start");
+	assert.deepEqual([...w.azure.commands.keys()], ["office-backup-running"]);
 });
 
 test("the compute manifest has no resize: a size change is refused before it is built", () => {
