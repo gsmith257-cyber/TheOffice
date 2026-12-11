@@ -18,6 +18,8 @@ import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopP
 import { unapproved } from "../control/treasury/treasury.ts";
 import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
+import { staffingPage } from "./staffing.ts";
+import { parsePolicy } from "../core/staffing/staffing.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -35,6 +37,9 @@ export type ConsoleConfig = {
 	rpId: string;
 	// Secure cookies need HTTPS. Only the local test harness turns them off.
 	secureCookies: boolean;
+	// The operating policy, spec/policy/operating.launch.json (G-30). Its sections reach code through config: the policy in
+	// force (`policy_version`) holds treasury keys only. The Staffing page states its Workers share and limits.
+	operating: unknown;
 	now?: () => Instant;
 };
 
@@ -88,6 +93,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 	const assets = Object.fromEntries(Object.entries(STATIC).map(([path, [type, file]]) => [path, [type, readFileSync(new URL(`./static/${file}`, import.meta.url))] as const]));
 	const cookie = (name: string, value: string, ms: number) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${cfg.secureCookies ? "; Secure" : ""}`;
 	const coverable = Object.keys(ACTION_KINDS).filter((k) => isCoverable(k as ActionKind));
+	const staffingPolicy = ((p) => (p.ok ? p.value : null))(parsePolicy(cfg.operating));
 	const sweep = (m: Map<string, { expires: number }>) => {
 		const t = clock();
 		for (const [k, v] of m) if (v.expires <= t) m.delete(k);
@@ -180,6 +186,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
+				case "/staffing":
+					return show("Staffing", staffingPage(await cfg.reads.staffing(at), staffingPolicy));
 			}
 			return send(404, "text/plain", "not found");
 		}

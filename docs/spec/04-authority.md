@@ -87,7 +87,8 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | A claim's author cannot verify it. | the brain publisher's pre-commit check, and a nightly lint over the brain |
 | An investment proposer cannot grade its own result. | the Controller archives forecasts, and the independent reviewer grades them |
 | A connector author cannot grant its own production scopes. | `scope` grants come from a different role |
-| A CEO staffing decision cites the Controller's input. | `control` refuses the decision without the consult attached |
+| A CEO staffing decision, and the owner's staffing policy change, cites the Controller's input. | `control` refuses the decision without the consult attached, and a trigger on `decision` refuses the row |
+| A staffing decision's effects commit with the decision, whichever path decides it. | authority's `decide` runs the apply staffing registers for `staffing.request` in the decision's transaction, and refuses the decision when none is registered |
 | A change plan's requester never approves it. | the review board's decision check |
 | A developer never verifies its own fix. | the ticket lifecycle's `verifying` guard |
 | A card action needs both the CEO and the Controller. Another role requests it, usually the GM or the Platform lead whose vendor needs the card. | the action kind's two fixed approvers, neither of whom may request it |
@@ -100,7 +101,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 - `infra`: the review board's votes, the CEO's S1 approval and the infra grant each need the role's own `infra` delegation. A plan's cost is an `infra.change` request, which is a `spend` kind: its approver is routed by `routeApprover` on the reserved amount and decides under its `spend` delegation, as for a purchase (decision D3), and company hosting, which names no business, routes from the CEO up. The board's two of three is a separate required approval of the plan, and treasury reserves nothing before it. As for a capability, a revoked `infra` delegation of the grant's issuer, a revoked `spend` delegation of the spend approver, or a spend approval past its expiry stops the change before each provider call (G-20). See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes).
 - `data` and `scope` actions inside the reviewed pattern go to the GM of the business. Outside the pattern, they go to the owner.
 - `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either. An `audit` hold, placed when the audit trail fails verification, only the owner releases.
-- `staff` goes to the GM within the venture's staffing allowance, then to the director, then to the CEO with the Controller's input, then to the owner. See [hiring workers](06-agents-and-models.md#who-decides-a-hire).
+- `staff` goes to the GM within the venture's staffing allowance, then to the director whose pool holds the venture and no other director, then to the CEO with the Controller's input, then to the owner. See [hiring workers](06-agents-and-models.md#who-decides-a-hire).
 - `policy` goes to the owner.
 - A request that would route to the owner, and that a live standing authorization covers, is approved under that authorization. The decision records its `sta_` id. Treasury still checks envelopes, ceilings and the velocity cap. See the [operating loop](14-operating-loop.md#standing-authorizations).
 

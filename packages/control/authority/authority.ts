@@ -21,6 +21,7 @@ import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
 import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
+import type { ApplyRefusal, StaffingTerms } from "../../core/staffing/staffing.ts";
 import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
@@ -93,6 +94,10 @@ export type Refusal =
 	| "plan_required"
 	| "digest_mismatch"
 	| "plan_exists"
+	| "not_filed"
+	| "controller_input_missing"
+	| "apply_missing"
+	| ApplyRefusal
 	| StandingRefusal;
 
 // Treasury's own reason when it rejects a reservation.
@@ -131,7 +136,16 @@ export type Config = {
 // the session's public id, never its cookie, the owner's Entra object id and when the owner signed in.
 export type OwnerSession = { id: string; oid: string; signed_in_at: Instant };
 export type StartCheck = { version: number | null; verifies: boolean; refusals: string[] };
-const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
+export const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
+
+// A decision on a kind whose approval takes effect inside the decision's own transaction, as the module that owns the
+// kind registers it with onDecision. authority runs it after it records the decision, on every path that decides, so the
+// decision and its effect commit together or not at all, and a refusal undoes the decision. `title` is the title that
+// decided, and `session` the owner's console session when the owner decided.
+export type DecisionMade<K extends ActionKind = ActionKind> = { request: ActionRequestId; action: ActionOf<K>; business: BusinessId | null; decision: DecisionId; state: string; approver: RoleId; title: RoleTitle; at: Instant; session?: OwnerSession };
+export type Apply<K extends ActionKind = ActionKind> = (c: pg.PoolClient, d: DecisionMade<K>) => Promise<{ ok: true; value: Readonly<Record<string, unknown>> } | { ok: false; reason: Refusal }>;
+// The kinds no decision may land on without its apply: deciding one where none is registered is refused.
+const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];
 
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
@@ -187,6 +201,7 @@ export async function refundLeft(c: pg.Pool | pg.PoolClient, entity: LegalEntity
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
+	const applies = new Map<ActionKind, Apply>();
 	// The owner key and the passkeys it binds, read at each check on the caller's connection.
 	const passkeyDocuments = async (c: Db | pg.Pool): Promise<string[]> =>
 		(await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows.map((r) => String(r.document));
@@ -251,7 +266,7 @@ export function authority(cfg: Config) {
 	}
 
 	// Resolve a draft from the registries no agent can write (docs/spec/07-security.md#untrusted-input).
-	async function resolve(d: Draft, at: Instant, plan?: NewPlan): Promise<Action> {
+	async function resolve(d: Draft, at: Instant, plan?: NewPlan, staffing?: StaffingTerms): Promise<Action> {
 		// Only an infra change brings a plan (G-55). A plan with any other kind is one no request names.
 		if (plan && d.kind !== "infra.change") return refuse("unknown_plan");
 		switch (d.kind) {
@@ -283,6 +298,10 @@ export function authority(cfg: Config) {
 				return resolveMail(d);
 			case "infra.change":
 				return resolveInfra(d, at, plan);
+			case "staffing.request":
+				// Only control's staffing module files one, with the terms and decider it computed under the chain heads
+				// (packages/control/staffing). A draft an agent submits alone names no filed request.
+				return staffing && staffing.request === d.staffing ? { ...d, terms: staffing } : refuse("not_filed");
 			default:
 				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
 				// registries no merged pull request builds yet.
@@ -460,15 +479,15 @@ export function authority(cfg: Config) {
 
 	// Submit a draft: resolve it, digest it, route it, and record the request, its first hop and their events. An infra
 	// change brings the new plan it names, which is stored in the transaction that records the request (G-55).
-	async function submit(r: Submission, plan?: NewPlan): Promise<Result<Submitted>> {
-		const ready = await prepare(r, plan);
+	async function submit(r: Submission, plan?: NewPlan, staffing?: StaffingTerms): Promise<Result<Submitted>> {
+		const ready = await prepare(r, plan, staffing);
 		return ready.ok ? ready.value() : ready;
 	}
 
 	// A submit's reads and routing, which hold no lock, and then its record, in a transaction of its own or in the
 	// caller's (db). control resolves a tool call's request first and records it inside the call's transaction, after
 	// the call's own agent.tool_called row, so neither commits without the other (G-70).
-	async function prepare(r: Submission, plan?: NewPlan): Promise<Result<(db?: Db) => Promise<Result<Submitted>>>> {
+	async function prepare(r: Submission, plan?: NewPlan, staffing?: StaffingTerms): Promise<Result<(db?: Db) => Promise<Result<Submitted>>>> {
 		const parsed = parseDraft(r.draft);
 		if (!parsed.ok) return { ok: false, reason: "invalid_draft" };
 		const d = parsed.value;
@@ -488,7 +507,7 @@ export function authority(cfg: Config) {
 			const who = await titleOf(pool, r.requester);
 			if (who.business !== null && d.business !== null && who.business !== d.business) return { ok: false, reason: "requester_in_other_business" };
 			requester = who.title;
-			action = await resolve(d, r.at, plan);
+			action = await resolve(d, r.at, plan, staffing);
 			active = await activeTitles(pool);
 			// A refund routes by its amount on the same ladder. It reserves nothing: its sale's holdback already covers it.
 			if (action.kind === "purchase" || action.kind === "refund" || action.kind === "infra.change")
@@ -505,7 +524,7 @@ export function authority(cfg: Config) {
 			if (e instanceof Refused) return { ok: false, reason: e.reason };
 			throw e;
 		}
-		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false });
+		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false, staff: action.kind === "staffing.request" ? action.terms.decider : null });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
 		// A billing.resume and a refund resolve again in the transaction that records them, which lock_chain_heads() runs
 		// one at a time with every other authority transaction, so two resumes of one pause never open at once and two
@@ -624,10 +643,12 @@ export function authority(cfg: Config) {
 		return h ? { hop: Number(h.hop), approvers: h.approvers as RoleTitle[] } : refuse("not_routed");
 	}
 
-	// The role's title, when the latest hop routed the request to it and the role is not another business's.
+	// The role's title, when the latest hop routed the request to it and the role is not another business's. A staffing
+	// request routed to a director is that venture's pool director's alone, as control filed it.
 	async function routedTitle(c: Db, q: Request, role: RoleId): Promise<RoleTitle> {
 		const { title, business } = await titleOf(c, role);
 		if (business !== null && business !== q.business) return refuse("not_routed");
+		if (q.action.kind === "staffing.request" && title === "director" && q.action.terms.director !== role) return refuse("not_routed");
 		return (await latestHop(c, q)).approvers.includes(title) ? title : refuse("not_routed");
 	}
 
@@ -668,7 +689,8 @@ export function authority(cfg: Config) {
 		return refuse(next.reason);
 	}
 
-	type Decided = { decision: DecisionId | null; state: string; escalated: readonly RoleTitle[] | null; owner_exception: OwnerExceptionId | null };
+	// `applied`: what the kind's registered apply did, when one ran.
+	type Decided = { decision: DecisionId | null; state: string; escalated: readonly RoleTitle[] | null; owner_exception: OwnerExceptionId | null; applied?: Readonly<Record<string, unknown>> };
 
 	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
 	// second return for the same field escalates instead, or, for a kind with fixed approvers, rejects the request.
@@ -677,8 +699,14 @@ export function authority(cfg: Config) {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
+			const apply = applies.get(q.action.kind);
+			if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");
 			const title = await routedTitle(c, q, r.approver);
 			if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
+			// A CEO staffing decision cites the Controller's input, and so does the owner's policy change (06, G-38). A
+			// trigger on decision refuses the same row.
+			if (q.action.kind === "staffing.request" && (title === "ceo" || title === "owner") && !(await one(c, "select from staffing_input where staffing_request = $1", [q.action.staffing])))
+				return refuse("controller_input_missing");
 			let o = r.outcome;
 			if (o.outcome === "returned") {
 				const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
@@ -708,8 +736,17 @@ export function authority(cfg: Config) {
 			const s = approvalState((await latestHop(c, q)).approvers, q.digest as never, await decisionsOf(c, q));
 			const to = s.state === "pending" ? "pending_approval" : s.state;
 			if (to !== q.state) await setState(c, q.id, q.state, to);
-			return { decision: id, state: to, escalated: null, owner_exception: null };
+			const applied = apply ? await apply(c, { request: q.id, action: q.action, business: q.business, decision: id, state: to, approver: r.approver, title, at: r.at, ...withSession(r.session) }) : null;
+			if (applied && !applied.ok) return refuse(applied.reason);
+			return { decision: id, state: to, escalated: null, owner_exception: null, ...(applied ? { applied: applied.value } : {}) };
 		}, db);
+	}
+
+	// The module that owns a kind registers what its decision does in the decision's transaction (DecisionMade), once: a
+	// second registration would replace the first without a word, so it throws.
+	function onDecision<K extends ActionKind>(kind: K, apply: Apply<K>): void {
+		if (applies.has(kind)) throw new Error(`authority: ${kind} already has an apply registered`);
+		applies.set(kind, apply as unknown as Apply);
 	}
 
 	// The approver passes the decision up a level instead of deciding.
@@ -1255,6 +1292,7 @@ export function authority(cfg: Config) {
 		prepare,
 		decide,
 		escalate: escalateRequest,
+		onDecision,
 		recordChallenge,
 		reserve,
 		issue,

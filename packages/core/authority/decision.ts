@@ -51,6 +51,9 @@ export type RouteInput = {
 	spend: Approver | null;
 	// A routed data or scope action: whether it stays inside the connector's reviewed pattern.
 	inPattern: boolean;
+	// A staffing request: the decider control computed from the staffing allowances when it filed the request
+	// (packages/core/staffing routeRequest). Null for any other kind.
+	staff?: "director" | "ceo" | "owner" | null;
 };
 
 // The ladder a question climbs, one level at a time. A title off the ladder escalates to the owner.
@@ -78,6 +81,12 @@ export function route(r: RouteInput): Route {
 	if (rule.permission === "data" || rule.permission === "scope") {
 		if (!r.inPattern) return { route: "approvers", titles: ["owner"] };
 		return { route: "approvers", titles: [r.requester === "gm" || !r.active.includes("gm") ? nextUp("gm", r.requester, r.active) : "gm"] };
+	}
+	// `staff` goes to the director, then the CEO with the Controller's input, then the owner. An inactive director
+	// collapses to the CEO (docs/spec/04-authority.md#routing-a-decision).
+	if (rule.permission === "staff") {
+		if (!r.staff) return { route: "owner_exception", reason: "no_approver" };
+		return { route: "approvers", titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff] };
 	}
 	return { route: "approvers", titles: ["owner"] };
 }

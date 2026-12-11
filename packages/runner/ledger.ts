@@ -45,7 +45,7 @@ export interface Ledger {
 
 const ms = (t: Date | null) => (t ? t.getTime() : null);
 
-function accountOf(r: Record<string, unknown>): Account {
+export function accountOf(r: Record<string, unknown>): Account {
 	const paused = ms(r.paused_until as Date | null);
 	return {
 		id: r.id as AccountId,
@@ -62,7 +62,7 @@ function accountOf(r: Record<string, unknown>): Account {
 // cover: those still running when it came, or started since. The week runs to week_resets_at as the tool last reported
 // it; with no report, or a reset more than seven days ahead, which names no week (usage.ts weekStart), the last seven
 // days.
-const ACCOUNTS = `select a.*, coalesce(u.agent_bps, 0) as agent_bps, coalesce(u.since_report_bps, 0) as since_report_bps
+export const ACCOUNTS = `select a.*, coalesce(u.agent_bps, 0) as agent_bps, coalesce(u.since_report_bps, 0) as since_report_bps
 	from plan_account a left join lateral (
 		select sum(coalesce(p.used_bps, p.estimate_bps)) as agent_bps,
 			sum(coalesce(p.used_bps, p.estimate_bps)) filter (where a.reported_at is null or r.finished_at is null or r.finished_at > a.reported_at) as since_report_bps

@@ -1,6 +1,6 @@
 // Plant one G-55 defect at a time in a copy of packages/core, packages/db, packages/control and packages/runner, which
-// control's loop store imports, and check that this package's database tests fail. Arguments, if any, run only the
-// mutations whose names contain one of them.
+// control's staffing and loop store import, and check that this package's database tests fail. Arguments, if any, run
+// only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

@@ -22,7 +22,7 @@ export function h(strings: TemplateStringsArray, ...values: unknown[]): Html {
 }
 
 export const money = (cents: number) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const when = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+export const when = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 export const TITLE: Record<string, string> = {
 	gm: "GM",
 	director: "Director",
@@ -37,7 +37,7 @@ export const TITLE: Record<string, string> = {
 	owner_batch: "Owner's weekly batch",
 };
 // A role title, a cycle owner or an alert's recipient as the owner reads it: research_lead is "Research lead".
-const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
+export const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
 const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
 export type Notice = { kind: "done" | "refused"; text: string };
@@ -54,6 +54,7 @@ const NAV = [
 	["/policy", "Policy"],
 	["/decisions", "Owner decisions"],
 	["/passkey", "Passkey"],
+	["/staffing", "Staffing"],
 ] as const;
 
 export function layout(s: Shell, body: Html): string {
