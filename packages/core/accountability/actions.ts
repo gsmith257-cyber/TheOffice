@@ -66,8 +66,9 @@ export function parseAction(raw: unknown): Parsed<Action> & { reason?: "not_an_a
 }
 
 // An open follow-up as control loads it. actedUntil: when the latest counted action stops holding off escalation.
-// actedAtLevel: its current holder recorded a counted action. answered: a counted action is recorded on it at any
-// level, so a pass may close it. held: a hire waits for its worker's first claim.
+// actedAtLevel: its current holder recorded a counted action by its due time; a later one holds off the climb, but the
+// climb is still a lapse. answered: a counted action is recorded on it at any level, so a pass may close it. held: a
+// hire waits for its worker's first claim.
 export type Held = FollowUp & { priority: Priority; source: Source; actedUntil: string | null; actedAtLevel: boolean; answered: boolean; held: boolean };
 
 // The model's view of a held follow-up: acted while its latest action's own deadline has not passed.
@@ -141,13 +142,18 @@ export function step(x: PassInput, org: Org, p: Policy & { manager_review_lapses
 		const to = escalate(view(fu, now), org, p, now, fu.priority);
 		if (to && to !== "owner_exception") escalations.push({ from: fu, to, lapsed: !fu.actedAtLevel });
 	}
-	// G-63: the lapse that takes a manager past the month's limit opens one review by the role above.
-	const count = new Map(x.lapses);
+	return { close, open: opened, escalate: escalations, review: reviews(x.lapses, escalations.filter((e) => e.lapsed).map((e) => e.from.accountable), org, p) };
+}
+
+// G-63: the lapse that takes a manager past the month's limit opens one review by the role above. `lapses`: each
+// manager's lapses in the month before these; `lapsed`: the manager of each new lapse, a pass's or a late escalate's.
+export function reviews(lapses: ReadonlyMap<string, number>, lapsed: readonly string[], org: Org, p: { manager_review_lapses_per_month: number }): Review[] {
+	const count = new Map(lapses);
 	const review: Review[] = [];
-	for (const e of escalations.filter((e) => e.lapsed)) {
-		const before = count.get(e.from.accountable) ?? 0;
-		count.set(e.from.accountable, before + 1);
-		if (before <= p.manager_review_lapses_per_month && before + 1 > p.manager_review_lapses_per_month) review.push({ manager: e.from.accountable, reviewer: above(e.from.accountable, org), lapses: before + 1 });
+	for (const manager of lapsed) {
+		const before = count.get(manager) ?? 0;
+		count.set(manager, before + 1);
+		if (before <= p.manager_review_lapses_per_month && before + 1 > p.manager_review_lapses_per_month) review.push({ manager, reviewer: above(manager, org), lapses: before + 1 });
 	}
-	return { close, open: opened, escalate: escalations, review };
+	return review;
 }

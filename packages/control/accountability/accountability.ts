@@ -4,7 +4,7 @@
 // loads their input and writes what they decide, each change with its followup.* event. Migration 0030's triggers
 // refuse what a caller that skips this module could do, and move a task's owner or deadline for assign and extend.
 import type pg from "pg";
-import { type Action, checkAction, type Held, type PassStep, parseAction, step } from "../../core/accountability/actions.ts";
+import { type Action, checkAction, type Held, type PassStep, parseAction, reviews, step } from "../../core/accountability/actions.ts";
 import { addHours, detect, type FollowUp, type KeyResult, type Org, type Policy, type Priority, type Task, type Ticket } from "../../core/accountability/followups.ts";
 import { newId } from "../../core/ids.ts";
 import { DEPARTMENTS, type Department, LEADS } from "../../core/staffing/staffing.ts";
@@ -53,14 +53,14 @@ export async function orgOf(c: Q, entity: string, roles: CompanyRoles): Promise<
 	return org;
 }
 
-// The open follow-ups, as core's Held: actedAtLevel when its holder recorded a counted action at its level, answered
-// when any level did, and held
+// The open follow-ups, as core's Held: actedAtLevel when its holder recorded a counted action at its level by its due
+// time, answered when any level did at any time, and held
 // while its latest hire's request is still live and no worker that request hired has claimed a task.
 async function openFollowUps(c: Q, entity: string): Promise<Held[]> {
 	const rows = (
 		await c.query(
 			`select f.id, f.kind, f.item, f.source, f.acting_role, f.level, f.opened_at, f.due_at, f.priority, f.acted_until,
-				exists (select from followup_action a where a.followup = f.id and a.level = f.level and a.action <> 'recovery_plan') as acted_at_level,
+				exists (select from followup_action a where a.followup = f.id and a.level = f.level and a.action <> 'recovery_plan' and a.at <= f.due_at) as acted_at_level,
 				exists (select from followup_action a where a.followup = f.id and a.action <> 'recovery_plan') as answered,
 				exists (
 					select from followup_action a join staffing_request s on s.id = a.body ->> 'request' left join action_request q on q.id = s.action_request
@@ -126,6 +126,12 @@ async function snapshot(c: Q, entity: string, at: string): Promise<{ tasks: Task
 	return { tasks, tickets, keyResults, business };
 }
 
+// G-63 counts each role's lapsed turns in the month: a turn ends at the pass instant, or the escalate, that moved it on.
+async function lapsesIn(c: Q, entity: string, month: { from: string; to: string }): Promise<Map<string, number>> {
+	const rows = (await c.query("select t.role, count(*)::int as n from followup_turn t join followup f on f.id = t.followup where f.entity = $1 and t.outcome = 'lapsed' and t.ended_at >= $2 and t.ended_at < $3 group by 1", [entity, month.from, month.to])).rows;
+	return new Map(rows.map((r) => [r.role as string, r.n as number]));
+}
+
 type Pending = { type: string; business: string | null; payload: object };
 
 export function accountability(cfg: AccountabilityConfig) {
@@ -159,13 +165,8 @@ export function accountability(cfg: AccountabilityConfig) {
 		const snap = await snapshot(c, entity, at);
 		const window = addHours(at, -p.repeat_window_days * 24);
 		const history = (await c.query("select item, opened_at from followup where entity = $1 and opened_at > $2", [entity, window])).rows.map((r) => ({ item: r.item as string, openedAt: iso(r.opened_at) }));
-		// G-63 counts each role's lapsed turns in the month: a turn ends at the pass instant that moved it on.
 		const month = monthOf(at, cfg.tz);
-		const lapses = new Map(
-			(await c.query("select t.role, count(*)::int as n from followup_turn t join followup f on f.id = t.followup where f.entity = $1 and t.outcome = 'lapsed' and t.ended_at >= $2 and t.ended_at < $3 group by 1", [entity, month.from, month.to])).rows.map(
-				(r) => [r.role as string, r.n as number],
-			),
-		);
+		const lapses = await lapsesIn(c, entity, month);
 		const open = await openFollowUps(c, entity);
 		const s = step({ findings: detect(snap, org, p, at), open, history, lapses }, org, p, at, () => newId("follow_up"));
 		const businessOf = new Map(open.map((f) => [f.id, null as string | null]));
@@ -277,12 +278,18 @@ export function accountability(cfg: AccountabilityConfig) {
 			await c.query("update task set state = 'cancelled' where id = $1 and state in ('open', 'claimed', 'waiting')", [f.task]);
 			events.push({ type: "task.cancelled", business: f.business, payload: { task: f.task, reason: a.cancel, by, followup: id } });
 		}
+		// G-63: an escalate after the due time, with no counted action at the level by then, is the holder's lapse, as the
+		// turn it ends records, and may be the one that opens the holder's review.
+		const late = v.handUp !== null && Date.parse(at) > Date.parse(iso(f.due_at)) && !(await c.query("select exists (select from followup_action where followup = $1 and level = $2 and action <> 'recovery_plan' and at <= $3) as x", [id, f.level, f.due_at])).rows[0].x;
+		const month = monthOf(at, cfg.tz);
+		const before = late ? await lapsesIn(c, entity, month) : null;
 		if (v.handUp) {
 			await c.query("update followup set acting_role = $2, level = $3, held_since = $5, due_at = $4, acted_until = null where id = $1", [id, v.handUp.accountable, v.handUp.level, v.handUp.dueAt, at]);
-			events.push({ type: "followup.escalated", business: f.business, payload: { followup: id, from: f.acting_role, to: v.handUp.accountable, level: v.handUp.level, due_at: v.handUp.dueAt, lapsed: false, reason: (a as { reason: string }).reason, at } });
+			events.push({ type: "followup.escalated", business: f.business, payload: { followup: id, from: f.acting_role, to: v.handUp.accountable, level: v.handUp.level, due_at: v.handUp.dueAt, lapsed: late, reason: (a as { reason: string }).reason, at } });
 			if (v.handUp.accountable === org.owner) await toOwner(c, [{ ...fu, business: f.business }], at, events);
 		} else if (v.acts && v.until) await c.query("update followup set acted_until = greatest(coalesce(acted_until, $2), $2) where id = $1", [id, v.until]);
 		await appendAll(c, events);
+		if (before) for (const r of reviews(before, [f.acting_role], org, p)) await review(c, org, r, month.month, at);
 		return { ok: true, n, until: v.until };
 	}
 

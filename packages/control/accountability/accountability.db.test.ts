@@ -519,6 +519,45 @@ test("Board: a recovery plan alone is no action at its level, so the turn lapses
 	assert.deepEqual([gm.received, gm.actedInTime, gm.lapsed], [2, 0, 1]);
 });
 
+test("G-63: an action after its turn's due time holds off the climb, but the turn still lapses when it climbs", async () => {
+	const w = await world();
+	const T = midNextMonth();
+	const task = await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H });
+	await w.l.watch(at(T + 5 * H));
+	const [f] = await open(w);
+	// Due at T + 29 h. The GM unblocks five minutes late, and the pass after it leaves the follow-up with the GM.
+	assert.ok((await act(w, f.id, w.role.gm, { action: "unblock", input: task, note: "late" }, T + 29 * H + 5 * 60_000)).ok);
+	await w.l.watch(at(T + 29 * H + 10 * 60_000));
+	assert.deepEqual((await open(w)).map((x) => x.level), [0]);
+	// The unblock's own day passes with the task still unclaimed: the follow-up climbs, and the GM's turn lapsed.
+	await w.l.watch(at(T + 54 * H));
+	const turns = (await s.admin.query("select level, role, outcome from followup_turn where followup = $1 order by level", [f.id])).rows.map((t) => [t.level, t.role, t.outcome]);
+	assert.deepEqual(turns, [[0, w.role.gm, "lapsed"], [1, w.role.ceo, null]]);
+	assert.deepEqual((await events(w, "followup.escalated")).map((e) => e.lapsed), [true]);
+	const gm = (await boardOf(consolePool, w.entity, w.biz, at(T + 55 * H), operating.accountability, TZ))!.managers.find((m) => m.role === w.role.gm)!;
+	assert.deepEqual([gm.received, gm.actedInTime, gm.lapsed], [1, 0, 1]);
+});
+
+test("G-63: an escalate after the due time is a lapse, and the fourth in the month opens the review", async () => {
+	const w = await world();
+	const T = midNextMonth();
+	for (let i = 0; i < 3; i++) await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H });
+	await w.l.watch(at(T + 5 * H));
+	const late = await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H });
+	await w.l.watch(at(T + 10 * H));
+	const f = (await open(w)).find((x) => x.item === late)!;
+	// Three lapse at T + 29 h, and no review yet; the fourth is the GM's escalate, five minutes after its due time.
+	await w.l.watch(at(T + 30 * H));
+	assert.equal((await open(w)).filter((x) => x.level === 1).length, 3);
+	const reviews = async () => (await s.admin.query("select t.input from task t join task_type y on y.id = t.task_type where y.name = 'ceo.review_manager' and t.input ->> 'manager' = $1", [w.role.gm])).rows.map((r) => r.input.lapses);
+	assert.deepEqual(await reviews(), []);
+	assert.ok((await act(w, f.id, w.role.gm, { action: "escalate", reason: "needs another worker" }, T + 34 * H + 5 * 60_000)).ok);
+	const turns = (await s.admin.query("select level, outcome from followup_turn where followup = $1 order by level", [f.id])).rows.map((t) => [t.level, t.outcome]);
+	assert.deepEqual(turns, [[0, "lapsed"], [1, null]]);
+	assert.deepEqual((await events(w, "followup.escalated")).filter((e) => e.followup === f.id).map((e) => e.lapsed), [true]);
+	assert.deepEqual(await reviews(), [4]);
+});
+
 // Each test gets 30 s (db-test.ts), so the seeding, the opening pass and the escalating pass are three tests on one world.
 let perf: { w: World; t0: number; timed: (t: number) => Promise<number> };
 test("Perf: 10,000 open tasks of one venture, each with its task.created event", async () => {

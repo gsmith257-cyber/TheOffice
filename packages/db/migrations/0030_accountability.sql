@@ -32,8 +32,9 @@ create index followup_open_business on followup (entity, business) where closed_
 
 -- G-63's record (docs/spec/14-operating-loop.md#managing-the-managers): each role's turn holding a follow-up, from the
 -- opening or the escalation that gave it the follow-up to the close or escalation that ended it. outcome: closed;
--- lapsed, its due time passed with no action at its level; climbed, it acted, but the condition outlived the action's
--- own deadline; handed_up, it escalated the follow-up itself. The database writes every row from followup's own
+-- lapsed, it climbed or was handed up with no action at its level by its due time, even if a later action held off
+-- the climb; climbed, it acted in time, but the condition outlived the action's own deadline; handed_up, it escalated
+-- the follow-up itself in time. The database writes every row from followup's own
 -- changes, and no role may write one, so the record is the follow-ups' history and nothing else. The venture board
 -- reads it, and never the event log.
 create table followup_turn (
@@ -94,15 +95,15 @@ create trigger followup_moves before update on followup for each row execute fun
 
 -- Each statement's turns, from the new rows alone (followup_moves has checked each move): a close ends the turn at
 -- its level, and a climb ends the turn below it and starts its own. The lapse rule is core's step: a climb is a lapse
--- when no action other than an unaccepted recovery plan was recorded at the level it leaves, as control's
--- openFollowUps reads it. Set-based, so a pass that moves 10,000 follow-ups runs two writes here.
+-- when no action other than an unaccepted recovery plan was recorded at the level it leaves by that turn's due time,
+-- as control's openFollowUps reads it. Set-based, so a pass that moves 10,000 follow-ups runs two writes here.
 create function followup_turns() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 begin
 	update public.followup_turn t set ended_at = case when t.level = n.level then n.closed_at else n.held_since end, outcome = case
 			when t.level = n.level then 'closed'
+			when not exists (select from public.followup_action a where a.followup = n.id and a.level = t.level and a.action <> 'recovery_plan' and a.at <= t.due_at) then 'lapsed'
 			when exists (select from public.followup_action a where a.followup = n.id and a.level = t.level and a.action = 'escalate') then 'handed_up'
-			when exists (select from public.followup_action a where a.followup = n.id and a.level = t.level and a.action <> 'recovery_plan') then 'climbed'
-			else 'lapsed' end
+			else 'climbed' end
 	from new_rows n
 	where t.followup = n.id and t.ended_at is null and (t.level = n.level - 1 or (t.level = n.level and n.closed_at is not null));
 	insert into public.followup_turn (followup, level, role, opened_at, due_at)
