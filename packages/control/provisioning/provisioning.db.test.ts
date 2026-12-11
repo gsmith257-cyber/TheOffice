@@ -452,7 +452,7 @@ const months = async (sub: SubscriptionId) => (await s.admin.query("select month
 const subRow = async (sub: SubscriptionId) => (await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on from subscription where id = $1", [sub])).rows[0];
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 // The bank feed synced at `at`, so treasury reserves then.
-const freshFeed = async (l: L, at: Instant) => assert.equal((await treasury(s.control, l.entity).post({ type: "feed.synced", id: `feed/${at}` as never, at })).kind, "applied");
+const freshFeed = async (l: Pick<W, "entity">, at: Instant) => assert.equal((await treasury(s.control, l.entity).post({ type: "feed.synced", id: `feed/${at}` as never, at })).kind, "applied");
 // The months treasury rejected for a subscription, with the reason.
 const rejected = async (l: L, sub: SubscriptionId) =>
 	(await s.admin.query("select payload -> 'fields' ->> 'month' as month, payload ->> 'reason' as reason from event where entity = $1 and type = 'treasury.rejected' and payload -> 'fields' ->> 'subscription' = $2 order by seq", [l.entity, sub])).rows.map((r) => `${r.month}:${r.reason}`);
@@ -834,5 +834,31 @@ test("Unit: a purchase reserved before its plan step starts, with a daily review
 	assert.deepEqual(row, { notice_days: 10, cancellation: "owner", plan_name: step(w.plan, "data_plan").title, provisioning_plan: plan, step: "data_plan", item_kind: "license", terms_case: "case_data_terms", owner_role: w.role.gm });
 	assert.equal((await w.stateOf(plan)).data_plan, "done");
 	assert.deepEqual((await runReview(w, "2026-08-05")).registered, []);
+});
+
+test("Unit: a term runs from its first month's day however late its step registers, and a renewal reserves each month whose day falls before the new term's end", async () => {
+	// A 10-month data plan, bought on 31 August and registered by the step's advance on 3 September.
+	const w = await world(10);
+	step(w.plan, "data_plan").min_term_months = 10;
+	w.plan.stack_budget_cents += 2900 * 10;
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const bought = "2026-08-31T10:00:00.000Z" as Instant;
+	const expires = hoursAfter(bought, 24 * 7);
+	await freshFeed(w, bought);
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: { ...dataDraft(w, { plan, step: "data_plan" }, 10), expires_at: expires }, at: bought }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: bought }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: { outcome: "approved", expires_at: expires }, at: bought }));
+	ok(await w.a.reserve({ request: req.request, at: bought }));
+	ok(await w.p.advance({ plan, at: dayAt("2026-09-03") }));
+	const sub = (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = 'data_plan'", [plan])).rows[0].subscription as SubscriptionId;
+	// Ten months from 31 August is 30 June 2027, that month's last day.
+	assert.deepEqual([await subRow(sub), await openMonths(sub)], [{ state: "active", renews_on: "2027-06-30", ends_on: null }, range(1, 10)]);
+	// The GM renews it. The next term ends on 30 April 2028, and month 20, due on 31 March 2028, falls inside it.
+	assert.ok((await runReview(w, "2027-06-15")).renewal_due.includes(sub));
+	await freshFeed(w, dayAt("2027-06-16"));
+	ok(await w.p.decide({ subscription: sub, by: w.role.gm, decision: "renew", at: dayAt("2027-06-16") }));
+	assert.deepEqual([await subRow(sub), await openMonths(sub)], [{ state: "active", renews_on: "2028-04-30", ends_on: null }, range(1, 20)]);
 });
 

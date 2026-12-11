@@ -140,7 +140,17 @@ export function provisioning(cfg: Config) {
 		return ref ? ((await c.query(q, [ref])).rows[0]?.subscription ?? null) : null;
 	}
 
-	// The register's fields, once, from the step that bought the subscription. Its term starts on the day it registers.
+	// The renewal date of a subscription registered on `today`: the first end of a term, counted from its first month's
+	// day, that falls after today (docs/spec/05-treasury.md#recurring-costs).
+	const renewsAfter = (firstDay: string, minTermMonths: number, today: string): string => {
+		const term = termMonths(minTermMonths);
+		let k = 1;
+		while (addMonths(firstDay, k * term) <= today) k++;
+		return addMonths(firstDay, k * term);
+	};
+	const firstDayOf = async (c: pg.ClientBase, sub: SubscriptionId): Promise<string> => (await c.query(`select to_char(${monthDay("$1", "1")}, 'YYYY-MM-DD') as day`, [sub])).rows[0].day;
+
+	// The register's fields, once, from the step that bought the subscription. Its term runs from its first month's day.
 	async function register(c: pg.ClientBase, p: Loaded, s: StepRow, sub: SubscriptionId, at: Instant): Promise<void> {
 		const step = stepOf(p, s.step)!;
 		const source = s.change_plan
@@ -151,7 +161,7 @@ export function provisioning(cfg: Config) {
 			`update subscription set owner_role = $2, vendor = $3, plan_name = $4, seats = 1, unit_cents = $5, billing_period = 'month', cancellation = $6, notice_days = $7,
 				data_classes = $8, terms_case = $9, item_kind = $10, on_no_decision = $11, provisioning_plan = $12, step = $13, registered_at = $14, renews_on = $15, last_used_on = $16
 			where id = $1 and registered_at is null`,
-			[sub, s.owner_role, source.vendor, step.title, step.monthly_cents, step.cancellation, step.notice_days ?? 0, source.data, step.license_case ?? null, itemKind(step), step.on_no_decision ?? "cancel", p.id, s.step, at, addMonths(today, termMonths(step.min_term_months)), today],
+			[sub, s.owner_role, source.vendor, step.title, step.monthly_cents, step.cancellation, step.notice_days ?? 0, source.data, step.license_case ?? null, itemKind(step), step.on_no_decision ?? "cancel", p.id, s.step, at, renewsAfter(await firstDayOf(c, sub), step.min_term_months, today), today],
 		);
 		await c.query("update provisioning_step set subscription = $3 where plan = $1 and step = $2", [p.id, s.step, sub]);
 		if (done.rowCount) await append(c, "subscription.registered", p.business, { subscription: sub, plan: p.id, step: s.step, item_kind: itemKind(step), on_no_decision: step.on_no_decision ?? "cancel" });
@@ -420,13 +430,10 @@ export function provisioning(cfg: Config) {
 				if (!s) return;
 				const kind: ItemKind = s.change ? (s.domain ? "domain" : "hosting") : "tool";
 				const onNoDecision = MAY_RENEW.includes(kind) ? "renew" : "cancel";
-				const term = termMonths(s.min_term_months);
-				let k = 1;
-				while (addMonths(s.first_day, k * term) <= today) k++;
 				await c.query(
 					`update subscription set vendor = $2, plan_name = $3, seats = 1, unit_cents = $4, billing_period = 'month', cancellation = $5, notice_days = 0, data_classes = $6,
 					item_kind = $7, on_no_decision = $8, registered_at = $9, renews_on = $10, last_used_on = $11 where id = $1`,
-					[s.id, s.vendor, s.request, s.monthly_cents, s.change ? "api" : "billing_page", s.data, kind, onNoDecision, at, addMonths(s.first_day, k * term), today],
+					[s.id, s.vendor, s.request, s.monthly_cents, s.change ? "api" : "billing_page", s.data, kind, onNoDecision, at, renewsAfter(s.first_day, s.min_term_months, today), today],
 				);
 				await append(c, "subscription.registered", s.business, { subscription: s.id, request: s.request, item_kind: kind, on_no_decision: onNoDecision, defaults: true });
 				registered.push(s.id);
