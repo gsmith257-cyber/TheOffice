@@ -46,9 +46,16 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 					return (await verifyAll(ctx)).map((v) => (v.break ? { type: "audit.chain_broken", chain: v.chain, ...v.break } : { type: "audit.verified", chain: v.chain, head_seq: v.head_seq }));
 				case "reconcile": {
 					const since = new Date(deps.now.getTime() - 2 * deps.policy.reconcile_interval_hours * 3_600_000);
-					// Each launch connector answers what its feed lacks. Every connector the executor has read a window of is
-					// matched from those reads, and one whose reads stopped answers a gap.
-					const read = (await deps.db.query("select distinct payload ->> 'connector' as c from event where type = 'effects.read'")).rows.map((r) => storedFeed(deps.db, String(r.c), deps.policy.reconcile_interval_hours));
+					// Each launch connector answers what its feed lacks. Every live connector of the entity, and every connector
+					// the executor has read a window of, is matched from those reads, and one never read, or whose reads stopped,
+					// answers a gap.
+					const read = (
+						await deps.db.query(
+							`select c.id as c from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live'
+							union select payload ->> 'connector' from event where type = 'effects.read' order by 1`,
+							[deps.entity],
+						)
+					).rows.map((r) => storedFeed(deps.db, String(r.c), deps.policy.reconcile_interval_hours));
 					const r = await reconcile(ctx, [...Object.keys(LAUNCH_GAPS).map(gapFeed), ...read], since, deps.now);
 					return [...r.unexplained.map((e) => ({ type: "effect.unexplained", ...e })), ...r.gaps.map((g) => ({ type: "audit.feed_gap", ...g })), { type: "audit.reconciled", matched: r.matched }];
 				}

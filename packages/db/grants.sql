@@ -92,6 +92,7 @@ grant select, insert on table closed_period to office_control;
 grant select on table compliance_case to office_console;
 grant select, insert, update (state, review_on) on table compliance_case to office_control;
 grant select on table compliance_case to office_runner;
+grant select (id, business, provider, state) on table connector to office_audit;
 grant select on table connector to office_console;
 grant select, insert, update (state) on table connector to office_control;
 grant select on table connector to office_executor;

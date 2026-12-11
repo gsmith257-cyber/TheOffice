@@ -53,7 +53,7 @@
 		"vendor_quote": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"payment_details": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"owner_decision_record": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
-		"connector": {"office_control": ["SELECT", "INSERT", "UPDATE (state)"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
+		"connector": {"office_control": ["SELECT", "INSERT", "UPDATE (state)"], "office_executor": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT (id, business, provider, state)"]},
 		"experiment": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"evaluation": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"owner_exception": {"office_control": ["SELECT", "INSERT", "UPDATE (cleared_at)"], "office_console": ["SELECT"]},

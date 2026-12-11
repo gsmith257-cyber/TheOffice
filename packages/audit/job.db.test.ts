@@ -95,6 +95,20 @@ test("reconcile reads the executor's last window up to its end, and reports a ga
 	}
 });
 
+test("reconcile reports a gap for a live connector the executor has never read, and none for one not live", async () => {
+	const business = newId("business");
+	const [live, proposed, elsewhere] = [newId("connector"), newId("connector"), newId("connector")];
+	const other = newId("legal_entity");
+	const otherBusiness = newId("business");
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture'), ($3, $4, 'Other')", [business, s.entity, otherBusiness, other]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'probe', 'live'), ($3, $2, 'probe', 'proposed'), ($4, $5, 'probe', 'live')", [live, business, proposed, elsewhere, otherBusiness]);
+	const out = (await within("reconcile", new Date())) as { type: string; connector?: string; gap?: string }[];
+	const mine = out.filter((o) => [live, proposed, elsewhere].includes(o.connector ?? ""));
+	assert.deepEqual(mine.map((o) => [o.type, o.connector]), [["audit.feed_gap", live]], JSON.stringify(out));
+	assert.match(mine[0]!.gap!, new RegExp(`has not read ${live}'s effects feed from `));
+});
+
 const purgedOf = async (run: string) => (await s.admin.query("select payload from event where type = 'transcript.purged' and payload ->> 'run' = $1", [run])).rows.map((r) => r.payload);
 
 test("the transcript purge deletes before it records, so an append made while the store deletes does not wait", async () => {
