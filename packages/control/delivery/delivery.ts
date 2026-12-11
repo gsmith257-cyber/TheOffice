@@ -6,7 +6,7 @@ import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
 import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
-import type { taskControl } from "../tasks/tasks.ts";
+import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
 
 export type Refusal = { ok: false; reason: string; message: string };
 const refuse = (reason: string, message: string): Refusal => ({ ok: false, reason, message });
@@ -107,18 +107,18 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		});
 	}
 
-	type Objective = { id: string; entity: string; business: string | null; level: Level; state: string; deadline: Date };
+	type Objective = { id: string; entity: string; business: string | null; level: Level; state: string; deadline: Date; owner_role: string };
 	async function objective(c: pg.ClientBase, entity: string, id: string): Promise<Objective> {
-		const o = (await c.query("select id, entity, business, level, state, deadline from objective where id = $1 for update", [id])).rows[0];
+		const o = (await c.query("select id, entity, business, level, state, deadline, owner_role from objective where id = $1 for update", [id])).rows[0];
 		if (!o || o.entity !== entity) throw new Refused(refuse("unknown_objective", `no objective ${id}`));
 		return o;
 	}
-	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's its director,
-	// or the CEO while the venture has none.
+	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's the director
+	// whose staffing pool holds the venture (tasks.ts supervisorOf, C-1), or the CEO while no pool holds it.
 	async function approver(c: pg.ClientBase, o: Objective, by: NonNullable<Actor>): Promise<void> {
-		const director = o.level === "venture" && (await c.query("select from role where name = 'director' and business = $1", [o.business])).rowCount! > 0;
-		const title = approverOf(o.level, director);
-		if (by.title !== title || (title === "director" && by.business !== o.business)) throw new Refused(refuse("not_approver", `the ${title} approves and drops a ${o.level} objective`));
+		const above = o.level === "venture" ? await supervisorOf(c, o.owner_role, o.business) : null;
+		const title = approverOf(o.level, above?.title === "director");
+		if (by.title !== title || (title === "director" && by.role !== above?.role)) throw new Refused(refuse("not_approver", `the ${title} approves and drops a ${o.level} objective`));
 	}
 
 	async function approve(x: { entity: string; objective: string; by: string; at: string }): Promise<{ ok: true } | Refusal> {

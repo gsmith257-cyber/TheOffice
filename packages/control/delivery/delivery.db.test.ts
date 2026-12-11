@@ -34,6 +34,11 @@ before(async () => {
 		[w.owner, w.ceo, w.director, w.gm, w.gmB, w.gmFar, w.qa, w.qa2, w.dev, w.a, w.b, w.far],
 	);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live'), ($3, $4, 'stripe', 'live')", [w.con, w.a, w.conB, w.b]);
+	// The director's staffing pool holds venture a, so the director supervises a's GM (C-1). Venture b is in no pool.
+	const route = `pool-${w.director.slice(-10).toLowerCase()}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 0, $4, now())", [w.entity, route, w.director, w.ceo]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 0, $5, now())", [w.entity, route, w.a, w.director, w.ceo]);
 	tasks = taskControl({
 		pool: s.control,
 		registry: loadTaskTypes(),
@@ -129,6 +134,19 @@ test("G-53: a key result without a registered metric, a numeric target or a dead
 		await sql(s.control, "insert into objective (id, entity, business, level, parent, statement, owner_role, deadline) values ($1, $2, $3, 'venture', $4, 'x', $5, '2026-02-01Z')", [newId("objective"), w.entity, w.a, foreign, w.gm]),
 		"23514",
 	);
+});
+
+test("C-1: a venture objective is approved by the director whose staffing pool holds the venture, and by the CEO for a venture in no pool", async () => {
+	// A director role on venture b, as directors were named before C-1, supervises nothing: no pool holds b.
+	const named = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'director')", [named, w.b]);
+	const inPool = ok(await d.propose(venture({ statement: "Reach 50 paying customers" })));
+	const noPool = ok(await d.propose(venture({ business: w.b, by: w.gmB, statement: "Reach 30 paying customers" })));
+	const approve = (objective: string, by: string) => d.approve({ entity: w.entity, objective, by, at: "2026-01-02T00:00:00.000Z" });
+	assert.deepEqual([reason(await approve(inPool.objective, w.ceo)), reason(await approve(inPool.objective, named))], ["not_approver", "not_approver"]);
+	ok(await approve(inPool.objective, w.director));
+	assert.deepEqual([reason(await approve(noPool.objective, named)), reason(await approve(noPool.objective, w.director))], ["not_approver", "not_approver"]);
+	ok(await approve(noPool.objective, w.ceo));
 });
 
 test("G-53: an objective cannot be marked achieved by hand: control decides it from the metric at the deadline", async () => {
