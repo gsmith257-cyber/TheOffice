@@ -240,7 +240,12 @@ test("a capital option for a venture needs it operating: expansion is a tranche 
 		assert.deepEqual(await draftCapitalMemo(s.control, c.entity, operating, [pitch(other, 1_000, 0, 2_000, 0)], T1), { ok: false, reason: "not_current", field: other }, state);
 	}
 	// The filing drafts again, so a venture that moves to watch after the draft is refused there too.
-	await s.admin.query("update business set state = 'watch' where id = $1", [biz]);
+	// The move control's watch trigger makes (packages/control/ventures): its evaluation and transition record first.
+	await s.admin.query(`begin;
+		insert into venture_evaluation (business, evaluated_at, verdict, reason, windows) values ('${biz}', '${T1}', 'watch', 'contribution', '[]');
+		insert into venture_transition (business, from_state, event, to_state, evaluated_at, at) values ('${biz}', 'operating', 'watch_triggered', 'watch', '${T1}', '${T1}');
+		update business set state = 'watch' where id = '${biz}';
+		commit`);
 	const filing = { options, ranking: memo.ranking.map((o) => o.subject), review: memo.review?.event ?? null };
 	assert.deepEqual(await fileCapitalMemo(s.control, boss, operating, filing, T1), { ok: false, reason: "not_current", field: biz });
 });

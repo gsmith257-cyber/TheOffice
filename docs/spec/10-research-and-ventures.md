@@ -124,6 +124,8 @@ Automatic venture triggers compare a window of results with its target. At launc
 - The `watch` trigger needs two consecutive sufficiently sampled windows below target. A refund-rate trigger needs at least 10 orders in the window. An operational miss, such as an undelivered order, triggers `watch` at once.
 - A stale or missing payment feed is a data incident, not a drop in sales. The GM checks freshness before any trigger is evaluated.
 
+The `ventures` section of `spec/policy/operating.launch.json` holds these numbers, and [`packages/core/ventures`](../../packages/core/ventures/triggers.ts) applies them, with golden vectors in `spec/ventures/`. The payment feed is as fresh as the entity's last completed `processor.backfill` cycle and is stale after `payment_feed_max_age_hours`. A material operational miss is an S1 ticket filed in the window. Three values are launch defaults that no owner decision covers yet: a stale feed after 24 hours, as the bank feed's, a refund threshold of 10%, and a contribution target of zero per window, so a window below break-even is below target.
+
 ## Limits on work in progress
 
 The work-in-progress limits in the [operating loop](14-operating-loop.md#scheduling-and-usage) apply to the pipeline: 10 ideas in Screen, 5 in Model, 3 experiments in Test and 1 live pilot at launch. A new idea enters a full stage only when another leaves it.
