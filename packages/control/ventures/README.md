@@ -8,7 +8,7 @@
 
 | Call | Does | Refused when |
 |---|---|---|
-| `move({ entity, business, event, by, verifiedBy?, request?, at })` | a role's move by its lifecycle event | `no_transition`; `not_decider`, including any move to `watch`; `held`, except into `winding_down`; or the first guard that fails, below |
+| `move({ entity, business, event, by, verifiedBy?, request?, at })` | a role's move by its lifecycle event. `by` decides, and `verifiedBy` verifies where the row names a verifier: the venture's director for the GM's `launched` and `commercially_closed`, and the other of the Controller and Compliance for `financially_closed`. The venture's director is the director whose staffing pool holds it; the CEO stands in only while it is in the CEO pool | `no_transition`; `unknown_role` for another venture's role; `not_decider`, including any move to `watch`; `held`, except into `winding_down`; or the first guard that fails, below |
 | `evaluate({ entity, business, at })` | G-42: cuts the windows, records the verdict in `venture_evaluation`, and moves an `operating` venture to `watch` on a `watch` verdict | a stale or missing payment feed records `data_incident` and moves nothing |
 | `authorizeRecovery({ entity, business, by, hypothesis, deadline, spend_ceiling_cents, exit_contribution_cents, exit_refund_rate_bps, at })` | the director's recovery experiment for a `watch` venture: the experiment, its loss cap as a treasury ceiling, the `venture_recovery` record and the move to `turnaround` | as `move` for `recovery_authorized`, or `ceiling_refused` |
 | `ownerCapital({ entity, business, use, at })` | G-18's `mayProposeOwnerCapital` from the venture's records | each failed condition, such as `too_soon` at 59 days; and `no_downside_limit` and `no_concentration_limit` while the operating policy lacks the owner's values for them, and `limit_unchecked` while either is set, because no record yet gives the low-case loss or the committed-capital share they bound: so every proposal, until those records exist |
@@ -24,7 +24,19 @@
 | back in band | the first sampled window since the move to `watch` | `out_of_band` |
 | exit thresholds | `venture_recovery`, and `venture.contribution` and `venture.refund_rate_bps` since it, by its deadline | `exit_not_met` |
 | commercially closed | `sources.liveCheckouts`, `liveCampaigns`, `liveSubscriptions`, `customersWithoutNotice` | `live_checkout`, `live_campaign`, `live_subscription`, `notice_missing`, `record_missing` |
-| financially closed | the above, the last sale and the treasury policy's `holdbacks.dispute_days`, open refund holdbacks and live `refund` requests, open suspense items of the entity, connectors not `revoked` | `dispute_window_open`, `refund_open`, `suspense_open`, `live_connector` |
+| financially closed | the above, the last sale and the treasury policy's `holdbacks.dispute_days`, open holdbacks of either kind, refund and dispute, live `refund` requests, open suspense items of the entity, connectors not `revoked` | `dispute_window_open`, `holdback_open`, `refund_open`, `suspense_open`, `live_connector` |
+
+## Not wired yet
+
+Nothing outside the tests calls this module yet. Until the callers below exist, no cycle runs the automatic trigger, no role's decision reaches `move`, the `metric` table holds the registry only where a test filled it, and G-18's predicate gates no proposal:
+
+- a daily venture cycle that runs `evaluate` for each `operating` venture after the entity's `processor.backfill`;
+- the role tool `decide`, which reaches `move` for a role's lifecycle decision;
+- `syncRegistry` at deploy, so key results can name every registry metric;
+- `snapshot`, or delivery's `recordReading`, before each key result's deadline;
+- the CEO's owner-capital proposal ([`roles/ceo`](../../../roles/ceo/SKILL.md)), which goes through `ownerCapital` first.
+
+A recovery experiment is recorded with its loss cap as a treasury ceiling, but not registered through research's `registerExperiment`, so it has no error rates or forecast yet (G-41). Research's registration needs an idea in Model or Test with the model stage's acquisition costs, and its only power function is for paid acquisition, which a recovery's exit thresholds are not.
 
 Records the repository does not keep yet are `VentureSources`, one function each, and each answers null until wired, which refuses as `record_missing`: PR-12g's subscription register for `liveSubscriptions`, and the entries that record launch tests, live checkouts, campaigns, wind-down notice receipts and unrelated paying customers. Suspense items carry no business, so any open one in the entity blocks `financially_closed`. Taxes filed stays an owner exception and is not checked.
 
