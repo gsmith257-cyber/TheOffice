@@ -90,8 +90,8 @@
 		}
 	},
 	"acceptance": {
-		"kind": "reviewer",
-		"tier": "fast"
+		"kind": "check",
+		"check": "subscription.review"
 	},
 	"eval_set": "procurement/subscription_review.eval.json",
 	"playbook": "procurement/subscription_review.md"

@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import * as model from "./followups.ts";
-import type { FollowUp, KeyResult, Org, Policy, Task, Ticket } from "./followups.ts";
+import type { FollowUp, KeyResult, Org, Policy, Renewal, Task, Ticket } from "./followups.ts";
 
 export type Implementation = Pick<typeof model, "detect" | "escalate" | "open" | "pace">;
 
@@ -19,7 +19,8 @@ const task = (over: Partial<Task>): Task => ({
 const kr = (over: Partial<KeyResult>): KeyResult => ({
 	id: "kr-1", owner: "gm-1", baseline: 0, target: 10, current: 5, startAt: t(0), deadline: t(400), objectiveDeadline: t(400), lastDataAt: t(199), ...over,
 });
-const none = { tasks: [] as Task[], tickets: [] as Ticket[], keyResults: [] as KeyResult[] };
+const none = { tasks: [] as Task[], tickets: [] as Ticket[], keyResults: [] as KeyResult[], renewals: [] as Renewal[] };
+const renewal = (over: Partial<Renewal>): Renewal => ({ id: "sub-1", above: "dir-1", by: "deadline", decision: "renew", ...over });
 
 export function failures({ detect, escalate, open, pace }: Implementation): { cases: number; failures: string[] } {
 	const failures: string[] = [];
@@ -77,6 +78,16 @@ export function failures({ detect, escalate, open, pace }: Implementation): { ca
 	expect("a key result with stale data is flagged for data, not pace", kinds({ ...none, keyResults: [kr({ current: 0, lastDataAt: t(0) })] }, launch, t(200)), [
 		"objective_no_data:kr-1:gm-1",
 	]);
+
+	expect("a renewal the notice deadline renewed goes to the role above the subscription's accountable role", kinds({ ...none, renewals: [renewal({})] }, withDirector, t(0)), [
+		"undecided_renewal:sub-1:dir-1",
+	]);
+	expect("a cancellation the notice deadline gave stands, and opens no follow-up", kinds({ ...none, renewals: [renewal({ decision: "cancel" })] }, withDirector, t(0)), []);
+	expect(
+		"a role's decision after the default clears it, whether it keeps the renewal or cancels",
+		kinds({ ...none, renewals: [renewal({ by: "role" }), renewal({ id: "sub-2", by: "role", decision: "cancel" })] }, withDirector, t(0)),
+		[],
+	);
 
 	const f = { kind: "stalled" as const, item: "task-1", accountable: "gm-1", priority: "P1" as const };
 	const fu = open(f, [], withDirector, p, t(0), "fup-1");

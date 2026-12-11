@@ -12,9 +12,17 @@ test("every case in spec/loop/check.ts passes against the port, the same cases t
 	assert.deepEqual(model.failures, []);
 	assert.deepEqual(ported.failures, []);
 	assert.equal(ported.cases, model.cases);
-	assert.equal(ported.cases, 27);
+	assert.equal(ported.cases, 30);
 });
 
 test("each kind names the record its item is, which a follow-up stores as its source", () => {
-	assert.deepEqual(port.SOURCES, { unassigned: "task", stalled: "task", capacity: "business", overdue_ticket: "ticket", objective_at_risk: "key_result", objective_no_data: "key_result" });
+	assert.deepEqual(port.SOURCES, {
+		unassigned: "task",
+		stalled: "task",
+		capacity: "business",
+		overdue_ticket: "ticket",
+		objective_at_risk: "key_result",
+		objective_no_data: "key_result",
+		undecided_renewal: "subscription",
+	});
 });

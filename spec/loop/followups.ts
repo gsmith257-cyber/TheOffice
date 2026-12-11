@@ -3,7 +3,7 @@
 // reproduce the cases in spec/loop/check.ts.
 
 export type Priority = "P0" | "P1" | "P2" | "P3";
-export type Kind = "unassigned" | "stalled" | "overdue_ticket" | "objective_at_risk" | "objective_no_data" | "capacity";
+export type Kind = "unassigned" | "stalled" | "overdue_ticket" | "objective_at_risk" | "objective_no_data" | "capacity" | "undecided_renewal";
 
 export interface Org {
 	gmOf: Record<string, string>; // business -> GM role
@@ -42,6 +42,16 @@ export interface KeyResult {
 	deadline: string;
 	objectiveDeadline: string;
 	lastDataAt: string;
+}
+
+// A subscription's latest renewal decision (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses): by its
+// accountable role, or by the notice deadline, which applies on_no_decision when nobody decided. A later cancellation
+// is a decision too. above: the role above the subscription's accountable role.
+export interface Renewal {
+	id: string;
+	above: string;
+	by: "role" | "deadline";
+	decision: "renew" | "cancel";
 }
 
 export interface FollowUp {
@@ -118,7 +128,7 @@ export interface Finding {
 }
 
 // Everything not getting done right now, with the role that must act on it.
-export function detect(snap: { tasks: Task[]; tickets: Ticket[]; keyResults: KeyResult[] }, org: Org, p: Policy, now: string): Finding[] {
+export function detect(snap: { tasks: Task[]; tickets: Ticket[]; keyResults: KeyResult[]; renewals: Renewal[] }, org: Org, p: Policy, now: string): Finding[] {
 	const out: Finding[] = [];
 	const unclaimedByBusiness: Record<string, number> = {};
 	for (const t of snap.tasks) {
@@ -140,6 +150,9 @@ export function detect(snap: { tasks: Task[]; tickets: Ticket[]; keyResults: Key
 		const kind = judge(kr, p, now);
 		if (kind) out.push({ kind, item: kr.id, accountable: kr.owner, priority: "P2" });
 	}
+	// A renewal the notice deadline renewed is the role above's until a role decides on it. A default cancellation stands.
+	for (const r of snap.renewals)
+		if (r.by === "deadline" && r.decision === "renew") out.push({ kind: "undecided_renewal", item: r.id, accountable: r.above, priority: "P2" });
 	return out;
 }
 

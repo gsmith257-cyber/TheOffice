@@ -177,6 +177,7 @@ Plain code finds work that is not getting done and makes the accountable manager
 | `overdue_ticket` | an open ticket has passed its due time | the GM |
 | `objective_at_risk` | after a quarter of an objective's time, a key result is more than 20 points behind its pace line, where the pace line is the share of time elapsed and progress is the share of the planned change achieved | the objective's owner |
 | `objective_no_data` | a key result's metric has not updated in 7 days | the objective's owner |
+| `undecided_renewal` | the notice deadline renewed a subscription because nobody decided its [renewal review](18-venture-infrastructure.md#subscriptions-and-licenses), and no role has decided on it since. A cancellation the deadline gives stands and opens none. | the role above the subscription's accountable role |
 
 The watchdog runs detection on every pass. Each finding opens one follow-up (`fup_`) per item, never a second while one is open.
 

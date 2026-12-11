@@ -15,6 +15,7 @@ import { type Instant, type VendorKey } from "../../core/treasury/keys.ts";
 import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { checkPlan } from "../../../spec/provisioning/plan.ts";
 import { reads } from "../../console/read.ts";
+import { accountability } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
 import { infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
@@ -401,7 +402,8 @@ test("Unit: a renewal review left undecided becomes due at its notice deadline, 
 	assert.ok((await runReview(l, "2027-07-19")).renewal_due.includes(domain));
 	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
 	assert.deepEqual((await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [domain])).rows[0], { state: "active", renews_on: "2028-08-03" });
-	assert.equal(reason(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-08-04") })), "wrong_state");
+	// A renewal the deadline gave still waits for a decision; the cancellations it gave stand.
+	assert.equal(reason(await l.p.decide({ subscription: data, by: l.role.gm, decision: "renew", at: dayAt("2027-08-04") })), "wrong_state");
 });
 
 test("Unit: a subscription idle for provisioning.idle_days_before_cancel opens one cancel task for its role", async () => {
@@ -548,6 +550,90 @@ test("Unit: a year renewed with nobody deciding has its whole next year reserved
 	assert.deepEqual(await openMonths(domain), range(1, 24));
 });
 
+// One watchdog pass of accountability at `at`, in a transaction that holds the watchdog lock and the chain heads, as the
+// loop's watch does.
+async function watchPass(acc: ReturnType<typeof accountability>, entity: LegalEntityId, at: Instant) {
+	const c = await s.control.connect();
+	try {
+		await c.query("begin");
+		await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
+		await c.query("select lock_chain_heads()");
+		await acc.pass(c, at);
+		await c.query("commit");
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+const followups = async (entity: LegalEntityId) =>
+	(await s.admin.query("select kind, source, item, acting_role, level, business, closed_at is not null as closed from followup where entity = $1 order by opened_at, id", [entity])).rows;
+
+test("Unit: a renewal the deadline gave with nobody deciding opens one follow-up for the role above, which climbs until a decision clears it, and a note never answers the review", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
+	const acc = accountability({ pool: s.control, entity: l.entity, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, tz: "UTC", policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks: l.tasks });
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	// The procurement worker's note on the review is its input, never its answer: the check refuses it while the
+	// subscription waits for its role's decision, so the task stays open for detection's task rules.
+	const review = (await s.admin.query("select review_task from subscription where id = $1", [domain])).rows[0].review_task as TaskId;
+	const note = JSON.stringify({ subscription: domain, recommendation: "renew", reason: "The domain carries the venture's site and mail." });
+	const run = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, review, l.worker, l.entity]);
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'subscription.review', $3, $4)", [run, review, note, createHash("sha256").update(note).digest("hex")]);
+	const judged = await l.tasks.judgeRun(run);
+	assert.ok(judged.ok && judged.verdict.via === "check" && !judged.verdict.accepted, JSON.stringify(judged));
+	assert.equal(await taskState(domain, "review_task"), "open");
+	// Nobody decides by the notice deadline: the domain renews, and the deadline's decision closes the review.
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	assert.equal(await taskState(domain, "review_task"), "cancelled");
+	// One follow-up for the GM's role above, the CEO with no director, and none for the cancellations the deadline gave.
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 2));
+	const opened = { kind: "undecided_renewal", source: "subscription", item: domain, acting_role: l.role.ceo, level: 0, business: l.business, closed: false };
+	assert.deepEqual(await followups(l.entity), [opened]);
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 3));
+	assert.deepEqual(await followups(l.entity), [opened]);
+	// Nobody acts by its due time, so it climbs to the owner, whose batch gets it.
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 51));
+	assert.deepEqual(await followups(l.entity), [{ ...opened, acting_role: l.role.owner, level: 1 }]);
+	// A stranger cannot decide it; the GM keeps the renewal, which reserves nothing more.
+	assert.equal(reason(await l.p.decide({ subscription: domain, by: l.role.platform_lead, decision: "renew", at: dayAt("2027-08-06") })), "not_accountable");
+	ok(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-08-06") }));
+	assert.deepEqual(await subRow(domain), { state: "active", renews_on: "2028-08-03", ends_on: null });
+	assert.deepEqual(await openMonths(domain), range(1, 24));
+	assert.equal(reason(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-08-07") })), "wrong_state");
+	// The condition cleared, but a follow-up closes only through a typed action: the holder records one, and the next
+	// pass closes it. No second one opens.
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-06"), 1));
+	assert.equal((await followups(l.entity))[0].closed, false);
+	const acted = await acc.act({ followup: (await s.admin.query("select id from followup where item = $1", [domain])).rows[0].id, by: l.role.owner, action: { action: "unblock", input: "the GM's renewal decision", note: "The GM kept the domain." }, at: hoursAfter(dayAt("2027-08-06"), 2) });
+	assert.ok(acted.ok, JSON.stringify(acted));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-06"), 3));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-06"), 4));
+	assert.deepEqual(await followups(l.entity), [{ ...opened, acting_role: l.role.owner, level: 1, closed: true }]);
+});
+
+test("Unit: after the deadline renewed it, the role above holding the follow-up may cancel the subscription, which ends at the renewed term's end", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
+	const acc = accountability({ pool: s.control, entity: l.entity, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, tz: "UTC", policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks: l.tasks });
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 2));
+	ok(await l.p.cancel({ subscription: domain, by: l.role.ceo, at: dayAt("2027-08-04") }));
+	assert.deepEqual(await subRow(domain), { state: "cancelled", renews_on: "2028-08-03", ends_on: "2028-08-03" });
+	assert.deepEqual(await openMonths(domain), range(1, 24));
+	const acted = await acc.act({ followup: (await s.admin.query("select id from followup where item = $1", [domain])).rows[0].id, by: l.role.ceo, action: { action: "unblock", input: "the cancellation", note: "Cancelled at the renewed term's end." }, at: dayAt("2027-08-04") });
+	assert.ok(acted.ok, JSON.stringify(acted));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-04"), 1));
+	assert.deepEqual((await followups(l.entity)).map((f) => [f.item, f.closed]), [[domain, true]]);
+});
+
 test("Unit: clearing suspense reserves no month from a cancelled subscription's end on", async () => {
 	const l = await launched((p) => void (step(p, "data_plan").min_term_months = 3), 3);
 	const sub = await subOf(l, "data_plan");
@@ -584,16 +670,16 @@ test("Unit: an idle cancel task the role closed opens again only after a fresh i
 	assert.equal(await taskState(domain, "cancel_task"), "open");
 });
 
-test("Unit: the default cancellation at the notice deadline closes the idle cancel task it answers", async () => {
+test("Unit: the default cancellation at the notice deadline closes the review task and the idle cancel task it answers", async () => {
 	const l = await launched();
 	const data = await subOf(l, "data_plan");
 	for (const st of ["app", "dns", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
 	assert.ok((await runReview(l, "2026-08-20")).renewal_due.includes(data));
 	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [data]);
 	assert.ok((await runReview(l, "2026-09-03")).no_decision.includes(data));
-	assert.deepEqual([(await subRow(data)).state, await taskState(data, "cancel_task")], ["cancelled", "cancelled"]);
+	assert.deepEqual([(await subRow(data)).state, await taskState(data, "review_task"), await taskState(data, "cancel_task")], ["cancelled", "cancelled", "cancelled"]);
 	const events = (await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'task.cancelled' and payload ->> 'subscription' = $2", [l.entity, data])).rows[0].n;
-	assert.equal(events, 1);
+	assert.equal(events, 2);
 });
 
 const countOf = async (sql: string, entity: LegalEntityId) => (await s.admin.query(sql, [entity])).rows[0].n as number;

@@ -5,10 +5,11 @@
 // refuse what a caller that skips this module could do, and move a task's owner or deadline for assign and extend.
 import type pg from "pg";
 import { type Action, checkAction, type Held, type PassStep, parseAction, reviews, step } from "../../core/accountability/actions.ts";
-import { addHours, detect, type FollowUp, type KeyResult, type Org, type Policy, type Priority, type Task, type Ticket } from "../../core/accountability/followups.ts";
+import { addHours, detect, type FollowUp, type KeyResult, type Org, type Policy, type Priority, type Renewal, type Task, type Ticket } from "../../core/accountability/followups.ts";
 import { newId } from "../../core/ids.ts";
 import { DEPARTMENTS, type Department, LEADS } from "../../core/staffing/staffing.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
+import { LATEST_DECISION } from "../provisioning/provisioning.ts";
 import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
 
 export type AccountabilityPolicy = Policy & { manager_review_lapses_per_month: number };
@@ -85,7 +86,7 @@ async function openFollowUps(c: Q, entity: string): Promise<Held[]> {
 // such as the mail connector's, is left to the watchdog's own checks. A task with no priority class opened before
 // PR-12b, and counts as P2, the registry's default class. Its lease is what its latest claim recorded, and a claim
 // that recorded none is judged by its deadline alone.
-async function snapshot(c: Q, entity: string, at: string): Promise<{ tasks: Task[]; tickets: Ticket[]; keyResults: KeyResult[]; business: Map<string, string | null> }> {
+async function snapshot(c: Q, entity: string, at: string, org: Org): Promise<{ tasks: Task[]; tickets: Ticket[]; keyResults: KeyResult[]; renewals: Renewal[]; business: Map<string, string | null> }> {
 	const tasks = (
 		await c.query(
 			`select t.id, t.business, t.priority, t.state, t.deadline, r.name as owner, w.department, cr.at as created, pr.at as progress, cl.lease
@@ -121,9 +122,32 @@ async function snapshot(c: Q, entity: string, at: string): Promise<{ tasks: Task
 		id: k.id, owner: k.owner_role, baseline: Number(k.baseline), target: Number(k.target), current: k.value === null ? Number(k.baseline) : Number(k.value),
 		startAt: iso(k.start), deadline: iso(k.deadline), objectiveDeadline: iso(k.objective_deadline), lastDataAt: iso(k.as_of ?? k.start),
 	}));
+	// Each subscription that may renew with nobody deciding, and its latest decision: the role's, or the notice deadline's
+	// (by null), or a cancellation, which is final (packages/control/provisioning). Its role above is staffing's
+	// supervisorOf of its accountable role, in its business: a worker answers to its GM, a GM to its director or the CEO.
+	const subs = (
+		await c.query(
+			`select s.id, s.business, s.owner_role, d.payload ->> 'by' as by, case when s.state = 'cancelled' then 'cancel' else d.payload ->> 'decision' end as decision
+			from subscription s left join business b on b.id = s.business
+			join lateral (${LATEST_DECISION("s.id")}) d on true
+			where coalesce(s.entity, b.entity) = $1 and s.on_no_decision = 'renew' and s.state <> 'ended'`,
+			[entity],
+		)
+	).rows;
+	const renewals: Renewal[] = [];
+	for (const s of subs) {
+		const up: { title: string; role?: string } = await supervisorOf(c, s.owner_role, s.business);
+		const named: Record<string, string | undefined> = { gm: s.business ? org.gmOf[s.business] : undefined, owner: org.owner, platform_lead: org.deptLead[DEPARTMENT_OF.platform_lead as string] };
+		renewals.push({ id: s.id, above: up.role ?? named[up.title] ?? org.ceo, by: s.by === null ? "deadline" : "role", decision: s.decision });
+	}
 	// Each item's business, which its follow-up records.
-	const business = new Map<string, string | null>([...tasks.map((t) => [t.id, "business" in t.scope ? t.scope.business : null] as const), ...tickets.map((k) => [k.id, k.business] as const), ...krs.map((k) => [k.id, k.business as string | null] as const)]);
-	return { tasks, tickets, keyResults, business };
+	const business = new Map<string, string | null>([
+		...tasks.map((t) => [t.id, "business" in t.scope ? t.scope.business : null] as const),
+		...tickets.map((k) => [k.id, k.business] as const),
+		...krs.map((k) => [k.id, k.business as string | null] as const),
+		...subs.map((s) => [s.id, s.business as string | null] as const),
+	]);
+	return { tasks, tickets, keyResults, renewals, business };
 }
 
 // G-63 counts each role's lapsed turns in the month: a turn ends at the pass instant, or the escalate, that moved it on.
@@ -162,7 +186,7 @@ export function accountability(cfg: AccountabilityConfig) {
 	// what passed its due time with no action up the chain, and opens the review of a manager past the month's lapses.
 	async function pass(c: pg.ClientBase, at: string): Promise<PassStep> {
 		const org = await orgOf(c, entity, cfg.roles);
-		const snap = await snapshot(c, entity, at);
+		const snap = await snapshot(c, entity, at, org);
 		const window = addHours(at, -p.repeat_window_days * 24);
 		const history = (await c.query("select item, opened_at from followup where entity = $1 and opened_at > $2", [entity, window])).rows.map((r) => ({ item: r.item as string, openedAt: iso(r.opened_at) }));
 		const month = monthOf(at, cfg.tz);

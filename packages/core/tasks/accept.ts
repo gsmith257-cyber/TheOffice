@@ -46,6 +46,16 @@ export const CHECKS: Record<string, Check> = {
 		if (o.version !== i.latest) return `the plan upgrades to ${o.version}, and the latest release is ${i.latest}`;
 		return o.backup_first && o.restore_rollback ? null : "the plan must take a backup first and name the restore as its rollback";
 	},
+	// A subscription review's note is about the task's subscription. A renewal review is answered only by its role's
+	// decision, never by a note: control opens it as the subscription becomes renewal_due and cancels it in the
+	// transaction of the decision, the notice deadline's included, so it is open exactly while the subscription waits for
+	// that decision, and this check refuses its every note (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses).
+	"subscription.review": (input, output) => {
+		const i = input as { subscription: string; reason: string };
+		const o = output as { subscription: string };
+		if (o.subscription !== i.subscription) return `the note is about ${o.subscription}, and the task reviews ${i.subscription}`;
+		return i.reason === "renewal" ? "a renewal review is answered by its role's decision, not by a note" : null;
+	},
 };
 
 export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer }): Promise<Verdict> {

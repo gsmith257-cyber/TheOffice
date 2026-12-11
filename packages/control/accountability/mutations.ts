@@ -107,6 +107,16 @@ const all: Mutation[] = [
 	{ name: "the role above escalates a follow-up it does not hold", file: ACTIONS, from: 'if (a.action === "escalate" && x.by !== fu.accountable) return no(', to: "if (false) return no(" },
 	{ name: "the role above escalates a follow-up it does not hold (core suite)", file: ACTIONS, from: 'if (a.action === "escalate" && x.by !== fu.accountable) return no(', to: "if (false) return no(", core: true },
 	{ name: "the board's figure is the clamped progress, not judge()'s share", file: "console/board/board.ts", from: "share: pace(kr, at).progress,", to: "share: progressBps(k, value) / 10_000,", suite: "board" },
+	// PR-12g's undecided renewal: a renewal the notice deadline gave opens one follow-up for the role above, which climbs,
+	// and a role's later decision clears it.
+	{ name: "an undecided renewal opens no follow-up", file: RULES, from: 'if (r.by === "deadline" && r.decision === "renew") out.push(', to: "if (false) out.push(", suite: "provisioning" },
+	{ name: "an undecided renewal opens no follow-up (core suite)", file: RULES, from: 'if (r.by === "deadline" && r.decision === "renew") out.push(', to: "if (false) out.push(", core: true },
+	{ name: "a cancellation the deadline gave opens a follow-up (core suite)", file: RULES, from: 'if (r.by === "deadline" && r.decision === "renew") out.push(', to: 'if (r.by === "deadline") out.push(', core: true },
+	{ name: "a role's decision after the default leaves it open (core suite)", file: RULES, from: 'if (r.by === "deadline" && r.decision === "renew") out.push(', to: 'if (r.decision === "renew") out.push(', core: true },
+	{ name: "the snapshot reads no renewals", file: CONTROL, from: "\t\trenewals.push({ id: s.id,", to: "\t\tif (false) renewals.push({ id: s.id,", suite: "provisioning" },
+	{ name: "the subscription's own role holds its follow-up", file: CONTROL, from: "above: up.role ?? named[up.title] ?? org.ceo,", to: "above: s.owner_role,", suite: "provisioning" },
+	{ name: "a cancelled subscription's last renewal stands as its decision", file: CONTROL, from: "case when s.state = 'cancelled' then 'cancel' else d.payload ->> 'decision' end as decision", to: "d.payload ->> 'decision' as decision", suite: "provisioning" },
+	{ name: "the follow-up table refuses the new kind", file: "db/migrations/0037_undecided_renewal.sql", from: "'objective_no_data', 'undecided_renewal'));", to: "'objective_no_data'));", suite: "provisioning" },
 	{ name: "the CEO's review opens no owner exception", file: CONTROL, from: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tawait c.query(', to: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tif (act) return;\n\t\t\tawait c.query(' },
 ];
 
@@ -125,12 +135,14 @@ function copy(): string {
 	return dir;
 }
 
-type Suite = "accountability" | "core" | "board" | "delivery";
+type Suite = "accountability" | "core" | "board" | "delivery" | "provisioning";
 const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> = {
 	accountability: { cwd: "packages/control/accountability", files: (cwd) => readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")) },
 	core: { cwd: "packages/core", files: () => ["accountability/followups.test.ts", "accountability/actions.test.ts"] },
 	board: { cwd: "packages/console", files: () => ["board/board.db.test.ts"] },
 	delivery: { cwd: "packages/control/delivery", files: () => ["delivery.db.test.ts"] },
+	// The undecided renewal's follow-up runs on the subscription register, whose tests drive it end to end.
+	provisioning: { cwd: "packages/control/provisioning", files: () => ["provisioning.db.test.ts"] },
 };
 
 async function suite(dir: string, which: Suite): Promise<string | null> {

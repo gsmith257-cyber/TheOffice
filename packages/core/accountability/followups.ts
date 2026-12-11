@@ -4,11 +4,11 @@
 // Pure: control's snapshot (packages/control/accountability) supplies the rows and the clock.
 
 export type Priority = "P0" | "P1" | "P2" | "P3";
-export type Kind = "unassigned" | "stalled" | "overdue_ticket" | "objective_at_risk" | "objective_no_data" | "capacity";
+export type Kind = "unassigned" | "stalled" | "overdue_ticket" | "objective_at_risk" | "objective_no_data" | "capacity" | "undecided_renewal";
 
-// The record each kind's item is, which a follow-up names as its `source`. A new source of follow-ups, such as
-// PR-12g's undecided renewal review, adds its kind here with its record, its rule to `detect`, and its rows to
-// control's snapshot; opening, escalating and closing treat every kind alike.
+// The record each kind's item is, which a follow-up names as its `source`. A new source of follow-ups adds its kind
+// here with its record, its rule to `detect`, and its rows to control's snapshot, as PR-12g's undecided renewal did;
+// opening, escalating and closing treat every kind alike.
 export const SOURCES = {
 	unassigned: "task",
 	stalled: "task",
@@ -16,6 +16,7 @@ export const SOURCES = {
 	overdue_ticket: "ticket",
 	objective_at_risk: "key_result",
 	objective_no_data: "key_result",
+	undecided_renewal: "subscription",
 } as const satisfies Record<Kind, string>;
 export type Source = (typeof SOURCES)[Kind];
 
@@ -56,6 +57,17 @@ export interface KeyResult {
 	deadline: string;
 	objectiveDeadline: string;
 	lastDataAt: string;
+}
+
+// A subscription's latest renewal decision (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses): by its
+// accountable role, or by the notice deadline, which applies on_no_decision when nobody decided. A later cancellation
+// is a decision too. above: the role above the subscription's accountable role, which control reads from staffing's
+// supervisorOf, as it reads each GM's director.
+export interface Renewal {
+	id: string;
+	above: string;
+	by: "role" | "deadline";
+	decision: "renew" | "cancel";
 }
 
 export interface FollowUp {
@@ -132,7 +144,7 @@ export interface Finding {
 }
 
 // Everything not getting done right now, with the role that must act on it.
-export function detect(snap: { tasks: readonly Task[]; tickets: readonly Ticket[]; keyResults: readonly KeyResult[] }, org: Org, p: Policy, now: string): Finding[] {
+export function detect(snap: { tasks: readonly Task[]; tickets: readonly Ticket[]; keyResults: readonly KeyResult[]; renewals: readonly Renewal[] }, org: Org, p: Policy, now: string): Finding[] {
 	const out: Finding[] = [];
 	const unclaimedByBusiness: Record<string, number> = {};
 	for (const t of snap.tasks) {
@@ -154,6 +166,9 @@ export function detect(snap: { tasks: readonly Task[]; tickets: readonly Ticket[
 		const kind = judge(kr, p, now);
 		if (kind) out.push({ kind, item: kr.id, accountable: kr.owner, priority: "P2" });
 	}
+	// A renewal the notice deadline renewed is the role above's until a role decides on it. A default cancellation stands.
+	for (const r of snap.renewals)
+		if (r.by === "deadline" && r.decision === "renew") out.push({ kind: "undecided_renewal", item: r.id, accountable: r.above, priority: "P2" });
 	return out;
 }
 

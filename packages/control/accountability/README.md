@@ -34,7 +34,9 @@ The chain comes from staffing: a GM's director is the director whose staffing po
 
 ## A new source
 
-Each kind names the record its item is in core's `SOURCES`. PR-12g's subscription renewals plug in the same way: add the kind and its source to `SOURCES` and to `followup`'s `kind` and `source` checks in a new migration, detect it in core's `detect` from a snapshot field, and load that field in `snapshot` here. `pass`, `act`, the console and the events need no change. An action that moves the item itself, as `assign` and `extend` move a task, needs a case in `followup_action_applies`.
+Each kind names the record its item is in core's `SOURCES`. A new source adds the kind and its source to `SOURCES` and to `followup`'s `kind` and `source` checks in a new migration, detects it in core's `detect` from a snapshot field, and loads that field in `snapshot` here. `pass`, `act`, the console and the events need no change. An action that moves the item itself, as `assign` and `extend` move a task, needs a case in `followup_action_applies`.
+
+PR-12g's undecided renewal came in this way. `undecided_renewal` names a `subscription`, and migration 0037 widens the checks. `snapshot` loads each subscription that may renew with nobody deciding, with its latest `subscription.renewal_decided` event (provisioning's `LATEST_DECISION`; a cancelled one's decision is its cancellation) and the role above its accountable role, from `supervisorOf`. Core opens a follow-up only for a renewal the notice deadline gave, and a later decision by the accountable role or the holder clears it ([subscriptions and licenses](../../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses)). The subscription register's database tests drive it end to end, so `mutations.ts` runs them as its `provisioning` suite.
 
 ## Running
 

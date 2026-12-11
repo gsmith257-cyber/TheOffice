@@ -229,7 +229,7 @@ function keyResult(k: KeyResultView, started: boolean): Html {
 <p class="sub">${come}, ${pace}${k.atRisk ? h` · <strong class="late">behind its pace line</strong>` : ""}${k.stale ? h` · <strong class="late">no reading in its data window</strong>` : ""}</p>${k.atRisk ? recovery(k) : ""}</li>`;
 }
 
-const KIND: Record<string, string> = { unassigned: "Unassigned task", stalled: "Stalled task", capacity: "Short of workers", overdue_ticket: "Overdue ticket", objective_at_risk: "Key result behind pace", objective_no_data: "Key result without data" };
+const KIND: Record<string, string> = { unassigned: "Unassigned task", stalled: "Stalled task", capacity: "Short of workers", overdue_ticket: "Overdue ticket", objective_at_risk: "Key result behind pace", objective_no_data: "Key result without data", undecided_renewal: "Renewal nobody decided" };
 const LEVEL = ["first holder", "one level up", "two levels up", "three levels up"];
 
 function climbs(f: FollowUpRow, at: string): Html {

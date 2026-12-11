@@ -21,6 +21,12 @@ import type { taskControl } from "../tasks/tasks.ts";
 import { monthDay, monthlyCents, treasury, within } from "../treasury/treasury.ts";
 
 export const REVIEW_TASK_TYPE = "procurement.subscription_review";
+// A subscription's latest renewal decision, as a query for its event's payload: by its role, or by the notice deadline
+// with `by` null. A cancellation is final, so a cancelled subscription's last decision is its cancellation. All these
+// events are on one chain, so seq orders them. Accountability's undecided_renewal follow-up reads the same row.
+export const LATEST_DECISION = (sub: string) => `select e.payload from event e where e.type = 'subscription.renewal_decided' and e.payload ->> 'subscription' = ${sub} order by e.seq desc limit 1`;
+// Whether the notice deadline renewed an active subscription with nobody deciding, and no role has decided on it since.
+const UNDECIDED = (sub: string) => `coalesce((select d.payload ->> 'by' is null and d.payload ->> 'decision' = 'renew' from (${LATEST_DECISION(sub)}) d), false)`;
 const WEEK_MS = 7 * 86_400_000;
 
 export type Config = {
@@ -309,8 +315,9 @@ export function provisioning(cfg: Config) {
 	// A renewal decided: renew starts the next term and reserves it whole; cancel ends the subscription at its term's
 	// end. `by` is null when the notice deadline decided, and `given` is the local day the cancellation counts as given
 	// to the vendor.
+	// Every decision, the deadline's too, answers the review task, and a cancellation the idle cancel task. A renewal the
+	// deadline gave is undecided: accountability's undecided_renewal follow-up reads it from this event.
 	async function decided(c: pg.ClientBase, s: Sub, decision: "renew" | "cancel", by: RoleId | null, at: Instant, given: string): Promise<void> {
-		// Undecided when by is null. Combine item: PR-12f's follow-up record joins here too.
 		const payload = { subscription: s.id, decision, by, ...(by === null ? { undecided: true } : {}) };
 		if (decision === "renew") {
 			const next = addMonths(s.renews_on, termMonths(s.min_term_months));
@@ -321,7 +328,13 @@ export function provisioning(cfg: Config) {
 			await append(c, "subscription.renewal_decided", s.business, payload);
 			await cancelled(c, s, by, at, given);
 		}
+		await closeTasks(c, s, decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);
 	}
+
+	// Who decides a subscription or cancels it: its accountable role, or the role holding the open follow-up on its
+	// undecided renewal, which acts on the work (docs/spec/14-operating-loop.md#when-the-accountable-role-does-not-act).
+	const mayDecide = async (c: pg.ClientBase, s: Sub, by: RoleId) =>
+		by === s.owner_role || Boolean((await c.query("select from followup where item = $1 and kind = 'undecided_renewal' and closed_at is null and acting_role = $2", [s.id, by])).rowCount);
 
 	// A cancellation given by the notice deadline ends the term at its renewal date. One given after it is too late to
 	// stop the next term, which the vendor bills, so the subscription ends at that term's end and treasury keeps that
@@ -357,18 +370,28 @@ export function provisioning(cfg: Config) {
 	}
 
 	// The accountable role decides a renewal review (06's `decide`): renew starts the next term, cancel ends this one.
+	// After the deadline renewed it with nobody deciding, a decision is still due: renew keeps the term the default
+	// started, and cancel ends the subscription at that term's end.
 	async function decide(r: { subscription: SubscriptionId; by: RoleId; decision: "renew" | "cancel"; at: Instant }): Promise<Outcome<null>> {
 		const out = await tx(async (c): Promise<Outcome<null>> => {
 			const s = await lockSub(c, r.subscription);
 			if (!s) return refuse("unknown_subscription");
-			if (s.state !== "renewal_due") return refuse("wrong_state");
-			if (r.by !== s.owner_role) return refuse("not_accountable");
-			await decided(c, s, r.decision, r.by, r.at, day(r.at));
-			await closeTasks(c, s, r.decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);
+			const defaulted = s.state === "active" && (await c.query(`select ${UNDECIDED("$1")} as x`, [s.id])).rows[0].x === true;
+			if (s.state !== "renewal_due" && !defaulted) return refuse("wrong_state");
+			if (!(await mayDecide(c, s, r.by))) return refuse("not_accountable");
+			if (!defaulted) await decided(c, s, r.decision, r.by, r.at, day(r.at));
+			else if (r.decision === "renew") await append(c, "subscription.renewal_decided", s.business, { subscription: s.id, decision: "renew", by: r.by, renews_on: s.renews_on });
+			else await cancelActive(c, s, r.by, r.at);
 			return { ok: true, value: null };
 		});
 		if (out.ok && r.decision === "cancel") await releaseMonths(r.at);
 		return out;
+	}
+
+	// An active subscription cancelled ends at its term's end, and the cancellation answers its open tasks.
+	async function cancelActive(c: pg.ClientBase, s: Sub, by: RoleId, at: Instant): Promise<void> {
+		await cancelled(c, s, by, at, day(at));
+		await closeTasks(c, s, [s.review_task, s.cancel_task]);
 	}
 
 	// The role cancels an active subscription; it ends at its term's end.
@@ -377,10 +400,9 @@ export function provisioning(cfg: Config) {
 			const s = await lockSub(c, r.subscription);
 			if (!s) return refuse("unknown_subscription");
 			if (s.state !== "active" && s.state !== "renewal_due") return refuse("wrong_state");
-			if (r.by !== s.owner_role) return refuse("not_accountable");
+			if (!(await mayDecide(c, s, r.by))) return refuse("not_accountable");
 			if (s.state === "renewal_due") await decided(c, s, "cancel", r.by, r.at, day(r.at));
-			else await cancelled(c, s, r.by, r.at, day(r.at));
-			await closeTasks(c, s, [s.review_task, s.cancel_task]);
+			else await cancelActive(c, s, r.by, r.at);
 			return { ok: true, value: null };
 		});
 		if (out.ok) await releaseMonths(r.at);
@@ -488,12 +510,10 @@ export function provisioning(cfg: Config) {
 					await append(c, "subscription.renewal_due", s.business, { subscription: s.id, review_task: t.task, deadline: due.deadline });
 					out.renewal_due.push(s.id);
 				} else if (due.act === "no_decision" && s.state === "renewal_due") {
-					// G-76: an undecided review follows on_no_decision. Combine item: PR-12f's follow-up record joins here. The
-					// default answers as the deadline day ends, so a review on the day after it gives a cancellation in time,
-					// and a later review gives it late.
+					// G-76: an undecided review follows on_no_decision, and a renewal it gives opens accountability's
+					// undecided_renewal follow-up on the next watchdog pass. The default answers as the deadline day ends, so a
+					// review on the day after it gives a cancellation in time, and a later review gives it late.
 					await decided(c, s, due.trigger === "deadline_renew" ? "renew" : "cancel", null, r.at, addDays(today, -1));
-					// A cancellation answers the idle cancel task too.
-					if (due.trigger === "deadline_cancel") await closeTasks(c, s, [s.cancel_task]);
 					out.no_decision.push(s.id);
 				} else if (due.act === "end" && s.state === "cancelled") {
 					await c.query("update subscription set state = 'ended' where id = $1", [s.id]);
