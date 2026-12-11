@@ -131,7 +131,8 @@ test("Result: a fixture GM ignores a stalled task; the follow-up reaches the CEO
 	await w.claim(task, w.role.worker, 60);
 	await w.l.watch(at(t0 + H));
 	assert.deepEqual(await open(w), [], "one lease without progress is no stall");
-	await w.l.watch(at(t0 + 3 * H));
+	// Two and a half leases: past two, and short of three by more than the second the database rounds an event's time to.
+	await w.l.watch(at(t0 + 2.5 * H));
 	const [f] = await open(w);
 	assert.deepEqual([f.kind, f.item, f.acting_role, f.level], ["stalled", task, w.role.gm, 0], "two leases without progress: the GM's follow-up");
 	// The GM records nothing. Its 24 hours pass and the follow-up moves to the CEO, then the CEO's 24 hours to the owner.
@@ -349,7 +350,9 @@ test("G-63: a GM under a director is reviewed by that director", async () => {
 	assert.deepEqual(reviews, [{ owner_role: director, name: "director.review_manager" }]);
 });
 
-test("Perf: a detection pass finishes in under 10 seconds with 10,000 open tasks", async () => {
+// Each test gets 30 s (db-test.ts), so the seeding, the opening pass and the escalating pass are three tests on one world.
+let perf: { w: World; t0: number; timed: (t: number) => Promise<number> };
+test("Perf: 10,000 open tasks of one venture, each with its task.created event", async () => {
 	const w = await world();
 	const t0 = Date.now();
 	const ids = Array.from({ length: 10_000 }, (_, i) => `task_${String(i + 1).padStart(26, "0")}`);
@@ -367,15 +370,27 @@ test("Perf: a detection pass finishes in under 10 seconds with 10,000 open tasks
 		await w.l.watch(at(t));
 		return Math.round(performance.now() - start);
 	};
+	assert.equal((await s.admin.query("select count(*)::int as n from task where business = $1 and state = 'open'", [w.biz])).rows[0].n, 10_000);
+	perf = { w, t0, timed };
+});
+
+test("Perf: a detection pass finishes in under 10 seconds with 10,000 open tasks, opening a follow-up for each", async () => {
+	const { w, t0, timed } = perf;
 	// Every task passed its unclaimed day at once: 10,000 follow-ups and the capacity one open in one pass.
 	const opening = await timed(t0 + 25 * H);
 	assert.equal((await open(w)).length, 10_001);
 	const quiet = await timed(t0 + 26 * H);
+	console.log(`accountability perf: opening pass ${opening} ms, quiet pass ${quiet} ms, load average ${loadavg().map((x) => x.toFixed(2)).join(" ")}`);
+	for (const ms of [opening, quiet]) assert.ok(ms < 10_000, `${ms} ms`);
+});
+
+test("Perf: a detection pass finishes in under 10 seconds escalating 10,000 follow-ups at once", async () => {
+	const { w, t0, timed } = perf;
 	// Two days later every one escalates to the CEO, and the GM's lapses open its review.
 	const climbing = await timed(t0 + 74 * H);
 	assert.equal((await s.admin.query("select count(*)::int as n from followup where entity = $1 and closed_at is null and acting_role = $2", [w.entity, w.role.ceo])).rows[0].n, 10_001);
-	console.log(`accountability perf: opening pass ${opening} ms, quiet pass ${quiet} ms, escalating pass ${climbing} ms, load average ${loadavg().map((x) => x.toFixed(2)).join(" ")}`);
-	for (const ms of [opening, quiet, climbing]) assert.ok(ms < 10_000, `${ms} ms`);
+	console.log(`accountability perf: escalating pass ${climbing} ms, load average ${loadavg().map((x) => x.toFixed(2)).join(" ")}`);
+	assert.ok(climbing < 10_000, `${climbing} ms`);
 });
 
 void followupsOf;
