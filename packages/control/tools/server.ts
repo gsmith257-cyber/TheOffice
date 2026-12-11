@@ -12,6 +12,8 @@ import type pg from "pg";
 import { type ActionRequestId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Authority } from "../authority/authority.ts";
+import { propose } from "../improvement/improvement.ts";
+import { parseProposal } from "../improvement/rank.ts";
 import { type Answer, isTool, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
@@ -137,12 +139,20 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					const r = await authority.decide({ request: i.request as ActionRequestId, approver: run.role, outcome: i.decision as never, at }, db);
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the decision: ${r.reason}`);
 				};
+			// The run's only write here is the item (PR-15a): a field that names anything else is refused before any read.
+			case "propose_improvement": {
+				const p = parseProposal(i);
+				if (!p.ok) return refuse("bad_input", p.message);
+				return async (db) => {
+					const r = await propose(db, run, p.value, at);
+					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, r.message);
+				};
+			}
 			// Their records come with later build plan entries: tasks and other submits with PR-12a, consults with PR-12c,
-			// claims with PR-13, the improvement backlog with PR-15a.
+			// claims with PR-13.
 			case "submit":
 			case "consult":
 			case "propose_claim":
-			case "propose_improvement":
 				return refuse("not_built", `${tool} has no record behind it yet`);
 		}
 	}

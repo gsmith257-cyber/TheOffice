@@ -113,6 +113,9 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
+| `improvement_signal` | `control`, once per source record that shows an open improvement item's problem: the filing's own, and each repeat | nobody |
+| `improvement_assignment` | `control`, when the weekly improvement review assigns an item to builders, once per item | nobody |
+| `improvement_close` | `control`, once per assigned item, with its pull request and its metric's value before and after. A trigger refuses a before value read after the assignment. | nobody |
 
 ## Untrusted input
 

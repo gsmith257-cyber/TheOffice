@@ -267,7 +267,7 @@ test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no in
 	assert.deepEqual(await state("gm.daily_review", w.a), { level: "L2", runs: 20, accepted: 19, held: false, level_runs: 0 });
 	assert.deepEqual((await events("task_type.promoted")).at(-1), { task_type: "gm.daily_review", business: w.a, from: "L1", to: "L2" });
 	const item = (await s.admin.query("select source, business, metric from improvement_item where source = 'ladder_l2'")).rows;
-	assert.deepEqual(item, [{ source: "ladder_l2", business: w.a, metric: "share of runs at L3" }]);
+	assert.deepEqual(item, [{ source: "ladder_l2", business: w.a, metric: "l3_run_share_bps" }]);
 	// An incident moves it back one level and holds it there until the incident review decides.
 	const down = await tc.ladder({ task_type: "gm.daily_review", entity: w.entity, business: w.a }, { kind: "incident", class: "data", ref: "incident-7" }, null);
 	assert.deepEqual(down.ok && down.level, "L1");
@@ -326,6 +326,40 @@ test("G-34: a task whose only judgment rejected its result is not done, and no t
 		s.control.query("insert into task (id, business, task_type, owner_role, deadline, state) select $1, business, task_type, owner_role, deadline, 'done' from task where id = $2", [newId("task"), task]),
 		/done needs an accepted result/,
 	);
+});
+
+test("PR-15a: a rejected result, a person's rejection and an incident each file one open improvement item for the task type and business, and a repeat adds a signal", async () => {
+	const item = async (key: string) =>
+		(
+			await s.admin.query(
+				"select i.source, i.metric, t.name as task_type, array(select g.ref from improvement_signal g where g.item = i.id order by g.ref) as refs from improvement_item i left join task_type t on t.id = i.task_type where i.source_key = $1",
+				[key],
+			)
+		).rows;
+	const rejected = `rejected/support.note/${w.b}`;
+	const before: string[] = (await item(rejected))[0]?.refs ?? [];
+	const runs: string[] = [];
+	for (const n of [1, 2]) {
+		const run = await ran(await noteTask(w.b), w.workerB, "note.result", { summary: n });
+		const v = (await judged(run)).verdict;
+		assert.ok("accepted" in v && v.accepted === false);
+		runs.push(run);
+	}
+	const got = await item(rejected);
+	assert.deepEqual(
+		got.map((r) => [r.source, r.metric, r.task_type]),
+		[["rejected_result", "rejected_results", "support.note"]],
+	);
+	assert.deepEqual(got[0].refs, [...before, ...runs].sort());
+	// A person's rejection is an owner correction of the work: one item for its task type and business.
+	const counsel = await role(null, "counsel");
+	const o = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.b, owner: w.workerB, input: { business: w.b }, deadline: deadline(), priority: "P1" });
+	assert.ok(o.ok, JSON.stringify(o));
+	assert.equal(refusal(await tc.acceptByPerson({ task: o.task, by: counsel, accepted: false, reason: "the totals are wrong" })), "ok");
+	assert.deepEqual((await item(`rejected/support.signoff/${w.b}`)).map((r) => [r.source, r.refs]), [["rejected_result", [o.task]]]);
+	// A money incident.
+	await tc.ladder({ task_type: "support.note", entity: w.entity, business: w.b }, { kind: "incident", class: "money", ref: "inc-note-b" }, null);
+	assert.deepEqual((await item(`incident/support.note/${w.b}`)).map((r) => [r.source, r.metric, r.refs]), [["incident", "task_type_incidents", ["inc-note-b"]]]);
 });
 
 test("registry load at control: task-types/ loads, and a developer task type without /pstack:poteto-mode does not", () => {
@@ -437,7 +471,7 @@ test("adhoc never steps the ladder or files the L2 item, and every adhoc result 
 	}
 	assert.equal(reviews.length - before, 21);
 	assert.deepEqual(await state("adhoc", w.b), { level: "L1", runs: 21, accepted: 21, held: false, level_runs: 0 });
-	assert.equal((await s.admin.query("select from improvement_item i join task_type t on t.id = i.task_type where t.name = 'adhoc'")).rowCount, 0);
+	assert.equal((await s.admin.query("select from improvement_item i join task_type t on t.id = i.task_type where t.name = 'adhoc' and i.source = 'ladder_l2'")).rowCount, 0);
 	// The console shows adhoc with its rate and no level.
 	const html = taskTypesPage((await reads(consolePool, w.entity as never).taskTypes()).filter((r) => r.taskType === "adhoc")).html;
 	assert.match(html, /<td class="level"><span class="pill">none<\/span>/);

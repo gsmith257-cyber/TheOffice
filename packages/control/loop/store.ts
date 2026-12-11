@@ -5,6 +5,7 @@ import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
 import { cardBackstop, recordCardLimit } from "./card.ts";
@@ -332,6 +333,7 @@ export function loop(cfg: LoopConfig) {
 				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
 			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
 			await appendAll(c, events);
+			await fileAlerts(c, entity, raised, at);
 			return { raised, cleared };
 		});
 		await cfg.beat("watchdog", at);
