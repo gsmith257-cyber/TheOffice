@@ -1,0 +1,109 @@
+// Breaks one task-type rule at a time in a temporary copy of packages/core, and checks that the task tests fail on
+// each: at least one per build plan PR-12a Unit item, and G-34's and G-35's rules.
+//   node packages/core/tasks/mutations.ts
+import { execFile } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const here = fileURLToPath(new URL(".", import.meta.url));
+const repo = join(here, "../../..");
+
+type Mutation = [name: string, file: "accept.ts" | "registry.ts" | "ladder.ts" | "adhoc.ts" | "schema.ts", from: string, to: string];
+
+const mutations: Mutation[] = [
+	["Unit 1: a result is judged without its output schema", "accept.ts", 'if (bad.length) return { via: "schema", accepted: false, reason: bad.join("; ") };', ""],
+	["Unit 1: an extra output field is allowed", "schema.ts", ": [`${at}.${k} is not allowed`]", ": []"],
+	["Unit 2: a task type may name no skill", "registry.ts", 'need(typeof f.skill === "string" && f.skill, "skill is missing: every task type names one role skill");', ""],
+	["Unit 2: a skill missing from roles/ loads", "registry.ts", "if (!skill) throw new Bad(`skill ${String(f.skill)} is not in roles/`);", 'if (!skill) return { name: "", touches: {} } as never;'],
+	["Unit 2: a development task type may open without poteto-mode", "registry.ts", 'if (skill.uses.includes("pstack")) need(', "if (false) need("],
+	["Unit 3: a hire may mix skills", "registry.ts", 'if (other.length) return { ok: false, reason: "skill_mismatch"', 'if (false) return { ok: false, reason: "skill_mismatch"'],
+	["Unit 4: L2 after 19 runs", "ladder.ts", "n.runs < p.l2_min_runs", "n.runs < p.l2_min_runs - 1"],
+	["Unit 4: L2 at a 90% acceptance rate", "ladder.ts", "n.accepted * 10_000 < p.l2_min_accepted_bps * n.runs", "n.accepted * 10_000 < 9000 * n.runs"],
+	["Unit 4: a held task type moves up", "ladder.ts", "return n.incident !== null || n.runs", "return n.runs"],
+	["Unit 4: an incident at L2 does not move it back", "ladder.ts", 'L2: {\n\t\tjudged: count,\n\t\tincident: down("L1"),', 'L2: {\n\t\tjudged: count,\n\t\tincident: down("L2"),'],
+	["Unit 4: an incident review is not needed after a demotion", "ladder.ts", "rung: at(to, e.ref)", "rung: at(to, null)"],
+	["Should-fix 4: a review of another incident releases the hold", "ladder.ts", "stay(e.ref === r.incident ? { ...r, incident: null } : r)", "stay({ ...r, incident: null })"],
+	["Unit 4: L3 without the replay", "ladder.ts", "e.matched === e.runs", "true"],
+	["Unit 5: the third repeat files nothing", "adhoc.ts", "nth === ADHOC_REPEATS", "nth === ADHOC_REPEATS + 1"],
+	["Unit 5: every repeat after the third files again", "adhoc.ts", "nth === ADHOC_REPEATS", "nth >= ADHOC_REPEATS"],
+	["Unit 5: ids and dates make work different", "adhoc.ts", '.map((w) => (/\\d/.test(w) ? "#" : w))', ""],
+	["Unit 6: a money task type keeps its level elsewhere", "ladder.ts", "if (touches.money || touches.customer_data || !elsewhere.length)", "if (touches.customer_data || !elsewhere.length)"],
+	["Unit 6: money fields are not seen in a schema", "schema.ts", 'money: s.type !== "boolean" && s.money', "money: false"],
+	["Should-fix 1: a field may omit its data class", "schema.ts", "if (dc === undefined) throw new BadSchema(", 'if (dc === undefined) return "business_internal";\n\tif (false) throw new BadSchema('],
+	["Should-fix 1: an integer or string may omit x-money", "schema.ts", "if (m === undefined) throw new BadSchema(", "if (m === undefined) return false;\n\tif (false) throw new BadSchema("],
+	["Should-fix 1: a tool that can move money leaves the type untouched", "registry.ts", " || granted.some((t) => !NO_MONEY_TOOLS.includes(t))", ""],
+	["Should-fix 7: validate reads a property through the prototype", "schema.ts", "Object.hasOwn(s.properties, k) ? validate(", "s.properties[k] ? validate("],
+	["Should-fix 7: required accepts an inherited key", "schema.ts", "!Object.hasOwn(properties, r)", "!(r in properties)"],
+	["Nit: a hyphen splits a word", "adhoc.ts", '.replace(/\\p{Pd}/gu, "")', '.replace(/\\p{Pd}/gu, " ")'],
+	["Nit: punctuation alone is work with a key", "adhoc.ts", "return words ? createHash", "return true ? createHash"],
+	["G-34: a claimant may accept its own result", "accept.ts", "if (r.reviewer === x.claimant) throw new SelfReview", "if (false) throw new SelfReview"],
+	["G-34: L1 results are sampled like L2", "ladder.ts", 'level === "L1" || draw < p.l2_sample_bps', "draw < p.l2_sample_bps"],
+	["G-35: a task-type file may declare its level", "registry.ts", "const FIELDS = [", 'const FIELDS = ["level", "stats", '],
+	["G-36: the content hash leaves out the task type's own file and its schemas", "registry.ts", "contentHash([[path, text], [t.playbook.file", "contentHash([[t.playbook.file"],
+	["G-36: the content hash leaves out the playbook", "registry.ts", ", [t.playbook.file, t.playbook.text], [evals.file", ", [evals.file"],
+	["G-36: the content hash leaves out the evaluation set", "registry.ts", ", [evals.file, evalText as string]]", "]"],
+	["G-36: adhoc's content hash leaves out its playbook", "registry.ts", '[["adhoc.json", text], [book.file, book.text]]', '[["adhoc.json", text]]'],
+	["Should-fix 3: submit is a tool that never moves money", "registry.ts", '["query", "report", "consult", "propose_claim", "propose_improvement"]', '["query", "report", "submit", "consult", "propose_claim", "propose_improvement"]'],
+	["Should-fix 5: money in a list's items is not seen", "schema.ts", ": [s.items]) {", ": []) {"],
+	["Nit N1: a person acceptance may name an agent identity", "registry.ts", "need(!ctx.agents.includes(a.role as string),", "need(true,"],
+	["rv2 nit 1: a person acceptance may name a role no person holds", "registry.ts", "need(PERSON_ROLES.includes(a.role as string),", "need(true,"],
+	["Nit N3: a pattern that is not a regular expression throws past load", "schema.ts", "} catch {\n\t\tthrow new BadSchema(`${at}.pattern", "} catch (e) {\n\t\tthrow e;\n\t\tthrow new BadSchema(`${at}.pattern"],
+];
+
+function copy(): string {
+	const tmp = mkdtempSync(join(tmpdir(), "tasks-mutation-"));
+	cpSync(join(repo, "packages/core"), join(tmp, "packages/core"), { recursive: true, filter: (p) => !p.includes("node_modules") });
+	cpSync(join(repo, "spec/policy"), join(tmp, "spec/policy"), { recursive: true });
+	return tmp;
+}
+
+// The task tests in the copy; the failing tests' names, or "" when they all pass.
+async function suite(dir: string): Promise<string> {
+	try {
+		await run(process.execPath, ["--test", "--test-reporter=tap", ...["accept", "adhoc", "ladder", "registry"].map((t) => `tasks/${t}.test.ts`)], { cwd: join(dir, "packages/core"), maxBuffer: 1 << 24 });
+		return "";
+	} catch (e) {
+		const out = String((e as { stdout?: string }).stdout ?? e);
+		return [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]).join("; ") || out.slice(0, 200);
+	}
+}
+
+async function mutant([name, file, from, to]: Mutation): Promise<string> {
+	const source = readFileSync(join(here, file), "utf8");
+	const count = source.split(from).length - 1;
+	if (count !== 1) return `FAIL ${name}: the target text appears ${count} times in ${file}, not once`;
+	const tmp = copy();
+	try {
+		writeFileSync(join(tmp, "packages/core/tasks", file), source.replace(from, () => to));
+		const failed = await suite(tmp);
+		return failed ? `ok   ${name}: ${failed.slice(0, 160)}` : `FAIL ${name}: the suite still passes`;
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+const baseline = copy();
+const broken = await suite(baseline);
+rmSync(baseline, { recursive: true, force: true });
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = new Array(mutations.length);
+let next = 0;
+await Promise.all(
+	Array.from({ length: Math.min(availableParallelism(), mutations.length) }, async () => {
+		while (next < mutations.length) {
+			const i = next++;
+			lines[i] = await mutant(mutations[i] as Mutation);
+		}
+	}),
+);
+console.log(lines.join("\n"));
+const failed = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(failed ? `${failed} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(failed ? 1 : 0);

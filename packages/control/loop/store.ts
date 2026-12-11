@@ -1,0 +1,353 @@
+// The loop on Postgres, as office_control: cycle runs, the watchdog pass, and the read the console shows. Business
+// rules stay in cycles.ts and watchdog.ts; this file loads their snapshot, records what they decide, and places the
+// treasury hold through the authority port.
+import type pg from "pg";
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { type Outcome, treasury } from "../treasury/treasury.ts";
+import { cardBackstop, recordCardLimit } from "./card.ts";
+import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
+import type { Heartbeat } from "./heartbeat.ts";
+import { moneyProblems } from "./money.ts";
+import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
+
+export type LoopConfig = {
+	pool: pg.Pool;
+	entity: LegalEntityId;
+	// The entity's IANA time zone: every cycle time is local.
+	tz: string;
+	// The cycles the watchdog watches, each from the time its producer went live, so a cycle no code runs yet is never
+	// counted missed.
+	live: Readonly<Record<string, Instant>>;
+	limits: Limits;
+	// Places the treasury hold on the entity, through control's authority (its placeHold), in the watchdog pass's own
+	// transaction (db): the pass holds its connection and the entity's watchdog lock, so a hold that asked the pool for
+	// another connection would wait forever on a pool no larger than the passes running at once.
+	treasuryHold: (at: Instant, db: pg.PoolClient) => Promise<unknown>;
+	// Writes a dead-man's switch heartbeat: heartbeat.ts's heartbeats() in production.
+	beat: (beat: Heartbeat, at: Instant) => Promise<void>;
+	registry?: readonly Cycle[];
+};
+
+type Pending = { type: string; business: string | null; payload: object };
+
+export type Recorded = { ok: true; run: CycleRunId; state: "completed" | "missed" } | { ok: false; reason: "unknown_cycle" | "already_recorded" };
+
+// How far back a pass looks for runs: a week for the second-miss rule, and a day more.
+const LOOKBACK_MS = 8 * 86_400_000;
+const CLOSED = ["commercially_closed", "financially_closed"];
+const ms = (t: unknown) => (t instanceof Date ? t.getTime() : Date.parse(String(t)));
+const iso = (t: number) => new Date(t).toISOString() as Instant;
+
+async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+	const c = await pool.connect();
+	try {
+		await c.query("begin");
+		const v = await body(c);
+		await c.query("commit");
+		return v;
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+
+export function loop(cfg: LoopConfig) {
+	const { pool, entity } = cfg;
+	const registry = cfg.registry ?? CYCLES;
+
+	const policyOf = async (c: pg.ClientBase) => (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
+
+	async function append(c: pg.ClientBase, type: string, business: string | null, payload: object): Promise<void> {
+		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, entity, business, await policyOf(c), payload]);
+	}
+
+	// A transaction that takes the chain heads before it touches any other row, as every writer here does.
+	const locked = <T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> =>
+		tx(pool, async (c) => {
+			await c.query("select lock_chain_heads()");
+			return body(c);
+		});
+
+	// Inserts the run once; false when it was already recorded. The caller holds the chain heads.
+	async function insertRun(c: pg.ClientBase, r: { id: CycleRunId; cycle: string; business: string | null; planned: number; deadline: number; started: number | null; state: "completed" | "missed"; output: unknown; reason: string | null; at: Instant }): Promise<boolean> {
+		const ins = await c.query(
+			`insert into cycle_run (id, loop, planned_at, entity, business, deadline, started_at, state, output, reason, recorded_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict on constraint cycle_run_once do nothing`,
+			[r.id, r.cycle, iso(r.planned), entity, r.business, iso(r.deadline), r.started === null ? null : iso(r.started), r.state, r.output === null ? null : JSON.stringify(r.output), r.reason, r.at],
+		);
+		return ins.rowCount === 1;
+	}
+
+	// A run started: cycle.started, which the console shows until the run is recorded.
+	async function start(name: string, business: string | null, planned: Instant, at: Instant): Promise<void> {
+		await tx(pool, (c) => append(c, "cycle.started", business, { cycle: name, planned_at: planned, at }));
+	}
+
+	// A run's output: cycle.completed when it parses (G-33) and arrives by the deadline, else cycle.missed with the
+	// reason. Output that does not parse is no report, on time or late: its event keeps only the schema's problems.
+	// Output that parses after the deadline is refused as the run's output, whether or not the watchdog has recorded the
+	// run missed yet; a cycle.missed event keeps it, so a late money check's problems still reach the watchdog.
+	async function complete(name: string, business: string | null, planned: Instant, output: unknown, at: Instant, started: Instant | null = null): Promise<Recorded> {
+		const c0 = cycleNamed(name, registry);
+		if (!c0) return { ok: false, reason: "unknown_cycle" };
+		const p = Date.parse(planned);
+		const deadline = deadlineOf(c0, p, cfg.tz);
+		const problems = outputProblems(c0, output);
+		const invalid = problems.length ? { reason: `output does not parse: ${problems.join("; ")}`, event: { reason: "output_invalid", problems } } : null;
+		const late = { reason: `output after its deadline ${when(deadline)}`, event: { reason: "output_late", output } };
+		const missed = invalid ?? (Date.parse(at) > deadline ? late : null);
+		const state = missed ? "missed" : "completed";
+		const id = newId("cycle_run") as CycleRunId;
+		const r = await locked(async (c): Promise<Recorded> => {
+			if (await insertRun(c, { id, cycle: name, business, planned: p, deadline, started: started === null ? null : Date.parse(started), state, output: missed ? null : output, reason: missed?.reason ?? null, at })) {
+				await append(c, missed ? "cycle.missed" : "cycle.completed", business, { cycle: name, cycle_run: id, planned_at: planned, ...missed?.event });
+				return { ok: true, run: id, state };
+			}
+			// A pass recorded the run missed before its output came, so the output is late. It counts all the same, once:
+			// the run keeps the pass's record, and a second cycle.missed keeps the output.
+			const passed = await c.query(
+				`select r.id from cycle_run r where r.entity = $1 and r.loop = $2 and r.business is not distinct from $3::text and r.planned_at = $4 and r.state = 'missed'
+				and not exists (select from event e where e.entity = $1 and e.type = 'cycle.missed' and e.payload ->> 'cycle_run' = r.id and e.payload ->> 'reason' <> 'deadline_passed')`,
+				[entity, name, business, planned],
+			);
+			const run = passed.rows[0]?.id as CycleRunId | undefined;
+			if (!run) return { ok: false, reason: "already_recorded" };
+			await append(c, "cycle.missed", business, { cycle: name, cycle_run: run, planned_at: planned, ...(invalid ?? late).event });
+			return { ok: true, run, state: "missed" };
+		});
+		if (r.ok && r.state === "completed" && c0.beat) await cfg.beat(c0.beat, at);
+		return r;
+	}
+
+	// One run end to end: started, its body, then its output. A body that throws records nothing, so the watchdog
+	// records the run missed at its deadline.
+	async function run(name: string, business: string | null, planned: Instant, body: () => Promise<unknown>, now: () => Instant): Promise<Recorded> {
+		const started = now();
+		await start(name, business, planned, started);
+		const output = await body();
+		return complete(name, business, planned, output, now(), started);
+	}
+
+	// The daily money check (G-15): its problems are the run's output, and the pass that follows acts on them.
+	async function moneyCheck(planned: Instant, at: Instant): Promise<{ problems: string[]; alerts: Alert[] }> {
+		const c = await pool.connect();
+		let problems: string[];
+		try {
+			await c.query("begin isolation level repeatable read read only");
+			problems = await moneyProblems(c, entity, at);
+			await c.query("commit");
+		} finally {
+			c.release();
+		}
+		await complete("money.invariants", null, planned, { problems }, at);
+		return { problems, alerts: (await watch(at)).raised };
+	}
+
+	// The weekly treasury review: treasury.reviewed, then the card backstop against the envelopes it left (G-17).
+	async function review(planned: Instant, at: Instant): Promise<{ outcome: Outcome; card: OwnerExceptionId | null; recorded: Recorded }> {
+		const outcome = await treasury(pool, entity).review({ key: `${entity}/review/${planned}`, at });
+		const card = await locked((c) => cardBackstop(c, entity, at, append));
+		const recorded = await complete("treasury.weekly_review", null, planned, { event: outcome.kind === "rejected" ? `treasury.rejected ${outcome.reason}` : "treasury.reviewed" }, at);
+		return { outcome, card, recorded };
+	}
+
+	// Other modules' daily jobs, each run as its cycle: PR-14's case review, whose reopen is compliance's reopenDue under
+	// the compliance role (G-48) on the run's local day, and PR-09b's plan expiry, infra's expire(). A job that throws or
+	// is refused records nothing, so the watchdog records the run missed at its deadline.
+	const reviewCases = (planned: Instant, at: Instant, reopen: (at: Instant, day: string) => Promise<readonly string[]>) =>
+		run("compliance.case_review", null, planned, async () => ({ reopened: await reopen(at, dayOf(Date.parse(at), cfg.tz)) }), () => at);
+	const expirePlans = (planned: Instant, at: Instant, expire: (r: { at: Instant }) => Promise<{ ok: true; value: readonly string[] } | { ok: false; reason: string }>) =>
+		run(
+			"infra.plan_expiry",
+			null,
+			planned,
+			async () => {
+				const r = await expire({ at });
+				if (!r.ok) throw new Error(`plan expiry refused: ${r.reason}`);
+				return { expired: r.value };
+			},
+			() => at,
+		);
+
+	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
+	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
+
+	// G-33: a GM whose daily review of a business missed today dispatches no new P1 to P3 task for it that day.
+	// Customer obligations, P0, still run. PR-12a's task creation asks this before it creates a task.
+	async function mayCreateTask(business: string, priority: Priority, at: Instant): Promise<boolean> {
+		if (priority === "P0") return true;
+		const day = dayOf(Date.parse(at), cfg.tz);
+		const r = await pool.query(
+			"select from cycle_run where entity = $1 and loop = 'venture.daily_review' and business = $2 and state = 'missed' and planned_at >= $3 and planned_at < $4",
+			[entity, business, iso(zoned(day, "00:00", cfg.tz)), iso(zoned(addDays(day, 1), "00:00", cfg.tz))],
+		);
+		return r.rowCount === 0;
+	}
+
+	async function snapshot(at: Instant, db: pg.Pool | pg.ClientBase = pool): Promise<Snapshot> {
+		const now = Date.parse(at);
+		const businesses = (await db.query("select id from business where entity = $1 and state <> all($2) order by id", [entity, CLOSED])).rows.map((r) => String(r.id));
+		const recorded = new Map<string, "completed" | "missed">();
+		for (const r of (await db.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2", [entity, iso(now - LOOKBACK_MS)])).rows)
+			recorded.set(`${r.loop}/${r.business ?? "-"}/${ms(r.planned_at)}`, r.state);
+		const runs: Run[] = registry.flatMap((c) => {
+			const since = cfg.live[c.name];
+			if (!since) return [];
+			return plan(c, cfg.tz, Math.max(Date.parse(since), now - LOOKBACK_MS), now, businesses)
+				.filter((p) => p.deadline <= now)
+				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
+		});
+		const directors = new Set((await db.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
+		// Tasks carry no priority class until PR-12a's task system, so the P0 check reads none yet. A task was created when
+		// its task.created event was written.
+		const tasks = (
+			await db.query(
+				`select t.id, tt.name as type, t.business, r.name as owner, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
+				join role r on r.id = t.owner_role left join business b on b.id = t.business
+				left join (select payload ->> 'task' as task, min(at) as at from event where entity = $1 and type = 'task.created' group by 1) c on c.task = t.id
+				where t.state in ('open', 'claimed', 'waiting') and (b.entity = $1 or t.business is null)`,
+				[entity],
+			)
+		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, priority: null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
+		const feed = (await db.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
+		const exceptions = (
+			await db.query(
+				`select x.id, min(e.at) as opened from owner_exception x join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id
+				where x.cleared_at is null and e.entity = $1 group by x.id`,
+				[entity],
+			)
+		).rows.map((x) => ({ id: String(x.id), opened: ms(x.opened) }));
+		// The latest money check that reported: one on time, or one late whose output parsed, which its cycle.missed event
+		// keeps. Output that did not parse is no report.
+		const m = (
+			await db.query(
+				`select planned_at, problems from (
+					select planned_at, output -> 'problems' as problems from cycle_run where entity = $1 and loop = 'money.invariants' and state = 'completed'
+					union all
+					select (payload ->> 'planned_at')::timestamptz, payload -> 'output' -> 'problems' from event
+					where entity = $1 and type = 'cycle.missed' and payload ->> 'cycle' = 'money.invariants' and payload ->> 'reason' = 'output_late'
+				) m order by planned_at desc limit 1`,
+				[entity],
+			)
+		).rows[0];
+		return {
+			now,
+			runs,
+			directors,
+			tasks,
+			// Plan accounts, cap hits, staffing requests and workers come with the runner (PR-12) and the task system (PR-12a).
+			accounts: [],
+			feed: { as_of: feed ? ms(feed) : null },
+			exceptions,
+			caps: [],
+			requests: [],
+			workers: [],
+			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
+		};
+	}
+
+	// The open alerts, by key: the latest watchdog.alert of each key says open or cleared.
+	async function openAlerts(c: pg.Pool | pg.ClientBase): Promise<Set<string>> {
+		const rows = (
+			await c.query(
+				`select key from (select distinct on (payload ->> 'key') payload ->> 'key' as key, payload ->> 'state' as state from event
+				where entity = $1 and type = 'watchdog.alert' order by payload ->> 'key', seq desc) latest where state = 'open'`,
+				[entity],
+			)
+		).rows;
+		return new Set(rows.map((r) => String(r.key)));
+	}
+
+	// One watchdog pass: every run past its deadline with nothing recorded is recorded missed, each new alert is raised
+	// once, and an alert whose condition is gone is cleared. Passes of one entity take turns: a pass holds the entity's
+	// watchdog lock from before it reads until it commits, so a pass that overlaps another reads that one's alerts and
+	// raises none of them again. A treasury hold is placed in the pass's transaction, before its alert is recorded, so
+	// the hold and its alert commit together or not at all, and the pass asks the pool for no second connection.
+	async function watch(at: Instant): Promise<{ raised: Alert[]; cleared: string[] }> {
+		const r = await tx(pool, async (c) => {
+			await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
+			const alerts = pass(await snapshot(at, c), cfg.limits);
+			const before = await openAlerts(c);
+			const raised = alerts.filter((a) => !before.has(a.key));
+			if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at, c);
+			const now = new Set(alerts.map((a) => a.key));
+			const cleared = [...before].filter((k) => !now.has(k));
+			await c.query("select lock_chain_heads()");
+			const events: Pending[] = [];
+			for (const a of alerts)
+				for (const x of a.acts) {
+					if (x.act !== "record_missed") continue;
+					const id = newId("cycle_run") as CycleRunId;
+					if (await insertRun(c, { id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline, started: null, state: "missed", output: null, reason: "deadline passed", at }))
+						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed" } });
+				}
+			for (const a of raised)
+				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
+			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
+			await appendAll(c, events);
+			return { raised, cleared };
+		});
+		await cfg.beat("watchdog", at);
+		return r;
+	}
+
+	// A pass's events in one append_events() call, chained in the given order: it takes the chain heads and writes
+	// each once, so a pass that raises 10,000 alerts costs one round trip and time in proportion to its events.
+	async function appendAll(c: pg.ClientBase, events: readonly Pending[]): Promise<void> {
+		if (!events.length) return;
+		await c.query("select count(*) from append_events($1, $2, $3, $4, $5, $6::jsonb[])", [
+			entity,
+			await policyOf(c),
+			events.map(() => newId("event")),
+			events.map((e) => e.type),
+			events.map((e) => e.business),
+			events.map((e) => JSON.stringify(e.payload)),
+		]);
+	}
+
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, cardLimit, snapshot, watch, mayCreateTask };
+}
+
+export type Loop = ReturnType<typeof loop>;
+
+// The watchdog's schedule: a pass every `minutes` (the policy's loop.watchdog_interval_minutes) on the clock given, and
+// each pass writes the watchdog heartbeat. A pass that throws goes to `failed` and the next tick runs as usual; passes
+// that keep failing write no heartbeat, and the dead-man's switch emails the owner. PR-17's main starts it.
+export type Clock = { now(): Instant; every(ms: number, tick: () => void): () => void };
+export const systemClock: Clock = {
+	now: () => new Date().toISOString() as Instant,
+	every: (ms, tick) => {
+		const t = setInterval(tick, ms);
+		return () => clearInterval(t);
+	},
+};
+export function watchEvery(l: Pick<Loop, "watch">, minutes: number, clock: Clock, failed: (e: unknown) => void): () => void {
+	return clock.every(minutes * 60_000, () => void l.watch(clock.now()).catch(failed));
+}
+
+// What the console shows (build plan PR-09a, Result): each cycle's last recorded run, and the open alerts. It reads
+// only, so the console's own role runs it.
+export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<{
+	// reason: why a missed run was missed, as cycle_run stores it. owner: the registry's owner of the cycle.
+	runs: { cycle: string; business: string | null; planned_at: Instant; state: string; recorded_at: Instant; reason: string | null; owner: Owner | null }[];
+	alerts: { key: string; check: string; to: unknown; subject: string; raised_at: Instant }[];
+}> {
+	const runs = (
+		await pool.query(
+			`select distinct on (loop, business) loop as cycle, business, planned_at, state, recorded_at, reason from cycle_run where entity = $1 order by loop, business, planned_at desc`,
+			[entity],
+		)
+	).rows.map((r) => ({ cycle: String(r.cycle), business: r.business as string | null, planned_at: iso(ms(r.planned_at)), state: String(r.state), recorded_at: iso(ms(r.recorded_at)), reason: r.reason as string | null, owner: cycleNamed(String(r.cycle))?.owner ?? null }));
+	const alerts = (
+		await pool.query(
+			`select * from (select distinct on (payload ->> 'key') payload, at from event where entity = $1 and type = 'watchdog.alert' order by payload ->> 'key', seq desc) latest
+			where payload ->> 'state' = 'open' order by at, payload ->> 'key'`,
+			[entity],
+		)
+	).rows.map((r) => ({ key: String(r.payload.key), check: String(r.payload.check), to: r.payload.to, subject: String(r.payload.subject), raised_at: iso(ms(r.at)) }));
+	return { runs, alerts };
+}

@@ -148,6 +148,8 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 	// and its reference is the merchant its request names. A reservation is the entity's when its own
 	// business is. A settled reservation matches its actual amount, and an open one its reserved
 	// amount. A subscription offers only its first open month, the one its next charge settles.
+	// Company hosting's reservations name no business and have no receipt, so none matches here: its bank
+	// line goes to suspense, and the Controller names the reservation it covers (docs/spec/05-treasury.md#recurring-costs).
 	const purchases = await db.query<{ res: string; amount: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId }>(
 		`select r.id as res, (case when r.state = 'settled' then r.settled_cents else r.amount_cents end)::text as amount, c.id as rcp,
 			to_char((c.recorded_at at time zone 'UTC') + make_interval(months => coalesce(r.month, 1) - 1), 'YYYY-MM-DD') as paid_on,
@@ -201,7 +203,7 @@ async function record(db: Db, ctx: Ctx, input: Input): Promise<EventId> {
 // below it deposit.cleared.
 async function settleCharge(db: Db, ctx: Ctx, reservation: ReservationId, line: Pick<StatementLine, "key" | "amount" | "postedOn">, named = false): Promise<void> {
 	const { rows } = await db.query<{ state: string; subscription: SubscriptionId | null }>(
-		"select r.state, r.subscription from reservation r join business b on b.id = r.business where r.id = $1 and b.entity = $2",
+		"select r.state, r.subscription from reservation r left join business b on b.id = r.business where r.id = $1 and coalesce(r.entity, b.entity) = $2",
 		[reservation, ctx.entity],
 	);
 	const r = rows[0];

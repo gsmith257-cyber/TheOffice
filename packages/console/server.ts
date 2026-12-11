@@ -14,9 +14,10 @@ import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
-import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
 import { previewPolicy } from "./preview.ts";
+import { ladderOf, taskTypesPage } from "./tasktypes.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -162,6 +163,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				}
 				case "/batch":
 					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf));
+				case "/loop":
+					return show("Operating loop", loopPage(await cfg.reads.loop()));
+				case "/task-types": {
+					// The ladder thresholds of the operating policy in force, when its document carries them.
+					const [rows, p] = await Promise.all([cfg.reads.taskTypes(), cfg.reads.policy()]);
+					return show("Task types", taskTypesPage(rows, ladderOf(p.document)));
+				}
 				case "/standing":
 					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
 				case "/policy": {

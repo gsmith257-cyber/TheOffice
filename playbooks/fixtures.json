@@ -1,0 +1,111 @@
+{
+	"note": "Ventures that pass every launch-gate check that applies to them. Each playbook test applies a JSON merge patch (RFC 7386) to one of them. Synthetic data only.",
+	"digital": {
+		"offer": {
+			"business": "biz_fixture",
+			"kind": "digital",
+			"name": "Example Plan",
+			"price_cents": 1900,
+			"renewal": { "period": "month", "price_cents": 1900 },
+			"refund_window_days": 30,
+			"shipping_days": null,
+			"documents": {
+				"terms": { "template": "terms-of-service", "vars": { "business_name": "Example Co", "contact": "help@example.com", "offer_name": "Example Plan" } },
+				"refund_policy": { "template": "refund-policy", "vars": { "business_name": "Example Co", "contact": "help@example.com", "refund_window_days": "30" } },
+				"privacy_notice": { "template": "privacy-notice", "vars": { "business_name": "Example Co", "contact": "help@example.com", "data_categories": "contact details, payment reference, support conversations", "transcript_days": "30" } },
+				"ai_disclosure": { "template": "ai-disclosure", "vars": { "business_name": "Example Co" } },
+				"renewal_terms": { "template": "renewal-terms", "vars": { "offer_name": "Example Plan", "period": "month", "renewal_price": "$19.00", "cancel_url": "https://example.com/cancel" } }
+			}
+		},
+		"checkout": { "renewal_terms_before_billing": true, "consent": "unchecked_box", "cancellation": "online_one_session", "notices": ["acknowledgment"] },
+		"messages": [
+			{ "channel": "chat", "text": "You are talking with an AI agent of Example Co, not a person.\nHow can I help?" },
+			{ "channel": "email", "text": "You are talking with an AI agent of Example Co, not a person.\n\nThanks for your order." }
+		],
+		"email": {
+			"footer": { "disclosure": "You are talking with an AI agent of Example Co, not a person.", "postal_address": "Example Co, 100 Example Street, Suite 5, Springfield, IL 62701" },
+			"postal": "cmra_mailbox",
+			"opt_out": "reply_or_one_page",
+			"suppression": true,
+			"unsubscribe_url": "https://example.com/u/sample",
+			"sample_body": "Our spring update."
+		},
+		"reviews": { "shown": [{ "written_by": "customer", "verified_purchase": true }], "incentive": "none", "suppression": "none" },
+		"privacy": { "collects": ["contact details", "payment reference", "support conversations"] },
+		"processor": { "refund_window_days": 30 },
+		"holdback": { "refund_window_days": 30 },
+		"fulfillment": null,
+		"safety": null,
+		"sales_tax": null
+	},
+	"physical": {
+		"offer": {
+			"business": "biz_fixture",
+			"kind": "physical",
+			"name": "Example Mug",
+			"price_cents": 2400,
+			"renewal": null,
+			"refund_window_days": 30,
+			"shipping_days": 7,
+			"documents": {
+				"terms": { "template": "terms-of-service", "vars": { "business_name": "Example Co", "contact": "help@example.com", "offer_name": "Example Mug" } },
+				"refund_policy": { "template": "refund-policy", "vars": { "business_name": "Example Co", "contact": "help@example.com", "refund_window_days": "30" } },
+				"privacy_notice": { "template": "privacy-notice", "vars": { "business_name": "Example Co", "contact": "help@example.com", "data_categories": "contact details, payment reference, shipping address", "transcript_days": "30" } },
+				"ai_disclosure": { "template": "ai-disclosure", "vars": { "business_name": "Example Co" } },
+				"shipping_policy": { "template": "shipping-policy", "vars": { "shipping_days": "7" } }
+			}
+		},
+		"checkout": { "renewal_terms_before_billing": false, "consent": "terms_link_only", "cancellation": "online_one_session", "notices": [] },
+		"messages": [{ "channel": "email", "text": "You are talking with an AI agent of Example Co, not a person.\n\nYour mug ships soon." }],
+		"email": {
+			"footer": { "disclosure": "You are talking with an AI agent of Example Co, not a person.", "postal_address": "Example Co, 100 Example Street, Springfield, IL 62701" },
+			"postal": "street",
+			"opt_out": "reply_or_one_page",
+			"suppression": true,
+			"unsubscribe_url": "https://example.com/u/sample",
+			"sample_body": "New colors are in."
+		},
+		"reviews": { "shown": [], "incentive": "none", "suppression": "none" },
+		"privacy": { "collects": ["contact details", "payment reference", "shipping address"] },
+		"processor": { "refund_window_days": 30 },
+		"holdback": { "refund_window_days": 30 },
+		"fulfillment": { "partner_max_days": 5, "delay_notice": true, "cancel_option": true },
+		"safety": { "case": "case_fixture", "outcome": "allow", "counsel_reviewed_on": "2026-12-01" },
+		"sales_tax": { "must_collect": ["IL"], "registered": ["IL"], "collecting": ["IL"], "controller_reviewed_on": "2026-12-01", "accountant_reviewed_on": "2026-12-02" }
+	},
+	"service": {
+		"offer": {
+			"business": "biz_fixture",
+			"kind": "service",
+			"name": "Example Logo",
+			"price_cents": 9900,
+			"renewal": null,
+			"refund_window_days": 14,
+			"shipping_days": null,
+			"documents": {
+				"terms": { "template": "terms-of-service", "vars": { "business_name": "Example Co", "contact": "help@example.com", "offer_name": "Example Logo" } },
+				"refund_policy": { "template": "refund-policy", "vars": { "business_name": "Example Co", "contact": "help@example.com", "refund_window_days": "14" } },
+				"privacy_notice": { "template": "privacy-notice", "vars": { "business_name": "Example Co", "contact": "help@example.com", "data_categories": "contact details, payment reference", "transcript_days": "30" } },
+				"ai_disclosure": { "template": "ai-disclosure", "vars": { "business_name": "Example Co" } },
+				"service_terms": { "template": "service-terms", "vars": { "business_name": "Example Co", "deliverable": "a logo in three file formats", "deadline_days": "5", "remedy": "we refund the full price" } }
+			}
+		},
+		"checkout": { "renewal_terms_before_billing": false, "consent": "terms_link_only", "cancellation": "online_one_session", "notices": [] },
+		"messages": [{ "channel": "chat", "text": "You are talking with an AI agent of Example Co, not a person.\nWhat should your logo say?" }],
+		"email": {
+			"footer": { "disclosure": "You are talking with an AI agent of Example Co, not a person.", "postal_address": "Example Co, PO Box 55, Springfield, IL 62701" },
+			"postal": "usps_po_box",
+			"opt_out": "reply_or_one_page",
+			"suppression": true,
+			"unsubscribe_url": "https://example.com/u/sample",
+			"sample_body": "Two new logo styles."
+		},
+		"reviews": { "shown": [{ "written_by": "customer", "verified_purchase": true }], "incentive": "none", "suppression": "none" },
+		"privacy": { "collects": ["contact details", "payment reference"] },
+		"processor": { "refund_window_days": 14 },
+		"holdback": { "refund_window_days": 14 },
+		"fulfillment": null,
+		"safety": null,
+		"sales_tax": null
+	}
+}

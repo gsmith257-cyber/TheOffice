@@ -22,7 +22,7 @@ type Expect = Partial<Omit<Derived, "envelopes" | "limits" | "ceilings">> & {
 type Step =
 	| { event: Event; outcome?: "applied" | "duplicate" | Rejection; expect?: Expect }
 	| { recheck: string; at: string; expect: "ok" | Rejection }
-	| { route: { amount: number; business: string; vendor: string; at: string; requester?: Approver; active?: Approver[] }; expect: Approver | null };
+	| { route: { amount: number; business: string | null; vendor: string; at: string; requester?: Approver; active?: Approver[] }; expect: Approver | null };
 interface Scenario {
 	name: string;
 	source: string;
@@ -59,6 +59,8 @@ const unsuspend = (item: string, h = 1): Step => ({ event: { type: "suspense.cle
 const release = (reservation: string): { event: Event } => ({ event: { type: "reservation.released", id: id(), reservation, at: t(2) } });
 const as = (step: { event: Event }, eventId: string): { event: Event } => ({ event: { ...step.event, id: eventId } });
 const sized = (step: { event: Event }, amount: number): { event: Event } => ({ event: { ...step.event, amount } as Event });
+// Company hosting: a reservation that names no business, only the entity whose state this is.
+const company = (step: { event: Event }): { event: Event } => ({ event: { ...step.event, business: null } as Event });
 
 const scenarios: Scenario[] = [
 	{
@@ -544,6 +546,24 @@ const scenarios: Scenario[] = [
 			unsuspend("s-rev"),
 			{ ...review(1), expect: { reserveTarget: 10_000, freeCash: 10_000, limits: { gm: 500, director: 1_500, ceo: 2_500 } } },
 			{ ...reserve("r-rev", "pilot", 1_500, "gm"), outcome: "exceeds_approver_limit" },
+		],
+	},
+	{
+		name: "company hosting names only its entity, and its related spend groups by entity and vendor",
+		source: "docs/spec/05-treasury.md, approval limits and recurring costs; PR-09b decision D2",
+		steps: [
+			...opening(),
+			// $16 a month of managed Postgres for three months, approved by the CEO. Company hosting routes from the CEO up.
+			{ ...company(reserve("c-pg", "tools", 4_800, "ceo", "azure")), expect: { envelopes: { tools: 1_200 } } },
+			{ route: { amount: 6_000, business: null, vendor: "azure", at: t(1), active: ["ceo", "owner"] }, expect: "owner" },
+			{ route: { amount: 5_200, business: null, vendor: "vendor-b", at: t(1), active: ["ceo", "owner"] }, expect: "ceo" },
+			// A venture's spend with the same vendor is not related to the company's.
+			{ route: { amount: 6_000, business: "biz-1", vendor: "azure", at: t(1) }, expect: "director" },
+			reserve("r-venture", "pilot", 1_500, "gm", "azure"),
+			{ ...company(reserve("c-big", "pilot", 5_300, "ceo", "azure")), outcome: "exceeds_approver_limit" },
+			// Company approvals count toward the velocity cap like any agent approval: $48 + $15 + $37 is the $100 cap.
+			company(reserve("c-cache", "pilot", 3_700, "ceo", "azure")),
+			{ ...reserve("r-after-cap", "pilot", 1, "gm", "vendor-c"), outcome: "velocity_cap", expect: { envelopes: { tools: 1_200 } } },
 		],
 	},
 ];

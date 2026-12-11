@@ -1,0 +1,89 @@
+// The mail cycles and the heartbeat write (build plan PR-09a), without a database or a network.
+//   node --test packages/control/loop/mail.unit.test.ts
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ConnectorId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { type Fetch, heartbeats, STORAGE_VERSION } from "./heartbeat.ts";
+import { type Folder, type Inbound, isolationTest, type Kept, keepSubscriptions, type Report } from "./mail.ts";
+
+const AT = "2026-12-09T12:00:00.000Z" as Instant;
+const hours = (h: number) => new Date(Date.parse(AT) + h * 3_600_000).toISOString() as Instant;
+const C1 = "connector_1" as ConnectorId;
+const C2 = "connector_2" as ConnectorId;
+const kept = (id: string, folder: string, expires_at: Instant, connector = C1): Kept => ({ id, connector, mailbox: "support@a.example.com", folder, expires_at, client_state_sha256: "x" });
+
+function inbound(rows: Kept[]) {
+	const asked: string[] = [];
+	const port: Inbound = {
+		subscriptions: async () => rows,
+		renew: async (s: Kept) => asked.push(`renew ${s.id}`),
+		subscribe: async (f: Folder) => asked.push(`subscribe ${f.connector}/${f.folder}`),
+	};
+	return { port, asked };
+}
+
+test("mail.subscriptions renews a folder's newest subscription within a day of expiry and replaces one that has expired", async () => {
+	const { port, asked } = inbound([
+		kept("fresh", "inbox", hours(72)),
+		kept("due", "archive", hours(23)),
+		kept("old-archive", "archive", hours(-5)),
+		kept("gone", "inbox", hours(-1), C2),
+		kept("edge", "sent", hours(24)),
+	]);
+	assert.deepEqual(await keepSubscriptions(port, AT), { renewed: 2, created: 1 });
+	assert.deepEqual(asked, ["renew due", "subscribe connector_2/inbox", "renew edge"]);
+});
+
+test("mail.subscriptions asks for nothing when every folder's subscription has more than a day left", async () => {
+	const { port, asked } = inbound([kept("a", "inbox", hours(25)), kept("b", "archive", hours(160))]);
+	assert.deepEqual(await keepSubscriptions(port, AT), { renewed: 0, created: 0 });
+	assert.deepEqual(asked, []);
+});
+
+test("G-27: a failed isolation check holds every mail connector the test covers; a pass holds none", async () => {
+	const held: ConnectorId[] = [];
+	const hold = async (c: ConnectorId) => held.push(c);
+	const pass: Report = { code: 0, checks: [{ check: "scope", pass: true, detail: "" }] };
+	assert.equal(await isolationTest(async () => pass, hold, [C1, C2]), pass);
+	assert.deepEqual(held, []);
+	const fail: Report = { code: 1, checks: [{ check: "owner mailbox", pass: false, detail: "readable" }] };
+	assert.equal(await isolationTest(async () => fail, hold, [C1, C2]), fail);
+	assert.deepEqual(held, [C1, C2]);
+});
+
+test("G-27: a refused or unknown isolation test has no output, so its run is recorded missed and nothing is held", async () => {
+	const held: ConnectorId[] = [];
+	for (const code of [2, 3] as const) {
+		await assert.rejects(
+			isolationTest(async () => ({ code, checks: [{ check: "graph", pass: null, detail: "throttled" }] }), async (c) => held.push(c), [C1]),
+			/isolation test .*: graph/,
+		);
+	}
+	assert.deepEqual(held, []);
+});
+
+test("dead-man's switch: each heartbeat is a Put Blob of its own name with an Entra token, and any answer but 201 throws", async () => {
+	const seen: { url: string; method: string; headers: Record<string, string>; body: string }[] = [];
+	let status = 201;
+	const f: Fetch = async (url, init) => {
+		seen.push({ url, ...init });
+		return { status };
+	};
+	const beat = heartbeats(f, "https://deadman.blob.core.windows.net/heartbeats", async () => "fixture-token");
+	await beat("watchdog", AT);
+	await beat("daily-report", AT);
+	assert.deepEqual(
+		seen.map((s) => [s.method, s.url]),
+		[
+			["PUT", "https://deadman.blob.core.windows.net/heartbeats/watchdog"],
+			["PUT", "https://deadman.blob.core.windows.net/heartbeats/daily-report"],
+		],
+	);
+	assert.equal(seen[0]?.headers.authorization, "Bearer fixture-token");
+	assert.equal(seen[0]?.headers["x-ms-blob-type"], "BlockBlob");
+	assert.equal(seen[0]?.headers["x-ms-version"], STORAGE_VERSION);
+	assert.deepEqual(JSON.parse(seen[0]?.body ?? ""), { beat: "watchdog", at: AT });
+	status = 403;
+	await assert.rejects(beat("watchdog", AT), /Put Blob answered 403/);
+});

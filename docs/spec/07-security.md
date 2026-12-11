@@ -6,7 +6,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs and transcripts. It submits action requests to `control`. |
+| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs, transcripts, and the plan usage ledger: plan account and plan usage rows. It submits action requests to `control`. |
 | `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key, and the unsubscribe key that checks the link in each outbound message (G-50) | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business, and the unsubscribe key, which signs each reply's unsubscribe link | receipts, external transactions from provider answers and feeds, inbound mail with its delta cursors and subscriptions, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
 | `console` | `control` only | the owner's session | nothing directly |
@@ -30,9 +30,16 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
-| `task_type` | `control` | `control`, only `automation_level`, on `task_type.promoted` and `task_type.demoted` |
+| `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | nobody. A task type's level is per business, in `task_type_state`. |
 | `task` | `control` | `control`, only `state`, through the task lifecycle |
-| `agent_run` | `runner`, only `id`, `task` and `role`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
+| `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
+| `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
+| `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
+| `task_report` | `control`, when the `report` tool attaches an artifact or a result to a task | nobody |
+| `task_type_state` | `control`, when a task type first runs in a business, or in an entity outside any business | `control`, only `level`, `level_runs`, `level_accepted`, `incident`, `runs`, `accepted`, `usage_bps` and `changed_at`, as it judges each run and moves the task type on the [ladder](14-operating-loop.md#the-automation-ladder) |
+| `task_acceptance` | `control`, when it judges a run's result, or records a person's acceptance of a task | nobody |
+| `adhoc_work` | `control`, when it opens an `adhoc` task | nobody |
+| `backfill_run` | `executor`, when the feed cycle's processor backfill finishes | nobody |
 | `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |
 | `standing_authorization` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new authorization, and each lapses at its `expires_at`. |
 | `owner_passkey` | `control`, only `entity`, `credential_id`, `act` and `document`, on the owner's console command, with the signature of the owner key or an enrolled passkey. The database numbers each row in `seq`, so control reads the rows in the order it wrote them, and a copy of a signed removal lands after the original. | nobody. A removal is a new row. |
@@ -72,7 +79,12 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `objective` | `control` | nobody |
 | `key_result` | `control` | nobody. Its target is registered. |
 | `ticket` | `control` | nobody |
-| `change_plan` | `control` | nobody |
+| `change_plan` | `control` | `control`, only `state`, as the board decides, treasury reserves, the plan is delegated and the executor's result comes back |
+| `change_vote` | `control` | nobody. A seat votes once per digest. |
+| `change_review` | `control` | nobody |
+| `infra_grant` | `control` | nobody. A plan is delegated once. |
+| `change_attempt` | `control`, committed before it calls the executor's applier for a resource | nobody |
+| `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
 | `followup` | `control` | nobody |
 | `library_item` | `control` | nobody |
 | `provisioning_plan` | `control` | nobody |
@@ -87,8 +99,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `holdback` | `control`, with the treasury obligation each sale's holdback is | nobody. Its obligation's `closed_at` records the release. |
 | `capability_operation` | the migrations, with each provider operation only a capability may call | the migrations |
 | `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |
-| `event` | `append_event()`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
-| `chain_head` | the migrations | `append_event()` and `restore_events()` only |
+| `event` | `append_event()`, `append_events()` for `control`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
+| `chain_head` | the migrations | `append_event()`, `append_events()` and `restore_events()` only |
 | `event_type` | the migration runner, from `grants.json` | the migration runner |
 | `action_kind` | the migrations | the migrations |
 | `schema_migration` | the migration runner | nobody |

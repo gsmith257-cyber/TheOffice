@@ -1,0 +1,47 @@
+// How a result is accepted (docs/spec/14-operating-loop.md#task-types, gate G-34). The output schema comes first, and a
+// result that fails it is rejected with no reviewer call. Then the task type's acceptance decides: a deterministic
+// check, a reviewer model on every L1 run and on a sampled share at L2 and L3, or a person. An adhoc result always goes
+// to the reviewer. A reviewer who is the claimant is refused.
+import { type LadderPolicy, type Level, sampled } from "./ladder.ts";
+import type { Registry, TaskType } from "./registry.ts";
+import { validate } from "./schema.ts";
+
+export type Verdict =
+	| { via: "schema"; accepted: false; reason: string }
+	| { via: "check"; accepted: boolean; reason: string | null }
+	| { via: "reviewer"; accepted: boolean; reason: string | null; reviewer: string; draw: number | null }
+	// An unsampled L2 or L3 run that passed its schema, with the draw that left it out of the sample.
+	| { via: "sample"; accepted: true; reason: null; draw: number }
+	| { via: "person"; waiting_on: string };
+
+export type Reviewer = (x: { type: TaskType; input: unknown; output: unknown }) => Promise<{ reviewer: string; accepted: boolean; reason: string | null }>;
+export class SelfReview extends Error {}
+
+// The deterministic checks, by the name a task-type file gives in acceptance.check. Each returns why it rejects, or null.
+type Check = (input: unknown, output: unknown, registry: Pick<Registry, "types">) => string | null;
+export const CHECKS: Record<string, Check> = {
+	// The GM's report states the business's recorded state, and plans only registered task types or adhoc work.
+	"venture.daily_report": (input, output, registry) => {
+		const i = input as { state: string };
+		const o = output as { state: string; tasks_planned: { task_type: string }[] };
+		if (o.state !== i.state) return `the report's state is ${o.state}, and the business is ${i.state}`;
+		const unknown = o.tasks_planned.map((t) => t.task_type).filter((t) => t !== "adhoc" && !registry.types.has(t));
+		return unknown.length ? `the report plans unregistered task types: ${unknown.join(", ")}` : null;
+	},
+};
+
+export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer }): Promise<Verdict> {
+	const bad = validate(x.type.output.schema, x.output);
+	if (bad.length) return { via: "schema", accepted: false, reason: bad.join("; ") };
+	const a = x.type.acceptance;
+	if (a.kind === "check") {
+		const reason = CHECKS[a.check]!(x.input, x.output, x.registry);
+		return { via: "check", accepted: reason === null, reason };
+	}
+	if (a.kind === "person") return { via: "person", waiting_on: a.role };
+	const draw = x.level === "L1" ? null : x.draw();
+	if (!x.type.adhoc && draw !== null && !sampled(x.level, draw, x.policy)) return { via: "sample", accepted: true, reason: null, draw };
+	const r = await x.review({ type: x.type, input: x.input, output: x.output });
+	if (r.reviewer === x.claimant) throw new SelfReview(`${x.claimant} may not accept its own result`);
+	return { via: "reviewer", accepted: r.accepted, reason: r.reason, reviewer: r.reviewer, draw };
+}

@@ -1,0 +1,28 @@
+// The agent tools of docs/spec/06-agents-and-models.md#runtime-contract, as the company's MCP server lists them. Pure:
+// the MCP bridge (mcp.ts) lists these without loading control.
+export const TOOL_NAMES = ["query", "submit", "decide", "request_action", "consult", "propose_claim", "propose_improvement", "report"] as const;
+export type ToolName = (typeof TOOL_NAMES)[number];
+export const isTool = (v: unknown): v is ToolName => TOOL_NAMES.includes(v as ToolName);
+
+type Schema = { type: "object"; properties: Record<string, unknown>; required: string[]; additionalProperties: false };
+const schema = (properties: Record<string, unknown>, required: string[]): Schema => ({ type: "object", properties, required, additionalProperties: false });
+
+export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema }> = {
+	query: { description: "Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it).", inputSchema: schema({ view: { enum: ["task"] } }, ["view"]) },
+	submit: { description: "Create a typed internal record in control.", inputSchema: schema({ record: { type: "object" } }, ["record"]) },
+	decide: {
+		description: "Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields.",
+		inputSchema: schema({ request: { type: "string" }, decision: { type: "object" } }, ["request", "decision"]),
+	},
+	request_action: {
+		description: "Submit a typed action request for an external effect. A mail.send carries the drafted body; control stores it and the request names its SHA-256.",
+		inputSchema: schema({ draft: { type: "object" }, body: { type: "string" } }, ["draft"]),
+	},
+	consult: { description: "Ask a specialist role a question, or add a question to an open compliance case.", inputSchema: schema({ to: { type: "string" }, question: { type: "string" } }, ["to", "question"]) },
+	propose_claim: { description: "Propose a memory claim with its source.", inputSchema: schema({ claim: { type: "string" }, source: { type: "string" } }, ["claim", "source"]) },
+	propose_improvement: { description: "File an item in the improvement backlog, with its evidence.", inputSchema: schema({ item: { type: "string" }, evidence: { type: "string" } }, ["item", "evidence"]) },
+	report: { description: "Attach an artifact or a result to your task, such as venture.daily_report.", inputSchema: schema({ kind: { type: "string" }, body: { type: "object" } }, ["kind", "body"]) },
+};
+
+// What the agent gets back. A refusal names its reason; a call control could not record gets no answer at all.
+export type Answer = { ok: true; result: unknown } | { ok: false; refused: string; message: string };

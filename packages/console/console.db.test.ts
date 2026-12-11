@@ -2,13 +2,21 @@
 // part of G-08, G-10 and G-70, and the Perf item. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before } from "node:test";
 import { test } from "../db/db-test.ts";
+import { zoned } from "../control/loop/cycles.ts";
+import { loop } from "../control/loop/store.ts";
+import { limitsOf } from "../control/loop/watchdog.ts";
+import { vectors } from "../control/treasury/fixture.ts";
 import { softPasskey } from "../core/authority/soft-passkey.ts";
-import { newId } from "../core/ids.ts";
+import { type LegalEntityId, newId } from "../core/ids.ts";
+import type { Instant } from "../core/treasury/keys.ts";
 import { derive } from "../core/treasury/treasury.ts";
 import { money } from "./page.ts";
 import { client, type Harness, harness } from "./harness.ts";
+
+const LIMITS = limitsOf(JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")), { bank_feed_max_age_hours: 48 });
 
 let w: Harness;
 before(async () => {
@@ -226,6 +234,74 @@ test("G-70: each console command's change and its event commit in one transactio
 	assert.equal(await xmin("select xmin from standing_authorization where id = $1", [sta]), await eventXmin("standing_authorization.signed", "standing_authorization", sta), "standing");
 	const ox = (await w.s.admin.query("select id from owner_exception where cleared_at is not null limit 1")).rows[0].id;
 	assert.equal(await xmin("select xmin from owner_exception where id = $1", [ox]), await eventXmin("owner.exception_cleared", "owner_exception", ox), "clear");
+});
+
+test("PR-09a Result: the loop page shows each cycle's last run, a missed run's reason and owner, and the open alerts, for this entity only", async () => {
+	const { c } = await signedIn();
+	const H = 3_600_000;
+	const now = Date.now();
+	const iso = (t: number) => new Date(t).toISOString() as Instant;
+	const today = iso(zoned(iso(now).slice(0, 10), "00:00", "UTC"));
+	// Today's outputs arrive at 01:00, by every deadline here, whatever the time of day the test runs.
+	const by = iso(Date.parse(today) + H);
+	// The loop as control runs it. Each cycle is watched from 40 hours ago, so at least one of its daily runs is past
+	// its deadline whatever the time of day.
+	const control = (entity: LegalEntityId, cycle: string) =>
+		loop({ pool: w.s.control, entity, tz: "UTC", live: { [cycle]: iso(now - 40 * H) }, limits: LIMITS, treasuryHold: async () => undefined, beat: async () => undefined });
+
+	// This entity: nothing ran reconcile.daily, a GM's daily report did not parse, and the subscription review completed.
+	const mine = control(w.entity, "reconcile.daily");
+	assert.equal((await mine.complete("subscription.daily_review", null, today, { renewal_due: [], cancel: [] }, by)).ok, true);
+	const report = { state: "operating", metric_changes: [], exceptions: [], tasks: "none", staffing_requests: [], decisions: [] };
+	const bad = await mine.complete("venture.daily_review", w.businesses[0] as string, today, report, by);
+	assert.equal(bad.ok && bad.state, "missed");
+	// Yesterday's audit verification, due at 09:00, reported at 10:00.
+	const yesterday = Date.parse(today) - 24 * H;
+	assert.equal(await mine.complete("audit.verification", null, iso(yesterday), { verified: true, findings: [] }, iso(yesterday + 10 * H)).then((r) => r.ok && r.state), "missed");
+	const { raised } = await mine.watch(iso(now));
+	const alert = raised.find((a) => a.check === "cycles");
+	assert.ok(alert, "the missed reconciliation raises an alert");
+
+	// Another entity in the same database, with its own runs and alerts.
+	const other = newId("legal_entity") as LegalEntityId;
+	await w.s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	await w.s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), other, vectors.policy]);
+	const theirs = control(other, "transcript.purge");
+	assert.equal((await theirs.complete("self_hosted.version_check", null, today, { upgrades: [] }, by)).ok, true);
+	const foreign = (await theirs.watch(iso(now))).raised;
+	assert.ok(foreign.length > 0, "the other entity has open alerts");
+
+	const page = await c.get("/loop");
+	assert.equal(page.status, 200);
+	assert.match(page.html, /<h1>Operating loop<\/h1>/);
+	assert.match(page.html, /<a href="\/loop" aria-current="page">/);
+	const row = (attr: string) => new RegExp(`<tr ${attr}>(.*?)</tr>`, "s").exec(page.html)?.[1] ?? "";
+	const cells = (html: string) => [...html.matchAll(/<td[^>]*>(.*?)<\/td>/gs)].map((m) => (m[1] as string).replace(/<[^>]+>/g, "").trim());
+
+	// The last run of each cycle: its planned time, owner and state, and a missed run's reason.
+	const last = (await w.s.admin.query("select planned_at from cycle_run where entity = $1 and loop = 'reconcile.daily' order by planned_at desc limit 1", [w.entity])).rows[0].planned_at as Date;
+	const shownAt = (t: Date | string) => `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+	assert.deepEqual(cells(row('data-run="reconcile.daily/"')), ["reconcile.daily", "Entity", "Controller", shownAt(last), "Missed", "deadline passed"]);
+	assert.deepEqual(cells(row(`data-run="venture.daily_review/${w.businesses[0]}"`)), [
+		"venture.daily_review",
+		"Ledgerline Templates",
+		"GM",
+		shownAt(today),
+		"Missed",
+		"output does not parse: venture.daily_report.tasks is string, not array",
+	]);
+	assert.deepEqual(cells(row('data-run="audit.verification/"')), ["audit.verification", "Entity", "Audit job", shownAt(iso(yesterday)), "Missed", `output after its deadline ${shownAt(iso(yesterday + 9 * H))}`]);
+	assert.match(page.html, /when its output arrives after the deadline/, "the explainer names late output");
+	assert.deepEqual(cells(row('data-run="subscription.daily_review/"')), ["subscription.daily_review", "Entity", "Control process", shownAt(today), "Completed", ""]);
+	assert.ok(page.html.indexOf('data-run="venture.daily_review/') < page.html.indexOf('data-run="subscription.daily_review/'), "missed runs come first");
+
+	// The open alert and whom it went to: the Controller's supervisor, and the owner too after a second miss this week.
+	const to = ["CEO", ...(alert.to.some((r) => r.title === "owner") ? ["Owner"] : [])].join(", ");
+	assert.deepEqual(cells(row(`data-alert="${alert.key}"`)).slice(0, 3), [alert.subject, "Missed cycle", to]);
+
+	// Nothing of the other entity's.
+	for (const cycle of ["transcript.purge", "self_hosted.version_check"]) assert.doesNotMatch(page.html, new RegExp(cycle.replace(".", "\\.")), cycle);
+	for (const a of foreign) assert.doesNotMatch(page.html, new RegExp(`data-alert="${a.key}"`), a.key);
 });
 
 test("The console's own database role cannot write", async () => {

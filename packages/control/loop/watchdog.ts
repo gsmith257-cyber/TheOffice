@@ -1,0 +1,160 @@
+// The watchdog (docs/spec/14-operating-loop.md#watchdog): plain code in control, no model. Each check reads a snapshot
+// of rows and the clock and returns the alerts it raises, with what control must do about each. Pure: the database
+// side is store.ts. An alert's key names what it is about, so a later pass that finds the same thing raises nothing
+// new, and a pass that no longer finds it clears it.
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { type Owner, type Planned, supervisor } from "./cycles.ts";
+
+export type Priority = "P0" | "P1" | "P2" | "P3";
+export type Recipient = { title: RoleTitle | "owner_batch"; business: string | null };
+export type Act =
+	| { act: "record_missed"; run: Planned }
+	| { act: "treasury_hold" }
+	| { act: "retire"; role: string }
+	| { act: "leave_routing"; account: string };
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money";
+export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
+
+// A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
+export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null };
+// type: its task type's name, which says what the task is: tasks carry no title. created: when its task.created event
+// was written; null for a task with none.
+export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number | null; deadline: number };
+export type Account = { id: string; used_bps: number; week_start: number; warning: boolean; suspended: boolean };
+
+export type Snapshot = {
+	now: number;
+	runs: readonly Run[];
+	// Businesses that have a director, to whom their GM answers.
+	directors: ReadonlySet<string>;
+	tasks: readonly Task[];
+	accounts: readonly Account[];
+	feed: { as_of: number | null };
+	exceptions: readonly { id: string; opened: number }[];
+	caps: readonly { cap: string; subject: string; at: number }[];
+	requests: readonly { id: string; opened: number; answered: boolean }[];
+	workers: readonly { role: string; business: string | null; last_task: number }[];
+	// The latest daily money check's output.
+	money: { planned: number; problems: readonly string[] } | null;
+};
+
+export type Limits = {
+	p0_ceo_hours: number;
+	p0_owner_hours: number;
+	owner_queue_days: number;
+	staffing_wait_business_days: number;
+	route_switch_bps: number;
+	route_early_bps: number;
+	route_early_days: number;
+	second_miss_days: number;
+	idle_worker_days: number;
+	feed_max_age_hours: number;
+};
+
+type Operating = { loop: { watchdog: Omit<Limits, "route_switch_bps" | "idle_worker_days" | "feed_max_age_hours"> }; plan_usage: { switch_at_bps: number }; staffing: { idle_days_before_retirement: number } };
+
+// The thresholds, from the signed operating policy and the treasury policy's feed age (never from the spec's text).
+export function limitsOf(o: Operating, treasury: { bank_feed_max_age_hours: number }): Limits {
+	return { ...o.loop.watchdog, route_switch_bps: o.plan_usage.switch_at_bps, idle_worker_days: o.staffing.idle_days_before_retirement, feed_max_age_hours: treasury.bank_feed_max_age_hours };
+}
+
+const H = 3_600_000;
+const DAY = 24 * H;
+const OPEN = new Set(["open", "claimed", "waiting"]);
+const at = (r: RoleTitle | "owner_batch", business: string | null = null): Recipient => ({ title: r, business });
+const iso = (t: number) => new Date(t).toISOString();
+// A time as a subject or a run's reason shows it, to the minute in UTC. Keys keep iso(), so a subject's wording
+// never changes a key.
+export const when = (t: number) => `${iso(t).slice(0, 16).replace("T", " ")} UTC`;
+
+// Missed cycles. Every run past its deadline with nothing recorded is recorded missed. While a cycle's latest due run
+// is missed, its owner's supervisor has an alert, and the owner too when the cycle missed another run in the week before.
+function cycles(s: Snapshot, l: Limits): Alert[] {
+	const due = s.runs.filter((r) => r.deadline <= s.now);
+	const latest = new Map<string, Run>();
+	for (const r of due) {
+		const k = `${r.cycle}/${r.business ?? "-"}`;
+		if ((latest.get(k)?.planned ?? -Infinity) < r.planned) latest.set(k, r);
+	}
+	const out: Alert[] = [];
+	for (const [k, last] of latest) {
+		if (last.state === "completed") continue;
+		const same = due.filter((r) => `${r.cycle}/${r.business ?? "-"}` === k);
+		const missed = same.filter((r) => r.state !== "completed" && r.planned > last.planned - l.second_miss_days * DAY);
+		const to = [at(supervisor(last.owner, last.business !== null && s.directors.has(last.business)), last.business)];
+		if (missed.length >= 2 && !to.some((r) => r.title === "owner")) to.push(at("owner"));
+		const acts: Act[] = same.filter((r) => r.state === null).map(({ cycle, business, planned, deadline }) => ({ act: "record_missed", run: { cycle, business, planned, deadline } }));
+		out.push({ check: "cycles", key: `cycles/${k}/${iso(last.planned)}`, to, subject: `${last.cycle} missed its deadline at ${when(last.deadline)}`, acts });
+	}
+	return out;
+}
+
+// The oldest P0 task still open: the CEO after p0_ceo_hours, the owner as well after p0_owner_hours.
+function p0(s: Snapshot, l: Limits): Alert[] {
+	const oldest = s.tasks.filter((t): t is Task & { created: number } => t.priority === "P0" && OPEN.has(t.state) && t.created !== null).sort((a, b) => a.created - b.created)[0];
+	if (!oldest) return [];
+	const age = s.now - oldest.created;
+	if (age <= l.p0_ceo_hours * H) return [];
+	const owner = age > l.p0_owner_hours * H;
+	return [{ check: "p0", key: `p0/${oldest.id}/${owner ? "owner" : "ceo"}`, to: owner ? [at("ceo"), at("owner")] : [at("ceo")], subject: `P0 task ${oldest.id} has waited ${Math.floor(age / H)} hours`, acts: [] }];
+}
+
+function tasks(s: Snapshot): Alert[] {
+	return s.tasks
+		.filter((t) => OPEN.has(t.state) && t.deadline < s.now)
+		.map((t) => ({ check: "tasks", key: `tasks/${t.id}`, to: [at(supervisor(t.owner, t.business !== null && s.directors.has(t.business)), t.business)], subject: `${t.type} task ${t.id} passed its deadline at ${when(t.deadline)}`, acts: [] }));
+}
+
+function routes(s: Snapshot, l: Limits): Alert[] {
+	const out: Alert[] = [];
+	if (s.accounts.length && s.accounts.every((a) => a.used_bps >= l.route_switch_bps)) out.push({ check: "routes", key: `routes/all/${iso(Math.min(...s.accounts.map((a) => a.week_start)))}`, to: [at("ceo")], subject: "every plan account passed its switch threshold", acts: [] });
+	for (const a of s.accounts) {
+		if (a.used_bps >= l.route_early_bps && s.now - a.week_start < l.route_early_days * DAY)
+			out.push({ check: "routes", key: `routes/early/${a.id}/${iso(a.week_start)}`, to: [at("ceo")], subject: `plan account ${a.id} used ${a.used_bps / 100}% of its week in its first ${l.route_early_days} days`, acts: [] });
+		if (a.warning || a.suspended)
+			out.push({ check: "routes", key: `routes/${a.suspended ? "suspended" : "warning"}/${a.id}`, to: [at("ceo"), at("owner")], subject: `plan account ${a.id} reports a ${a.suspended ? "suspension" : "warning"}`, acts: [{ act: "leave_routing", account: a.id }] });
+	}
+	return out;
+}
+
+function feed(s: Snapshot, l: Limits): Alert[] {
+	const asOf = s.feed.as_of;
+	if (asOf !== null && s.now - asOf <= l.feed_max_age_hours * H) return [];
+	return [{ check: "feed", key: `feed/${asOf === null ? "never" : iso(asOf)}`, to: [at("controller"), at("owner")], subject: asOf === null ? "the bank feed has never synced" : `the bank feed is stale since ${when(asOf)}`, acts: [] }];
+}
+
+function ownerQueue(s: Snapshot, l: Limits): Alert[] {
+	return s.exceptions
+		.filter((x) => s.now - x.opened > l.owner_queue_days * DAY)
+		.map((x) => ({ check: "owner_queue", key: `owner_queue/${x.id}`, to: [at("owner_batch")], subject: `owner exception ${x.id} has waited since ${when(x.opened)}`, acts: [] }));
+}
+
+function caps(s: Snapshot): Alert[] {
+	return s.caps.map((c) => ({ check: "caps", key: `caps/${c.cap}/${c.subject}/${iso(c.at)}`, to: [at("platform_lead")], subject: `${c.subject} hit the ${c.cap} cap`, acts: [] }));
+}
+
+// Whole business days (Monday to Friday, in UTC) that have passed since `from`.
+export function businessDaysSince(from: number, now: number): number {
+	let n = 0;
+	for (let t = from + DAY; t <= now; t += DAY) if (![0, 6].includes(new Date(t).getUTCDay())) n++;
+	return n;
+}
+
+function staffing(s: Snapshot, l: Limits): Alert[] {
+	const waiting = s.requests
+		.filter((r) => !r.answered && businessDaysSince(r.opened, s.now) >= l.staffing_wait_business_days)
+		.map((r): Alert => ({ check: "staffing", key: `staffing/request/${r.id}`, to: [at("ceo")], subject: `staffing request ${r.id} waits for the Controller's input`, acts: [] }));
+	const idle = s.workers
+		.filter((w) => s.now - w.last_task >= l.idle_worker_days * DAY)
+		.map((w): Alert => ({ check: "staffing", key: `staffing/idle/${w.role}`, to: [at("ceo", w.business)], subject: `worker ${w.role} has had no task since ${when(w.last_task)}`, acts: [{ act: "retire", role: w.role }] }));
+	return [...waiting, ...idle];
+}
+
+function money(s: Snapshot): Alert[] {
+	if (!s.money?.problems.length) return [];
+	return [{ check: "money", key: `money/${iso(s.money.planned)}`, to: [at("owner")], subject: `the money invariant check failed: ${s.money.problems.join("; ")}`, acts: [{ act: "treasury_hold" }] }];
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money };
+
+export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

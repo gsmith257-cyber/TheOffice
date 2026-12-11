@@ -13,7 +13,7 @@ Four rules hold throughout:
 
 ## Cycles
 
-All times are in the entity's local time. `control` schedules each cycle as a job and records it as a `cycle_run` row (`cyc_`) with its planned time, start, finish and output.
+All times are in the entity's local time. `control` schedules each cycle as a job and records each run once, as a `cycle_run` row (`cyc_`) with its planned time, deadline, start, and either its parsed output or the reason it was missed. Nothing updates the row. The registry in `packages/control/loop/cycles.ts` declares every cycle below that code runs, and the cron entries are generated from it (G-33).
 
 | Cycle | Trigger | Reads | Produces | Deadline | Owner |
 |---|---|---|---|---|---|
@@ -33,8 +33,12 @@ All times are in the entity's local time. `control` schedules each cycle as a jo
 | Self-hosted version check | daily | each self-hosted tool's version and its vendor's releases | an upgrade task for the Platform lead when a security release is out or the tool falls `provisioning.self_hosted_max_minor_releases_behind` releases behind | 10:00 | `control`. The Platform lead acts. |
 | Transcript purge | daily | transcripts past `audit.transcript_retention_days` | `transcript.purged`, except held ones | 23:59 | the `audit` job. No agent. |
 | Monthly policy review | after the scoring | policy, scores, incidents | a signed policy version or "no change" | owner's choice | owner |
-
-A cycle that passes its deadline records `cycle.missed`. Its output is then absent, and each downstream cycle runs on what it has and says so in its own output. A GM that misses the daily review dispatches no new discretionary tasks that day. Customer obligations still run.
+| Money invariants | daily 07:00 | the event log, the treasury rows | the [money invariants](#watchdog) check: `checkInvariants`, the event log replayed through `apply`, and its differences from the rows (G-15) | 08:00 | `control`. No agent. |
+| Mail subscriptions | every 60 minutes | each mail folder's Graph subscription | renewals once `dueForRenewal` says so, and a new subscription for an expired one | the next run | `control`. The executor entry makes the calls. |
+| Mailbox isolation test | Sunday 03:00 | the isolation report | a hold on every mail connector when a check fails (G-27) | Monday 03:00 | `control`. Compliance acts on a hold. |
+| Case review | daily 00:00 | decided cases and their review dates | `cases.reopened`: `reopenDue` reopens each decided case whose review date is the run's local day or earlier, and its action is held again (G-48) | 08:00 | `control`. Compliance acts on a reopened case. |
+| Change plan expiry | daily 00:00 | change plans past their expiry | `plans.expired`: infra's `expire` moves each plan past its expiry with no change in flight to `expired`, and frees the cost of each failed or expired plan ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)) | 08:00 | `control`. No agent. |
+A cycle that passes its deadline records `cycle.missed`. So does output that fails its schema, on time or late: the event's reason is `output_invalid`, it keeps only the schema's problems, and the output counts as no report. Output that parses but arrives after the deadline records `cycle.missed` too: the run's reason names the deadline, the event's reason is `output_late`, and the event keeps the late output. Late output is kept whichever comes first. When a watchdog pass has already recorded the run missed, the run keeps the pass's record and a second `cycle.missed` keeps the output, once per run. The supervisor of a cycle owned by `control` or the `audit` job is the Platform lead. Its output is then absent, and each downstream cycle runs on what it has and says so in its own output. A GM that misses the daily review dispatches no new discretionary tasks that day. Customer obligations still run.
 
 ## Briefings
 
@@ -51,36 +55,41 @@ The first item changes rarely, so it goes first and is cached. The rest varies, 
 
 ## Task types
 
-Every task names a task type from the registry in `task-types/`. A task type (`tty_`) has:
+Every task names a task type from the registry in [`task-types/`](../../task-types/README.md). A task type (`tty_`) has:
 
 | Field | Meaning |
 |---|---|
 | `role` | the role that runs it |
 | `skill` | the role skill in [`roles/`](../../roles/README.md) its runs load. The `role` must be in the skill's `runs_as`. |
+| `opens_with` | the command a session opens with: `/pstack:poteto-mode` for a task type whose skill uses pstack, per [development](16-objectives-and-delivery.md#development-work-runs-in-poteto-mode), or none |
+| `tools`, `sandbox` | the agent tools its runs are granted, and whether they run in a sandbox |
 | `reusable_kind` | the library kind its output belongs to, if any. A result then needs a library search record, as the [company library](19-company-library.md) says. |
 | `tier` | the model tier, per [agents and models](06-agents-and-models.md#model-tiers) |
 | `budget` | calls, tokens and usage per run |
-| `input`, `output` | JSON schemas |
-| `acceptance` | how a result is accepted: a deterministic check, a reviewer model, or a person. Prefer the deterministic check. |
+| `input`, `output` | JSON schemas, and the report kind the result is attached as. Every field fails closed on what it holds: each string, integer and boolean names one of the [data classes](04-authority.md#data-flow-table) in `x-data-class`, and each string and integer states `x-money: true` or `false`. A file with a field that lacks either fails to load, and an object or a list names neither. A field with `x-money: true` or the data class `customer_personal` or `payment_reference` makes the task type touch money or customer data. So does a grant of a tool that can move money, whatever the schemas say: any tool outside `query`, `report`, `consult`, `propose_claim` and `propose_improvement`. `request_action` and `decide` reach authority, and `submit` will create ledger corrections and change plans. Load cannot tell that a field labelled `x-money: false` holds money, so review of the task-type file is the guard against a false label. |
+| `acceptance` | how a result is accepted: a deterministic check, a reviewer model, or a person. Prefer the deterministic check. A person's acceptance is recorded with the person's role, names no run and moves no ladder. That role is `owner` or `counsel`, the people [authority](04-authority.md#roles-at-launch) and [legal](11-legal-compliance.md) name, spelled exactly, and never an identity an agent runs as. A reviewer is told apart from the claimant by role id: a role row is one hire, so a second hire with the claimant's business and name may review. A task reaches `done` on any accepted run of its own, even when a later run was rejected. |
 | `eval_set` | held-out inputs with expected results |
 | `playbook` | the versioned prompt file |
-| `level` | its place on the automation ladder |
-| `stats` | runs, acceptance rate and usage per accepted result, updated by `control` |
+| `level` | its place on the automation ladder, per business. `control` keeps it, never the file. |
+| `stats` | runs, acceptance rate and usage per accepted result, per business, updated by `control` as it judges each run |
 
-Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual budget, and a reviewer model must accept its result. When the same `adhoc` work happens three times, `control` proposes a new task type to the improvement backlog.
+Work that fits no task type runs as `adhoc`. An `adhoc` task gets half the usual budget, and a reviewer model must accept every result, so `adhoc` has no level and never moves on the ladder. `adhoc` has no evaluation set either, so no evaluation passes for its key and the runner refuses every `adhoc` run with `no_evaluation` under G-36. That fails closed. Build plan PR-12b, which schedules `adhoc` work, must first give it an evaluation path or a stated exemption. When the same `adhoc` work happens three times, `control` proposes a new task type to the improvement backlog, once. The same work is the same role and skill with the same description, once case, punctuation and every word that holds a digit are set aside. A hyphen joins the word it is in, so "e-mail" is "email", and a description of punctuation alone is refused. Setting aside every digit-holding word also joins work that a number tells apart, such as "the S1 ticket" and "the S3 ticket".
+
+Two task types are outside the registry: `mail.inbound` and `mail.draft_left`, which the [mail connector](08-connectors.md) opens for an inbound message and for a draft a reply may have left. No task-type file describes their work yet: no agent tool reads a message, since `query` has only the task view, and a person deletes a left draft in the mailbox. A task of a type outside the registry reaches `done` when `control` records the owner's acceptance of it, the way it records a person's acceptance for a task type whose file names one. The owner role of the task never accepts it. Test fixtures insert other task types that run only in tests.
 
 ### The automation ladder
 
 | Level | Who does the work | Who checks it |
 |---|---|---|
-| L1 | an agent | a reviewer checks every result |
-| L2 | an agent | a reviewer checks a random 10% sample |
+| L1 | an agent | every result is checked: by the task type's deterministic check, or by a reviewer |
+| L2 | an agent | a deterministic check still checks every result; a reviewer checks a random 10% sample |
 | L3 | code | the agent handles only the exceptions that the code raises |
 
 - A task type moves from L1 to L2 after 20 runs with at least 95% accepted, and no money or data incident.
-- At L2, the Platform lead files an improvement item to turn it into code. It reaches L3 when the code passes the task type's evaluation set and replays the last 50 runs with the same accepted outputs.
-- Any money or data incident moves a task type back one level, and the incident review decides when it moves up again.
-- A task type that touches money or customer data starts at L1, whatever its history elsewhere.
+- On entering L2, `control` files an improvement item to turn it into code, and the Platform lead ranks it in the weekly improvement review. It reaches L3 when the code passes the task type's evaluation set and replays the last 50 runs with the same accepted outputs.
+- Any money or data incident moves a task type back one level, or holds it at L1. `control` keeps the ref of the incident that holds it, and only the review of that incident, by a role that has never claimed one of its runs, judged or not, lets it move up again.
+- `control` counts a run in its task's business, or for work outside any business in the entity that opened the task, and refuses a run recorded under another entity or none. It also refuses to open a task, to apply an incident or its review, or to build a run's request, for a business or a task of another entity, and for an entity that does not exist. It records a verdict only at the level the task type holds when the verdict is written: when the level changed while the result was judged, it drops the verdict and judges the run again, once.
+- A task type that touches money or customer data starts at L1 in each business, whatever its history elsewhere. Any other starts at the lowest level it holds in the entity's other businesses, or at L1.
 
 The share of runs at L3 is the loop's main efficiency measure. See [metrics](12-metrics-and-office.md).
 
@@ -130,9 +139,13 @@ The watchdog is plain code in `control`. It runs every 15 minutes, needs no mode
 | staffing | a staffing request waits more than one business day for the Controller's input, or a worker has had no task for 14 days | the CEO. An idle worker is retired automatically. |
 | money invariants | the live treasury state fails `checkInvariants` from `spec/treasury/model.ts`, run daily | a treasury hold on the entity, and the owner at once |
 
+`control` runs a pass every `loop.watchdog_interval_minutes` and writes the `watchdog` heartbeat after each pass that commits. A pass that throws is reported and the next one runs on schedule, so passes that keep failing write no heartbeat and the [dead-man's switch](#dead-mans-switch) fires. A pass reads one snapshot, decides its alerts in plain code, and records every alert, cleared alert and missed run as events in one transaction. Passes of one entity take turns: each holds the entity's watchdog lock from before it reads until it commits, so two passes that overlap, such as the 15-minute pass and the one the money check runs, record each alert once and place the hold once. A pass carries out two acts itself: it records a missed run, and it places the treasury hold in its own transaction, before the alert, so the hold and its alert commit together or not at all, and the pass needs no second database connection while it holds the lock. Two acts are recorded only, as the alert's `acts`: `leave_routing` for an account that reports a warning or a suspension, and `retire` for an idle worker. The runner carries out the first itself: it takes a warned or suspended account out of routing in the transaction that records the signal (PR-12). Staffing (PR-12c) carries out the second once it lands. The pass reads no plan accounts or workers yet, so neither alert can fire.
+
+The money invariants check reads the live treasury rows, runs `checkInvariants` on them, replays the entity's treasury events through `apply`, each under the policy version it names, and compares the two states field by field: cleared cash, the reserve share, the limit basis, the feed time, each envelope and cut, and each ceiling, obligation, suspense item and reservation. An invariant failure, a difference, or an event that no longer applies on replay places the hold (G-15). So does a check that finishes after its deadline, before or after a watchdog pass records its run missed: the miss alerts the Platform lead, and the problems its `cycle.missed` event keeps still place the hold and go to the owner. Only a late output that parses counts as a check: one that fails the schema neither clears the money alert nor places the hold. It does not compare cleared cash with the bank's own balance, because the feed carries none: the statement import in `packages/control/ledger/statement.ts` maps each line's date, description, amount or debit and credit, an optional reference and an optional cleared status, and no balance. Cleared cash moves only with the lines imported, so a line the feed never delivered moves the bank's balance and not cleared cash, the rows and the replay agree, and the check passes. Until the feed carries a balance, nothing in the control plane compares the two. Whether to add one is an open owner decision.
+
 ### Dead-man's switch
 
-The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage, and `venture.daily_report` writes one too. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when a heartbeat blob has had no write for 2 hours. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane. Builders deploy it from `infra/deadman/` in PR-09a, outside every change plan, and no runtime identity can change or remove it. The alert rule costs about $0.50 a month, and the action group's first 1,000 emails a month are free, per the Azure Monitor price list on 29 November 2026.
+The watchdog cannot report its own death. The watchdog writes a heartbeat to object storage after each pass, and the daily venture review writes one after each `venture.daily_report`. A separate check reads both. It is an Azure Monitor log search alert on the storage account's blob logs, run every 15 minutes, that fires when the watchdog's heartbeat has had no write for 2 hours, or the daily report's for 26 hours. The windows are the operating policy's `loop.deadman_heartbeat_hours` and `loop.deadman_daily_report_hours`. An action group emails the owner. It needs no code and no identity of its own, and it shares nothing with the control plane: control's identity can write the two heartbeat blobs and nothing else there. The operator deploys it from `infra/deadman/`, whose runbook holds the deploy and the stop drill, outside every change plan, and no runtime identity can change or remove it. It deploys watching the `watchdog` heartbeat only, because no daily report can land before the first venture exists, and an alert watching it from deploy would stay fired until then. Once the first venture's daily review has written its heartbeat, the operator redeploys it with the `daily-report` heartbeat added. The alert rule costs about $0.60 a month once it watches both heartbeats, and $0.55 before: $0.50 for a rule evaluated every 15 minutes, and $0.05 for each time series, one per heartbeat it watches. The action group's first 1,000 emails a month are free. Both are per the Azure Retail Prices API on 7 December 2026. A log search alert is weaker at noticing missing data than present data, and logs that arrive more than about 30 minutes late can raise a false alert, as the runbook's limits section explains; the windows are hours long, so a late log costs at worst one false email.
 
 ## Accountability
 

@@ -100,8 +100,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: nothing.
 - [ ] Files: `docs/spec/`, `docs/source/`, `spec/treasury/`, `spec/research/`, `spec/audit/`, `spec/provisioning/`, `spec/library/`, `roles/`, `AGENTS.md`, `.claude/settings.json`, `.audit/spec-v1.tsv`.
 - [ ] Change: the spec in this directory, the treasury reference model and its vectors, the TLA+ reservation model, the experiment power script, the builder instructions.
-- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 40 scenarios, 313 steps, invariants held`.
-- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 64 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
+- [ ] Result: `node spec/treasury/vectors.ts` prints `ok: 41 scenarios, 324 steps, invariants held`.
+- [ ] Unit: the vectors pass, and `node spec/treasury/mutations.ts` shows that each of its 66 mutations of `model.ts` fails them. `node spec/audit/check.ts` passes, and `node spec/audit/mutations.ts` shows each of its 20 mutations caught.
 - [ ] Live: `node spec/research/power.ts --example` prints the table in [research](10-research-and-ventures.md), and `node spec/policy/check.ts` passes.
 - [ ] Perf: none. Nothing here runs in production.
 - [x] Verified in PR-01: CI runs `spec/treasury/tla/check.sh`. The safe configuration passes with 189 distinct states, and each unsafe variant breaks its named rule.
@@ -132,7 +132,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/treasury/`.
 - [ ] Change: port `spec/treasury/model.ts` into typed production code. The policy is parsed from signed JSON at the boundary.
 - [ ] Result: the core test suite replays every trace in `spec/treasury/vectors.json`.
-- [ ] Unit: all 313 steps match outcome and derived values. The 64 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
+- [ ] Unit: all 324 steps match outcome and derived values. The 66 mutations in `spec/treasury/mutations.ts`, adapted to the port, each fail the suite.
 - [ ] Live: none. This is pure code.
 - [ ] Perf: none.
 
@@ -278,7 +278,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Change: the runner runs each agent as a headless Claude Code or Codex session on one of the owner's plan accounts, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). It adds the model registry, a usage ledger per account, account switching at the `plan_usage` thresholds, the company's MCP server with the agent tools, the role skills from [`roles/`](../../roles/README.md), the pinned third-party skills from `roles/third-party.json`, and an evaluation runner. The runner copies only the task type's skill and the third-party skills it uses into each session, opens development sessions with `/pstack:poteto-mode`, and writes pstack's model settings from the registry. Each session runs with only the MCP tools on. The tool that submits a `mail.send` writes the drafted body into PR-11's `mail_body` store, keyed by its SHA-256. It schedules the processor backfill in the feed cycle: `backfill` in [`packages/connectors/processor/receive.ts`](../../packages/connectors/processor/receive.ts) on each live processor connector, and once after each `owner.resume` from the stop's start.
 - [ ] Result: a GM daily review runs on a fixture venture and files a report.
 - [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. Outside a developer, designer or QA sandbox, a session started with a built-in shell tool on fails to start. In a sandbox, every file and shell call and every subagent start has its `agent.tool_called` row before it runs, and a call is denied when `control` cannot record it. The stream carries subagent text. pstack loads through `--plugin-dir`, and a development session's first prompt is `/pstack:poteto-mode`. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
-- [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run.
+- [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run. The operator's steps are the runner's [live runbook](../../packages/runner/README.md#live-runbook).
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
 
 ## PR-12a: Task-type registry and the automation ladder

@@ -10,7 +10,10 @@ import { canonical } from "../core/authority/digest.ts";
 import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import { signDocument } from "../core/authority/signed.ts";
 import { softPasskey } from "../core/authority/soft-passkey.ts";
-import { client, type Harness, harness, OWNER } from "./harness.ts";
+import { type ActionRequestId, newId } from "../core/ids.ts";
+import type { Instant } from "../core/treasury/keys.ts";
+import { client, type Harness, harness, OWNER, PLAN } from "./harness.ts";
+import { reads } from "./read.ts";
 
 let w: Harness;
 before(async () => {
@@ -214,6 +217,33 @@ test("The policy page offers no Release for a flagged one-off whose capability a
 		assert.match(row, /An executor claimed it/);
 		assert.doesNotMatch(row, /<form/);
 		assert.match((await c.post("/reservations/release", { reservation: one })).html, /Control refused: capability claimed\./);
+	} finally {
+		await h.close();
+	}
+});
+
+test("A flagged company hosting reservation, which names no business, shows as Company hosting, and its subscription's months are kept like a venture's (PR-09b D2)", async () => {
+	const h = await harness("company");
+	try {
+		const c = client(h.base);
+		await c.signIn();
+		const q = async (sql: string, values: unknown[] = []) => (await h.s.admin.query(sql, values)).rows;
+		const at = new Date().toISOString() as Instant;
+		const [task, request] = [newId("task"), newId("action_request") as ActionRequestId];
+		await q("insert into task (id, business, task_type, owner_role, deadline) select $1, null, task_type, owner_role, deadline from task where id = $2", [task, h.task]);
+		await q("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [request, task, h.role.worker, "0".repeat(64), { kind: "infra.change" }]);
+		const o = await h.t.subscribe({ key: `${request}/reserve`, subscription: newId("subscription") as never, owner: h.role.worker, actionRequest: request, business: null, vendor: h.hosting, category: "tools", ceilings: [], approver: "ceo", at, terms: { ...PLAN, min_term_months: 0 } });
+		assert.deepEqual(o, { kind: "applied" });
+		const months = (await q("select id from reservation where action_request = $1 order by month", [request])).map((r) => r.id as string);
+		const kept = await reads(h.consolePool, h.entity).kept();
+		assert.deepEqual(months.map((m) => kept.get(m)), months.map(() => "subscription_month"));
+		const policy = (await q("select document from policy_version where entity = $1 order by version desc limit 1", [h.entity]))[0].document;
+		// Limits that rise up the ladder, with the CEO's below one $28 month: the owner would approve each now.
+		const limits = policy.single_action_limits;
+		const max = (title: string, max_cents: number) => ({ ...limits[title], max_cents });
+		const high = { ...policy, single_action_limits: { gm: max("gm", 500), director: max("director", 1000), ceo: max("ceo", 1500) } };
+		const preview = await c.post("/policy/preview", { document: JSON.stringify(high) });
+		for (const m of months) assert.match(new RegExp(`<tr data-reservation="${m}">.*?</tr>`).exec(preview.html)?.[0] ?? "", /^<tr data-reservation="[^"]+"><td>Company hosting<\/td>.*Cancel the subscription to end it/, m);
 	} finally {
 		await h.close();
 	}

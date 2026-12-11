@@ -15,6 +15,7 @@ One user, the owner, who supplies the capital and signs every rule ([charter](..
 - Work through the weekly batch in about 30 minutes, highest blocked value first, with a timer that charges the minutes.
 - Stop a business, an entity or the portfolio at once, and resume once reconciliation is clean.
 - Sign standing authorizations and policy versions after seeing their effect.
+- See whether the operating loop runs: each cycle's last run and the open watchdog alerts ([build plan PR-09a](../../docs/spec/13-build-plan.md#pr-09a-loop-cycles-watchdog-and-dead-mans-switch)).
 
 ## Constraints
 
