@@ -37,7 +37,7 @@ item has no key, so each proposal is its own item.
 | `rejected_result` | `judgeRun` and `acceptByPerson` in `tasks/tasks.ts` | `rejected/<task type>/<business>` | the rejected run's plan usage; 0 for a person's rejection |
 | `incident` | `ladder` applying an incident | `incident/<task type>/<business>` | 0 |
 | `ladder_l2` | a task type entering L2 | `ladder_l2/<task type>/<business>` | the task type's usage on the rung |
-| `adhoc_repeat` | the third repeat of `adhoc` work | `adhoc/<work key>` | 0 |
+| `adhoc_repeat` | the third repeat of `adhoc` work, and each later repeat | `adhoc/<work key>` | 0 |
 | `agent` | `propose_improvement`, through `propose` | none | the plan usage of the cited runs and of the runs of the cited tasks |
 
 Each control source names the metric it moves, in `METRICS`, and registers it in `metric` on first filing.

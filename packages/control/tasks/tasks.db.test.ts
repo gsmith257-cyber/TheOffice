@@ -243,16 +243,19 @@ test("Unit: a result that fails its output schema is rejected without a reviewer
 	assert.equal(reviews.length, before + 1);
 });
 
-test("Unit: the third repeat of the same adhoc work files an improvement item, once", async () => {
+test("Unit: the third repeat of the same adhoc work files an improvement item, once, and each later repeat adds a signal to it", async () => {
 	const open = (description: string) => tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description, deadline: deadline() });
 	const got = [];
-	for (const d of ["Refund order 1041 after a double charge", "refund order 2210 after a double charge.", "Look up a customer's address", "Refund order 3307 after a double charge", "Refund order 4410 after a double charge"]) got.push(await open(d));
-	assert.deepEqual(got.map((g) => g.ok && [g.nth, g.improvement !== null]), [[1, false], [2, false], [1, false], [3, true], [4, false]]);
+	for (const d of ["Refund order 1041 after a double charge", "refund order 2210 after a double charge.", "Look up a customer's address", "Refund order 3307 after a double charge", "Refund order 4410 after a double charge", "Refund order 5512 after a double charge"]) got.push(await open(d));
+	assert.deepEqual(got.map((g) => g.ok && [g.nth, g.improvement !== null]), [[1, false], [2, false], [1, false], [3, true], [4, false], [5, false]]);
 	const items = (await s.admin.query("select id, source, entity, business, evidence, metric from improvement_item where source = 'adhoc_repeat'")).rows;
 	assert.equal(items.length, 1);
 	const tasks = got.map((g) => (g.ok ? g.task : ""));
 	assert.deepEqual(items[0].evidence.tasks, [tasks[0], tasks[1], tasks[3]]);
 	assert.deepEqual((await events("improvement.proposed")).filter((e) => e.source === "adhoc_repeat").map((e) => e.item), [items[0].id]);
+	// The fourth and fifth repeats are signals of the open item.
+	const refs = (await s.admin.query("select ref from improvement_signal where item = $1 order by ref", [items[0].id])).rows.map((r) => r.ref);
+	assert.deepEqual(refs, [tasks[0], tasks[1], tasks[3], tasks[4], tasks[5]].sort());
 });
 
 test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level", async () => {

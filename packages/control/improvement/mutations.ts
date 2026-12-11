@@ -53,6 +53,7 @@ const all: Mutation[] = [
 	{ name: "Source: the third adhoc repeat returns no item", file: TASKS, from: "if (r.filed) improvement = r.item;", to: "", suite: "tasks" },
 	// Fix round 1 (f1): one plant per fixed finding.
 	{ name: "F1: an alert raised again after it cleared adds no signal", file: IMP, from: "ref: `${a.key}@${at}`", to: "ref: a.key" },
+	{ name: "F2: an adhoc repeat after the third adds no signal", file: "core/tasks/adhoc.ts", from: "nth >= ADHOC_REPEATS", to: "nth === ADHOC_REPEATS", suite: "tasks" },
 ];
 
 function copy(): string {
