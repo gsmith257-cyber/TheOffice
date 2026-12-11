@@ -93,6 +93,17 @@ The runner's production host must provide all of these, or every simulation fail
 Before the first live research cycle, the operator runs `simulation.unit.test.ts` on the runner's host. Its sandbox,
 CPU cap and Perf tests pass only where the host makes the sandbox.
 
+The host is a risk. Spec 02 places processes on Azure Container Apps, and Microsoft Learn, read on 11 December 2026,
+says two things against it:
+
+- Azure Container Apps does not allow privileged containers
+  ([limitations](https://learn.microsoft.com/azure/container-apps/containers#limitations)).
+- The containerd default seccomp profile blocks `unshare` of new namespaces except `--user`, and `umount` and
+  `umount2` ([seccomp profile options](https://learn.microsoft.com/azure/aks/secure-container-access#seccomp-security-profile-options)).
+
+So on Container Apps the runner may fail every run `sandbox_unavailable`. That is inferred, not tested. Build plan
+PR-18 must pick a host where the sandbox test passes.
+
 ## Perf
 
 20,000 runs of the digest example finish in the sandbox in under 5 seconds (`simulation.unit.test.ts`, "Perf"). The
