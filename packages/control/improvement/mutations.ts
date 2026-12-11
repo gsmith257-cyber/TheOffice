@@ -13,8 +13,9 @@ const run = promisify(execFile);
 const repo = join(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 
 // file: under packages/. suite: the improvement package's tests, or the task tests that file items from task verdicts.
-// equivalent: why no test can catch the plant, which the run reports instead of failing.
-type Mutation = { name: string; file: string; from: string; to: string; suite?: "tasks"; equivalent?: string };
+// also: a second edit in the same file. equivalent: why no test can catch the plant, which the run reports instead of
+// failing.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; suite?: "tasks"; equivalent?: string };
 
 const IMP = "control/improvement/improvement.ts";
 const RANK = "control/improvement/rank.ts";
@@ -30,7 +31,7 @@ const all: Mutation[] = [
 	{ name: "Unit: the ranking ignores how often a problem recurred", file: RANK, from: "b.signals - a.signals || ", to: "" },
 	{ name: "Unit: the ranking ignores age", file: RANK, from: "a.filed_at - b.filed_at || ", to: "" },
 	{ name: "Unit: a repeat of an open problem files a second item", file: IMP, from: "\t\tif (open) {", to: "\t\tif (false) {" },
-	{ name: "Unit: a second review of one planned time assigns again", file: IMP, from: "if (done.length) return done.map(row);", to: "" },
+	{ name: "Unit: a second review of one planned time assigns again", file: IMP, from: '"select from improvement_review where entity = $1 and review = $2"', to: '"select from improvement_review where false"' },
 	{
 		name: "Unit: the tool writes a task type",
 		file: IMP,
@@ -83,7 +84,13 @@ const all: Mutation[] = [
 	{ name: "F3: a person's rejection costs no usage", file: TASKS, from: "await runsUsage(c, r.entity, [x.task])", to: "0", suite: "tasks" },
 	{ name: "F4: the loop's review entry assigns nothing", file: "control/loop/store.ts", from: "async () => ({ assigned: await review({ entity, planned, at }) })", to: "async () => ({ assigned: [] })" },
 	{ name: "F4: the weekly improvement review's owner is an agent", file: "control/loop/cycles.ts", from: 'deadline: { minutes: 8 * 60 }, owner: "control" },', to: 'deadline: { minutes: 8 * 60 }, owner: "platform_lead" },' },
-	{ name: "F4: the review does not read its own record", file: IMP, from: '"select from improvement_review where entity = $1 and review = $2"', to: '"select from improvement_review where false"' },
+	{
+		name: "F4: a review that assigned none is not recorded, so its second run assigns",
+		file: IMP,
+		from: '"select from improvement_review where entity = $1 and review = $2"',
+		to: '"select from improvement_assignment where entity = $1 and review = $2"',
+		also: { from: "values ($1, $2, $3)\", [x.entity, x.planned, x.at]);", to: "values ($1, $2, $3) on conflict do nothing\", [x.entity, x.planned, x.at]);" },
+	},
 	{ name: "F5: close takes one reading as both values", file: IMP, from: " || Date.parse(after.as_of) <= Date.parse(before.as_of)", to: "" },
 	{ name: "F6: the database takes a second open item for a problem", file: SQL, from: "\t\traise exception 'improvement %: % already has an open item'", to: "\t\treturn new;\n\t\traise exception 'improvement %: % already has an open item'" },
 	{ name: "F6: an adhoc item that closed blocks the next one", file: SQL, from: "drop index improvement_item_adhoc;", to: "" },
@@ -115,12 +122,15 @@ async function suite(dir: string, which: Mutation["suite"]): Promise<string | nu
 }
 
 async function mutant(m: Mutation): Promise<string> {
-	const source = readFileSync(join(repo, "packages", m.file), "utf8");
-	const count = source.split(m.from).length - 1;
-	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	let source = readFileSync(join(repo, "packages", m.file), "utf8");
+	for (const e of m.also ? [m, m.also] : [m]) {
+		const count = source.split(e.from).length - 1;
+		if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+		source = source.replace(e.from, () => e.to);
+	}
 	const dir = copy();
 	try {
-		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
+		writeFileSync(join(dir, "packages", m.file), source);
 		const failed = await suite(dir, m.suite);
 		return failed ? `ok   ${m.name}: fails ${failed}` : m.equivalent ? `eq   ${m.name}: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
