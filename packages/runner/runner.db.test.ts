@@ -465,6 +465,34 @@ test("G-37: a paused worker's task waits and a retired worker's run is refused, 
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
 });
 
+// Batch 2 combine fixer F (final verifier v09): a retirement that commits after the runner's check and before the run's
+// start, with room left in the allowance, is caught by the start's own read under its lock: nothing starts.
+test("G-37: a worker retired between the runner's check and the start's lock never starts, and its run is refused worker_retired", async () => {
+	await resetAccounts();
+	const route = accounts[1]!.id;
+	const [worker, stf, task] = [newId("role"), newId("staffing_request"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, world.business]);
+	await s.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [stf, world.business, world.gm]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 100, $4, now()) on conflict do nothing", [world.entity, route, world.business, world.gm]);
+	await s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{dev.fix}', 'strong', $4, 40, 'active', $5, $6, now())",
+		[worker, world.entity, world.business, route, world.gm, stf],
+	);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, $2, deadline from task where id = $3", [task, worker, world.devTask]);
+	// The manager retires the worker once the runner has read it active, just before the start takes its lock.
+	const retiring: Ledger = {
+		...ledger,
+		start: async (st, now, holds) => {
+			await s.admin.query("update worker set state = 'retired', retired_at = now(), retired_reason = 'manager' where role = $1", [worker]);
+			return ledger.start(st, now, holds);
+		},
+	};
+	const r = await runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20 }), deps({ ledger: retiring }));
+	assert.deepEqual([r.kind, "reason" in r ? r.reason : null], ["refused", "worker_retired"]);
+	assert.equal(await count("select count(*)::int as n from agent_run where role = $1", [worker]), 0);
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+});
+
 test("the mail.send tool writes the drafted body into the mail_body store, keyed by its SHA-256, and the request names that hash", async () => {
 	await resetAccounts();
 	mailDrafts = [];
