@@ -50,6 +50,11 @@ export interface Adapter {
 	// The write operations no capability covers, which the executor's `call` may send: a hosted checkout session, which
 	// moves no money. Every other write runs only under a capability.
 	readonly writesWithoutCapability?: readonly string[];
+	// The provider's own rule for a request the executor built, with the action it runs for, or null for a call no
+	// capability covers. The executor runs it on every request before its provider.called row, so a request it throws
+	// Disallowed for never leaves, however the adapter built it: SendGrid's refuses a suppression bypass flag and a body
+	// without its footer (G-50).
+	check?(r: Request, action: Action | null): void;
 }
 
 // One write of a runbook's plan. `restore` is the call that puts back what it changes, as the adapter read it before
@@ -87,7 +92,8 @@ export class Disallowed extends Error {}
 // The one way a request is built. It refuses an operation the manifest does not list, a missing placeholder, a query
 // key the operation does not declare or fixes, a value that is not well-formed Unicode, a host outside its endpoints,
 // and any money-movement route, whatever the manifest says, all before provider.called commits. It adds every fixed
-// query key with its value.
+// query key with its value, and fixes the body as the JSON a transport sends, so the adapter's check, the digest
+// provider.called records and the wire read one value, whatever toJSON or getter the adapter's object had.
 export function requestFor(m: Manifest, c: Call, credential: string): Request {
 	const op = m.operations[c.operation];
 	if (!op) throw new Disallowed(`${m.provider}: ${c.operation} is not an operation of the manifest`);
@@ -103,7 +109,31 @@ export function requestFor(m: Manifest, c: Call, credential: string): Request {
 		if (op.query[k] !== null) throw new Disallowed(`${m.provider}: ${c.operation} does not let a call set the query key ${k}`);
 		query[k] = v;
 	}
-	return guard(m, { method: op.method, host: op.host, path, query, body: c.body, key: c.key, credential });
+	return guard(m, { method: op.method, host: op.host, path, query, body: c.body === null ? null : asSent(m, c.body), key: c.key, credential });
+}
+
+// The deepest a body may nest, the body itself one level. Provider bodies nest a few levels, and a far deeper one could
+// overflow the stack of a later step that walks it, such as the digest's canonical JSON.
+const MAX_DEPTH = 64;
+
+// The body parsed back from its JSON text, deep-frozen. It refuses a body that does not serialize to one JSON object,
+// or that nests deeper than MAX_DEPTH.
+function asSent(m: Manifest, body: NonNullable<Call["body"]>): NonNullable<Request["body"]> {
+	let v: unknown;
+	try {
+		v = JSON.parse(JSON.stringify(body));
+	} catch {
+		v = undefined;
+	}
+	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Disallowed(`${m.provider}: the body does not serialize to one JSON object`);
+	const freeze = (x: unknown, depth: number): void => {
+		if (typeof x !== "object" || x === null) return;
+		if (depth > MAX_DEPTH) throw new Disallowed(`${m.provider}: the body nests deeper than ${MAX_DEPTH} levels`);
+		for (const y of Object.values(x)) freeze(y, depth + 1);
+		Object.freeze(x);
+	};
+	freeze(v, 1);
+	return v as Record<string, unknown>;
 }
 
 // The allowlist every request passes. Every part well-formed Unicode, so urlOf can encode it, and the query an object

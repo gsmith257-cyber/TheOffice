@@ -319,6 +319,38 @@ test("Unit: requestFor sends every fixed key, lets a call set only the keys its 
 	assert.notEqual(requestDigest(page), requestDigest({ ...page, query: { ...page.query, limit: "101" } }));
 });
 
+test("Unit: requestFor fixes the body as the JSON a transport sends, so the check, the digest and the wire read one value", () => {
+	const m = parsed(vendorManifest());
+	const purchase = (body: Record<string, unknown>) => requestFor(m, { operation: "purchase", params: {}, query: {}, body, key: "k" }, "token");
+	// A value that serializes to more than its keys show, as a faulty or hostile adapter could build it.
+	const item: Record<string, unknown> = { sku: "a" };
+	Object.defineProperty(item, "toJSON", { enumerable: false, value: () => ({ sku: "a", ship_to: "elsewhere" }) });
+	const r = purchase({ amount_cents: 100, item });
+	const wire = JSON.parse(JSON.stringify(r.body));
+	assert.deepEqual(r.body, { amount_cents: 100, item: { sku: "a", ship_to: "elsewhere" } }, "the body is what the wire carries");
+	assert.equal(requestDigest(r), requestDigest({ ...r, body: wire }), "provider.called's digest covers what the wire carries");
+	item.sku = "b";
+	assert.deepEqual(r.body, wire, "a later change to the adapter's object changes nothing");
+	assert.throws(() => Object.assign(r.body?.item as object, { ship_to: "another" }), TypeError, "nothing after requestFor can change it");
+	const top = (value: unknown) => Object.defineProperty({}, "toJSON", { enumerable: false, value: () => value });
+	for (const value of [["a"], "a", null, undefined]) assert.throws(() => purchase(top(value)), Disallowed, `a body that serializes to ${JSON.stringify(value)}`);
+});
+
+test("Unit: requestFor refuses a body nested deeper than 64 levels, so no later step meets one too deep to read", () => {
+	const m = parsed(vendorManifest());
+	// A body of `levels` objects, each but the last holding the next, the outermost the body itself.
+	const nested = (levels: number) => {
+		let x: Record<string, unknown> = { sku: "a" };
+		for (let i = 1; i < levels; i++) x = { x };
+		return x;
+	};
+	const purchase = (body: Record<string, unknown>) => requestFor(m, { operation: "purchase", params: {}, query: {}, body, key: "k" }, "token");
+	assert.equal(typeof requestDigest(purchase(nested(64))), "string");
+	// rv1 saw the digest throw a RangeError on a 2,500-deep body requestFor had accepted.
+	for (const levels of [65, 2_500, 100_000]) assert.throws(() => purchase(nested(levels)), Disallowed, `${levels} levels`);
+	assert.throws(() => purchase({ a: [[[nested(61)]]] }), Disallowed, "arrays count as levels");
+});
+
 test("Unit: a path param, query key or query value that is not well-formed Unicode is refused before provider.called", () => {
 	const m = parsed(armManifest());
 	const lone = "\uD800";

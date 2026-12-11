@@ -15,7 +15,7 @@ import { tx } from "./store.ts";
 
 export type Unsubscribe = { business: BusinessId; address: string };
 
-const mac = (key: Buffer, payload: string): Buffer => createHmac("sha256", key).update(payload, "utf8").digest();
+export const mac = (key: Buffer, payload: string): Buffer => createHmac("sha256", key).update(payload, "utf8").digest();
 
 // `base` is the endpoint's https URL, such as https://mail.example.com/unsubscribe.
 export function unsubscribeLink(base: string, key: Buffer, u: Unsubscribe): string {

@@ -14,6 +14,7 @@ import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrE
 import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
@@ -47,6 +48,7 @@ export type Refusal =
 	| "data_flow"
 	| "contact_pending"
 	| "no_sender"
+	| "launch_gate"
 	| "card_limit_above_envelopes"
 	| "requester_is_fixed_approver"
 	| "wrong_state"
@@ -130,6 +132,10 @@ export type Config = {
 	signingKey: KeyObject;
 	operating: { challenge: ChallengePolicy; auto_approve_action_kinds: readonly string[] };
 	claims: ClaimSource;
+	// The launch blockers of the business's current offer: compliance's launchBlockers on the venture's declared offer, in
+	// its processor connector's environment (packages/control/compliance/gate.ts). A mail.send cannot say whether it is
+	// a campaign, so every new message to a customer but G-23's confirmation link asks it, and without it none leaves.
+	launch?: (business: BusinessId) => Promise<readonly string[]>;
 };
 
 // The owner's console session, which every event of a console command carries (docs/spec/17-audit-and-transcripts.md):
@@ -382,8 +388,10 @@ export function authority(cfg: Config) {
 
 	// A lead is an inbound message of this business, and its one free-text recipient is the sender, never a Reply-To
 	// the sender chose. It may receive public and business-internal data only (docs/spec/07-security.md). A customer
-	// resolves to the latest contact on file, and a contact still pending gets no customer data (G-23). No connector
-	// sends a new message to a customer yet, so one that passes those checks is refused rather than approved and stranded.
+	// resolves to the latest contact on file. While that contact is pending, the only message is its confirmation link,
+	// the body recordContact stored for it, which goes to the latest confirmed contact, the old address (G-23). A new
+	// message needs the business's live SendGrid connector (no_sender), and every one but the confirmation link needs the
+	// launch gate's pass for the business's offer (launch_gate), since a mail.send cannot say it is no campaign.
 	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
 		const open: readonly DataClass[] = ["public", "business_internal"];
 		if ("lead" in d.to) {
@@ -392,11 +400,19 @@ export function authority(cfg: Config) {
 			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
 			return { ...d, recipients: [String(m.from_address)], in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) } };
 		}
-		const c = await one(pool, "select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at desc limit 1", [d.business, d.to.customer]);
+		// Latest first, as contact.ts orders them (migration 0028). Written out, not imported, so authority.ts loads without
+		// a connector package, as infra's mutation copy of core, db and control needs.
+		const first = "order by recorded_at desc, seq desc";
+		const latest = "select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2";
+		const c = await one(pool, `${latest} ${first} limit 1`, [d.business, d.to.customer]);
 		if (!c) return refuse("unknown_customer");
 		if (!d.data.every((x) => x === "customer_personal" || open.includes(x))) return refuse("data_flow");
-		if (c.state !== "confirmed" && !d.data.every((x) => open.includes(x))) return refuse("contact_pending");
-		return refuse("no_sender");
+		const confirmation = c.state !== "confirmed";
+		const to = confirmation ? await one(pool, `${latest} and state = 'confirmed' ${first} limit 1`, [d.business, d.to.customer]) : c;
+		if (confirmation && (d.body_sha256 !== c.confirmation_sha256 || !to)) return refuse("contact_pending");
+		if (!(await one(pool, "select from connector where business = $1 and provider = $2 and state = 'live'", [d.business, NEW_MESSAGE_PROVIDER]))) return refuse("no_sender");
+		if (!confirmation && (!cfg.launch || (await cfg.launch(d.business)).length)) return refuse("launch_gate");
+		return { ...d, recipients: [String(to?.address)], in_pattern: true, thread: null };
 	}
 
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details

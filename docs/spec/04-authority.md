@@ -53,7 +53,7 @@ A zero-dollar action is still judged. Sending mail, granting a scope and changin
 | owner private: recovery codes, owner mail | the owner | any agent |
 | agent transcript: a whole session, which can hold customer personal data | the transcript store of its business, the owner, the independent reviewer or Compliance when an audit, challenge or case cites it, and the fixture job | any other role or job, another business, and any model context other than the run of the role whose audit, challenge or case cites it. A fixture holds synthetic customer data only. |
 
-Changing a customer's contact on file is its own action. The customer confirms it through the old contact: a link sent to the old address. Until confirmed, messages to the new address carry no customer data.
+Changing a customer's contact on file is its own action, and giving back an address on file before is a change like any other. The customer confirms it through the old contact: a link sent to the old address. Each change has its own link, which confirms that change alone, and only while no newer change has replaced it. Until confirmed, that link is the only message to the customer, and no message to the customer goes to the new address. Mail that arrives from the new address is a lead's, and a reply to it carries public and business-internal data only.
 
 ## Approval binds the whole action
 
