@@ -8,7 +8,6 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeF
 import type http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before } from "node:test";
 import pg from "pg";
 import { signDocument } from "../../core/authority/signed.ts";
 import { newId } from "../../core/ids.ts";
@@ -17,7 +16,7 @@ import type { Registry } from "../../core/tasks/registry.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { reads } from "../../console/read.ts";
 import { ladderOf, taskTypesPage } from "../../console/tasktypes.ts";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import { evaluate } from "../../runner/eval.ts";
 import { dbLedger, passedEvaluation } from "../../runner/ledger.ts";
 import { parseRegistry } from "../../runner/registry.ts";

@@ -4,10 +4,9 @@
 // and policy version it adds reach no other test.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/staffing.db.test.ts
 import assert from "node:assert/strict";
-import { after, before } from "node:test";
 import { newId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
-import { test } from "../db/db-test.ts";
+import { after, before, test } from "../db/db-test.ts";
 import { client, type Harness, harness } from "./harness.ts";
 import { staffingFixture } from "./staffing.fixture.ts";
 

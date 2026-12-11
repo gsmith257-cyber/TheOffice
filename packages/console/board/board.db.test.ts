@@ -5,11 +5,10 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/board/board.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
 import type pg from "pg";
 import { REPO } from "../../control/tasks/load.ts";
 import { newId } from "../../core/ids.ts";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import { client, type Harness, harness } from "../harness.ts";
 import { boardOf, portfolioRows } from "./board.ts";
 import { type Seeded, seed } from "./fixture.ts";

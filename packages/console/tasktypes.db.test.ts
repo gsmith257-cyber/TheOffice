@@ -4,9 +4,8 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/tasktypes.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
 import { newId } from "../core/ids.ts";
-import { test } from "../db/db-test.ts";
+import { after, before, test } from "../db/db-test.ts";
 import { client, type Harness, harness } from "./harness.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8"));

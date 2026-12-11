@@ -3,12 +3,11 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/research.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
 import pg from "pg";
 import { type BusinessId, type IdeaId, type LegalEntityId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { EventKey, Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { within } from "../treasury/treasury.ts";
 import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";

@@ -1,6 +1,6 @@
 // db-test.ts holds every database test to 30 s, so each package's DB test files must use it.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -39,9 +39,9 @@ function dbTestFiles(dir: string): string[] {
 	return out;
 }
 
-// The node:test exports that create tests. A DB test file takes them only through db-test.ts, so each test gets its
-// timeout. It may take anything else from node:test, such as hooks and mock.
-const MAKES_TESTS = new Set(["default", "describe", "it", "only", "skip", "suite", "test", "todo"]);
+// The node:test exports that create tests, and its hooks. A DB test file takes them only through db-test.ts, so each
+// test and hook gets its timeout. It may take anything else from node:test, such as mock.
+const MAKES_TESTS = new Set(["default", "describe", "it", "only", "skip", "suite", "test", "todo", "after", "afterEach", "before", "beforeEach"]);
 
 // The source with its comments blanked and its strings kept, so a comment that names node:test is not a use.
 const code = (source: string) =>
@@ -75,7 +75,7 @@ test("every package's DB test file takes test from db-test.ts, and node:test's t
 	assert.ok(files.length >= 10, `found only ${files.join(", ")}`);
 	for (const file of files) {
 		const source = readFileSync(file, "utf8");
-		const from = /^import \{ test \} from "([^"]+)";$/m.exec(source)?.[1];
+		const from = /^import \{ (?:[\w, ]+, )?test \} from "([^"]+)";$/m.exec(source)?.[1];
 		assert.equal(from && resolve(dirname(file), from), helper, `${file} takes test from ${from ?? "elsewhere"}`);
 		assert.deepEqual(nodeTestLeaks(source), [], `${file} takes a test-creating export from node:test`);
 		assert.deepEqual(leaksThroughImports(file), [], `${file} reaches node:test's test through a local module`);
@@ -83,11 +83,11 @@ test("every package's DB test file takes test from db-test.ts, and node:test's t
 });
 
 test("the check finds node:test's test however a file imports it", () => {
-	const named = 'import { after, before } from "node:test";\n';
+	const named = 'import { mock } from "node:test";\n';
 	for (const ok of [
 		"",
 		'import { mock } from "node:test";',
-		"import { afterEach as ae, beforeEach, mock } from 'node:test';",
+		"import { mock as m } from 'node:test';",
 		"// The executor never imports `node:test`.",
 		'/* No "node:test" here,\n   nor `node:test`. */',
 		'const url = "https://example.com/"; // `node:test`',
@@ -109,6 +109,8 @@ test("the check finds node:test's test however a file imports it", () => {
 		'import { describe, mock } from "node:test";',
 		'import { suite } from "node:test";',
 		'import { only } from "node:test";',
+		'import { after, before } from "node:test";',
+		"import { afterEach as ae, beforeEach, mock } from 'node:test';",
 	])
 		assert.notDeepEqual(nodeTestLeaks(named + leak), [], leak);
 });
@@ -132,20 +134,32 @@ test("the check follows a DB test file's local imports, so a module that hands o
 	}
 });
 
-test("a test that hangs fails after 30 s, by name, and the file's next test still runs", () => {
+// A test file run as node --test runs it: its TAP output and how long it took. Without the variable node --test sets
+// for this file, the child runs its own test file.
+function runFile(file: string): Promise<{ out: string; seconds: number }> {
+	const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+	const started = Date.now();
+	return new Promise((done) =>
+		execFile(process.execPath, ["--test", "--test-force-exit", "--test-reporter=tap", file], { encoding: "utf8", timeout: 90_000, env }, (_e, stdout, stderr) =>
+			done({ out: stdout + stderr, seconds: (Date.now() - started) / 1000 }),
+		),
+	);
+}
+
+test("a test that hangs fails after 30 s, by name, and the file's next test still runs; a before() hook that hangs fails its file after 30 s", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "office-db-test-"));
 	try {
-		const file = join(dir, "hang.test.mjs");
-		writeFileSync(file, `import { test } from ${JSON.stringify(helper)};\ntest("hangs", () => new Promise(() => setInterval(() => {}, 1000)));\ntest("runs after it", () => {});\n`);
-		// Without the variable node --test sets for this file, the child runs its own test file.
-		const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-		const started = Date.now();
-		const r = spawnSync(process.execPath, ["--test", "--test-force-exit", "--test-reporter=tap", file], { encoding: "utf8", timeout: 90_000, env });
-		const seconds = (Date.now() - started) / 1000;
-		assert.match(r.stdout, /^not ok 1 - hangs$/m, r.stdout + r.stderr);
-		assert.match(r.stdout, /test timed out after 30000ms/);
-		assert.match(r.stdout, /^ok 2 - runs after it$/m);
-		assert.ok(seconds >= 30 && seconds < 60, `the run took ${seconds} s`);
+		const tests = join(dir, "hang.test.mjs");
+		writeFileSync(tests, `import { test } from ${JSON.stringify(helper)};\ntest("hangs", () => new Promise(() => setInterval(() => {}, 1000)));\ntest("runs after it", () => {});\n`);
+		const hooks = join(dir, "hook.test.mjs");
+		writeFileSync(hooks, `import { before, test } from ${JSON.stringify(helper)};\nbefore(() => new Promise(() => setInterval(() => {}, 1000)));\ntest("after a hook that hangs", () => {});\n`);
+		const [t, h] = await Promise.all([runFile(tests), runFile(hooks)]);
+		assert.match(t.out, /^not ok 1 - hangs$/m, t.out);
+		assert.match(t.out, /test timed out after 30000ms/);
+		assert.match(t.out, /^ok 2 - runs after it$/m);
+		assert.match(h.out, /^not ok 1 - after a hook that hangs$/m, h.out);
+		assert.match(h.out, /failed running before hook/);
+		for (const r of [t, h]) assert.ok(r.seconds >= 30 && r.seconds < 60, `the run took ${r.seconds} s`);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

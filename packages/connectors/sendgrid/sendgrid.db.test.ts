@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
@@ -14,7 +13,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import type { Adapter, Call, Transport } from "../../executor/connector.ts";
 import { executor } from "../../executor/executor.ts";
 import { virtualClock } from "../../executor/fake.ts";

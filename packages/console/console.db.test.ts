@@ -3,8 +3,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
-import { test } from "../db/db-test.ts";
+import { after, before, test } from "../db/db-test.ts";
 import { zoned } from "../control/loop/cycles.ts";
 import { loop } from "../control/loop/store.ts";
 import { limitsOf } from "../control/loop/watchdog.ts";

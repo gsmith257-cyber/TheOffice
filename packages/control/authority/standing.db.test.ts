@@ -3,8 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import { type RoleTitle } from "../../core/authority/kinds.ts";
 import { canonical } from "../../core/authority/digest.ts";
 import { signDocument } from "../../core/authority/signed.ts";

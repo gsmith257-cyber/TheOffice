@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
 import pg from "pg";
 import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
@@ -13,7 +12,7 @@ import { context, files, taskType } from "../../core/tasks/fixture.ts";
 import { loadRegistry } from "../../core/tasks/registry.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { parsePolicy, type StaffingFacts } from "../../core/staffing/staffing.ts";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import { authority } from "../authority/authority.ts";
 import { loop } from "../loop/store.ts";
 import { limitsOf } from "../loop/watchdog.ts";

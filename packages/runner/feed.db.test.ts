@@ -3,7 +3,6 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/runner/feed.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, afterEach, before } from "node:test";
 import pg from "pg";
 import type { Instant } from "../core/treasury/keys.ts";
 import { FakeStripe } from "../connectors/processor/fake.ts";
@@ -11,7 +10,7 @@ import { processorWorld } from "../connectors/processor/world.ts";
 import { loop } from "../control/loop/store.ts";
 import { limitsOf } from "../control/loop/watchdog.ts";
 import { close, hoursAfter, type Scratch, scratch } from "../control/treasury/fixture.ts";
-import { test } from "../db/db-test.ts";
+import { after, afterEach, before, test } from "../db/db-test.ts";
 import { processorBackfill } from "../executor/entry.ts";
 import { virtualClock } from "../executor/fake.ts";
 import { due, feedCycle } from "./feed.ts";

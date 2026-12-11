@@ -2,7 +2,6 @@
 // own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/compliance/compliance.db.test.ts
 import assert from "node:assert/strict";
-import { after, afterEach, before } from "node:test";
 import pg from "pg";
 import { FakeStripe } from "../../connectors/processor/fake.ts";
 import { checkoutCall } from "../../connectors/processor/stripe.ts";
@@ -11,7 +10,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { newId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { virtualClock } from "../../executor/fake.ts";
-import { test } from "../../db/db-test.ts";
+import { after, afterEach, before, test } from "../../db/db-test.ts";
 import { type OfferOf, postProcessorEvents } from "../ledger/processor.ts";
 import { refundLeft } from "../authority/authority.ts";
 import { loop } from "../loop/store.ts";

@@ -2,9 +2,8 @@
 // read back as office_console through the console's own pages. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/office/office.db.test.ts
 import assert from "node:assert/strict";
-import { after, before } from "node:test";
 import pg from "pg";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { client, type Harness, harness } from "../harness.ts";
