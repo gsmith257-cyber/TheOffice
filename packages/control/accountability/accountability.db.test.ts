@@ -312,6 +312,7 @@ test("Unit: the database keeps one open follow-up per item, a closed one closed,
 	);
 	const moves = (e: { constraint?: string }) => e.constraint === "followup_moves";
 	await assert.rejects(s.control.query("update followup set level = level + 2, acting_role = $2 where id = $1", [f.id, w.role.owner]), moves);
+	await assert.rejects(s.control.query("update followup set level = level + 2 where id = $1", [f.id]), moves);
 	await assert.rejects(s.control.query("update followup set acting_role = $2 where id = $1", [f.id, w.role.ceo]), moves);
 	await assert.rejects(s.control.query("update followup set item = 'x' where id = $1", [f.id]), /permission denied/);
 	await s.control.query("update followup set closed_at = now() where id = $1", [f.id]);
@@ -418,6 +419,26 @@ test("Board: the venture board shows each open follow-up with the role that must
 	await assert.rejects(s.control.query("insert into followup_turn (followup, level, role, opened_at, due_at) values ($1, 5, $2, now(), now())", [id[acted], w.role.owner]), /permission denied/);
 	await assert.rejects(s.control.query("update followup_turn set outcome = 'closed', ended_at = now() where followup = $1", [id[ignored]]), /permission denied/);
 	await assert.rejects(s.control.query("update followup set level = level + 1, acting_role = $2 where id = $1", [id[acted], w.role.ceo]), (e: { constraint?: string }) => e.constraint === "followup_moves");
+});
+
+test("Board: a recovery plan alone is no action at its level, so the turn lapses, and an action after the turn's due time is no action in time", async () => {
+	const w = await world();
+	const T = midNextMonth();
+	const [planned, late] = [await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H }), await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H })];
+	await w.l.watch(at(T + 5 * H));
+	const id = Object.fromEntries((await open(w)).map((x) => [x.item, x.id as string]));
+	// The turn rule reads the action rows alone, so a recovery plan written straight to the table stands for one the GM
+	// filed and the role above never accepted.
+	const plan = { action: "recovery_plan", cause: "the supplier is late", steps: [{ what: "switch suppliers", owner: "worker", by: at(T + 48 * H) }], forecast: at(T + 96 * H) };
+	await s.admin.query("insert into followup_action (followup, n, action, by_role, level, body, until, at) values ($1, 1, 'recovery_plan', $2, 0, $3, null, $4)", [id[planned], w.role.gm, plan, at(T + 6 * H)]);
+	// Due at T + 29 h; the GM answers half an hour late, before the pass that would move it.
+	assert.ok((await act(w, id[late]!, w.role.gm, { action: "unblock", input: late, note: "the input is attached" }, T + 29.5 * H)).ok);
+	await w.l.watch(at(T + 30 * H));
+	const turns = async (item: string) => (await s.admin.query("select level, role, outcome from followup_turn where followup = $1 order by level", [id[item]])).rows.map((t) => [t.level, t.role, t.outcome]);
+	assert.deepEqual(await turns(planned), [[0, w.role.gm, "lapsed"], [1, w.role.ceo, null]]);
+	assert.deepEqual(await turns(late), [[0, w.role.gm, null]]);
+	const gm = (await boardOf(consolePool, w.entity, w.biz, at(T + 31 * H), operating.accountability, TZ))!.managers.find((m) => m.role === w.role.gm)!;
+	assert.deepEqual([gm.received, gm.actedInTime, gm.lapsed], [2, 0, 1]);
 });
 
 // Each test gets 30 s (db-test.ts), so the seeding, the opening pass and the escalating pass are three tests on one world.
