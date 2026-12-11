@@ -1547,3 +1547,24 @@ test("C-1: a venture's director is the one whose staffing pool holds it, so movi
 	assert.deepEqual(await lastTo(), { title: "director", business: x, role: b });
 	await s.admin.query("update task set state = 'cancelled' where business = any($1)", [[x, y]]);
 });
+
+// Batch 2 combine (business_mismatch audit): a director is a role over no business, so open() takes it as the creator
+// or the owner of a task of a venture in its pool, and its own task outside every business takes that venture's
+// children. The venture's GM still creates nothing for another business.
+test("business_mismatch: a director over no business opens and owns a task of a venture in its pool, and its portfolio task takes the venture's children", async () => {
+	const [x, y] = [newId("business"), newId("business")];
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Directed Shop', 'operating'), ($2, $3, 'Other Shop', 'operating')", [x, y, w.entity]);
+	const [gmX, director] = [await role(x, "gm"), await role(null, "director")];
+	await pooled(director, x);
+	const note = (business: string | null, owner: string, creator: string | null, parent?: string) =>
+		tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority: "P2", ...(parent ? { parent } : {}) });
+	const forGm = await note(x, gmX, director);
+	const own = await note(x, director, director);
+	const portfolio = await note(null, director, director);
+	assert.ok(forGm.ok && own.ok && portfolio.ok, JSON.stringify([forGm, own, portfolio]));
+	const child = await note(x, gmX, director, portfolio.task);
+	assert.ok(child.ok, JSON.stringify(child));
+	assert.equal(refusal(await note(y, gmX, gmX)), "business_mismatch");
+	assert.equal(refusal(await note(y, director, gmX)), "business_mismatch");
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [[forGm.task, own.task, portfolio.task, child.task]]);
+});
