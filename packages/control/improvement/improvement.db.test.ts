@@ -77,9 +77,10 @@ async function inTx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 		c.release();
 	}
 }
-// An item filed by a source other than the watchdog, with one signal of the given usage at time t.
-const filed = (w: W, o: { source: Filing["source"]; key: string; usage: number; t: number }) =>
-	inTx(async (c) => (await file(c, { entity: w.entity, business: w.biz, source: o.source, key: o.key, problem: `problem ${o.key}`, evidence: { key: o.key }, proposed_change: `change ${o.key}`, signals: [{ ref: o.key, usage_bps: o.usage }], at: at(o.t) })).item);
+// An item filed by a source other than the watchdog, with one signal of the given usage at time t: its ref is the key
+// unless given, and a filing with a key that is open adds its signal to that item.
+const filed = (w: W, o: { source: Filing["source"]; key: string; usage: number; t: number; ref?: string }) =>
+	inTx(async (c) => (await file(c, { entity: w.entity, business: w.biz, source: o.source, key: o.key, problem: `problem ${o.key}`, evidence: { key: o.key }, proposed_change: `change ${o.key}`, signals: [{ ref: o.ref ?? o.key, usage_bps: o.usage }], at: at(o.t) })).item);
 const items = async (w: W) =>
 	(await s.admin.query("select id, source, source_key, metric, business, (select count(*)::int from improvement_signal g where g.item = i.id) as signals from improvement_item i where entity = $1 order by filed_at, id", [w.entity])).rows;
 const assignments = async (w: W) => (await s.admin.query("select item, rank, usage_bps, signals, task from improvement_assignment where entity = $1 order by review, rank", [w.entity])).rows;
@@ -304,14 +305,12 @@ test("Unit: an item closes only with a linked pull request and its metric's valu
 
 test("the review counts usage and signals in its window and up to its own time only", async () => {
 	const w = await world();
-	const signal = (key: string, ref: string, usage: number, t: number) =>
-		inTx((c) => file(c, { entity: w.entity, business: w.biz, source: "incident", key, problem: `problem ${key}`, evidence: {}, proposed_change: `change ${key}`, signals: [{ ref, usage_bps: usage }], at: at(t) }));
 	// old: a costly signal from before the 28-day window, and a small one inside it.
-	const old = (await signal("incident/old", "old-1", 50, NOW - 40 * DAY)).item;
-	await signal("incident/old", "old-2", 1, NOW - DAY);
+	const old = await filed(w, { source: "incident", key: "incident/old", ref: "old-1", usage: 50, t: NOW - 40 * DAY });
+	await filed(w, { source: "incident", key: "incident/old", ref: "old-2", usage: 1, t: NOW - DAY });
 	// recent: one signal inside the window, and one after the review's own time.
-	const recent = (await signal("incident/recent", "recent-1", 10, NOW - DAY)).item;
-	await signal("incident/recent", "recent-2", 100, NOW + H);
+	const recent = await filed(w, { source: "incident", key: "incident/recent", ref: "recent-1", usage: 10, t: NOW - DAY });
+	await filed(w, { source: "incident", key: "incident/recent", ref: "recent-2", usage: 100, t: NOW + H });
 	const imp = improvementControl({ pool: s.control, policy: policy() });
 	assert.deepEqual(
 		(await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) })).map((a) => [a.item, a.rank, a.usage_bps, a.signals]),
