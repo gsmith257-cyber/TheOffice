@@ -1,5 +1,5 @@
-// The audit job's entry (docs/spec/17-audit-and-transcripts.md, build plan PR-09c). Each task is one scheduled run of the
-// job, which infra/audit/ deploys with its own managed identity and database role:
+// The audit job's entry (docs/spec/17-audit-and-transcripts.md, build plan PR-09c). Each task is one scheduled
+// Container Apps job in infra/audit/main.json, with the audit-job managed identity and the office_audit database role:
 //   segments      every audit.segment_minutes
 //   verify        every audit.verify_interval_hours
 //   reconcile     every audit.reconcile_interval_hours, over twice that window, so a late effect is still read
@@ -8,7 +8,8 @@
 // It prints one JSON line per outcome. A broken chain also leaves a breaks/ marker blob, which the job's own alert rule
 // in infra/audit/ matches and sends to the owner through the job's action group, not through control.
 //   DATABASE_URL=postgresql://office_audit@... AUDIT_ENTITY=ent_... AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net \
-//   TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net node packages/audit/job.ts <task>
+//   TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AZURE_CLIENT_ID=<audit-job client id> \
+//   node packages/audit/job.ts <task>
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -80,11 +81,14 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 }
 
 // A token for https://storage.azure.com/ from the Container Apps job's managed identity: IDENTITY_ENDPOINT with the
-// X-IDENTITY-HEADER of IDENTITY_HEADER and api-version 2019-08-01 ("Managed identities in Azure Container Apps", read on
-// Microsoft Learn 11 December 2026).
-async function storageToken(): Promise<string> {
-	const r = await fetch(`${process.env.IDENTITY_ENDPOINT}?resource=${encodeURIComponent("https://storage.azure.com/")}&api-version=2019-08-01`, {
-		headers: { "x-identity-header": process.env.IDENTITY_HEADER ?? "" },
+// X-IDENTITY-HEADER of IDENTITY_HEADER and api-version 2019-08-01, and client_id naming audit-job, since without it the
+// endpoint asks for a system-assigned identity the job does not have ("Managed identities in Azure Container Apps", read
+// on Microsoft Learn 11 December 2026). infra/audit/ sets AZURE_CLIENT_ID to audit-job's client id.
+export async function storageToken(env: Record<string, string | undefined> = process.env, get: typeof fetch = fetch): Promise<string> {
+	if (!env.AZURE_CLIENT_ID) throw new Error("no managed identity: AZURE_CLIENT_ID is unset");
+	const q = new URLSearchParams({ resource: "https://storage.azure.com/", "api-version": "2019-08-01", client_id: env.AZURE_CLIENT_ID });
+	const r = await get(`${env.IDENTITY_ENDPOINT}?${q}`, {
+		headers: { "x-identity-header": env.IDENTITY_HEADER ?? "" },
 		signal: AbortSignal.timeout(30_000),
 	});
 	if (!r.ok) throw new Error(`managed identity token: ${r.status}`);

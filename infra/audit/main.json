@@ -2,7 +2,7 @@
 	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
 	"contentVersion": "1.0.0.0",
 	"metadata": {
-		"description": "The audit store (docs/spec/17-audit-and-transcripts.md#where-the-records-live): the audit account's accounting, general and insights-activity-logs containers under container-level time-based retention, the transcripts account under a version-level default policy with legal holds, the audit job's own identity with a create-only role, its blob write logs in a Log Analytics workspace, and a log search alert that emails the owner through the job's own action group when the job writes a breaks/ marker. infra/audit/README.md is the runbook.",
+		"description": "The audit store (docs/spec/17-audit-and-transcripts.md#where-the-records-live): the audit account's accounting, general and insights-activity-logs containers under container-level time-based retention, the transcripts account under a version-level default policy with legal holds, the audit job's own identity with a create-only role, one scheduled Container Apps job per task under that identity, its blob write logs in a Log Analytics workspace, and a log search alert that emails the owner through the job's own action group when the job writes a breaks/ marker. infra/audit/README.md is the runbook.",
 		"price": "Not read for this template. docs/spec/17-audit-and-transcripts.md#cost holds the storage estimate, read from the Azure Retail Prices API on 29 November 2026; the alert rule and its workspace cost as infra/deadman/main.json's do, about 0.55 USD a month for one time series."
 	},
 	"parameters": {
@@ -21,6 +21,22 @@
 		"location": {
 			"type": "string",
 			"defaultValue": "[resourceGroup().location]"
+		},
+		"environmentId": {
+			"type": "string",
+			"metadata": { "description": "The resource id of the Container Apps environment the job's tasks run in." }
+		},
+		"jobImage": {
+			"type": "string",
+			"metadata": { "description": "The image the tasks run: the repository at its root, with pnpm install --frozen-lockfile done, on the Node version CI uses." }
+		},
+		"auditEntity": {
+			"type": "string",
+			"metadata": { "description": "The entity id the job audits, AUDIT_ENTITY." }
+		},
+		"databaseUrl": {
+			"type": "securestring",
+			"metadata": { "description": "The office_audit connection string, kept as the job's database-url secret. The operator types it at deploy time; it is never committed." }
 		},
 		"accountingRetentionDays": {
 			"type": "int",
@@ -53,6 +69,13 @@
 			{ "name": "accounting", "days": "[parameters('accountingRetentionDays')]", "appends": false },
 			{ "name": "general", "days": "[parameters('generalRetentionDays')]", "appends": false },
 			{ "name": "insights-activity-logs", "days": "[parameters('generalRetentionDays')]", "appends": true }
+		],
+		"jobs": [
+			{ "task": "segments", "cron": "*/15 * * * *", "timeout": 840 },
+			{ "task": "verify", "cron": "5 1 * * *", "timeout": 3600 },
+			{ "task": "reconcile", "cron": "5 2 * * *", "timeout": 3600 },
+			{ "task": "purge", "cron": "5 3 * * *", "timeout": 3600 },
+			{ "task": "close", "cron": "5 4 * * *", "timeout": 3600 }
 		],
 		"createOnly": "[guid(resourceGroup().id, 'theoffice-audit-create-only')]",
 		"keeper": "[guid(resourceGroup().id, 'theoffice-audit-transcript-keeper')]",
@@ -323,6 +346,46 @@
 									{ "category": "ResourceHealth", "enabled": true }
 								]
 							}
+						}
+					]
+				}
+			}
+		},
+		{
+			"type": "Microsoft.App/jobs",
+			"apiVersion": "2026-07-01",
+			"name": "[format('audit-{0}', variables('jobs')[copyIndex()].task)]",
+			"location": "[parameters('location')]",
+			"copy": { "name": "auditJobs", "count": "[length(variables('jobs'))]" },
+			"dependsOn": ["[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity'))]", "jobOnTrail"],
+			"identity": {
+				"type": "UserAssigned",
+				"userAssignedIdentities": { "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity'))]": {} }
+			},
+			"properties": {
+				"environmentId": "[parameters('environmentId')]",
+				"configuration": {
+					"triggerType": "Schedule",
+					"scheduleTriggerConfig": { "cronExpression": "[variables('jobs')[copyIndex()].cron]", "parallelism": 1, "replicaCompletionCount": 1 },
+					"replicaTimeout": "[variables('jobs')[copyIndex()].timeout]",
+					"replicaRetryLimit": 1,
+					"secrets": [{ "name": "database-url", "value": "[parameters('databaseUrl')]" }]
+				},
+				"template": {
+					"containers": [
+						{
+							"name": "audit",
+							"image": "[parameters('jobImage')]",
+							"command": ["node"],
+							"args": ["packages/audit/job.ts", "[variables('jobs')[copyIndex()].task]"],
+							"env": [
+								{ "name": "DATABASE_URL", "secretRef": "database-url" },
+								{ "name": "AUDIT_ENTITY", "value": "[parameters('auditEntity')]" },
+								{ "name": "AUDIT_ACCOUNT_URL", "value": "[format('https://{0}.blob.core.windows.net', variables('audit'))]" },
+								{ "name": "TRANSCRIPTS_ACCOUNT_URL", "value": "[format('https://{0}.blob.core.windows.net', variables('transcripts'))]" },
+								{ "name": "AZURE_CLIENT_ID", "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')), '2023-01-31').clientId]" }
+							],
+							"resources": { "cpu": 0.25, "memory": "0.5Gi" }
 						}
 					]
 				}

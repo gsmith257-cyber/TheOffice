@@ -8,7 +8,8 @@ The trail's segments, the general chain's checkpoints, the monthly close archive
 | containers `accounting`, `general` | each under a container-level time-based retention policy of `accountingRetentionDays` and `generalRetentionDays`, the policy's `audit.accounting_retention_days` and `audit.general_retention_days`. Segments, checkpoints, close archives and `breaks/` markers. |
 | container `insights-activity-logs` | the Activity Log export's own container, under `generalRetentionDays`, with protected append writes on. See [why](#why-this-shape). |
 | storage account `transcripts<hash>` | version-level immutability with a default policy of `transcriptRetentionDays` on every version, and versioning on. Container `runs`. |
-| identity `audit-job` | the job's own user-assigned identity. The Container Apps job that runs `packages/audit/job.ts` uses it and nothing else does. |
+| identity `audit-job` | the job's own user-assigned identity. The Container Apps jobs that run `packages/audit/job.ts` use it and nothing else does. |
+| Container Apps jobs `audit-segments`, `audit-verify`, `audit-reconcile`, `audit-purge`, `audit-close` | one scheduled job per task in `environmentId`, each running `node packages/audit/job.ts <task>` from `jobImage` as `audit-job`. Segments runs every 15 minutes, `audit.segment_minutes`. The daily tasks run at 01:05, 02:05, 03:05 and 04:05 UTC, between segments runs, since a run that finds another holding the job's lock skips its turn. `AZURE_CLIENT_ID` names `audit-job` to the token endpoint, and `databaseUrl` is the jobs' `database-url` secret. |
 | role `TheOffice audit create-only` | blob read and `blobs/add/action`, which creates a new blob and cannot overwrite one. The job holds it on `accounting` and `general`; the runner holds it on `runs`. |
 | role `TheOffice audit transcript keeper` | read, delete, delete a version, and set or clear a legal hold, on `runs` only. The job holds it. It cannot write a transcript. |
 | Storage Blob Data Reader | the job on `insights-activity-logs`, and control on `runs` for a permitted, recorded read. |
@@ -18,7 +19,7 @@ The trail's segments, the general chain's checkpoints, the monthly close archive
 | log search alert `audit-chain-broken` | every 15 minutes, fires for each successful Put Blob of a `breaks/` blob in `accounting` or `general`. |
 | lock `audit-no-delete` | `CanNotDelete` on the resource group. |
 
-`packages/audit/infra.unit.test.ts` fails when a retention default leaves its policy key, when either custom role gains a write or a delete it should not have, or when the alert's query stops matching the marker the job writes.
+`packages/audit/infra.unit.test.ts` fails when a retention default leaves its policy key, when either custom role gains a write or a delete it should not have, when the alert's query stops matching the marker the job writes, or when a job's schedule leaves its policy key or its variables leave what `job.ts` reads.
 
 ## The owner's alert
 
@@ -33,16 +34,19 @@ From Microsoft Learn, read 11 December 2026:
 - [Put Blob, permissions](https://learn.microsoft.com/rest/api/storageservices/put-blob#authorization): `blobs/add/action` creates a new block blob, and `blobs/write` is needed to overwrite one. The create-only role has only the first.
 - [Set Blob Legal Hold, permissions](https://learn.microsoft.com/rest/api/storageservices/set-blob-legal-hold#authorization) names `containers/write`, while [the role assignment conditions reference](https://learn.microsoft.com/azure/storage/blobs/storage-auth-abac-attributes#azure-blob-storage-actions-and-suboperations) names `blobs/immutableStorage/runAsSuperUser/action` for writing a blob's legal hold. The keeper holds both, on `runs` only. The same reference names `blobs/deleteBlobVersion/action` for deleting a version.
 - [Diagnostic settings, destinations](https://learn.microsoft.com/azure/azure-monitor/data-collection/diagnostic-settings#destinations): immutable storage is a supported destination for logs.
+- [Microsoft.App jobs template reference](https://learn.microsoft.com/azure/templates/microsoft.app/jobs): 2026-07-01 is the latest stable api-version. A job needs `triggerType`, `replicaTimeout` in seconds and, for `Schedule`, `scheduleTriggerConfig.cronExpression`. `environmentId` is the environment's resource id.
+- [Jobs in Azure Container Apps](https://learn.microsoft.com/azure/container-apps/jobs#job-trigger-types): a schedule is a five-field cron, evaluated in UTC. [Advanced job configuration](https://learn.microsoft.com/azure/container-apps/jobs#advanced-job-configuration) asks for a retry limit of at least 1, for platform maintenance. `az containerapp job start` starts any job on demand.
+- [Managed identities in Azure Container Apps](https://learn.microsoft.com/azure/container-apps/managed-identity#connect-to-azure-services-in-app-code): without `client_id` the token endpoint asks for a system-assigned identity, so `job.ts` sends `AZURE_CLIENT_ID`.
 - The immutability references spec 17 cites, read 29 November 2026, hold the rest: a locked policy cannot be deleted or shortened, its blobs cannot be changed or deleted before their retention ends, and its account cannot be deleted.
 
 ## Operator steps
 
 A builder never runs these: they need a subscription. `dev` first, then production in PR-18.
 
-1. **Deploy.** In the audit resource group: `az deployment group create --resource-group <group> --template-file infra/audit/main.json --parameters ownerEmail=<owner address> runnerPrincipalId=<runner identity object id> controlPrincipalId=<control identity object id>`. In `dev` for the Live step, add `accountingRetentionDays=1 generalRetentionDays=1 transcriptRetentionDays=1`. Note the outputs.
+1. **Deploy.** In the audit resource group: `az deployment group create --resource-group <group> --template-file infra/audit/main.json --parameters ownerEmail=<owner address> runnerPrincipalId=<runner identity object id> controlPrincipalId=<control identity object id> environmentId=<Container Apps environment resource id> jobImage=<image> auditEntity=<entity id>`, and type `databaseUrl`, the `office_audit` connection string, when the CLI asks for it. In `dev` for the Live step, add `accountingRetentionDays=1 generalRetentionDays=1 transcriptRetentionDays=1`. Note the outputs.
 2. **See the Activity Log export.** Step 1 created the subscription's `audit-activity-log` diagnostic setting. Within the hour after the next Activity Log event, `insights-activity-logs` holds a `PT1H.json`.
 3. **Confirm the email.** The action group sends the owner a confirmation. The owner keeps it.
-4. **Wire the job.** Give the Container Apps job the `audit-job` identity, `AUDIT_ACCOUNT_URL` and `TRANSCRIPTS_ACCOUNT_URL` from the outputs, and `DATABASE_URL` for `office_audit`. Run `node packages/audit/job.ts segments` once and see `audit.segment_written` lines.
+4. **Run the job once.** Step 1 deployed the five jobs with their identity, schedule and variables. Start `audit-segments` by hand with `az containerapp job start --name audit-segments --resource-group <group>` and see `audit.segment_written` lines in its execution's logs. If the image is in a private registry, the environment needs pull access to it first: this template does not set a registry.
 5. **Lock, after testing.** Microsoft recommends locking within 24 hours of testing a policy. Locking cannot be undone: in `dev` at one day, the blobs and the account stay until a day after the last write. Lock each container's policy with `az storage container immutability-policy lock` (it takes the policy's etag from `az storage container immutability-policy show`), and the transcripts account's default with `az storage account update --immutability-state Locked`.
 
 ## Live step: record each refusal
