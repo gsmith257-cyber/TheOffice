@@ -3,8 +3,10 @@
 // exactly the plan's region and resources, with an expiry, and it is the only infrastructure permission a worker gets.
 import type { BusinessId, ChangePlanId, RoleId } from "../ids.ts";
 import { canonical, type Digest } from "../authority/digest.ts";
+import type { Blocker } from "../authority/hold.ts";
 import type { RoleTitle } from "../authority/kinds.ts";
 import type { Instant } from "../treasury/keys.ts";
+import type { RecheckResult } from "../treasury/treasury.ts";
 import type { Actor, Change, ChangePlan, PlannedResource, PlanState, ResourceId } from "./plan.ts";
 
 export type Scope = { region: string; resources: readonly PlannedResource[] };
@@ -60,21 +62,28 @@ export function changeRefusal(worker: RoleId, t: Target, grants: readonly InfraG
 	return grant ? { ok: true, grant } : { ok: false, reason: "change_not_planned" };
 }
 
-// The executor's boundary to the provider. A real applier calls Azure Resource Manager under the executor's identity;
-// tests pass a fake.
+// The executor's boundary to the provider. A real applier calls Azure Resource Manager under the executor's identity
+// (packages/executor/infra/applier.ts); tests pass a fake.
 export type ApplyCall = Target & { region: string; idempotency_key: string };
-export type Applied = { receipt: string; outcome: "succeeded" | "failed" };
+// Why control's check at the provider call stopped a change: authority.blockers and treasury's recheck again, on a plan
+// still delegated.
+export type Refused = { reason: "blocked"; blockers: Blocker[] } | { reason: "recheck_failed"; recheck: RecheckResult } | { reason: "no_delegation" };
+// That check. Null lets the call go.
+export type Recheck = () => Promise<Refused | null>;
+export type Applied = { receipt: string; outcome: "succeeded" | "failed" } | { outcome: "refused"; refused: Refused };
 export interface Applier {
-	apply(call: ApplyCall): Promise<Applied>;
+	// The applier runs `recheck` before each provider call that changes anything, and answers `refused` only when it
+	// sent nothing.
+	apply(call: ApplyCall, recheck: Recheck): Promise<Applied>;
 }
 
 export type ApplyResult = { ok: true; plan: ChangePlanId; grant: InfraGrant; applied: Applied } | { ok: false; reason: ChangeRefusal };
 
 // The one way to reach an applier: the change check first, so a change no grant covers never reaches the provider.
 // The idempotency key names the plan, the resource and the change, so a retry repeats the same operation.
-export async function applyChange(applier: Applier, worker: RoleId, t: Target, grants: readonly InfraGrant[], now: Instant): Promise<ApplyResult> {
+export async function applyChange(applier: Applier, worker: RoleId, t: Target, grants: readonly InfraGrant[], now: Instant, recheck: Recheck): Promise<ApplyResult> {
 	const c = changeRefusal(worker, t, grants, now);
 	if (!c.ok) return c;
-	const applied = await applier.apply({ ...t, region: c.grant.scope.region, idempotency_key: `${c.grant.plan}:${t.resource}:${t.change}` });
+	const applied = await applier.apply({ ...t, region: c.grant.scope.region, idempotency_key: `${c.grant.plan}:${t.resource}:${t.change}` }, recheck);
 	return { ok: true, plan: c.grant.plan, grant: c.grant, applied };
 }

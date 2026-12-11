@@ -76,6 +76,9 @@ const grant = (p: ChangePlan, by: Actor, over: Partial<InfraGrant> = {}): InfraG
 });
 const NOW = at("2026-12-03T12:00:00.000Z");
 
+// Control's check at the provider call, letting every call go: these tests are about the grant.
+const pass = async () => null;
+
 // A fake Azure Resource Manager: it records every call and keeps each resource's state.
 function fakeAzure(): Applier & { calls: ApplyCall[]; state: Map<ResourceId, string> } {
 	const calls: ApplyCall[] = [];
@@ -106,10 +109,10 @@ test("PR-09b Unit: a worker without a delegation cannot change a resource", asyn
 	const target = { resource: server, change: "start" as const, size: "Standard_B1ms" };
 	const azure = fakeAzure();
 	for (const grants of [[], [grant(p, ceo, { worker: stranger.role })], [grant(p, ceo, { expires_at: at("2026-12-03T11:30:00.000Z") })]]) {
-		assert.deepEqual(await applyChange(azure, worker.role, target, grants, NOW), { ok: false, reason: "no_delegation" });
+		assert.deepEqual(await applyChange(azure, worker.role, target, grants, NOW, pass), { ok: false, reason: "no_delegation" });
 	}
 	assert.equal(azure.calls.length, 0);
-	const done = await applyChange(azure, worker.role, target, [grant(p, ceo)], NOW);
+	const done = await applyChange(azure, worker.role, target, [grant(p, ceo)], NOW, pass);
 	assert.equal(done.ok && done.applied.outcome, "succeeded");
 	assert.equal(azure.calls.length, 1);
 });
@@ -118,7 +121,7 @@ test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not 
 	const p = plan({}, controller);
 	const azure = fakeAzure();
 	const g = [grant(p, ceo)];
-	assert.deepEqual(await applyChange(azure, worker.role, { resource: vault, change: "start", size: "Standard_B1ms" }, g, NOW), { ok: false, reason: "outside_plan" });
+	assert.deepEqual(await applyChange(azure, worker.role, { resource: vault, change: "start", size: "Standard_B1ms" }, g, NOW, pass), { ok: false, reason: "outside_plan" });
 	assert.deepEqual(changeRefusal(worker.role, { resource: server, change: "remove", size: "Standard_B1ms" }, g, NOW), { ok: false, reason: "change_not_planned" });
 	assert.deepEqual(changeRefusal(worker.role, { resource: server, change: "start", size: "Standard_D4s_v3" }, g, NOW), { ok: false, reason: "change_not_planned" });
 	assert.equal(azure.calls.length, 0);
@@ -191,14 +194,14 @@ test("PR-09b Result: a plan to start a database is approved, reserved, delegated
 	assert.equal(grantRefusal(p, state, { ...ceo, business: null }, worker, g, []), null);
 	step("delegate");
 	const azure = fakeAzure();
-	const result = await applyChange(azure, worker.role, { resource: server, change: "start", size: "Standard_B1ms" }, [g], NOW);
+	const result = await applyChange(azure, worker.role, { resource: server, change: "start", size: "Standard_B1ms" }, [g], NOW, pass);
 	assert.ok(result.ok);
 	step("apply");
 	assert.equal(state, "applied");
 	assert.equal(azure.state.get(server), "running");
 	assert.deepEqual(azure.calls, [{ resource: server, change: "start", size: "Standard_B1ms", region: "eastus2", idempotency_key: `${p.id}:${server}:start` }]);
 	// The board's record: the plan, the votes that approved it and the receipt of what applied.
-	assert.deepEqual({ plan: result.plan, receipt: result.applied.receipt }, { plan: p.id, receipt: "arm-op-1" });
+	assert.deepEqual({ plan: result.plan, applied: result.applied }, { plan: p.id, applied: { receipt: "arm-op-1", outcome: "succeeded" } });
 });
 
 test("G-55: the board approves with two of three, rejects when two cannot approve, and returns named fields", () => {

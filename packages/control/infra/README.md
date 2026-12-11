@@ -37,9 +37,8 @@ Builders hold no Azure credential and run no `az` command. The operator runs the
 
 ## Not here yet
 
-- The executor's Azure applier, and the executor's own check of the grant before it calls Azure, are PR-12h. `apply` takes an injected `Applier`. PR-12h's applier must run `authority.blockers` and treasury's recheck before every provider call, as `apply` does here, and never send a second call while an attempt has no result.
-- The executor's reconciliation, PR-12h, records the result of a call that never answered. Until it does, the change stays in flight and its plan keeps its cost, past the plan's expiry.
+- `apply` hands the injected `Applier` a check to run right before its provider call: `authority.blockers` and treasury's recheck again, on a plan still delegated. A change that check stops never went, so its attempt is withdrawn and a retry may call. The executor's applier (`packages/executor/infra/applier.ts`, PR-12h) runs it before each deployment's PUT. Wiring that applier into a running executor, and the executor's own check of the grant, are not built yet.
+- The executor's reconciliation records the result of a call that never answered. The applier's `lookup` finds a deployment's end by its name, which comes from the idempotency key; the job that runs it over attempts with no result is not built yet. Until it records a result, the change stays in flight and its plan keeps its cost, past the plan's expiry.
 - Azure's invoice import, PR-12h or later. Until then a hosting bank line goes to suspense and the Controller clears it by naming a reservation it covers (docs/spec/05-treasury.md#recurring-costs), one per clearing.
-- A hold placed between `apply`'s check and the applier's call does not stop that call. PR-12h's executor checks again at the provider call.
 - A board seat's vote, or the CEO's S1 approval, counts under the role's `infra` delegation when it is cast. A delegation revoked after the vote does not yet stop `apply`, and this is an open item.
 - The console's list of flagged reservations does not yet mark a plan's reservation that `change_attempted` keeps, since `office_console` cannot read `change_attempt`. Its Release button gets that refusal.

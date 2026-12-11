@@ -83,7 +83,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `change_vote` | `control` | nobody. A seat votes once per digest. |
 | `change_review` | `control` | nobody |
 | `infra_grant` | `control` | nobody. A plan is delegated once. |
-| `change_attempt` | `control`, committed before it calls the executor's applier for a resource | nobody |
+| `change_attempt` | `control`, committed before it calls the executor's applier for a resource | `control`, only `started_at` and `withdrawn_at`, so an attempt whose call the applier's check at the provider call stopped before it went is withdrawn, and a retry starts it again |
 | `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
 | `followup` | `control` | nobody |
 | `library_item` | `control` | nobody |

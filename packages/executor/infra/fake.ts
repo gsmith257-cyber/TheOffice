@@ -60,7 +60,26 @@ export class FakeAzure implements Transport {
 		if (vm) return this.compute(decodeURIComponent(vm[1]!), vm[2]!, r);
 		const job = /\/providers\/Microsoft\.App\/jobs\/([^/]+)\/(start|executions)$/.exec(r.path);
 		if (job) return this.job(decodeURIComponent(job[1]!).toLowerCase(), job[2]!, r);
+		const deployment = /\/providers\/Microsoft\.Resources\/deployments\/([^/]+)$/.exec(r.path);
+		if (deployment) return this.deployment(r.path, r);
 		throw new ArmError(404, "NotFound");
+	}
+
+	// A template deployment: a PUT is accepted at once and runs for deployMs, then ends as failDeployments says. A GET
+	// reads its provisioningState.
+	readonly deployments = new Map<string, { body: unknown; until: number; puts: number }>();
+	deployMs = 180_000;
+	failDeployments = false;
+	private deployment(id: string, r: Request): unknown {
+		const now = this.clock.now();
+		if (r.method === "PUT") {
+			const d = this.deployments.get(id);
+			this.deployments.set(id, { body: r.body, until: now + this.deployMs, puts: (d?.puts ?? 0) + 1 });
+			return { id, properties: { provisioningState: "Accepted" } };
+		}
+		const d = this.deployments.get(id);
+		if (r.method !== "GET" || !d) throw new ArmError(404, "DeploymentNotFound");
+		return { id, properties: { provisioningState: now < d.until ? "Running" : this.failDeployments ? "Failed" : "Succeeded" } };
 	}
 
 	private compute(name: string, rest: string, r: Request): unknown {

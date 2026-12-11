@@ -26,6 +26,7 @@ export function manifestOf(file: string): Manifest {
 
 export const COMPUTE = manifestOf("./compute.json");
 export const RELEASES = manifestOf("./releases.json");
+export const DEPLOYMENTS = manifestOf("./deployments.json");
 
 // The path parameters of an Azure resource id: `/subscriptions/{s}/resourcegroups/{g}/providers/{namespace}/{type}/{name}`.
 export function armParams(id: string, type: "microsoft.compute/virtualmachines" | "microsoft.app/jobs"): { subscription: string; group: string; name: string } {

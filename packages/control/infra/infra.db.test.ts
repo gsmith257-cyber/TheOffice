@@ -54,20 +54,33 @@ const monthly = (unit_cents: number) => ({ cost: { terms: { period: "month", uni
 const server = rid("Microsoft.DBforPostgreSQL/flexibleServers/office-pg");
 const vault = rid("Microsoft.KeyVault/vaults/office-kv");
 
-// A fake Azure Resource Manager: it records every call and keeps each resource's state.
+// A fake Azure Resource Manager: it records every call and keeps each resource's state. Like the executor's applier,
+// it runs the check it is handed before the call, and a refusal stops the call.
 function fakeAzure(outcome: "succeeded" | "failed" = "succeeded"): Applier & { calls: ApplyCall[]; state: Map<ResourceId, string> } {
 	const calls: ApplyCall[] = [];
 	const state = new Map<ResourceId, string>();
 	return {
 		calls,
 		state,
-		async apply(c) {
+		async apply(c, recheck) {
+			const refused = await recheck();
+			if (refused) return { outcome: "refused", refused };
 			calls.push(c);
 			if (outcome === "succeeded") state.set(c.resource, c.change === "start" || c.change === "create" ? "running" : c.change === "stop" ? "stopped" : c.change === "remove" ? "gone" : c.size);
 			return { receipt: `arm-op-${calls.length}`, outcome };
 		},
 	};
 }
+
+// An applier whose provider call, once the check at the call lets it go, takes long enough for `during` to run.
+const going = (during: () => Promise<unknown>, inner: Applier = fakeAzure()): Applier => ({
+	async apply(c, recheck) {
+		const refused = await recheck();
+		if (refused) return { outcome: "refused", refused };
+		await during();
+		return inner.apply(c, async () => null);
+	},
+});
 
 // One entity with a funded treasury at the opening vector's numbers (free cash $400; GM $20, director $60, CEO $100;
 // velocity cap $100 a day), one venture, a role per title, a venture worker and a platform worker, owner-signed spend
@@ -386,6 +399,29 @@ test("PR-09b B1: an owner stop or a hold over the plan stops its change before t
 	}
 });
 
+test("PR-12h: a hold or open suspense that comes after apply's checks stops the provider call at the applier's check, and the change is withdrawn, not in flight", async () => {
+	for (const [name, place, want] of [
+		["a treasury hold on the entity", (w: W) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller, at: hoursAfter(T1, 1) }), "blocked"],
+		["open suspense", (w: W) => treasury(s.control, w.entity).post({ type: "suspense.opened", id: `${w.entity}/line`, item: `${w.entity}/line`, amount: 900, owner: w.role.controller, deadline: hoursAfter(T1, 48), at: T1 } as never), "recheck_failed"],
+	] as const) {
+		const w = await world();
+		const { plan } = await delegated(w);
+		const azure = fakeAzure();
+		// It comes after apply found nothing to stop the change, and before the applier's call.
+		const late: Applier = {
+			async apply(c, recheck) {
+				await place(w);
+				return azure.apply(c, recheck);
+			},
+		};
+		const r = await w.x.apply({ worker: w.platformWorker, target: start, applier: late, at: hoursAfter(T1, 1) });
+		const withdrawn = (await s.admin.query("select withdrawn_at is not null as w from change_attempt where plan = $1", [plan])).rows.map((x) => x.w);
+		assert.deepEqual([reason(r), azure.calls.length, await resultsOf(plan), await w.stateOf(plan), withdrawn], [want, 0, 0, "delegated", [true]], name);
+		// A retry meets the same stop, not in_flight: no call of the change went.
+		assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 2) })), want, name);
+	}
+});
+
 // A venture plan delegated by its GM to its own worker until a day after T1. Its director approved the spend until
 // `until`.
 async function delegatedVenture(w: W, until: Instant = WEEK) {
@@ -599,12 +635,9 @@ test("PR-09b NS1: the daily run neither expires nor frees a plan while a change 
 	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
 	let during: unknown[] = [];
 	// The provider call straddles the plan's expiry: the daily run comes while Azure is still working.
-	const slow: Applier = {
-		async apply(c) {
-			during = [ok(await w.x.expire({ at: hoursAfter(T1, 5) })), await w.stateOf(plan), await reservationsOf(plan)];
-			return fakeAzure().apply(c);
-		},
-	};
+	const slow = going(async () => {
+		during = [ok(await w.x.expire({ at: hoursAfter(T1, 5) })), await w.stateOf(plan), await reservationsOf(plan)];
+	});
 	const done = ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: slow, at: hoursAfter(T1, 4) }));
 	assert.deepEqual(during, [[], "delegated", ["open", "open", "open"]]);
 	assert.deepEqual([done.state, await reservationsOf(plan)], ["applied", ["open", "open", "open"]]);
@@ -614,7 +647,8 @@ test("PR-09b NS1: a change whose call never answered keeps its plan's cost past 
 	const w = await world();
 	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
 	const lost: Applier = {
-		async apply() {
+		async apply(_, recheck) {
+			assert.equal(await recheck(), null);
 			throw new Error("Azure never answered");
 		},
 	};
@@ -643,13 +677,10 @@ test("PR-09b NS1: a plan that fails while another of its changes is in flight ke
 	const { plan } = await delegated(w, { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" });
 	let during: unknown[] = [];
 	// While Azure starts the server, the vault's create fails.
-	const slow: Applier = {
-		async apply(c) {
-			const vaultFailed = ok(await w.x.apply({ worker: w.platformWorker, target: { resource: vault, change: "create", size: "standard" }, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) }));
-			during = [vaultFailed.state, await reservationsOf(plan)];
-			return fakeAzure().apply(c);
-		},
-	};
+	const slow = going(async () => {
+		const vaultFailed = ok(await w.x.apply({ worker: w.platformWorker, target: { resource: vault, change: "create", size: "standard" }, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) }));
+		during = [vaultFailed.state, await reservationsOf(plan)];
+	});
 	const done = ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: slow, at: hoursAfter(T1, 1) }));
 	assert.deepEqual(during, ["failed", ["open", "open", "open"]]);
 	assert.deepEqual([done.outcome, done.state, await reservationsOf(plan)], ["succeeded", "failed", ["open", "open", "open"]]);
@@ -870,12 +901,9 @@ test("PR-09b SF1 (G-16): the owner cannot release by hand a plan's reservation o
 	assert.ok(id);
 	await flag(w);
 	let during: unknown = null;
-	const slow: Applier = {
-		async apply(c) {
-			during = reason(await w.a.releaseReservation({ reservation: id, owner: w.role.owner, at: hoursAfter(T1, 1) }));
-			return fakeAzure().apply(c);
-		},
-	};
+	const slow = going(async () => {
+		during = reason(await w.a.releaseReservation({ reservation: id, owner: w.role.owner, at: hoursAfter(T1, 1) }));
+	});
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: slow, at: hoursAfter(T1, 1) })).state, "applied");
 	assert.equal(during, "change_attempted");
 	assert.equal(reason(await w.a.releaseReservation({ reservation: id, owner: w.role.owner, at: hoursAfter(T1, 2) })), "change_attempted");
@@ -887,12 +915,9 @@ test("PR-09b SF2 (G-16): no second provider call goes while a change's first cal
 	await delegated(w);
 	const azure = fakeAzure();
 	let second: unknown = null;
-	const slow: Applier = {
-		async apply(c) {
-			second = reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 1) }));
-			return azure.apply(c);
-		},
-	};
+	const slow = going(async () => {
+		second = reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 1) }));
+	}, azure);
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: slow, at: hoursAfter(T1, 1) })).state, "applied");
 	assert.deepEqual([second, azure.calls.length], ["in_flight", 1]);
 	// A call that never answered, then a retry after control restarted.

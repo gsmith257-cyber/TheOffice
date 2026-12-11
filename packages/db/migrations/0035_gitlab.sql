@@ -8,4 +8,8 @@ insert into capability_operation values
 	('gitlab', 'projects.create'), ('gitlab', 'projects.archive'), ('gitlab', 'tokens.create'), ('gitlab', 'tokens.revoke'),
 	('gitlab', 'runners.create'), ('gitlab', 'runners.delete');
 
+-- The executor's applier checks again at the provider call (packages/control/infra/README.md). A change that check
+-- stopped before any call went is withdrawn, so it is no longer in flight, and a retry starts the same row again.
+alter table change_attempt add column withdrawn_at timestamptz(3);
+
 reset role;
