@@ -8,7 +8,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 
 const [port, socket, pid] = process.argv.slice(2);
-if (port === "block") setInterval(() => {}, 1 << 30);
+// Block mode waits for at most a minute, then exits 3, so a missing wall-clock stop fails the test that runs it.
+if (port === "block") setTimeout(() => process.exit(3), 60_000);
 else {
 	const code = (e: unknown) => ((e as { code?: string }).code ?? String(e));
 	const attempt = (f: () => void): string => {

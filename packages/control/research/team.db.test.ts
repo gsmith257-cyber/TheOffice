@@ -309,6 +309,11 @@ test("G-65: a run is submitted with a fresh seed and the policy's runs and cap, 
 	assert.deepEqual(await row(base.run), { variant: { kind: "base" }, rerun_of: null, seed: String(base.seed), runs: 20_000, cpu_seconds_max: 60, holdbacks, state: "submitted", submitted_by: x.t.sims.role });
 	const rerun = ok(await submit({ kind: "rerun", of: base.run }));
 	assert.deepEqual(await row(rerun.run), { ...(await row(base.run)), rerun_of: base.run });
+	// A rerun keeps the base run's seed and holdbacks whatever the call carries: a seed of its own, or the holdback
+	// policy in force now.
+	const later = { ...holdbacks, dispute_share_bps: holdbacks.dispute_share_bps + 500 };
+	const pinned = ok(await submitSimulation(s.control, x.t.sims, operating, later, { idea, model, kind: "rerun", of: base.run, seed: (base.seed + 1) % 4_294_967_296 } as never, T0));
+	assert.deepEqual(await row(pinned.run), { ...(await row(base.run)), rerun_of: base.run });
 	const low = ok(await submit({ kind: "sensitivity", base: base.run, assumption: "cac_cents", at: "low" }));
 	assert.deepEqual((await row(low.run)).variant, { kind: "sensitivity", assumption: "cac_cents", at: "low" });
 	assert.equal(low.seed, base.seed);

@@ -6,7 +6,7 @@
 //   node --test packages/runner/simulation/simulation.unit.test.ts
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
@@ -124,6 +124,39 @@ test("Unit: a run past its CPU cap is stopped by the kernel and reported cpu_cap
 	const out = await runSandboxed({ ...EXAMPLE, runs: 100_000_000, holdbacks: H }, 1);
 	assert.deepEqual(out.ok ? out : { ok: out.ok, failure: out.failure }, { ok: false, failure: "cpu_cap" });
 	assert.ok(Date.now() - started < 12_000, `${Date.now() - started} ms`);
+});
+
+test("the CPU cap is the run's own: about 2 CPU seconds of work stops at a cap of 1 and finishes at a cap of 3", async () => {
+	// 2,500,000 runs of the example take about 1.8 CPU seconds here, whatever the machine's load.
+	const x: Inputs = { ...EXAMPLE, runs: 2_500_000, holdbacks: null };
+	const tight = await runSandboxed(x, 1);
+	assert.deepEqual(tight.ok ? tight : { ok: tight.ok, failure: tight.failure }, { ok: false, failure: "cpu_cap" });
+	const room = await runSandboxed(x, 3);
+	assert.ok(room.ok, JSON.stringify(room));
+	assert.ok(room.cpu_ms > 1_000 && room.cpu_ms < 3_000, `${room.cpu_ms} ms`);
+});
+
+test("Unit: a run that waits without using CPU is stopped at the wall-clock backstop, and nothing of it is left running", { timeout: 90_000 }, async () => {
+	// The probe's block mode waits for at most a minute, so a missing backstop fails this test rather than hanging it.
+	const mark = `wall-${process.pid}-${Date.now()}`;
+	const started = Date.now();
+	const out = await sandboxed("probe.ts", ["block", mark], "", 1);
+	assert.deepEqual(out.ok ? out : { ok: out.ok, failure: out.failure }, { ok: false, failure: "wall_cap" });
+	// Twice the cap plus 10 seconds: 12 seconds for a cap of 1.
+	assert.ok(Date.now() - started >= 12_000 && Date.now() - started < 20_000, `${Date.now() - started} ms`);
+	// The kernel kills the process-id namespace once unshare is stopped, so no process with the mark remains.
+	const left = () =>
+		readdirSync("/proc")
+			.filter((p) => /^\d+$/.test(p))
+			.filter((p) => {
+				try {
+					return readFileSync(`/proc/${p}/cmdline`, "utf8").includes(mark);
+				} catch {
+					return false;
+				}
+			});
+	for (let i = 0; i < 20 && left().length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.deepEqual(left(), []);
 });
 
 test("the sandbox closes the network, Unix sockets under /tmp, other processes, node:sqlite, file writes, reads outside its folder and child processes, and passes no environment", async () => {
