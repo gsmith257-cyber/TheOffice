@@ -112,6 +112,25 @@ test("reconcile reads the executor's last window up to its end, and reports a ga
 	}
 });
 
+test("a connector the executor read and that is no longer live reports a gap only while its last read is inside the reconcile window", async () => {
+	const exec = new pg.Pool({ connectionString: s.url("office_executor"), max: 1 });
+	exec.on("error", () => {});
+	try {
+		const T = Date.parse("2026-12-20T06:00:00.000Z");
+		const at = (h: number) => new Date(T + h * 3_600_000).toISOString();
+		await exec.query("select append_event($1, 'effects.read', $2, null, (select id from policy_version where entity = $2), $3)", [
+			newId("event"),
+			s.entity,
+			{ connector: "con_retired", provider: "probe", since: at(-72), until: at(0), effects: [] },
+		]);
+		const lines = async (hours: number) => ((await within("reconcile", new Date(T + hours * 3_600_000))) as { type: string; connector?: string }[]).filter((o) => o.connector === "con_retired").map((o) => o.type);
+		assert.deepEqual(await lines(47), ["audit.feed_gap"], "its reads stopped while the window still holds the last one");
+		assert.deepEqual(await lines(49), [], "two reconcile intervals after its last read, it is no longer reconciled");
+	} finally {
+		await exec.end();
+	}
+});
+
 test("reconcile reports a gap for a live connector the executor has never read, and none for one not live", async () => {
 	const business = newId("business");
 	const [live, proposed, elsewhere] = [newId("connector"), newId("connector"), newId("connector")];

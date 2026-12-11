@@ -48,13 +48,14 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 				case "reconcile": {
 					const since = new Date(deps.now.getTime() - 2 * deps.policy.reconcile_interval_hours * 3_600_000);
 					// Each launch connector answers what its feed lacks. Every live connector of the entity, and every connector
-					// the executor has read a window of, is matched from those reads, and one never read, or whose reads stopped,
-					// answers a gap.
+					// with a read that ends inside this run's window, is matched from those reads, and one never read, or whose
+					// reads stopped, answers a gap. A connector taken out of service stops being reconciled once its last read
+					// leaves the window.
 					const read = (
 						await deps.db.query(
 							`select c.id as c from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live'
-							union select payload ->> 'connector' from event where type = 'effects.read' order by 1`,
-							[deps.entity],
+							union select payload ->> 'connector' from event where type = 'effects.read' and (payload ->> 'until')::timestamptz > $2 order by 1`,
+							[deps.entity, since.toISOString()],
 						)
 					).rows.map((r) => storedFeed(deps.db, String(r.c), deps.policy.reconcile_interval_hours));
 					const r = await reconcile(ctx, [...Object.keys(LAUNCH_GAPS).map(gapFeed), ...read], since, deps.now);
