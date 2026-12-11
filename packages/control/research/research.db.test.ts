@@ -503,7 +503,7 @@ test("the database holds one research business per entity and keeps it out of th
 	const c = await s.admin.connect();
 	try {
 		await c.query("begin");
-		await c.query("insert into venture_transition (business, from_state, event, to_state, decided_by, at) values ($1, 'incubating', 'launched', 'operating', $2, now())", [research.id, lead.role]);
+		await c.query("insert into venture_transition (business, from_state, event, to_state, decided_by, verified_by, at) values ($1, 'incubating', 'launched', 'operating', $2, (select id from role where id <> $2 limit 1), now())", [research.id, lead.role]);
 		await assert.rejects(c.query("update business set state = 'operating' where id = $1", [research.id]), { code: "23514", constraint: "business_research_not_venture" });
 	} finally {
 		await c.query("rollback");

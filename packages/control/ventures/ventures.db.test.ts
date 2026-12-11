@@ -94,11 +94,11 @@ test("PR-15b Result: a fixture venture moves to watch only from a trigger event"
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "watch_triggered", by: dir, at: ago(1) }), { ok: false, reason: "not_decider" });
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "watch_triggered", by: roles.ceo!, at: ago(1) }), { ok: false, reason: "not_decider" });
 	await assert.rejects(s.control.query("update business set state = 'watch' where id = $1", [biz]), { code: "23514", message: /only with its transition record/ });
-	// A forged transition with an evaluation that did not say watch is refused too.
-	await s.admin.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows) values ($1, $2, 'none', null, '[]')", [biz, ago(2)]);
+	// A forged transition with an evaluation of its own transaction that did not say watch is refused too.
 	const c = await s.control.connect();
 	try {
 		await c.query("begin");
+		await c.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows) values ($1, $2, 'none', null, '[]')", [biz, ago(2)]);
 		await c.query("insert into venture_transition (business, from_state, event, to_state, evaluated_at, at) values ($1, 'operating', 'watch_triggered', 'watch', $2, $2)", [biz, ago(2)]);
 		await assert.rejects(c.query("update business set state = 'watch' where id = $1", [biz]), { code: "23514", message: /only from a watch evaluation \(G-42\)/ });
 	} finally {
