@@ -67,9 +67,9 @@ export async function caseOf(s: Scratch, card: string): Promise<string> {
 }
 
 // Compliance's review of a pattern card through the compliance module. No reviewed case playbook decides a pattern card,
-// so Compliance refers its case to counsel and the owner records counsel's decision. A decided case is reopened first,
-// and with no outcome the case is left referred.
-export async function review(s: Scratch, t: Team, card: string, outcome: Outcome | null, at: Instant): Promise<string> {
+// so Compliance refers its case to counsel and the owner records counsel's decision, with any conditions given. A
+// decided case is reopened first, and with no outcome the case is left referred.
+export async function review(s: Scratch, t: Team, card: string, outcome: Outcome | null, at: Instant, conditions: string[] = []): Promise<string> {
 	const id = await caseOf(s, card);
 	const cx = { ...t.compliance, tz: "UTC" };
 	await caseTx(s.control, async (c) => {
@@ -78,7 +78,7 @@ export async function review(s: Scratch, t: Team, card: string, outcome: Outcome
 		if (state !== "referred") await referCase(c, cx, id, { to: "counsel", reason: "whether the card copies any expression" }, at);
 	});
 	const human = { by: "counsel" as const, name: "counsel of record", decided_on: at.slice(0, 10) };
-	if (outcome) await caseTx(s.control, (c) => decideCase(c, { ...t.owner, tz: "UTC" }, id, { outcome, conditions: [], review_on: "2027-06-01", human }, at));
+	if (outcome) await caseTx(s.control, (c) => decideCase(c, { ...t.owner, tz: "UTC" }, id, { outcome, conditions, review_on: "2027-06-01", human }, at));
 	return id;
 }
 

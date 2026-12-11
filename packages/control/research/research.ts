@@ -157,8 +157,9 @@ async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promi
 
 // G-64: each of the idea's pattern cards reviewed in a decided compliance case on the entity's research business that
 // does not block it. A card merges into an idea at any live stage, so every forward move out of Screen or later checks
-// it, and so does every registration.
-async function patternCardsReviewed(c: Db, idea: IdeaId): Promise<void> {
+// it, and so does every registration. It returns those decisions' conditions, which a move records. Code does not
+// check that they are met.
+async function patternCardsReviewed(c: Db, idea: IdeaId): Promise<string[]> {
 	const unreviewed = await c.query(
 		`select p.id from pattern_card p where p.idea = $1 and not exists (
 			select from compliance_case k join business b on b.id = k.business join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id
@@ -168,6 +169,13 @@ async function patternCardsReviewed(c: Db, idea: IdeaId): Promise<void> {
 		[idea],
 	);
 	if (unreviewed.rows[0]) throw new Refusal("pattern_card_unreviewed", unreviewed.rows[0].id);
+	const decided = await c.query(
+		`select d.payload -> 'conditions' as conditions from pattern_card p join event o on o.type = 'case.opened' and o.payload ->> 'pattern_card' = p.id
+		cross join lateral (select e.payload from event e where e.type = 'case.decided' and e.payload ->> 'case' = o.payload ->> 'case' order by e.seq desc limit 1) d
+		where p.idea = $1 order by p.id`,
+		[idea],
+	);
+	return decided.rows.flatMap((r) => r.conditions ?? []);
 }
 
 // The test a model record proposes (task-types/research/model_record.json). It is the one source for the test: the
@@ -244,10 +252,10 @@ export async function move(c: Db, ctx: Ctx, policy: ResearchPolicy, idea: IdeaRo
 	const forward = LIVE.indexOf(to as Stage) > LIVE.indexOf(idea.stage);
 	if (forward) await notAuthor(c, ctx, idea.id);
 	await m.guard(c, policy, idea);
-	if (forward && idea.stage !== "source") await patternCardsReviewed(c, idea.id);
+	const conditions = forward && idea.stage !== "source" ? await patternCardsReviewed(c, idea.id) : [];
 	if (m.wip) await room(c, ctx.entity, m.wip, policy);
 	await c.query("update idea set stage = $2, archived_reason = $3 where id = $1", [idea.id, to, to === "archived" ? reason : null]);
-	await append(c, ctx, "idea.moved", null, { idea: idea.id, from: idea.stage, to, reason });
+	await append(c, ctx, "idea.moved", null, { idea: idea.id, from: idea.stage, to, reason, ...(conditions.length ? { conditions } : {}) });
 }
 
 export type Imported = { idea: IdeaId; forecast: ForecastId; stage: Stage; created: boolean };

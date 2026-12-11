@@ -214,9 +214,13 @@ test("G-40: a card idea leaves Screen with an evidence pack in no excluded categ
 	// A case reopened after an allow, as at its review date, is under review again.
 	await caseTx(s.control, (c) => reopenCase(c, { ...x.t.compliance, tz: "UTC" }, k, "review_date", T0));
 	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
-	await review(s, x.t, pattern_card, "allow", T0);
+	// Decided allow with conditions, it lets the idea out, and the move records the conditions. Code does not check
+	// that they are met.
+	await review(s, x.t, pattern_card, "allow_with_conditions", T0, ["the offer page names no competitor"]);
 	ok(await out());
 	assert.equal(await stageOf(idea), "model");
+	const moved = await s.admin.query("select payload -> 'conditions' as conditions from event where type = 'idea.moved' and payload ->> 'idea' = $1 and payload ->> 'to' = 'model'", [idea]);
+	assert.deepEqual(moved.rows, [{ conditions: ["the offer page names no competitor"] }]);
 	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "late" }, T0), refusal("wrong_stage", "model"));
 });
 
