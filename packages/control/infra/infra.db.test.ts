@@ -996,6 +996,23 @@ test("PR-09b SF2 (G-16): on a plan of two resources, one resource's result does 
 	assert.deepEqual([retry.calls.length, await resultsOf(plan), await w.stateOf(plan)], [0, 1, "delegated"]);
 });
 
+// SF10: the check at the provider call reads the plan's state at the call. One resource's failed result fails the plan
+// while the other's call waits, so that call is refused, sends nothing, and its attempt is withdrawn.
+test("PR-12h: a plan another resource's failure took out of delegated after apply's checks is refused at the provider call, and nothing is sent", async () => {
+	const w = await world();
+	const { plan } = await delegated(w, two);
+	const azure = fakeAzure();
+	const late: Applier = {
+		async apply(c, recheck) {
+			assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: vaultCreate, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) })).state, "failed");
+			return azure.apply(c, recheck);
+		},
+	};
+	const r = await w.x.apply({ worker: w.platformWorker, target: start, applier: late, at: hoursAfter(T1, 1) });
+	const withdrawn = (await s.admin.query("select withdrawn_at is not null as w from change_attempt where plan = $1 and resource = $2", [plan, server])).rows.map((x) => x.w);
+	assert.deepEqual([reason(r), azure.calls.length, await w.stateOf(plan), withdrawn], ["no_delegation", 0, "failed", [true]]);
+});
+
 test("PR-09b SF2 (G-16): a resource whose change succeeded is not called again while its plan waits for its other resources", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, two);

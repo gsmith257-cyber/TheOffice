@@ -78,6 +78,11 @@ test("CI work keeps the tool up while no lease is held", async () => {
 	w.clock.advance(31 * 60_000);
 	await w.tool.tick();
 	assert.equal(w.tool.state(), "running", "a pending or running CI job counts as work");
+	for (let i = 0; i < 3; i++) {
+		w.clock.advance(60_000);
+		await w.tool.tick();
+	}
+	assert.deepEqual(ops(w), ["start"], "under CI work no minute's check stops the tool or backs it up");
 	busy = false;
 	await w.tool.tick();
 	assert.equal(w.tool.state(), "deallocated", "with no CI work seen, idle means idle");
@@ -153,6 +158,30 @@ test("a VM that never sits idle is backed up once its last backup is 24 hours ol
 	const at = w.recorded[0]!.at;
 	assert.ok(at >= up + 24 * H && at < up + 24 * H + 20 * 60_000, "the first idle moment once the last backup, here the start, is 24 hours old");
 	assert.equal(w.tool.state(), "running");
+});
+
+// SF10: CI jobs write to GitLab (job logs, artifacts, pipeline state), so CI work since the last backup is work the stop
+// backs up, as a lease is.
+test("CI work alone since the last backup is backed up before the stop", async () => {
+	let busy = false;
+	const w = world({ idleMinutes: 30, busy: () => busy });
+	await w.tool.use("sandbox-a", async () => undefined);
+	// Work every 20 minutes until the day's backup runs at an idle moment, which leaves nothing unsaved.
+	while (!w.recorded.length) {
+		w.clock.advance(20 * 60_000);
+		await w.tool.use("sandbox-a", async () => undefined);
+		await w.tool.tick();
+	}
+	assert.deepEqual(triggers(w), ["idle:ok"]);
+	busy = true;
+	for (let i = 0; i < 4; i++) {
+		w.clock.advance(10 * 60_000);
+		await w.tool.tick();
+	}
+	busy = false;
+	await w.tool.tick();
+	assert.equal(w.tool.state(), "deallocated");
+	assert.deepEqual(triggers(w), ["idle:ok", "stop:ok"], "the CI work is backed up before the VM deallocates");
 });
 
 test("a VM whose work never pauses is backed up under the work once the idle minutes pass after the 24 hours", async () => {
