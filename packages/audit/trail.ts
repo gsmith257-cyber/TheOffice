@@ -1,0 +1,192 @@
+// The audit job's work on the trail (docs/spec/17-audit-and-transcripts.md#how-the-trail-resists-tampering, G-69):
+// segments, verification against them, and the general chain's purge. It runs as office_audit, which reads `event` and
+// appends only its own event types.
+import pg from "pg";
+import { newId } from "../core/ids.ts";
+import { type Break, canonical, type Checkpoint, type Event, ORIGIN, type Segment } from "../../spec/audit/chain.ts";
+import { type BlobStore, type Container, Refused, sha256 } from "./store.ts";
+import { type LogSource, type SegmentSource, verifyChain } from "./verify.ts";
+
+export const CHAINS = ["accounting", "general"] as const;
+export type Chain = (typeof CHAINS)[number];
+
+export type Ctx = { db: pg.Pool; store: BlobStore; entity: string };
+
+const pad = (n: number) => String(n).padStart(12, "0");
+export const segmentName = (chain: Chain, from: number, to: number) => `segments/${chain}/${pad(from)}-${pad(to)}.json`;
+export const checkpointName = (seq: number) => `checkpoints/general/${pad(seq)}.json`;
+// Each chain's segments go to its own container; the general chain's checkpoints go to the accounting container.
+const containerOf = (chain: Chain): Container => chain;
+
+type Queryable = pg.Pool | pg.PoolClient;
+
+// Append one of the audit job's own events, under the entity's latest policy version.
+export async function append(db: Queryable, entity: string, type: string, payload: unknown, externalRef: string | null = null): Promise<number> {
+	const r = await db.query(
+		"select (append_event($1, $2, $3, null, (select id from policy_version where entity = $3 order by version desc limit 1), $4, null, null, null, $5)).seq",
+		[newId("event"), type, entity, JSON.stringify(payload), externalRef],
+	);
+	return Number(r.rows[0].seq);
+}
+
+const COLUMNS = `id, chain, seq, type, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at, entity, business, actor, correlation,
+	causation, policy_version, external_ref, payload, prev_hash, hash`;
+// A stored row as the model's Event. The job hashes what it reads itself, so it trusts no database function.
+const eventOf = (r: Record<string, unknown>): Event => ({ ...(r as Event), seq: Number(r.seq) });
+
+// A chain's retained log in one snapshot: pages in seq order, and positions from the checkpoint, in cached chunks.
+export function dbLog(c: pg.PoolClient, chain: Chain, start: Checkpoint, page = 10_000): LogSource {
+	let chunk: { from: number; rows: Event[] } = { from: 0, rows: [] };
+	return {
+		async *pages() {
+			let after = 0;
+			for (;;) {
+				const r = await c.query(`select ${COLUMNS} from event where chain = $1 and seq > $2 order by seq limit $3`, [chain, after, page]);
+				if (!r.rows.length) return;
+				const rows = r.rows.map(eventOf);
+				after = rows[rows.length - 1]!.seq;
+				yield rows;
+			}
+		},
+		async slice(from, to) {
+			if (from < chunk.from || to > chunk.from + chunk.rows.length) {
+				const want = Math.max(to - from, page * 2);
+				const r = await c.query(`select ${COLUMNS} from event where chain = $1 and seq > $2 and seq <= $3 order by seq`, [chain, start.seq + from, start.seq + from + want]);
+				chunk = { from, rows: r.rows.map(eventOf) };
+			}
+			return chunk.rows.slice(from - chunk.from, to - chunk.from);
+		},
+	};
+}
+
+export function storedSegments(store: BlobStore, chain: Chain): SegmentSource {
+	return {
+		async list() {
+			return (await store.list(containerOf(chain), `segments/${chain}/`)).map((b) => ({ name: b.name, to_seq: Number(/-(\d{12})\.json$/.exec(b.name)?.[1] ?? -1) }));
+		},
+		async read(ref) {
+			const body = await store.get(containerOf(chain), ref.name);
+			if (!body) throw new Error(`${ref.name} is listed and cannot be read`);
+			return JSON.parse(body.toString("utf8")) as Segment;
+		},
+	};
+}
+
+// The checkpoint the retained general chain hangs from, as the accounting container holds it: the latest one written.
+export async function anchoredCheckpoint(store: BlobStore): Promise<Checkpoint> {
+	const all = await store.list("accounting", "checkpoints/general/");
+	const latest = all[all.length - 1];
+	if (!latest) return ORIGIN;
+	const c = JSON.parse((await store.get("accounting", latest.name))!.toString("utf8"));
+	return { seq: c.seq, hash: c.hash };
+}
+
+// Create a blob, or find the same bytes already there from an earlier run that stopped before it recorded the write.
+async function createOnce(store: BlobStore, c: Container, name: string, body: Buffer): Promise<void> {
+	try {
+		await store.create(c, name, body);
+	} catch (e) {
+		if (!(e instanceof Refused && e.code === "exists")) throw e;
+		const there = await store.get(c, name);
+		if (!there || !there.equals(body)) throw new Error(`${c}/${name} exists with other content`);
+	}
+}
+
+// Anchor every event after the chain's last segment, up to the head, as one segment. The last segment comes from the
+// job's own `audit.segment_written` events; a blob a stopped run wrote and did not record is found by its first seq.
+export async function writeSegments(ctx: Ctx): Promise<{ chain: Chain; from_seq: number; to_seq: number }[]> {
+	const out = [];
+	for (const chain of CHAINS) {
+		const c = await ctx.db.connect();
+		try {
+			await c.query("begin isolation level repeatable read read only");
+			const recorded = await c.query(
+				"select (payload ->> 'to_seq')::bigint as to_seq from event where chain = 'general' and type = 'audit.segment_written' and payload ->> 'chain' = $1 order by seq desc limit 1",
+				[chain],
+			);
+			const floor = chain === "general" ? (await anchoredCheckpoint(ctx.store)).seq : 0;
+			let from = Math.max(Number(recorded.rows[0]?.to_seq ?? 0), floor) + 1;
+			const unrecorded = (await ctx.store.list(containerOf(chain), `segments/${chain}/${pad(from)}-`))[0];
+			let events: Event[];
+			let name: string;
+			let body: Buffer;
+			if (unrecorded) {
+				name = unrecorded.name;
+				body = (await ctx.store.get(containerOf(chain), name))!;
+				events = (JSON.parse(body.toString("utf8")) as Segment).events;
+			} else {
+				events = (await c.query(`select ${COLUMNS} from event where chain = $1 and seq >= $2 order by seq`, [chain, from])).rows.map(eventOf);
+				if (!events.length) {
+					await c.query("commit");
+					continue;
+				}
+				from = events[0]!.seq;
+				const to = events[events.length - 1]!;
+				name = segmentName(chain, from, to.seq);
+				body = Buffer.from(canonical({ from_seq: from, to_seq: to.seq, head_hash: to.hash, events }));
+			}
+			await c.query("commit");
+			await createOnce(ctx.store, containerOf(chain), name, body);
+			const head = events[events.length - 1]!;
+			await append(ctx.db, ctx.entity, "audit.segment_written", { chain, from_seq: events[0]!.seq, to_seq: head.seq, head_hash: head.hash, blob: name, sha256: sha256(body) });
+			out.push({ chain, from_seq: events[0]!.seq, to_seq: head.seq });
+		} catch (e) {
+			await c.query("rollback").catch(() => {});
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
+	return out;
+}
+
+export type Verdict = { chain: Chain; break: Break | null; head_seq: number; checkpoint_seq: number };
+
+// Verify each chain against its segments in one snapshot, from the anchored checkpoint, and record the verdict:
+// `audit.verified`, or `audit.chain_broken` with the model's reason and seq. A checkpoint the database stores that
+// differs from the anchored one is a break at that checkpoint.
+export async function verifyAll(ctx: Ctx): Promise<Verdict[]> {
+	const out: Verdict[] = [];
+	for (const chain of CHAINS) {
+		const start = chain === "general" ? await anchoredCheckpoint(ctx.store) : ORIGIN;
+		const c = await ctx.db.connect();
+		let verdict: Verdict;
+		try {
+			await c.query("begin isolation level repeatable read read only");
+			const stored = (await c.query("select seq, hash from chain_checkpoint where chain = $1 order by seq desc limit 1", [chain])).rows[0];
+			const head = Number((await c.query("select coalesce(max(seq), 0) as seq from event where chain = $1", [chain])).rows[0].seq);
+			const differs = (stored ? Number(stored.seq) : 0) !== start.seq || (stored?.hash ?? ORIGIN.hash) !== start.hash;
+			const br: Break | null = differs ? { seq: Math.max(start.seq, Number(stored?.seq ?? 0)), reason: "checkpoint_mismatch" } : await verifyChain(dbLog(c, chain, start), storedSegments(ctx.store, chain), start);
+			await c.query("commit");
+			verdict = { chain, break: br, head_seq: head, checkpoint_seq: start.seq };
+		} catch (e) {
+			await c.query("rollback").catch(() => {});
+			throw e;
+		} finally {
+			c.release();
+		}
+		if (verdict.break) await append(ctx.db, ctx.entity, "audit.chain_broken", { chain, seq: verdict.break.seq, reason: verdict.break.reason });
+		else await append(ctx.db, ctx.entity, "audit.verified", { chain, head_seq: verdict.head_seq, checkpoint_seq: verdict.checkpoint_seq });
+		out.push(verdict);
+	}
+	return out;
+}
+
+// Purge the general chain up to the end of the newest segment past `retentionDays`: write its head as the checkpoint to
+// the accounting container, then delete its events through purge_general_events(), which stores the same checkpoint.
+export async function purgeGeneral(ctx: Ctx, retentionDays: number, now: Date): Promise<{ seq: number; deleted: number } | null> {
+	const done = (await anchoredCheckpoint(ctx.store)).seq;
+	const cutoff = now.getTime() - retentionDays * 86_400_000;
+	const due = (await ctx.store.list("general", "segments/general/")).filter((b) => Date.parse(b.created_at) <= cutoff);
+	const last = due[due.length - 1];
+	if (!last) return null;
+	const seg = JSON.parse((await ctx.store.get("general", last.name))!.toString("utf8")) as Segment;
+	if (seg.to_seq <= done) {
+		// The checkpoint is written; a run that stopped before the database purge finishes it now.
+		const stored = Number((await ctx.db.query("select coalesce(max(seq), 0) as seq from chain_checkpoint where chain = 'general'")).rows[0].seq);
+		if (stored >= done) return null;
+	} else await createOnce(ctx.store, "accounting", checkpointName(seg.to_seq), Buffer.from(canonical({ chain: "general", seq: seg.to_seq, hash: seg.head_hash })));
+	const cp = await anchoredCheckpoint(ctx.store);
+	const r = await ctx.db.query("select purge_general_events($1, $2) as n", [cp.seq, cp.hash]);
+	return { seq: cp.seq, deleted: Number(r.rows[0].n) };
+}

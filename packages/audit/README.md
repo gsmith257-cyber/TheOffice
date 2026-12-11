@@ -1,0 +1,46 @@
+# Audit job
+
+`@theoffice/audit` is the audit job of [audit and transcripts](../../docs/spec/17-audit-and-transcripts.md), build plan [PR-09c](../../docs/spec/13-build-plan.md#pr-09c-audit-job-and-transcript-store). It runs as `office_audit` and its own managed identity, and [`infra/audit/`](../../infra/audit/README.md) deploys it. It never goes through `control`.
+
+| File | Does |
+|---|---|
+| `job.ts` | the entry: `node packages/audit/job.ts segments\|verify\|reconcile\|purge`, one scheduled run each, under one advisory lock. It prints a JSON line per outcome; `audit.chain_broken` is the line the job's alert rule matches. |
+| `trail.ts` | segments, verification and the general chain's purge |
+| `verify.ts` | `spec/audit/chain.ts`'s `verify`, read in pages from the database and the store |
+| `store.ts` | the storage port, `fileStore` (the fake that enforces the immutability policy) and `azureStore` (Blob REST, proven only by the Live step) |
+| `transcripts.ts` | the runner's create-only transcript store, legal holds, the daily purge, and the only read, which records `transcript.viewed` first |
+| `reconcile.ts` | provider reconciliation over each connector's effects feed, and what each launch feed lacks |
+
+## Records
+
+| Record | Where | Written |
+|---|---|---|
+| segment | `segments/<chain>/<from>-<to>.json` (12-digit seqs) in the chain's container: the canonical JSON of `{ from_seq, to_seq, head_hash, events }` | every `audit.segment_minutes`: every event after the chain's last segment, up to its head. `audit.segment_written` records it. A run that stopped after the blob and before the record finds the blob by its first seq and records it. |
+| checkpoint | `checkpoints/general/<seq>.json` in the accounting container: `{ chain, seq, hash }`, the head of the last purged general segment | by the purge, before `purge_general_events()` stores the same one in `chain_checkpoint` |
+| verdict | `audit.verified` `{ chain, head_seq, checkpoint_seq }` or `audit.chain_broken` `{ chain, seq, reason }` | every `audit.verify_interval_hours`, from the anchored checkpoint, in one snapshot. A database checkpoint that differs from the anchored one is `checkpoint_mismatch`. |
+| transcript | `transcripts/<run>.jsonl` in `runs` | by the runner, once, when the run finishes |
+| hold | `transcript.held` `{ run, hold, reason }` and `transcript.released` `{ run, hold }`, both `control`'s | a transcript is held while any hold on it has no release; the job sets and clears the blob's legal hold to match |
+
+## Rules and where they hold
+
+| Rule | Enforced by |
+|---|---|
+| Only `purge_general_events()` deletes events, as the table's owner, and only general events at or below the checkpoint it stores in the same transaction. `UPDATE` and `TRUNCATE` stay refused. | the database: `event_append_only` reads its caller from the call stack, and `event_purge_bounds` checks every deleted row against `chain_checkpoint` (migration 0029) |
+| A purge cuts only at the end of a written general segment whose head the event at that seq has | the database: `purge_general_events()` |
+| `verify_chains()`, which the unfreeze runs, starts each chain from its latest checkpoint | the database (0029) |
+| Verification answers as the model: same reason, same seq | `verify.ts`, checked against `spec/audit/chain.ts` case for case and on 1,000 random tamperings |
+| No blob is overwritten, none is deleted before its retention or under a legal hold | Azure's locked policies; `fileStore` in tests |
+| A transcript is purged on day `audit.transcript_retention_days` unless a hold is open | `purgeTranscripts`, with the model's `transcriptAction` |
+| Every transcript read records `transcript.viewed` before the text is returned, and only the owner, or a cited reviewer or Compliance, reads | `readTranscript` (G-73) |
+
+## Reconciliation
+
+`reconcile.ts` explains an effect when the trail holds its whole story: an `external_transaction` of that provider and reference, the `action.executed` or `action.ambiguous` that names it, and a `provider.called` row for the same capability. Anything else records `effect.unexplained` once per provider reference. No launch connector's feed can give a day's window yet, so each answers a gap that the job prints, not an unexplained effect. `LAUNCH_GAPS` says what each lacks.
+
+## Left open
+
+- `control`'s side of a verdict: an `audit` hold on `audit.chain_broken`, and a treasury hold, a P0 task for the Controller and an owner alert on `effect.unexplained` ([domain model](../../docs/spec/03-domain-model.md)). Nothing in `control` reads these events yet.
+- The window read of each launch connector's effects feed, in the executor, which holds the provider keys.
+- The cited-reader check: no table records which transcripts a case, an audit or a challenge cites, so `readTranscript` takes the caller's answer.
+- The runner still uses its local store; the deploy wires `blobTranscripts(azureStore(...))` in its place.
+- The archive of each monthly close package to the accounting container.

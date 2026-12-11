@@ -15,6 +15,16 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  packages/audit:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/connectors/m365-mail:
     dependencies:
       pg:

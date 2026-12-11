@@ -70,6 +70,8 @@ grant select on table capability_operation to office_console;
 grant select on table ceiling to office_console;
 grant select, insert, update (used_cents, limit_cents) on table ceiling to office_control;
 grant select on table ceiling to office_executor;
+grant select on table chain_checkpoint to office_audit;
+grant select on table chain_checkpoint to office_console;
 grant select on table challenge to office_audit;
 grant select on table challenge to office_console;
 grant select, insert on table challenge to office_control;
@@ -297,6 +299,7 @@ grant execute on function lock_chain_heads to office_control, office_executor;
 grant execute on function append_events to office_control;
 grant execute on function objective_verdict to office_control;
 grant execute on function checkout_held to office_console, office_control;
+grant execute on function purge_general_events to office_audit;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),

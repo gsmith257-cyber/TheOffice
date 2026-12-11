@@ -1,0 +1,85 @@
+// The audit job's entry (docs/spec/17-audit-and-transcripts.md, build plan PR-09c). Each task is one scheduled run of the
+// job, which infra/audit/ deploys with its own managed identity and database role:
+//   segments      every audit.segment_minutes
+//   verify        every audit.verify_interval_hours
+//   reconcile     every audit.reconcile_interval_hours, over twice that window, so a late effect is still read
+//   purge         daily: the general chain past audit.general_retention_days, then transcripts past their retention
+// It prints one JSON line per outcome. A broken chain prints `"type":"audit.chain_broken"`, which the job's own alert
+// rule in infra/audit/ matches and sends to the owner through the job's action group, not through control.
+//   DATABASE_URL=postgresql://office_audit@... AUDIT_ENTITY=ent_... AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net \
+//   TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net node packages/audit/job.ts <task>
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { gapFeed, LAUNCH_GAPS, reconcile } from "./reconcile.ts";
+import { azureStore, type BlobStore } from "./store.ts";
+import { purgeGeneral, verifyAll, writeSegments } from "./trail.ts";
+import { purgeTranscripts } from "./transcripts.ts";
+
+export const TASKS = ["segments", "verify", "reconcile", "purge"] as const;
+export type Task = (typeof TASKS)[number];
+export type AuditPolicy = {
+	segment_minutes: number;
+	verify_interval_hours: number;
+	reconcile_interval_hours: number;
+	general_retention_days: number;
+	transcript_retention_days: number;
+};
+
+// One run of one task. Two runs of the job never overlap: each takes the same advisory lock, and a run that finds it
+// taken does nothing.
+export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; entity: string; policy: AuditPolicy; now: Date }): Promise<unknown[]> {
+	const ctx = { db: deps.db, store: deps.store, entity: deps.entity };
+	const lock = await deps.db.connect();
+	try {
+		if (!(await lock.query("select pg_try_advisory_lock(hashtext('theoffice audit job')) as ok")).rows[0].ok) return [{ type: "audit.job_busy", task }];
+		try {
+			switch (task) {
+				case "segments":
+					return (await writeSegments(ctx)).map((s) => ({ type: "audit.segment_written", ...s }));
+				case "verify":
+					return (await verifyAll(ctx)).map((v) => (v.break ? { type: "audit.chain_broken", chain: v.chain, ...v.break } : { type: "audit.verified", chain: v.chain, head_seq: v.head_seq }));
+				case "reconcile": {
+					const since = new Date(deps.now.getTime() - 2 * deps.policy.reconcile_interval_hours * 3_600_000);
+					const r = await reconcile(ctx, Object.keys(LAUNCH_GAPS).map(gapFeed), since, deps.now);
+					return [...r.unexplained.map((e) => ({ type: "effect.unexplained", ...e })), ...r.gaps.map((g) => ({ type: "audit.feed_gap", ...g })), { type: "audit.reconciled", matched: r.matched }];
+				}
+				case "purge": {
+					const general = await purgeGeneral(ctx, deps.policy.general_retention_days, deps.now);
+					const runs = await purgeTranscripts(ctx, deps.policy.transcript_retention_days, deps.now);
+					return [{ type: "audit.general_purged", ...general }, ...runs.map((run) => ({ type: "transcript.purged", run }))];
+				}
+			}
+		} finally {
+			await lock.query("select pg_advisory_unlock(hashtext('theoffice audit job'))");
+		}
+	} finally {
+		lock.release();
+	}
+}
+
+// A token for https://storage.azure.com/ from the Container Apps job's managed identity: IDENTITY_ENDPOINT with the
+// X-IDENTITY-HEADER of IDENTITY_HEADER and api-version 2019-08-01 ("Managed identities in Azure Container Apps", read on
+// Microsoft Learn 11 December 2026).
+async function storageToken(): Promise<string> {
+	const r = await fetch(`${process.env.IDENTITY_ENDPOINT}?resource=${encodeURIComponent("https://storage.azure.com/")}&api-version=2019-08-01`, { headers: { "x-identity-header": process.env.IDENTITY_HEADER ?? "" } });
+	if (!r.ok) throw new Error(`managed identity token: ${r.status}`);
+	return ((await r.json()) as { access_token: string }).access_token;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const task = process.argv[2] as Task;
+	if (!TASKS.includes(task)) throw new Error(`usage: node packages/audit/job.ts ${TASKS.join("|")}`);
+	const policy: AuditPolicy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).audit;
+	const db = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+	const store = azureStore(
+		(url, init) => fetch(url, init),
+		{ audit: process.env.AUDIT_ACCOUNT_URL ?? "", transcripts: process.env.TRANSCRIPTS_ACCOUNT_URL ?? "" },
+		storageToken,
+	);
+	try {
+		for (const line of await run(task, { db, store, entity: process.env.AUDIT_ENTITY ?? "", policy, now: new Date() })) console.log(JSON.stringify(line));
+	} finally {
+		await db.end();
+	}
+}

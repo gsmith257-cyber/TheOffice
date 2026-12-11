@@ -1,0 +1,70 @@
+// Provider reconciliation (docs/spec/17-audit-and-transcripts.md#reconciling-against-the-providers, G-71). Each live
+// connector's effects feed lists what the provider did. An effect is explained when the trail holds its whole story:
+// the executor's external transaction for that provider and reference, the action.executed or action.ambiguous that
+// names it, and a provider.called row for the same capability. Any other effect records `effect.unexplained` once.
+import type pg from "pg";
+import { append } from "./trail.ts";
+
+export type Effect = { connector: string; provider: string; kind: string; ref: string; at: string; amount_cents: number | null };
+// A feed's read for a window, or why the connector cannot give one. A gap is reported, never recorded as unexplained.
+export type FeedRead = { connector: string; effects: Effect[] } | { connector: string; gap: string };
+export interface FeedSource {
+	connector: string;
+	read(since: Date, until: Date): Promise<FeedRead>;
+}
+
+// What each launch connector's `effects_feed` lacks for a daily window read, checked against its manifest and
+// adapter on 11 December 2026. Until each is built, its FeedSource answers the gap.
+export const LAUNCH_GAPS: Record<string, string> = {
+	processor:
+		"balance_transactions takes a payout, and the receiver reads it only for a payout Stripe reconciled, so no read lists a day's charges and refunds; a charge ties to its checkout only through metadata.order, which the checkout's provider.called row holds as a request digest, not in plain",
+	"m365-mail": "messages.delta is read for the inbox by the inbound cycle; nothing reads or stores the Sent Items folder on a schedule",
+	sendgrid: "messages.lookup has a fixed limit of 10 and the adapter sets its query to one key, so it cannot page a day's send log from Email Activity",
+};
+export const gapFeed = (connector: string): FeedSource => ({ connector, read: async () => ({ connector, gap: LAUNCH_GAPS[connector] ?? "no effects feed reader" }) });
+
+const key = (e: Pick<Effect, "provider" | "ref">) => `${e.provider}:${e.ref}`;
+
+// The effects whose story the trail holds, keyed provider:ref.
+export async function explained(db: pg.Pool, effects: Effect[]): Promise<Set<string>> {
+	if (!effects.length) return new Set();
+	const r = await db.query(
+		`select t.provider || ':' || t.provider_ref as k
+		from external_transaction t
+		join unnest($1::text[], $2::text[]) w(provider, ref) on w.provider = t.provider and w.ref = t.provider_ref
+		where exists (
+			select from event x
+			join event p on p.type = 'provider.called' and p.payload ->> 'capability' = x.payload ->> 'capability'
+			where x.type in ('action.executed', 'action.ambiguous') and x.payload ->> 'transaction' = t.id)`,
+		[effects.map((e) => e.provider), effects.map((e) => e.ref)],
+	);
+	return new Set(r.rows.map((x) => x.k as string));
+}
+
+export type Reconciled = { unexplained: Effect[]; gaps: { connector: string; gap: string }[]; matched: number };
+
+// Read each feed for the window and record `effect.unexplained` for each effect the trail does not explain, once per
+// provider reference: a later run that sees the same effect again records nothing more.
+export async function reconcile(ctx: { db: pg.Pool; entity: string }, feeds: FeedSource[], since: Date, until: Date): Promise<Reconciled> {
+	const out: Reconciled = { unexplained: [], gaps: [], matched: 0 };
+	const seen = new Set((await ctx.db.query("select external_ref from event where type = 'effect.unexplained'")).rows.map((x) => x.external_ref as string));
+	for (const f of feeds) {
+		const read = await f.read(since, until);
+		if ("gap" in read) {
+			out.gaps.push(read);
+			continue;
+		}
+		const ok = await explained(ctx.db, read.effects);
+		for (const e of read.effects) {
+			if (ok.has(key(e))) {
+				out.matched++;
+				continue;
+			}
+			out.unexplained.push(e);
+			if (seen.has(key(e))) continue;
+			seen.add(key(e));
+			await append(ctx.db, ctx.entity, "effect.unexplained", e, key(e));
+		}
+	}
+	return out;
+}

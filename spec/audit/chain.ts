@@ -82,7 +82,9 @@ export function segments(log: readonly Event[], size: number): Segment[] {
 	const out: Segment[] = [];
 	for (let i = 0; i < log.length; i += size) {
 		const events = log.slice(i, i + size).map((e) => ({ ...e }));
-		out.push({ from_seq: events[0].seq, to_seq: events[events.length - 1].seq, head_hash: events[events.length - 1].hash, events });
+		const first = events[0]!;
+		const head = events[events.length - 1]!;
+		out.push({ from_seq: first.seq, to_seq: head.seq, head_hash: head.hash, events });
 	}
 	return out;
 }
@@ -96,16 +98,16 @@ export function verify(log: readonly Event[], segs: readonly Segment[], start: C
 	const anchor = segs.find((s) => s.to_seq === start.seq);
 	if (anchor && anchor.head_hash !== start.hash) return { seq: start.seq, reason: "checkpoint_mismatch" };
 	for (let i = 0; i < log.length; i++) {
-		const e = log[i];
+		const e = log[i]!;
 		if (e.seq !== start.seq + i + 1) return { seq: start.seq + i + 1, reason: "seq_gap" };
-		if (e.prev_hash !== (i === 0 ? start.hash : log[i - 1].hash)) return { seq: e.seq, reason: "prev_mismatch" };
+		if (e.prev_hash !== (i === 0 ? start.hash : log[i - 1]!.hash)) return { seq: e.seq, reason: "prev_mismatch" };
 		const { hash, ...unsigned } = e;
 		if (hashOf(unsigned) !== hash) return { seq: e.seq, reason: "hash_mismatch" };
 	}
 	const last = start.seq + log.length;
-	const at = (seq: number) => log[seq - start.seq - 1];
+	const at = (seq: number) => log[seq - start.seq - 1]!;
 	// Segments of a purged prefix may have expired too, so the first one present may start later.
-	let next = segs.length && segs[0].from_seq <= start.seq + 1 ? segs[0].from_seq : 1;
+	let next = segs.length && segs[0]!.from_seq <= start.seq + 1 ? segs[0]!.from_seq : 1;
 	for (const s of segs) {
 		if (s.from_seq !== next || s.events.length !== s.to_seq - s.from_seq + 1) return { seq: next, reason: "segment_gap" };
 		next = s.to_seq + 1;
