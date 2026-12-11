@@ -43,7 +43,7 @@ test("PR-12d Result: the owner opens a venture's board and sees its objectives w
 	assert.match(html, /<a href="\/ventures" aria-current="page">Ventures<\/a>/);
 	// Objectives: the active one with each key result's progress against its pace line, one behind it, and the draft.
 	assert.match(html, /Grow to 40 paying customers while refunds fall<\/h3><span class="pill">active<\/span>/);
-	assert.match(html, /paying customers<\/span><span class="kr-figures">23 as of <time datetime="[^"]+">[\d-]+<\/time> <span class="sub">from 12 to 40 by/);
+	assert.match(html, /venture\.orders<\/span><span class="kr-figures">23 as of <time datetime="[^"]+">[\d-]+<\/time> <span class="sub">from 12 to 40 by/);
 	assert.match(html, /39% of the way, pace 33%<\/p>/);
 	assert.match(html, /<li class="kr at-risk">[\s\S]*?refund rate bps[\s\S]*?6% of the way, pace 33% · <strong class="late">behind its pace line<\/strong>/);
 	assert.match(html, /Launch the annual plan<\/h3><span class="pill">draft<\/span>[\s\S]*?0% of the way, pace starts when approved<\/p>/);
@@ -154,7 +154,7 @@ test("Board: a ticket and its task are marked P0 only while the ticket is an ope
 
 test("Board: a draft's key result is never at risk, and the same key result is once its objective is active (rv1's R10)", async () => {
 	// Fifteen of twenty days gone and no progress: far behind its pace line once it starts.
-	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Reach 100 playlist subscribers", deadline: daysAgo(-5), at: daysAgo(15), key_results: [{ metric: "paying_customers", baseline: 0, target: 100, deadline: daysAgo(-5) }] });
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Reach 100 playlist subscribers", deadline: daysAgo(-5), at: daysAgo(15), key_results: [{ metric: "venture.orders", baseline: 0, target: 100, deadline: daysAgo(-5) }] });
 	assert.ok(o.ok);
 	const kr = async () => (await c.get(`/ventures/${f.other}`)).html.split("Reach 100 playlist subscribers")[1]!.match(/<li class="(kr[^"]*)">/)![1];
 	assert.equal(await kr(), "kr");
@@ -164,20 +164,20 @@ test("Board: a draft's key result is never at risk, and the same key result is o
 
 test("Board: the at-risk grace counts on the objective's time, so a key result due before its objective ends waits for it (14)", async () => {
 	// Its own pace line is at 75%, but only 15 of the objective's 95 days have passed, inside the quarter's grace.
-	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Grow playlist sales by spring", deadline: daysAgo(-80), at: daysAgo(15), key_results: [{ metric: "refund_rate_bps", baseline: 300, target: 100, deadline: daysAgo(-5) }] });
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Grow playlist sales by spring", deadline: daysAgo(-80), at: daysAgo(15), key_results: [{ metric: "venture.refund_rate_bps", baseline: 300, target: 100, deadline: daysAgo(-5) }] });
 	assert.ok(o.ok);
 	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: daysAgo(15) })).ok);
 	const html = (await c.get(`/ventures/${f.other}`)).html.split("Grow playlist sales by spring")[1]!;
-	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">refund rate bps<\/span>[\s\S]*?0% of the way, pace 75%<\/p>/);
+	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">venture\.refund rate bps<\/span>[\s\S]*?0% of the way, pace 75%<\/p>/);
 });
 
 test("Board: the pace line and the grace count from the objective's approval, not its proposal (rv2's N4)", async () => {
 	// Proposed 20 days ago and approved 2 days ago, due in 8: 20% of its time has passed, inside the quarter's grace.
-	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Sign 20 playlist curators", deadline: daysAgo(-8), at: daysAgo(20), key_results: [{ metric: "paying_customers", baseline: 0, target: 20, deadline: daysAgo(-8) }] });
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Sign 20 playlist curators", deadline: daysAgo(-8), at: daysAgo(20), key_results: [{ metric: "venture.orders", baseline: 0, target: 20, deadline: daysAgo(-8) }] });
 	assert.ok(o.ok);
 	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: daysAgo(2) })).ok);
 	const html = (await c.get(`/ventures/${f.other}`)).html.split("Sign 20 playlist curators")[1]!;
-	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">paying customers<\/span>[\s\S]*?0% of the way, pace 20%<\/p>/);
+	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">venture\.orders<\/span>[\s\S]*?0% of the way, pace 20%<\/p>/);
 });
 
 test("Board: none of the board's or the portfolio's reads, nor any function they call, reads the event log (SF1, rv1's R22, rv2's N3)", async () => {

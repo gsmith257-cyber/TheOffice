@@ -34,23 +34,23 @@ export async function seed(w: Harness, extra = 0) {
 	await tasks.sync();
 	const d = delivery({ pool: w.s.control, tasks, policy: operating });
 	const entity = w.entity as string;
-	ok(await d.registerMetric({ name: "paying_customers", description: "Customers with a paid order in the month" }));
-	ok(await d.registerMetric({ name: "refund_rate_bps", description: "Refunds as a share of orders, in basis points" }));
+	ok(await d.registerMetric({ name: "venture.orders" }));
+	ok(await d.registerMetric({ name: "venture.refund_rate_bps" }));
 
 	const deadline = ago(-20 * DAY);
 	const o = ok(
 		await d.propose({
 			entity, by: w.role.gm, level: "venture", department: null, business: biz, parent: null, statement: "Grow to 40 paying customers while refunds fall", deadline, at: ago(10 * DAY),
-			key_results: [{ metric: "paying_customers", baseline: 12, target: 40, deadline }, { metric: "refund_rate_bps", baseline: 300, target: 150, deadline }],
+			key_results: [{ metric: "venture.orders", baseline: 12, target: 40, deadline }, { metric: "venture.refund_rate_bps", baseline: 300, target: 150, deadline }],
 		}),
 	);
 	ok(await d.approve({ entity, objective: o.objective, by: w.role.ceo, at: ago(10 * DAY) }));
-	ok(await d.recordReading({ entity, business: biz, metric: "paying_customers", value: 23, as_of: ago(DAY) }));
-	ok(await d.recordReading({ entity, business: biz, metric: "refund_rate_bps", value: 290, as_of: ago(DAY) }));
+	ok(await d.recordReading({ entity, business: biz, metric: "venture.orders", value: 23, as_of: ago(DAY) }));
+	ok(await d.recordReading({ entity, business: biz, metric: "venture.refund_rate_bps", value: 290, as_of: ago(DAY) }));
 	const draft = ok(
 		await d.propose({
 			entity, by: w.role.gm, level: "venture", department: null, business: biz, parent: null, statement: "Launch the annual plan", deadline, at: ago(DAY),
-			key_results: [{ metric: "paying_customers", baseline: 23, target: 30, deadline }],
+			key_results: [{ metric: "venture.orders", baseline: 23, target: 30, deadline }],
 		}),
 	);
 
