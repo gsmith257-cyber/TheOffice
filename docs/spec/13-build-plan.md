@@ -368,7 +368,7 @@ Nothing records a pending contact yet, so production sends no customer message, 
 - [ ] Depends on: PR-07, PR-12.
 - [ ] Files: `packages/control/brain/`, `packages/brain/`, `infra/brain/`.
 - [ ] Change: the brain layout and claim files from [the brain](09-memory.md), the publisher in `control` with its pre-commit scan, generated `README.md` indexes, and the Python `brain` worker with a flat Faiss index and an SQLite FTS5 index per scope, merged by reciprocal rank fusion. Pin the Faiss version, at 1.16.0 or later.
-- [ ] Result: a GM browses its venture's `README.md`, and a search returns a verified lesson published in `portfolio/`.
+- [ ] Result: a GM browses its venture's `README.md`, and its director's search returns a verified lesson published in `portfolio/`. The GM does not read `portfolio/`.
 - [ ] Unit: current retrieval returns the verified claim and omits the proposed, contested, expired and withdrawn ones. Business B's GM cannot retrieve business A's claims, even with an exact text match, and the worker never opens A's index for B's search. The publisher refuses a file that holds an email address or a key-like string. Killing `control` between a commit and its event is found and finished by the replay.
 - [ ] Live: none until PR-17.
 - [ ] Perf: search p95 under 200 milliseconds at 10,000 chunks with a flat index. A benchmark script builds an IVF index on a synthetic 200,000-chunk scope twice, once with e-means centroids and once with standard k-means, and reports recall at 10 against the flat index and training time for each. The move-to-IVF rule cites its results.

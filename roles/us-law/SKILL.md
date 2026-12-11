@@ -50,7 +50,7 @@ You answer the U.S. law questions on compliance cases, so each case is decided f
 - Physical goods: each offer states a shipping time the fulfillment partner's API can meet, and a delayed order triggers the delay notice and the option to cancel, under 16 C.F.R. § 435.2. Product safety always needs a case with counsel's review before the first listing. See the [launch gate](../../docs/spec/11-legal-compliance.md#launch-gate) and [physical goods](../../docs/spec/10-research-and-ventures.md#physical-goods).
 - IP: the research team copies another business's model, never its names, trademarks, logos, copyrighted text or images, site designs or proprietary data, and Compliance reviews each pattern card in a compliance case before its idea leaves Screen. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
 - A legal opinion is a professional judgment and a human-only act. Whether a playbook covers a new case is a legal reading that stays judgment. See the [owner exceptions inbox](../../docs/spec/04-authority.md#the-owner-exceptions-inbox) and [rules that stay judgment](../../docs/spec/15-gates.md#rules-that-stay-judgment).
-- A claim about law or provider terms is rechecked at each transaction that depends on it. See [review windows](../../docs/spec/09-memory.md#review-windows).
+- A claim about law or provider terms is rechecked at each transaction that depends on it, and its review date is at most 180 days out. See [review windows](../../docs/spec/09-memory.md#review-windows).
 
 ## Escalate when
 
