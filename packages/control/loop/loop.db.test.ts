@@ -9,6 +9,7 @@ import { after, before, test } from "../../db/db-test.ts";
 import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
+import { backupRecord } from "../../executor/infra/record.ts";
 import { authority } from "../authority/authority.ts";
 import { close, fund, type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { dayOf, zoned } from "./cycles.ts";
@@ -863,6 +864,29 @@ test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks,
 	const t1 = performance.now();
 	await w.l.watch(at(NOW + 60_000));
 	console.log(`watchdog pass, nothing new: ${(performance.now() - t1).toFixed(0)} ms`);
+});
+
+test("G-79: a failed GitLab backup the executor records raises the Platform lead's backups alert, and the next good backup clears it (PR-12h)", async () => {
+	const w = await world();
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		const record = backupRecord({ pool: executor, entity: w.entity, tool: "gitlab", vm: "vm-gitlab" });
+		await record({ at: NOW - 2 * H, ok: true, command: "office-backup-a", trigger: "stop" });
+		assert.deepEqual((await w.l.watch(at(NOW - H))).raised, [], "a good backup raises nothing");
+		await record({ at: NOW - H, ok: false, command: "office-backup-b", trigger: "forced" });
+		const raised = (await w.l.watch(at(NOW))).raised.filter((a) => a.check === "backups");
+		assert.deepEqual(
+			raised.map((a) => [a.key, a.to, a.subject]),
+			[[`backups/gitlab/${at(NOW - H)}`, [{ title: "platform_lead", business: null }], `the gitlab backup office-backup-b failed at ${minute(NOW - H)}`]],
+		);
+		assert.deepEqual((await events(w.entity, "backup.finished")).map((p) => [p.vm, p.trigger, p.ok]), [["vm-gitlab", "stop", true], ["vm-gitlab", "forced", false]]);
+		await record({ at: NOW + H, ok: true, command: "office-backup-c", trigger: "stop" });
+		assert.deepEqual((await w.l.watch(at(NOW + 2 * H))).cleared, [`backups/gitlab/${at(NOW - H)}`]);
+	} finally {
+		await close(executor);
+	}
 });
 
 void vectors;

@@ -19,7 +19,9 @@ Run these in `dev` and record each number.
 
 | Check | How | Record |
 |---|---|---|
-| Idle stop | Leave the tool with no work for `provisioning.self_hosted_idle_minutes_before_stop` minutes, 30 at launch. | the Activity Log's backup run command and deallocate, with their times |
+| Idle stop | Leave the tool with no work for `provisioning.self_hosted_idle_minutes_before_stop` minutes, 30 at launch. | the Activity Log's backup run command and deallocate, with their times, and the `backup.finished` event with trigger `stop` |
+| Busy VM backup | Keep work on the tool, so it never stops, until its last backup or its start is 24 hours old. With no work at that moment the backup runs at once; with work held through it, it runs 30 minutes later under the work. | the run command's time against the last backup's, its `backup.finished` trigger (`idle` or `forced`), and that the work under it finished |
+| Failed backup | Make `office-gitlab-backup` exit non-zero once, for example by revoking the VM identity's role on the backup container, then let the tool stop. | the `backup.finished` event with `ok` false, the watchdog's backups alert to the Platform lead, and that the next good backup clears it |
 | Start on the next merge request | From a fixture venture's sandbox, clone its project, push a branch with a `.gitlab-ci.yml`, and open a merge request while the VM is deallocated. | the start time, from the start call to GitLab answering its version API |
 | Clone, merge request and pipeline times | The same run, on the D2as_v5. | clone, merge request and pipeline seconds. If they miss, the Platform lead proposes a resize as a change plan. |
 | Perf: first pipeline from deallocated | The time from the merge request to the runner job's execution starting. | seconds, against 10 minutes. The fakes give 270 seconds of boot, VM and GitLab, plus the poll interval. |

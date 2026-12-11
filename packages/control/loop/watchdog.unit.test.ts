@@ -13,7 +13,7 @@ const DAY = 24 * H;
 const NOW = Date.parse("2026-12-09T15:00:00.000Z");
 const TZ = "America/Denver";
 
-const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null };
+const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null, backups: [] };
 const fire = (check: keyof typeof CHECKS, s: Partial<Snapshot>): Alert[] => CHECKS[check]({ ...empty, ...s }, L);
 const to = (a: readonly Alert[]) => a.flatMap((x) => x.to.map((r) => r.title)).sort();
 const run = (over: Partial<Run> = {}): Run => ({ cycle: "reconcile.daily", business: null, planned: NOW - 10 * H, deadline: NOW - 3 * H, owner: "controller", state: null, ...over });
@@ -268,4 +268,15 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 test("supervisor follows the chain: worker to GM, GM to director or CEO, agents to the CEO, the CEO to the owner", () => {
 	assert.deepEqual(["worker", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
 	assert.equal(supervisor("gm", true), "director");
+});
+
+test("G-79: a self-hosted tool whose latest backup failed alerts the Platform lead, keyed by that backup, until one succeeds (PR-12h)", () => {
+	const failed = { tool: "gitlab", at: NOW - H, ok: false, command: "office-backup-a" };
+	const a = fire("backups", { backups: [failed] });
+	assert.deepEqual(to(a), ["platform_lead"]);
+	assert.equal(a[0]?.key, `backups/gitlab/${new Date(NOW - H).toISOString()}`);
+	assert.match(String(a[0]?.subject), /the gitlab backup office-backup-a failed at 2026-12-09 14:00 UTC/);
+	assert.deepEqual(fire("backups", { backups: [{ ...failed, ok: true }] }), []);
+	assert.deepEqual(fire("backups", { backups: [] }), []);
+	assert.equal(pass({ ...empty, backups: [failed] }, L).filter((x) => x.check === "backups").length, 1, "the pass runs the check");
 });

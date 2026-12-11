@@ -287,7 +287,14 @@ export function loop(cfg: LoopConfig) {
 			caps,
 			...(await watchStaffing(db, entity, at)),
 			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
+			backups: await latestBackups(db),
 		};
+	}
+
+	// Each self-hosted tool's latest backup.finished, which the executor records for every backup (PR-12h).
+	async function latestBackups(db: pg.Pool | pg.ClientBase): Promise<Snapshot["backups"]> {
+		const rows = (await db.query("select distinct on (payload ->> 'tool') payload from event where entity = $1 and type = 'backup.finished' order by payload ->> 'tool', seq desc", [entity])).rows;
+		return rows.map(({ payload: p }) => ({ tool: String(p.tool), at: Date.parse(p.at), ok: p.ok === true, command: String(p.command) }));
 	}
 
 	// The open alerts, by key: the latest watchdog.alert of each key says open or cleared.

@@ -3,22 +3,27 @@
 // stopping in advance; the compute manifest has no resize, so none can be sent.
 //
 //   deallocated --acquire--> starting --VM running, GitLab answers--> running
-//   running --idle, VM ran since the last good backup--> backing_up --backup ends, no lease--> deallocating
+//   running --idle, work since the last good backup--> backing_up --backup ends, no lease--> deallocating
 //   running --idle, backup current--> deallocating --VM deallocated--> deallocated
 //   backing_up --a lease arrives--> running (the stop is dropped)
+//   running --last backup 24 hours old, quiet or the idle minutes past that--> backing_up --backup ends--> running
 //
 // Work that needs the tool asks for a lease. A lease while the tool runs is granted at once. Otherwise the waiter
 // queues, one start runs for every waiter, and each waiter resumes with its lease once GitLab answers. A waiter that
-// arrives while the VM deallocates waits for the stop to finish, then starts it again. Idle means no lease, no waiter,
-// no CI work (`busy`), and `idleMinutes` since the last lease ended. Data changes only while the VM runs, so the backup
-// runs before each stop that follows a run, and a nightly backup is never missed for a VM that was off.
+// arrives while the VM deallocates waits for the stop to finish, then starts it again. Quiet means no lease, no waiter
+// and no CI work (`busy`); idle means quiet for `idleMinutes` since the last lease ended. Data changes only under
+// work, so a backup runs before each stop that follows work, and none is due for a VM that was off. A VM that never
+// sits idle is backed up once its last backup, or its start, is `backupEveryMs` old: at the first quiet moment, or
+// under the work once `idleMinutes` more pass. Every backup goes to `record`, failed ones included, so a failure
+// reaches the watchdog; a backup whose record fails is kept and recorded at the next tick.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type { Clock } from "../connector.ts";
 import { armParams, type Send } from "./send.ts";
 
 export type PowerState = "deallocated" | "starting" | "running" | "backing_up" | "deallocating";
 export type Lease = { readonly id: number; readonly holder: string };
-export type Backup = { at: number; ok: boolean; command: string };
+// trigger: before a stop, at a quiet moment once the last backup is a day old, or forced under the work after that.
+export type Backup = { at: number; ok: boolean; command: string; trigger: "stop" | "idle" | "forced" };
 
 export type PowerConfig = {
 	// The VM's Azure resource id.
@@ -31,6 +36,10 @@ export type PowerConfig = {
 	idleMinutes: number;
 	// The backup the VM runs before a stop: infra/gitlab's office-gitlab-backup.
 	backup: { script: string; timeoutMs: number };
+	// Records each backup durably, as backup.finished (record.ts), where the watchdog reads it.
+	record: (b: Backup) => Promise<void>;
+	// The longest a running VM goes without a backup before one runs while it works: 24 hours.
+	backupEveryMs?: number;
 	busy?: () => boolean | Promise<boolean>;
 	pollMs?: number;
 	startTimeoutMs?: number;
@@ -44,15 +53,21 @@ export function power(cfg: PowerConfig) {
 	const pollMs = cfg.pollMs ?? 10_000;
 	const startTimeoutMs = cfg.startTimeoutMs ?? 15 * 60_000;
 	const clock = cfg.clock;
+	const idleMs = cfg.idleMinutes * 60_000;
+	const backupEveryMs = cfg.backupEveryMs ?? 24 * 3_600_000;
 	let state: PowerState = "deallocated";
 	let observed = false;
 	const leases = new Map<number, Lease>();
 	let waiters: { holder: string; resolve: (l: Lease) => void; reject: (e: Error) => void }[] = [];
 	let lastActive = clock.now();
+	// Work has run since the last good backup began.
 	let ranSinceBackup = false;
+	// When the last backup began, or the VM started with nothing left to back up: the day counts from here.
+	let backedUpAt = clock.now();
 	let version: string | null = null;
 	let leaseId = 0;
 	const backups: Backup[] = [];
+	const unrecorded: Backup[] = [];
 	// One transition at a time: a start and a stop never overlap.
 	let chain: Promise<void> = Promise.resolve();
 	const serial = (fn: () => Promise<void>): Promise<void> => (chain = chain.then(fn, fn));
@@ -89,6 +104,7 @@ export function power(cfg: PowerConfig) {
 		const l = { id: ++leaseId, holder };
 		leases.set(l.id, l);
 		lastActive = clock.now();
+		ranSinceBackup = true;
 		return l;
 	}
 
@@ -114,7 +130,7 @@ export function power(cfg: PowerConfig) {
 			version = typeof answer.version === "string" ? answer.version : version;
 			state = "running";
 			observed = true;
-			ranSinceBackup = true;
+			if (!ranSinceBackup) backedUpAt = clock.now();
 			resume();
 		} catch (e) {
 			state = "deallocated";
@@ -125,9 +141,13 @@ export function power(cfg: PowerConfig) {
 		}
 	}
 
-	async function backup(): Promise<boolean> {
-		const name = `office-backup-${new Date(clock.now()).toISOString().replace(/[-:.]/g, "").slice(0, 15)}`;
+	async function backup(trigger: Backup["trigger"]): Promise<void> {
+		const at = clock.now();
+		const name = `office-backup-${new Date(at).toISOString().replace(/[-:.]/g, "").slice(0, 15)}`;
 		const done = { Succeeded: true, Failed: false, TimedOut: false, Canceled: false } as Record<string, boolean>;
+		backedUpAt = at;
+		// A lease held through the backup works on after it; one granted during it marks the same (grant).
+		ranSinceBackup = leases.size > 0;
 		let ok = false;
 		try {
 			await call("vm.run_command", { command: name }, { location: cfg.location, properties: { source: { script: cfg.backup.script }, asyncExecution: true, timeoutInSeconds: Math.ceil(cfg.backup.timeoutMs / 1000) } });
@@ -143,22 +163,33 @@ export function power(cfg: PowerConfig) {
 		} catch {
 			ok = false;
 		}
-		backups.push({ at: clock.now(), ok, command: name });
-		if (ok) ranSinceBackup = false;
-		return ok;
+		if (!ok) ranSinceBackup = true;
+		const b = { at, ok, command: name, trigger };
+		backups.push(b);
+		unrecorded.push(b);
 	}
 
-	const idle = async () => state === "running" && !leases.size && !waiters.length && clock.now() - lastActive >= cfg.idleMinutes * 60_000 && !(await cfg.busy?.());
+	// The minute's check: stop an idle VM, or back up a busy one whose last backup is a day old.
+	async function step(): Promise<void> {
+		if (state !== "running") return;
+		const busy = Boolean(await cfg.busy?.());
+		if (busy) ranSinceBackup = true;
+		const quiet = !leases.size && !waiters.length && !busy;
+		if (quiet && clock.now() - lastActive >= idleMs) return stop();
+		const age = clock.now() - backedUpAt;
+		if (!ranSinceBackup || age < backupEveryMs || (!quiet && age < backupEveryMs + idleMs)) return;
+		state = "backing_up";
+		await backup(quiet ? "idle" : "forced");
+		state = "running";
+	}
 
 	async function stop(): Promise<void> {
-		if (!(await idle())) return;
 		if (ranSinceBackup) {
 			state = "backing_up";
-			await backup();
-			// Work that arrived during the backup holds the tool up, and what it changes needs the next stop's backup.
-			if (leases.size || waiters.length) {
+			await backup("stop");
+			// Work that arrived during the backup holds the tool up, and the next stop backs up what it changes.
+			if (leases.size || waiters.length || (await cfg.busy?.())) {
 				state = "running";
-				ranSinceBackup = true;
 				return resume();
 			}
 		}
@@ -187,8 +218,19 @@ export function power(cfg: PowerConfig) {
 				this.release(l);
 			}
 		},
-		// The idle check, which the executor runs every minute.
-		tick: (): Promise<void> => serial(stop),
+		// The idle and backup check, which the executor runs every minute. It records every backup not yet recorded, and
+		// rejects when a record fails, after the rest of the step.
+		tick: (): Promise<void> =>
+			serial(async () => {
+				try {
+					await step();
+				} finally {
+					while (unrecorded.length) {
+						await cfg.record(unrecorded[0]!);
+						unrecorded.shift();
+					}
+				}
+			}),
 		state: (): PowerState => state,
 		// The GitLab version the last start read, for the daily version check.
 		version: (): string | null => version,

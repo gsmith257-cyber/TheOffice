@@ -143,6 +143,7 @@ const CHECK: Record<CheckName, string> = {
 	caps: "Caps",
 	staffing: "Staffing",
 	money: "Money invariants",
+	backups: "Backups",
 };
 
 // The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,

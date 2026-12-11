@@ -27,7 +27,7 @@ From Microsoft Learn, read 11 December 2026:
 
 The runner trigger is the executor's scheduled poll, not a KEDA scaler. The poll reads each venture's pending CI jobs with the automation token and starts one execution per pending job, up to two a venture. A scaler would need GitLab's token inside the Container Apps environment and an identity there that can start jobs, which [runners](../../docs/spec/18-venture-infrastructure.md#runners) gives to the executor alone. The cost is the poll interval added to each pipeline's start.
 
-The backup runs before each stop that follows a run, not nightly. The VM is deallocated most of the night, and its data changes only while it runs, so a backup at each stop covers every change. `office-gitlab-backup` writes the backup archive and `/etc/gitlab` to the container, and the secrets file and TLS files to Key Vault. GitLab's backup leaves those out, per [backing up GitLab](https://github.com/gitlabhq/gitlabhq/blob/master/doc/administration/backup_restore/backup_gitlab.md).
+The backup runs before each stop that follows work, not nightly. The VM is deallocated most of the night, and its data changes only while it runs, so a backup at each stop covers every change. A VM that never sits idle is backed up once its last backup, or its start, is 24 hours old: at the first moment no work holds it, or under the work 30 idle minutes later. The executor records each backup as a `backup.finished` event (`packages/executor/infra/record.ts`), and the watchdog alerts the Platform lead while the latest one failed. `office-gitlab-backup` writes the backup archive and `/etc/gitlab` to the container, and the secrets file and TLS files to Key Vault. GitLab's backup leaves those out, per [backing up GitLab](https://github.com/gitlabhq/gitlabhq/blob/master/doc/administration/backup_restore/backup_gitlab.md).
 
 ## Price
 
@@ -45,4 +45,4 @@ The template's `price` metadata. With its network and backup storage, the plan's
 
 - The executor's change-plan Applier for this template, reconciliation of unanswered calls, and the hold re-check at the provider call.
 - Rotating each venture's runner token into its job's secret. PR-12e registers venture runners.
-- An alert when a backup fails. The power machine records the failure in `backups()` and still deallocates, since the disk keeps the data, and the next stop after a run backs up again.
+- After an executor restart, the 24 hours count from the restart, since the power machine keeps the last backup's time in memory.

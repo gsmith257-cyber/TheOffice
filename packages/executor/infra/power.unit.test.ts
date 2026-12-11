@@ -3,8 +3,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Disallowed, requestFor } from "../connector.ts";
+import type { Backup } from "./power.ts";
 import { COMPUTE } from "./send.ts";
 import { AUTOMATION, GITLAB_BOOT_MS, world } from "./world.ts";
+
+const H = 3_600_000;
+const triggers = (w: ReturnType<typeof world>) => w.recorded.map((b) => `${b.trigger}:${b.ok ? "ok" : "failed"}`);
 
 const ops = (w: ReturnType<typeof world>) => w.azure.received.filter((r) => r.method !== "GET").map((r) => (r.path.includes("/runCommands/") ? "backup" : r.path.split("/").at(-1)));
 
@@ -128,6 +132,83 @@ test("a failed start rejects every waiter, and the next request resumes once the
 	w.clock.advance(60 * 60_000);
 	assert.equal(await w.tool.use("sandbox-c", async () => "resumed"), "resumed");
 	assert.equal(w.tool.state(), "running");
+});
+
+test("a VM that never sits idle is backed up once its last backup is 24 hours old, at the first idle moment, and keeps running", async () => {
+	const w = world({ idleMinutes: 30 });
+	await w.tool.use("sandbox-a", async () => undefined);
+	const up = w.clock.now();
+	// Work every 20 minutes: the tool is never idle for 30 minutes, so it never stops, and between two pieces of work
+	// nothing holds it.
+	for (let i = 0; i < 80; i++) {
+		w.clock.advance(20 * 60_000);
+		await w.tool.use("sandbox-a", async () => undefined);
+		await w.tool.tick();
+	}
+	assert.deepEqual(ops(w), ["start", "backup"]);
+	assert.deepEqual(triggers(w), ["idle:ok"]);
+	const at = w.recorded[0]!.at;
+	assert.ok(at >= up + 24 * H && at < up + 24 * H + 20 * 60_000, "the first idle moment once the last backup, here the start, is 24 hours old");
+	assert.equal(w.tool.state(), "running");
+});
+
+test("a VM whose work never pauses is backed up under the work once the idle minutes pass after the 24 hours", async () => {
+	const w = world({ idleMinutes: 30 });
+	const lease = await w.tool.acquire("sandbox-a");
+	const up = w.clock.now();
+	for (let i = 0; i < 25 * 6; i++) {
+		w.clock.advance(10 * 60_000);
+		await w.tool.tick();
+	}
+	assert.deepEqual(ops(w), ["start", "backup"]);
+	assert.deepEqual(triggers(w), ["forced:ok"]);
+	const at = w.recorded[0]!.at;
+	assert.ok(at >= up + 24.5 * H && at < up + 24.5 * H + 10 * 60_000, "no idle moment came within 30 minutes of the 24 hours");
+	assert.equal(w.tool.state(), "running");
+	assert.equal(((await w.glSend({ operation: "version.get", params: {}, query: {}, body: null, key: null })) as { version: string }).version, "17.5.2", "the work under the backup goes on");
+	// The work held through the backup changed data after it, so the stop backs up again.
+	w.tool.release(lease);
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.deepEqual(ops(w), ["start", "backup", "backup", "deallocate"]);
+	assert.deepEqual(triggers(w), ["forced:ok", "stop:ok"]);
+});
+
+test("a failed backup is recorded as failed, the VM still deallocates, and the stop after the next run backs up again", async () => {
+	const w = world({ idleMinutes: 30 });
+	w.azure.failCommands = true;
+	await w.tool.use("sandbox-a", async () => undefined);
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.deepEqual(triggers(w), ["stop:failed"]);
+	assert.equal(w.tool.state(), "deallocated", "the disk keeps the data");
+	w.azure.failCommands = false;
+	await w.tool.use("sandbox-b", async () => undefined);
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.deepEqual(triggers(w), ["stop:failed", "stop:ok"]);
+});
+
+test("a backup whose record fails is kept, the tick reports the failure, and the next tick records it", async () => {
+	let down = true;
+	const got: Backup[] = [];
+	const w = world({
+		idleMinutes: 30,
+		record: async (b) => {
+			if (down) throw new Error("the record store is down");
+			got.push(b);
+		},
+	});
+	await w.tool.use("sandbox-a", async () => undefined);
+	w.clock.advance(30 * 60_000);
+	await assert.rejects(w.tool.tick(), /the record store is down/);
+	assert.equal(w.tool.state(), "deallocated", "the stop went on");
+	down = false;
+	await w.tool.tick();
+	assert.deepEqual(
+		got.map((b) => `${b.trigger}:${b.ok}`),
+		["stop:true"],
+	);
 });
 
 test("the compute manifest has no resize: a size change is refused before it is built", () => {

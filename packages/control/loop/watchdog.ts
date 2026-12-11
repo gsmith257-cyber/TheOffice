@@ -12,7 +12,7 @@ export type Act =
 	| { act: "treasury_hold" }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
@@ -41,6 +41,8 @@ export type Snapshot = {
 	workers: readonly { role: string; business: string | null; last_task: number }[];
 	// The latest daily money check's output.
 	money: { planned: number; problems: readonly string[] } | null;
+	// Each self-hosted tool's latest backup, from its backup.finished event (PR-12h).
+	backups: readonly { tool: string; at: number; ok: boolean; command: string }[];
 };
 
 export type Limits = {
@@ -180,6 +182,12 @@ function money(s: Snapshot): Alert[] {
 	return [{ check: "money", key: `money/${iso(s.money.planned)}`, to: [at("owner")], subject: `the money invariant check failed: ${s.money.problems.join("; ")}`, acts: [{ act: "treasury_hold" }] }];
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money };
+// G-79: a self-hosted tool whose latest backup failed, keyed by that backup, so each failure alerts and a later good
+// backup clears it.
+function backups(s: Snapshot): Alert[] {
+	return s.backups.filter((b) => !b.ok).map((b) => ({ check: "backups", key: `backups/${b.tool}/${iso(b.at)}`, to: [at("platform_lead")], subject: `the ${b.tool} backup ${b.command} failed at ${when(b.at)}`, acts: [] }));
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));
