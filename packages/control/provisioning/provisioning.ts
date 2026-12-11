@@ -278,6 +278,7 @@ export function provisioning(cfg: Config) {
 	// A renewal decided: renew reserves nothing here, since treasury keeps max(horizon, term) months reserved as each
 	// charge posts; cancel ends the subscription at its term's end. `by` is null when the notice deadline decided.
 	async function decided(c: pg.ClientBase, s: Sub, decision: "renew" | "cancel", by: RoleId | null, at: Instant): Promise<void> {
+		// Undecided when by is null. Combine item: PR-12f's follow-up record joins here too.
 		const payload = { subscription: s.id, decision, by, ...(by === null ? { undecided: true } : {}) };
 		if (decision === "renew") {
 			const next = addMonths(s.renews_on, termMonths(s.min_term_months));
@@ -377,7 +378,7 @@ export function provisioning(cfg: Config) {
 					await append(c, "subscription.renewal_due", s.business, { subscription: s.id, review_task: t.task, deadline: due.deadline });
 					out.renewal_due.push(s.id);
 				} else if (due.act === "no_decision" && s.state === "renewal_due") {
-					// G-76: an undecided review follows on_no_decision. PR-12f joins it to the follow-up record here.
+					// G-76: an undecided review follows on_no_decision. Combine item: PR-12f's follow-up record joins here.
 					await decided(c, s, due.trigger === "deadline_renew" ? "renew" : "cancel", null, r.at);
 					out.no_decision.push(s.id);
 				} else if (due.act === "end" && s.state === "cancelled") {

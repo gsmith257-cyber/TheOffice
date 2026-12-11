@@ -11,9 +11,14 @@ Build plan entry PR-12g, gates G-74 to G-76, as [venture infrastructure](../../.
 | `review` | the `subscription.daily_review` cycle's body, which the loop runs: review tasks, `on_no_decision` at the deadline, ends, idle cancel tasks, and releases past a term's end |
 | `teardown`, `tornDown` | the wind-down in reverse dependency order, and a role's report of its own teardown act |
 
-`subscription_lifecycle`, a trigger in migration 0031, allows only the lifecycle's moves and keeps the register's fields as first written. The ledger offers a subscription's month to a charge only while the subscription is live, so a charge past a cancelled subscription's end goes to suspense.
+`subscription_lifecycle`, a trigger in migration 0031, allows only the lifecycle's moves and keeps the register's fields as first written. The ledger offers a subscription's month to a charge only while the subscription is live, so a charge past a cancelled subscription's end goes to suspense. Treasury's charge reserves no month from that end on, and `review` releases the months reserved past it before the cancellation.
 
-Open: an undecided review's follow-up record is PR-12f's join, at the `no_decision` branch of `review`. Usage comes through `used`, not yet from connector calls. A change plan that never applied is left to expire at teardown, since infra has no withdraw.
+Combine item: joining an undecided review to PR-12f's follow-up record. The join goes at the `no_decision` branch of `review` and in `decided`'s undecided path, where a comment marks each.
+
+Tradeoffs:
+
+- A change plan that never applied is left at the board to expire at teardown, because infra has no withdraw.
+- Usage comes only through `used`. Neither the vendor's usage API nor the connector's calls feed it yet, so the idle check sees only what a caller reports.
 
 ```text
 DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-provisioning test:db
