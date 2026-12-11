@@ -10,6 +10,7 @@ import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.t
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
 import { type Priority, type Registry, type TaskType, taskClass } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
+import { reuseProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
@@ -106,7 +107,8 @@ const rejection = (s: Scope, ref: string, by: string, reason: string | null, usa
 function recorded(x: { via: string; accepted: boolean; reason: string | null; reviewer: string | null; draw_bps: number | null }): Verdict {
 	if (x.via === "reviewer") return { via: "reviewer", accepted: x.accepted, reason: x.reason, reviewer: x.reviewer!, draw: x.draw_bps };
 	if (x.via === "sample") return { via: "sample", accepted: true, reason: null, draw: x.draw_bps! };
-	return x.via === "schema" ? { via: "schema", accepted: false, reason: x.reason ?? "" } : { via: "check", accepted: x.accepted, reason: x.reason };
+	if (x.via === "schema" || x.via === "library") return { via: x.via, accepted: false, reason: x.reason ?? "" };
+	return { via: "check", accepted: x.accepted, reason: x.reason };
 }
 
 // The venture's director, as a scalar subquery for the business that `business` names, or null for a venture in the CEO
@@ -139,7 +141,13 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	// The task-type row of each registered type and of adhoc, by name. A task names its type by this row.
 	async function sync(): Promise<Map<string, string>> {
 		const names = [...registry.types.keys(), "adhoc"];
-		await pool.query("insert into task_type (id, name, automation_level) select id, name, 'per_business' from unnest($1::text[], $2::text[]) as x(id, name) on conflict (name) do nothing", [names.map(() => newId("task_type")), names]);
+		// A type whose output the library holds carries its kind, which the database's G-81 check reads.
+		const kinds = names.map((n) => registry.types.get(n)?.reusable_kind ?? null);
+		await pool.query(
+			`insert into task_type (id, name, automation_level, reusable_kind) select id, name, 'per_business', kind from unnest($1::text[], $2::text[], $3::text[]) as x(id, name, kind)
+			on conflict (name) do update set reusable_kind = excluded.reusable_kind where task_type.reusable_kind is distinct from excluded.reusable_kind`,
+			[names.map(() => newId("task_type")), names, kinds],
+		);
 		return new Map((await pool.query("select id, name from task_type where name = any($1)", [names])).rows.map((r) => [r.name, r.id]));
 	}
 
@@ -394,11 +402,19 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (r.run_entity !== r.entity) return refuse("entity_mismatch", `run ${run} was recorded under ${r.run_entity}, and its task belongs to ${r.entity ?? "no entity"}`);
 		const s: Scope = { task_type: r.name, entity: r.entity, business: r.business };
 		const output = (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
+		// G-81: a result that passes its schema and is of a kind the library holds needs its search record, before any
+		// reviewer is asked.
+		const reuse = t.reusable_kind && output !== undefined && !validate(t.output.schema, output).length ? await reuseProblem(pool, s.entity, { run, task: r.task }) : null;
 		for (let round = 0; round < 2; round++) {
 			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
 			let verdict: Verdict;
 			try {
-				verdict = output === undefined ? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` } : await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
+				verdict =
+					output === undefined
+						? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` }
+						: reuse
+							? { via: "library", accepted: false, reason: reuse }
+							: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;
@@ -450,6 +466,9 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (!by) return refuse("unknown_reviewer", `${x.by} is not a role id`);
 		if (x.by === r.owner_role) return refuse("self_review", `${x.by} owns task ${x.task} and may not accept it`);
 		if (by.name !== person || (by.business !== null && by.business !== r.business)) return refuse("wrong_person", `${r.name} is accepted by the ${person}`);
+		// G-81: a person accepts a result the library holds only with the task's search record.
+		const reuse = x.accepted && t?.reusable_kind ? await reuseProblem(pool, r.entity, { run: null, task: x.task }) : null;
+		if (reuse) return refuse(reuse, `a ${t!.reusable_kind} result is accepted only with a library search record (G-81)`);
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
 			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });

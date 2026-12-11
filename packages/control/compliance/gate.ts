@@ -10,6 +10,7 @@
 import type pg from "pg";
 import { type Receiver, openCheckout as stripeCheckout, Unsent } from "../../connectors/processor/receive.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { withdrawnLegal } from "../library/library.ts";
 import { CHECKS } from "./checks.ts";
 import { append, caseState, type Ctx, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
@@ -68,6 +69,8 @@ export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Recei
 	const ran = pass?.state === "decided" && pass.outcome === "allow" ? passedUnder(pass.launch, digest) : [];
 	const due = pbs.launch.filter((p) => CHECKS[p.check].applies(o));
 	const out = due.filter((p) => !ran.includes(ref(p))).map((p) => `no_pass:${p.check}`);
+	// G-83: a legal document the venture uses on a withdrawn library version holds checkout and campaigns until it moves.
+	for (const x of await withdrawnLegal(pool, o.business)) out.push(`library_withdrawn:${x}`);
 	if (environment === "production") {
 		for (const id of [...new Set(due.flatMap((p) => p.cites))].sort()) if (!sourceConfirmed(LIB.sources.get(id)!)) out.push(`unconfirmed_source:${id}`);
 		for (const id of [...new Set(Object.values(o.documents).map((d) => d.template))].sort()) if (!templateConfirmed(LIB.templates.get(id)!)) out.push(`unconfirmed_template:${id}`);

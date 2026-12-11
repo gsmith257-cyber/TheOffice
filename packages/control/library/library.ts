@@ -1,0 +1,330 @@
+// The company library in control (docs/spec/19-company-library.md, build plan PR-13a, gates G-81 to G-83), as
+// office_control. The rules are core's port of the reference model (packages/core/library); this file runs them on
+// Postgres, where migration 0039's constraints and triggers hold the same rules again. Each change commits with its
+// event in one transaction, then the item's card is rendered from its rows and written to the brain's library/
+// directory. A card write that fails is repaired by `cards`, which writes every card again and commits only changes.
+import type pg from "pg";
+import { isTitle, scan } from "../brain/claim.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import {
+	acceptResult,
+	card,
+	type CardVersion,
+	cardPath,
+	checkItem,
+	compareVersions,
+	type Item,
+	type Kind,
+	KINDS,
+	type LibraryPolicy,
+	parseRecord,
+	REVIEWERS,
+	SEMVER,
+	SLUG,
+	type Update,
+	updatesFor,
+	type Who,
+} from "../../core/library/library.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+
+export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: string; errors?: string[] };
+type Q = pg.Pool | pg.ClientBase;
+export type Counsel = { confirmed_by: string; confirmed_on: string; sha256: string };
+export type Submission = {
+	role: RoleId;
+	kind: string;
+	slug: string;
+	// The business the item belongs to, or null for a company item.
+	business: BusinessId | null;
+	version: string;
+	title: string;
+	description: string;
+	owner_role: RoleId | "";
+	license: string;
+	terms_case?: string | null;
+	files: { path: string; sha256: string }[];
+	variables?: string[];
+	fits?: Record<string, string[]>;
+	provenance: { task: string | null; from: string[] };
+	at: Instant;
+};
+// The update task's port: control/tasks' `open`, which joins the caller's transaction.
+export type OpenTask = (o: { type: string; entity: string; business: string | null; owner: string; creator: string | null; input: unknown; deadline: string; priority?: "P0" | "P1" | "P2" | "P3" }, within?: pg.ClientBase) => Promise<{ ok: true; task: string } | { ok: false; reason: string; message: string }>;
+export type CardWriter = { card(c: { path: string; text: string; at: Instant }): Promise<{ ok: boolean }> };
+
+class Refused extends Error {
+	readonly reason: string;
+	readonly errors: string[] | undefined;
+	constructor(reason: string, errors?: string[]) {
+		super(reason);
+		this.reason = reason;
+		this.errors = errors;
+	}
+}
+const refuse = (reason: string, errors?: string[]): never => {
+	throw new Refused(reason, errors);
+};
+async function run<T>(f: () => Promise<T>): Promise<Outcome<T>> {
+	try {
+		return { ok: true, value: await f() };
+	} catch (e) {
+		if (e instanceof Refused) return { ok: false, reason: e.reason, ...(e.errors ? { errors: e.errors } : {}) };
+		throw e;
+	}
+}
+async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+	const c = await pool.connect();
+	try {
+		await c.query("begin");
+		const v = await body(c);
+		await c.query("commit");
+		return v;
+	} catch (e) {
+		await c.query("rollback").catch(() => {});
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+
+const DAY_MS = 86_400_000;
+const asItem = (r: Record<string, any>): Item => ({
+	id: r.item,
+	version: r.version,
+	kind: r.kind,
+	status: r.status,
+	owner_role: r.owner_role,
+	author: r.author,
+	...(r.reviewer ? { reviewer: r.reviewer } : {}),
+	counsel_confirmed: r.counsel !== null,
+	license: r.license,
+	...(r.terms_case ? { terms_case: r.terms_case } : {}),
+	files: r.files,
+});
+const VERSION = "select v.*, i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item";
+
+// G-81 for one accepted result: acceptResult on the newest `library.search` report of the run, or of the task for a
+// person's acceptance, with the versions of the item its decision names. The code it refuses with, or null.
+export async function reuseProblem(q: Q, entity: string, at: { run: string | null; task: string }): Promise<string | null> {
+	const body = (await q.query(`select body from task_report where kind = 'library.search' and ${at.run === null ? "task = $1" : "run = $1"} order by recorded_at desc, n desc limit 1`, [at.run ?? at.task])).rows[0]?.body;
+	const record = parseRecord(body);
+	const d = record?.decision;
+	const items = d && d.kind !== "new" ? (await q.query(`${VERSION} where v.item = $1 and i.entity = $2`, [d.item, entity])).rows.map(asItem) : [];
+	return acceptResult(true, record, items)[0]?.code ?? null;
+}
+
+export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: readonly string[]; policy: LibraryPolicy; brain?: CardWriter; open?: OpenTask }) {
+	const { pool, entity } = cfg;
+
+	async function roleOf(q: Q, id: string | null | undefined): Promise<Who & { id: string }> {
+		const r = id ? (await q.query("select name, business from role where id = $1", [id])).rows[0] : undefined;
+		return r && isTitle(r.name) ? { id: id!, title: r.name, business: r.business } : refuse("unknown_role");
+	}
+	async function event(c: Q, type: string, business: string | null, payload: object, actor: string | null) {
+		await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, entity, business, payload, actor]);
+	}
+	async function versionOf(q: Q, item: string, version: string, lock = false) {
+		return (await q.query(`${VERSION} where v.item = $1 and v.version = $2 and i.entity = $3${lock ? " for update of v" : ""}`, [item, version, entity])).rows[0] ?? refuse("unknown_item");
+	}
+
+	// The item's card from its rows, written to the brain. A refused write leaves the rows as they are: `cards` repairs it.
+	async function writeCard(item: string, at: Instant): Promise<void> {
+		if (!cfg.brain) return;
+		const rows = (await pool.query(`${VERSION} where v.item = $1`, [item])).rows;
+		const r = rows[0];
+		if (!r) return;
+		await cfg.brain.card({ path: cardPath(r.kind, r.slug, r.business), text: card({ id: item, kind: r.kind, slug: r.slug, business: r.business, versions: rows as CardVersion[] }), at });
+	}
+
+	// A draft version (G-82 at submission): the model's checks on a draft, a scan of everything the card shows, and a
+	// version newer than every version of the item. The item is the entity's item of that kind, business and slug, or a
+	// new one.
+	async function submitIn(s: Submission) {
+		const author = await roleOf(pool, s.role);
+		if (s.business !== null && author.business !== s.business) refuse("not_author");
+		if (!SLUG.test(s.slug) || s.slug.length > 80) refuse("invalid_item", ["slug is lower-case words joined by hyphens, at most 80 characters"]);
+		if (s.owner_role) await roleOf(pool, s.owner_role);
+		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
+		const problems = checkItem(draft, cfg.allowed);
+		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
+		// A license outside the list stands only on a decided terms case.
+		if (s.license !== "company-owned" && !cfg.allowed.includes(s.license) && (await pool.query("select state from compliance_case where id = $1", [s.terms_case])).rows[0]?.state !== "decided") refuse("license_not_allowed", ["the terms case is not decided"]);
+		const text = [s.slug, s.title, s.description, s.license, JSON.stringify(s.files), JSON.stringify(s.variables ?? []), JSON.stringify(s.fits ?? {})].join("\n");
+		const found = scan(text);
+		if (found.length) refuse("scan", found);
+		return tx(pool, async (c) => {
+			await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library:${entity}:${s.kind}:${s.business ?? ""}:${s.slug}`]);
+			const existing = (await c.query("select id from library_item where entity = $1 and kind = $2 and coalesce(business, '') = coalesce($3, '') and name = $4", [entity, s.kind, s.business, s.slug])).rows[0]?.id as string | undefined;
+			const item = existing ?? newId("library_item");
+			if (!existing) await c.query("insert into library_item (id, name, entity, kind, business) values ($1, $2, $3, $4, $5)", [item, s.slug, entity, s.kind, s.business]);
+			const versions = (await c.query("select version from library_version where item = $1", [item])).rows.map((r) => r.version as string);
+			if (versions.some((v) => compareVersions(v, s.version) >= 0)) refuse("version_not_newer");
+			await c.query(
+				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at)
+				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at],
+			);
+			await event(c, "library.submitted", s.business, { item, version: s.version, kind: s.kind, slug: s.slug }, s.role);
+			return { item, version: s.version };
+		});
+	}
+
+	// G-82 at approval: a reviewer of its kind who is not its author, and counsel's confirmation of one of a legal item's
+	// files. The approval deprecates the item's older approved versions in the same transaction.
+	async function approveIn(a: { role: RoleId; item: string; version: string; counsel?: Counsel; at: Instant }) {
+		return tx(pool, async (c) => {
+			const v = await versionOf(c, a.item, a.version, true);
+			if (v.status !== "draft") refuse("wrong_state");
+			const reviewer = await roleOf(c, a.role);
+			const author = await roleOf(c, v.author);
+			const confirmed = !!a.counsel && SEMVER.test(v.version) && v.files.some((f: { sha256: string }) => f.sha256 === a.counsel!.sha256);
+			const problems = checkItem({ ...asItem(v), status: "approved", reviewer: reviewer.id, counsel_confirmed: confirmed }, cfg.allowed);
+			if (problems.length) refuse(problems[0]!.code);
+			if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");
+			await c.query("update library_version set status = 'approved', reviewer = $3, counsel = $4, approved_at = $5 where item = $1 and version = $2", [a.item, a.version, reviewer.id, confirmed ? a.counsel : null, a.at]);
+			await event(c, "library.approved", v.business, { item: a.item, version: a.version, reviewer: reviewer.id }, reviewer.id);
+			const older = (await c.query("update library_version set status = 'deprecated' where item = $1 and status = 'approved' and string_to_array(version, '.')::integer[] < string_to_array($2::text, '.')::integer[] returning version", [a.item, a.version])).rows;
+			for (const o of older) await event(c, "library.deprecated", v.business, { item: a.item, version: o.version, by: a.version }, reviewer.id);
+			return { item: a.item, version: a.version, deprecated: older.map((o) => o.version as string) };
+		});
+	}
+
+	// A version found wrong, by its owner role or a reviewer of its kind (19's lifecycle).
+	async function withdrawIn(w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) {
+		return tx(pool, async (c) => {
+			const v = await versionOf(c, w.item, w.version, true);
+			const by = await roleOf(c, w.role);
+			if (by.id !== v.owner_role && !REVIEWERS[v.kind as Kind](by, await roleOf(c, v.author), v.business)) refuse("not_reviewer");
+			if (v.status !== "approved" && v.status !== "deprecated") refuse("wrong_state");
+			if (!w.reason.trim() || w.reason.length > 500) refuse("invalid_item", ["a withdrawal names its reason in at most 500 characters"]);
+			await c.query("update library_version set status = 'withdrawn', withdrawn_reason = $3 where item = $1 and version = $2", [w.item, w.version, w.reason]);
+			await event(c, "library.withdrawn", v.business, { item: w.item, version: w.version, reason: w.reason }, by.id);
+			return { item: w.item, version: w.version };
+		});
+	}
+
+	// Every version of the entity's items and every venture's newest instance of each, in the model's shapes.
+	async function state(q: Q) {
+		const items = (await q.query(`${VERSION} where i.entity = $1`, [entity])).rows.map(asItem);
+		const instances = (
+			await q.query("select distinct on (n.business, n.item) n.business, n.item, n.version from library_instance n join library_item i on i.id = n.item where i.entity = $1 order by n.business, n.item, n.seq desc", [entity])
+		).rows.map((r) => ({ business: r.business as string, item: r.item as string, version: r.version as string }));
+		return { items, instances };
+	}
+
+	return {
+		submit: async (s: Submission) => {
+			const r = await run(() => submitIn(s));
+			if (r.ok) await writeCard(r.value.item, s.at);
+			return r;
+		},
+		approve: async (a: { role: RoleId; item: string; version: string; counsel?: Counsel; at: Instant }) => {
+			const r = await run(() => approveIn(a));
+			if (r.ok) await writeCard(a.item, a.at);
+			return r;
+		},
+		withdraw: async (w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) => {
+			const r = await run(() => withdrawIn(w));
+			if (r.ok) await writeCard(w.item, w.at);
+			return r;
+		},
+
+		// The library search (19, reuse before you create): the entity's approved items of a kind that the caller may read,
+		// ranked by the query's words, with deprecated versions too when the caller is adapting. A business's own items
+		// show only to its roles and to roles over no business. Words of the query are OR'd; a query with no word lists the
+		// kind's items by title.
+		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number }) =>
+			run(async () => {
+				const reader = await roleOf(pool, x.role);
+				if (!KINDS.includes(x.kind)) refuse("unknown_kind");
+				const limit = x.limit ?? 20;
+				if (!Number.isInteger(limit) || limit < 1 || limit > 100) refuse("invalid_limit");
+				const words = [...new Set(x.query.toLowerCase().match(/[a-z0-9]+/g) ?? [])].slice(0, 32);
+				const hits = await pool.query(
+					`select i.id as item, i.name as slug, i.business, v.version, v.status, v.title, v.description, v.fits,
+						case when $5 = '' then 0 else ts_rank(v.search, to_tsquery('english', $5)) end as score
+					from library_item i join library_version v on v.item = i.id
+					where i.entity = $1 and i.kind = $2 and v.status = any($3) and (i.business is null or $4::text is null or i.business = $4)
+						and ($5 = '' or numnode(to_tsquery('english', $5)) = 0 or v.search @@ to_tsquery('english', $5))
+					order by score desc, v.title, i.id, string_to_array(v.version, '.')::integer[] desc
+					limit $6`,
+					[entity, x.kind, x.adapt ? ["approved", "deprecated"] : ["approved"], reader.business, words.join(" | "), limit],
+				);
+				return { hits: hits.rows.map((h) => ({ ...h, score: Number(h.score) })) };
+			}),
+
+		// A venture takes an approved version (G-83): its task belongs to the business, and a legal template's variables are
+		// exactly the template's.
+		record: (x: { role: RoleId; business: BusinessId; item: string; version: string; variables: Record<string, string>; task: string; at: Instant }) =>
+			run(() =>
+				tx(pool, async (c) => {
+					const by = await roleOf(c, x.role);
+					if (by.business !== x.business) refuse("not_author");
+					const v = await versionOf(c, x.item, x.version);
+					if (v.status !== "approved") refuse("not_reusable", [v.status]);
+					if (v.business !== null && v.business !== x.business) refuse("unknown_item");
+					const given = Object.keys(x.variables).sort().join();
+					if (v.kind === "legal" && given !== [...v.variables].sort().join()) refuse("wrong_variables", [`takes ${v.variables.join(", ")}`]);
+					const seq = (await c.query("insert into library_instance (business, item, version, variables, task, recorded_at) values ($1, $2, $3, $4, $5, $6) returning seq", [x.business, x.item, x.version, x.variables, x.task, x.at])).rows[0].seq;
+					await event(c, "library.instance_recorded", x.business, { item: x.item, version: x.version, task: x.task }, by.id);
+					return { seq: String(seq) };
+				}),
+			),
+
+		// The updates due now: updatesFor on every version and every venture's newest instance.
+		due: async (): Promise<Update[]> => {
+			const s = await state(pool);
+			return updatesFor(s.items, s.instances, cfg.policy);
+		},
+		// control's update job (G-83): an update task for each update due that has none yet, for the venture's GM, due in the
+		// update's days from `at`, in one transaction with its library_update row and library.update_opened. A withdrawn
+		// version's task opens as P1, any other as P2. A venture with no GM is named in `skipped`.
+		updates: async (at: Instant) => {
+			const s = await state(pool);
+			const opened: (Update & { task: string })[] = [];
+			const skipped: { business: string; item: string; reason: string }[] = [];
+			for (const u of updatesFor(s.items, s.instances, cfg.policy)) {
+				const gm = (await pool.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [u.business])).rows[0]?.id as string | undefined;
+				if (!gm || !cfg.open) {
+					skipped.push({ business: u.business, item: u.item, reason: gm ? "no_task_port" : "no_gm" });
+					continue;
+				}
+				const open = cfg.open;
+				const due = new Date(Date.parse(at) + u.due_days * DAY_MS).toISOString();
+				const r = await tx(pool, async (c) => {
+					await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library-update:${u.business}:${u.item}`]);
+					if ((await c.query("select from library_update where business = $1 and item = $2 and from_version = $3 and coalesce(to_version, '') = coalesce($4, '') and blocks_checkout = $5", [u.business, u.item, u.from, u.to, u.blocks_checkout])).rowCount) return null;
+					const input = { business: u.business, item: u.item, from: u.from, ...(u.to ? { to: u.to } : {}), blocks_checkout: u.blocks_checkout };
+					const t = await open({ type: "gm.library_update", entity, business: u.business, owner: gm, creator: null, input, deadline: due, priority: u.due_days === 0 ? "P1" : "P2" }, c);
+					if (!t.ok) return t;
+					await c.query("insert into library_update (business, item, from_version, to_version, task, due_at, blocks_checkout, opened_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [u.business, u.item, u.from, u.to, t.task, due, u.blocks_checkout, at]);
+					await event(c, "library.update_opened", u.business, { ...input, task: t.task, due_at: due }, null);
+					return t;
+				});
+				if (r?.ok) opened.push({ ...u, task: r.task });
+				else if (r) skipped.push({ business: u.business, item: u.item, reason: r.reason });
+			}
+			return { opened, skipped };
+		},
+		// Writes every item's card again; only a changed one commits.
+		cards: async (at: Instant) => {
+			for (const r of (await pool.query("select id from library_item where entity = $1 order by id", [entity])).rows) await writeCard(r.id, at);
+		},
+		items: async () => (await state(pool)).items,
+	};
+}
+export type Library = ReturnType<typeof library>;
+
+// The legal documents a business uses on a withdrawn version, as `item@version`: each holds the offer's checkout and
+// campaigns until the venture moves (G-83), which the launch gate reads as a blocker.
+export async function withdrawnLegal(q: Q, business: string): Promise<string[]> {
+	const rows = (
+		await q.query(
+			`select n.item, n.version from (select distinct on (item) item, version from library_instance where business = $1 order by item, seq desc) n
+			join library_version v on v.item = n.item and v.version = n.version join library_item i on i.id = n.item
+			where v.status = 'withdrawn' and i.kind = 'legal' order by n.item`,
+			[business],
+		)
+	).rows;
+	return rows.map((r) => `${r.item}@${r.version}`);
+}

@@ -1,0 +1,294 @@
+// The company library on Postgres (build plan PR-13a, gates G-81 to G-83). Unit: each case in spec/library/check.ts
+// gives the same result against the database, through control; the database's own constraints refuse the same breaks
+// when control's checks are passed by; the update job, the cards in the brain, and the search's Perf bound.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { loadavg, tmpdir } from "node:os";
+import { join } from "node:path";
+import { newId, type BusinessId, type RoleId } from "../../core/ids.ts";
+import type { Instance, Item, SearchRecord, Update } from "../../core/library/library.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { close, type Scratch, scratch } from "../treasury/fixture.ts";
+import { AT, sha256, taskTypesDir, world, type World } from "./fixture.ts";
+import { withdrawnLegal } from "./library.ts";
+
+let s: Scratch;
+let types: ReturnType<typeof taskTypesDir>;
+const DAY = 86_400_000;
+const spec = (path: string) => import(new URL(`../../../spec/library/${path}`, import.meta.url).href);
+
+before(async () => {
+	s = await scratch("library");
+	types = taskTypesDir();
+});
+after(async () => {
+	await s.drop();
+	types.done();
+});
+
+const counsel = (sha: string) => ({ confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-01", sha256: sha });
+const codeOf = (e: unknown) => {
+	const x = e as { constraint?: string; message?: string };
+	if (x.constraint === "library_version_reviewed") return "unreviewed";
+	if (x.constraint === "library_version_not_self") return "self_approved";
+	return /: ([a-z_]+)/.exec(x.message ?? "")?.[1] ?? String(x.message);
+};
+
+// The spec's cases as control on Postgres answers them. Each model item is submitted, approved, withdrawn and taken by
+// its ventures through control, in version order, so the database reaches the state the model's list describes; a
+// case that needs a write control's own calls cannot express, an approval with no reviewer, goes to the database as
+// office_control. Model ids, roles and ventures map to the world's.
+function onPostgres() {
+	let n = 0;
+	const worlds = new Map<readonly Item[], Promise<{ w: World; ids: Map<string, string> }>>();
+	const scopeOf = (w: World, i: Item): BusinessId | null => (i.owner_role === "gm" ? w.biz.biz_a : null);
+	async function caseOf(w: World, terms: string | undefined) {
+		if (!terms) return null;
+		const id = newId("compliance_case");
+		await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, 'decided')", [id, w.biz.biz_a]);
+		return id;
+	}
+	const submission = async (w: World, i: Item, slug: string) => ({
+		role: w.role(i.author), kind: i.kind, slug, business: scopeOf(w, i), version: i.version, title: `${i.id} ${i.version}`, description: `The fixture item ${i.id}.`,
+		owner_role: i.owner_role ? w.role(i.owner_role) : ("" as const), license: i.license, terms_case: await caseOf(w, i.terms_case), files: i.files, provenance: { task: null, from: [] }, at: AT,
+	});
+	// One item version through control: submitted, approved when the model's status says so, withdrawn when it says so.
+	async function publish(w: World, i: Item, slug: string, then?: (item: string) => Promise<void>): Promise<{ problems: { code: string }[]; item?: string }> {
+		const sub = await w.lib.submit(await submission(w, i, slug));
+		if (!sub.ok) return { problems: [{ code: sub.reason }] };
+		const item = sub.value.item;
+		if (i.status === "draft") return { problems: [], item };
+		if (!i.reviewer) {
+			try {
+				await s.control.query("update library_version set status = 'approved', approved_at = now() where item = $1 and version = $2", [item, i.version]);
+				return { problems: [], item };
+			} catch (e) {
+				return { problems: [{ code: codeOf(e) }] };
+			}
+		}
+		const ap = await w.lib.approve({ role: w.role(i.reviewer), item, version: i.version, ...(i.counsel_confirmed ? { counsel: counsel(i.files[0]!.sha256) } : {}), at: AT });
+		if (!ap.ok) return { problems: [{ code: ap.reason }] };
+		await then?.(item);
+		return { problems: [], item };
+	}
+	// The model's list in the database: each item's versions in order, each venture's instance taken while its version
+	// was approved, then the withdrawals.
+	async function state(items: readonly Item[], instances: readonly Instance[]) {
+		const w = await world(s, types.dir);
+		const ids = new Map<string, string>();
+		const tasks = new Map<string, string>();
+		const taskOf = async (b: BusinessId) => tasks.get(b) ?? (tasks.set(b, await w.task("compliance.memo", b, "compliance")), tasks.get(b)!);
+		const sorted = [...items].sort((a, b) => a.id.localeCompare(b.id) || a.version.localeCompare(b.version, "en", { numeric: true }));
+		for (const i of sorted) {
+			const r = await publish(w, { ...i, status: i.status === "draft" ? "draft" : "approved" }, i.id.replace(/^lib_/, "").replaceAll("_", "-"), async (item) => {
+				for (const x of instances.filter((x) => x.item === i.id && x.version === i.version)) {
+					const b = w.biz[x.business as "biz_a" | "biz_b"];
+					const gm = w.role(`gm@${x.business}`);
+					const rec = await w.lib.record({ role: gm, business: b, item, version: i.version, variables: {}, task: await taskOf(b), at: AT });
+					assert.ok(rec.ok, JSON.stringify(rec));
+				}
+			});
+			assert.deepEqual(r.problems, [], `${i.id}@${i.version}`);
+			ids.set(i.id, r.item!);
+		}
+		for (const i of sorted.filter((x) => x.status === "withdrawn")) {
+			const r = await w.lib.withdraw({ role: w.role(i.owner_role), item: ids.get(i.id)!, version: i.version, reason: "a law changed", at: AT });
+			assert.ok(r.ok, JSON.stringify(r));
+		}
+		return { w, ids };
+	}
+	let items: World | undefined;
+	return {
+		async checkItem(i: Item) {
+			items ??= await world(s, types.dir);
+			return (await publish(items, i, `case-${++n}`)).problems;
+		},
+		async acceptResult(reusable: boolean, record: SearchRecord | undefined, list: readonly Item[]) {
+			if (!worlds.has(list)) worlds.set(list, state(list, []));
+			const { w, ids } = await worlds.get(list)!;
+			const map = (id: string) => ids.get(id) ?? id;
+			const mapped = record && { ...record, considered: record.considered.map(map), decision: record.decision.kind === "new" ? record.decision : { ...record.decision, item: map(record.decision.item) } };
+			const t = await w.task(reusable ? "compliance.legal_documents" : "compliance.memo", w.biz.biz_a, "compliance");
+			const run = await w.ran(t, "compliance", mapped);
+			const sql = (await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p;
+			const v = await w.tc.judgeRun(run);
+			assert.ok(v.ok, JSON.stringify(v));
+			const got = v.verdict.via === "library" ? v.verdict.reason : v.verdict.via === "reviewer" && v.verdict.accepted ? null : `rejected:${v.verdict.via}`;
+			// The database's own check answers the same, for a type whose output the library holds.
+			if (reusable && sql !== got) return [{ code: `database:${sql}` }];
+			return got ? [{ code: got }] : [];
+		},
+		async updatesFor(list: readonly Item[], instances: readonly Instance[]) {
+			const { w, ids } = await state(list, instances);
+			const opened = await w.lib.updates(AT);
+			assert.deepEqual(opened.skipped, []);
+			const back = new Map([...ids].map(([k, v]) => [v, k]));
+			const name = new Map(Object.entries(w.biz).map(([k, v]) => [v as string, k]));
+			const rows = (await s.control.query("select u.*, t.owner_role, t.deadline from library_update u join task t on t.id = u.task join library_item i on i.id = u.item where i.entity = $1", [w.entity])).rows;
+			return rows.map((r): Update => {
+				assert.equal(r.owner_role, w.role(`gm@${name.get(r.business)}`), "the venture's GM owns the update task");
+				assert.equal(r.deadline.getTime(), r.due_at.getTime());
+				return { business: name.get(r.business)!, item: back.get(r.item)!, from: r.from_version, to: r.to_version, due_days: Math.round((r.due_at.getTime() - Date.parse(AT)) / DAY), blocks_checkout: r.blocks_checkout };
+			});
+		},
+	};
+}
+
+test("Unit: each case in spec/library/check.ts gives the same result against the database, through control", async () => {
+	const { failures } = await spec("check.ts");
+	const model = await failures(await spec("library.ts"));
+	const db = await failures(onPostgres());
+	assert.deepEqual(model.failures, []);
+	assert.deepEqual(db.failures, []);
+	assert.equal(db.cases, model.cases);
+});
+
+test("the database refuses each break of the item and reuse rules that control's checks would catch first", async () => {
+	const w = await world(s, types.dir);
+	const file = [{ path: "terms.md", sha256: sha256("terms") }];
+	const sub = async (slug: string, kind = "legal", version = "1.0.0") => {
+		const r = await w.lib.submit({ role: w.role("compliance"), kind, slug, business: null, version, title: "Terms", description: "Terms of service.", owner_role: w.role("compliance"), license: "company-owned", files: file, provenance: { task: null, from: [] }, at: AT });
+		assert.ok(r.ok, JSON.stringify(r));
+		return r.value.item;
+	};
+	const refused = async (sql: string, args: unknown[], want: string | RegExp, as = s.control, code = "23514") => {
+		const e = await as.query(sql, args).then(() => null, (x: unknown) => x);
+		assert.ok(e, `${want}: the database took it`);
+		assert.equal((e as { code?: string }).code, code, String(e));
+		if (typeof want === "string") assert.equal(codeOf(e), want);
+		else assert.match(String((e as Error).message), want);
+	};
+	const terms = await sub("terms");
+	const approve = "update library_version set status = 'approved', reviewer = $2, approved_at = now(), counsel = $3 where item = $1 and version = '1.0.0'";
+	await refused(approve, [terms, w.role("compliance"), counsel(file[0]!.sha256)], "self_approved");
+	await refused(approve, [terms, w.role("independent-reviewer"), null], "legal_unconfirmed");
+	await refused("update library_version set status = 'withdrawn', withdrawn_reason = 'x' where item = $1", [terms], "wrong_state");
+	await s.control.query(approve, [terms, w.role("independent-reviewer"), counsel(file[0]!.sha256)]);
+	// control holds no grant on a version's content, and the trigger refuses even the owner.
+	await refused("update library_version set title = 'Other terms' where item = $1", [terms], /permission denied/, s.control, "42501");
+	await refused("update library_version set title = 'Other terms' where item = $1", [terms], /content never changes/, s.admin);
+	await refused("update library_version set status = 'deprecated' where item = $1", [terms], /only once a newer version is approved/);
+	await refused(
+		"insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '0.9.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = $1",
+		[terms],
+		"version_not_newer",
+	);
+	await refused("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, '[{\"path\": \"terms.md\", \"sha256\": \"\"}]', provenance, now() from library_version where item = $1", [terms], /library_version_files_check/);
+	// An instance takes only an approved version, and an accepted result of a reusable type needs its record.
+	const draft = await sub("footer");
+	const memo = await w.task("compliance.memo", w.biz.biz_a, "compliance");
+	await refused("insert into library_instance (business, item, version, task, recorded_at) values ($1, $2, '1.0.0', $3, now())", [w.biz.biz_a, draft, memo], "not_reusable");
+	const t = await w.task("compliance.legal_documents", w.biz.biz_a, "compliance");
+	const run = await w.ran(t, "compliance");
+	await refused(
+		"insert into task_acceptance (run, task, task_type, claimant, via, accepted, reviewer, level, usage_bps) select $1, $2, id, $3, 'reviewer', true, $4, 'L1', 0 from task_type where name = 'compliance.legal_documents'",
+		[run, t, w.role("compliance"), w.role("platform-lead")],
+		/\(G-81\): missing_search$/,
+	);
+});
+
+test("G-81: a person's acceptance of a reusable result needs its search record too, and a library rejection files its improvement", async () => {
+	const w = await world(s, types.dir);
+	const t = await w.task("compliance.legal_documents", w.biz.biz_a, "compliance");
+	const run = await w.ran(t, "compliance");
+	const v = await w.tc.judgeRun(run);
+	assert.ok(v.ok && v.verdict.via === "library" && !v.verdict.accepted && v.verdict.reason === "missing_search", JSON.stringify(v));
+	const row = (await s.admin.query("select via, accepted, reason from task_acceptance where run = $1", [run])).rows[0];
+	assert.deepEqual(row, { via: "library", accepted: false, reason: "missing_search" });
+	assert.equal((await s.admin.query("select count(*)::int as n from improvement_item where entity = $1 and source = 'rejected_result' and task_type = (select id from task_type where name = 'compliance.legal_documents')", [w.entity])).rows[0].n, 1);
+	// Judged again, the recorded verdict comes back.
+	const again = await w.tc.judgeRun(run);
+	assert.ok(again.ok && again.verdict.via === "library");
+});
+
+test("G-83: a new version opens one update task per venture, due in its window, and a withdrawn legal version is due now and holds checkout", async () => {
+	const w = await world(s, types.dir);
+	const legal = (v: string, sha: string) => ({ role: w.role("compliance"), kind: "legal", slug: "privacy-notice", business: null, version: v, title: "Privacy notice", description: "The privacy notice.", owner_role: w.role("compliance"), license: "company-owned", files: [{ path: "privacy.md", sha256: sha }], variables: ["business_name"], provenance: { task: null, from: [] }, at: AT });
+	const one = await w.lib.submit(legal("1.0.0", sha256("a")));
+	assert.ok(one.ok);
+	const item = one.value.item;
+	assert.ok((await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", counsel: counsel(sha256("a")), at: AT })).ok);
+	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
+	assert.deepEqual(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: {}, task: memo, at: AT }), { ok: false, reason: "wrong_variables", errors: ["takes business_name"] });
+	assert.ok((await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: { business_name: "Ledger Lane" }, task: memo, at: AT })).ok);
+	assert.ok((await w.lib.submit(legal("1.1.0", sha256("b")))).ok);
+	assert.deepEqual((await w.lib.updates(AT)).opened, [], "a draft opens no update task");
+	assert.ok((await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", counsel: counsel(sha256("b")), at: AT })).ok);
+	const first = await w.lib.updates(AT);
+	assert.equal(first.opened.length, 1);
+	const task = (await s.admin.query("select t.owner_role, t.deadline, t.priority, tt.name, t.input from task t join task_type tt on tt.id = t.task_type where t.id = $1", [first.opened[0]!.task])).rows[0];
+	assert.deepEqual({ ...task, deadline: task.deadline.toISOString() }, { owner_role: w.role("gm@biz_b"), deadline: new Date(Date.parse(AT) + 7 * DAY).toISOString(), priority: "P2", name: "gm.library_update", input: { business: w.biz.biz_b, item, from: "1.0.0", to: "1.1.0", blocks_checkout: false } });
+	assert.deepEqual((await w.lib.updates(AT)).opened, [], "a second run opens nothing");
+	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), []);
+	// The venture stays on 1.0.0, which is withdrawn: due at once, P1, and checkout and campaigns hold until it moves.
+	assert.ok((await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "it misstates the retention period", at: AT })).ok);
+	const second = await w.lib.updates(AT);
+	assert.equal(second.opened.length, 1);
+	assert.deepEqual([second.opened[0]!.due_days, second.opened[0]!.blocks_checkout], [0, true]);
+	assert.equal((await s.admin.query("select priority from task where id = $1", [second.opened[0]!.task])).rows[0].priority, "P1");
+	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), [`${item}@1.0.0`]);
+	assert.ok((await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.1.0", variables: { business_name: "Ledger Lane" }, task: memo, at: AT })).ok);
+	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), []);
+	assert.deepEqual((await w.lib.due()).length, 0);
+	const events = (await s.admin.query("select type from event where entity = $1 and type like 'library.%' order by seq", [w.entity])).rows.map((r) => r.type);
+	assert.deepEqual(events, ["library.submitted", "library.approved", "library.instance_recorded", "library.submitted", "library.approved", "library.deprecated", "library.update_opened", "library.withdrawn", "library.update_opened", "library.instance_recorded"]);
+});
+
+test("item cards: each item's ITEM.md in the brain's library/ directory follows its rows, the replay passes over them, and the scan refuses before anything is stored", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "library-brain-"));
+	try {
+		const w = await world(s, types.dir, { brainDir: dir });
+		const brand = { role: w.role("designer@biz_a"), kind: "brand", slug: "quiet-hours", business: w.biz.biz_a, version: "1.0.0", title: "Quiet Hours brand kit", description: "Name, logo, colors and voice.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("logo") }], provenance: { task: null, from: [] }, at: AT };
+		const r = await w.lib.submit(brand);
+		assert.ok(r.ok);
+		const path = `ventures/${w.biz.biz_a}/library/brand/quiet-hours/ITEM.md`;
+		assert.match((await w.brain!.cardText(path)) ?? "", /^---\nid: lib_\w+\nkind: brand\ntitle: Quiet Hours brand kit\nversion: 1\.0\.0\nstatus: draft\n/);
+		assert.deepEqual(await w.lib.approve({ role: w.role("gm@biz_b"), item: r.value.item, version: "1.0.0", at: AT }), { ok: false, reason: "not_reviewer" });
+		assert.ok((await w.lib.approve({ role: w.role("gm@biz_a"), item: r.value.item, version: "1.0.0", at: AT })).ok);
+		assert.match((await w.brain!.cardText(path)) ?? "", /\nstatus: approved\n[\s\S]*\| 1\.0\.0 \| approved \|/);
+		assert.deepEqual(await w.brain!.replay(), { events: [], malformed: [] });
+		assert.ok(await w.brain!.cardText(path));
+		const before = (await s.admin.query("select count(*)::int as n from library_version")).rows[0].n;
+		const leak = await w.lib.submit({ ...brand, slug: "leaky", description: "Ask jane.doe@example.com for the files." });
+		assert.equal(leak.ok ? "" : leak.reason, "scan");
+		assert.equal((await s.admin.query("select count(*)::int as n from library_version")).rows[0].n, before);
+		assert.equal(await w.brain!.cardText(`ventures/${w.biz.biz_a}/library/brand/leaky/ITEM.md`), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("Perf: a library search returns within 500 milliseconds for 1,000 items, and returns every approved item that matches", async () => {
+	const w = await world(s, types.dir);
+	const author = w.role("developer@biz_a");
+	const reviewer = w.role("platform-lead");
+	// 1,000 code items: every tenth mentions a checkout, every hundredth is a draft, and five more are withdrawn.
+	await s.admin.query(
+		`insert into library_item (id, name, entity, kind) select 'lib_' || lpad(upper(to_hex(n)), 26, '0'), 'module-' || n, $1, 'code' from generate_series(1, 1000) n`,
+		[w.entity],
+	);
+	await s.admin.query(
+		`insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at)
+		select 'lib_' || lpad(upper(to_hex(n)), 26, '0'), '1.0.0', 'draft', 'Module ' || n, case when n % 10 = 0 then 'A checkout page with a hosted payment form.' else 'A component for pages and forms number ' || n || '.' end,
+			$2, $1, 'MIT', jsonb_build_array(jsonb_build_object('path', 'gitlab:library/module-' || n || '@v1.0.0', 'sha256', encode(sha256(n::text::bytea), 'hex'))), '{}', now()
+		from generate_series(1, 1000) n`,
+		[author, reviewer],
+	);
+	const numbered = "from library_item i where i.id = v.item and i.entity = $1 and";
+	await s.admin.query(`update library_version v set status = 'approved', reviewer = $2, approved_at = now() ${numbered} substr(i.name, 8)::int % 100 <> 0`, [w.entity, reviewer]);
+	await s.admin.query(`update library_version v set status = 'withdrawn', withdrawn_reason = 'a license failed' ${numbered} substr(i.name, 8)::int in (10, 20, 30, 40, 50)`, [w.entity]);
+	await s.admin.query("analyze library_version");
+	const want = (await s.admin.query("select v.item from library_version v join library_item i on i.id = v.item where i.entity = $1 and v.status = 'approved' and v.description like 'A checkout%' order by v.item", [w.entity])).rows.map((r) => r.item);
+	assert.equal(want.length, 85);
+	const times: number[] = [];
+	for (let i = 0; i < 25; i++) {
+		const t0 = performance.now();
+		const r = await w.lib.search({ role: w.role("developer@biz_b"), kind: "code", query: i % 2 ? "hosted checkout" : `pages forms ${i}`, limit: 100 });
+		times.push(performance.now() - t0);
+		assert.ok(r.ok);
+		if (i % 2) assert.deepEqual(r.value.hits.map((h) => h.item).sort(), want, "every approved item that matches, and no draft or withdrawn one");
+	}
+	times.sort((a, b) => a - b);
+	console.log(`library search over 1,000 items: p50 ${times[12]!.toFixed(1)} ms, max ${times[24]!.toFixed(1)} ms, load average ${loadavg().map((x) => x.toFixed(2)).join(" ")}`);
+	assert.ok(times[24]! < 500, `slowest search ${times[24]} ms`);
+});

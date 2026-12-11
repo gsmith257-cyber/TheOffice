@@ -1,0 +1,97 @@
+{
+	"name": "gm.library_update",
+	"role": "gm",
+	"skill": "gm",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": {
+		"calls": 12,
+		"tokens": 30000,
+		"usage_bps": 5
+	},
+	"tools": [
+		"query",
+		"report"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": {
+				"type": "string",
+				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$",
+				"description": "the venture whose instance moves",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"item": {
+				"type": "string",
+				"pattern": "^lib_[0-9A-HJKMNP-TV-Z]{26}$",
+				"description": "the library item the venture uses",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"from": {
+				"type": "string",
+				"pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+				"description": "the version the venture uses now",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"to": {
+				"type": "string",
+				"pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+				"description": "the item's newest approved version; absent while a withdrawn version has no approved successor",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"blocks_checkout": {
+				"type": "boolean",
+				"description": "true for a withdrawn legal document, which holds the offer's checkout and campaigns until the instance moves",
+				"x-data-class": "business_internal"
+			}
+		},
+		"required": [
+			"business",
+			"item",
+			"from",
+			"blocks_checkout"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "library.update",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"item": {
+					"type": "string",
+					"pattern": "^lib_[0-9A-HJKMNP-TV-Z]{26}$",
+					"description": "the item the venture moved",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"version": {
+					"type": "string",
+					"pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+					"description": "the version the venture uses now, recorded as its instance",
+					"x-data-class": "business_internal",
+					"x-money": false
+				}
+			},
+			"required": [
+				"item",
+				"version"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "check",
+		"check": "library.update"
+	},
+	"eval_set": "gm/library_update.eval.json",
+	"playbook": "gm/library_update.md"
+}

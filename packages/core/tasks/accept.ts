@@ -8,6 +8,8 @@ import { validate } from "./schema.ts";
 
 export type Verdict =
 	| { via: "schema"; accepted: false; reason: string }
+	// A result of a task type whose output the library holds, without a search record that acceptResult accepts (G-81).
+	| { via: "library"; accepted: false; reason: string }
 	| { via: "check"; accepted: boolean; reason: string | null }
 	| { via: "reviewer"; accepted: boolean; reason: string | null; reviewer: string; draw: number | null }
 	// An unsampled L2 or L3 run that passed its schema, with the draw that left it out of the sample.
@@ -63,6 +65,16 @@ export const CHECKS: Record<string, Check> = {
 		const o = output as { idea: string; model: string; base_run: string; rerun: string };
 		if (o.idea !== i.idea || o.model !== i.model) return `the report is on ${o.idea} and ${o.model}, and the task names ${i.idea} and ${i.model}`;
 		return o.rerun === o.base_run ? "the rerun names the base run itself" : null;
+	},
+	// An update task moves its venture to the item's newest approved version
+	// (docs/spec/19-company-library.md#versions-and-instances). With no approved successor to a withdrawn version, it
+	// waits, and the update job opens a new task once one is approved.
+	"library.update": (input, output) => {
+		const i = input as { item: string; to?: string };
+		const o = output as { item: string; version: string };
+		if (o.item !== i.item) return `the report is about ${o.item}, and the task updates ${i.item}`;
+		if (i.to === undefined) return "no approved version replaces the withdrawn one yet";
+		return o.version === i.to ? null : `the venture moved to ${o.version}, and the newest approved version is ${i.to}`;
 	},
 };
 
