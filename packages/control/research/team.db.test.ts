@@ -231,6 +231,55 @@ test("G-40: a card idea leaves Screen with an evidence pack in no excluded categ
 	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "late" }, T0), refusal("wrong_stage", "model"));
 });
 
+test("G-64: a pattern card that merges into an idea past Screen is reviewed before the idea moves on, registers, or registers again", async () => {
+	const x = await fresh();
+	const c = card();
+	const { idea } = ok(await fileIdeaCard(s.control, x.t.creative, c, T0));
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "screen" }));
+	ok(await fileEvidencePack(s.control, x.t.market, pack(idea), T0));
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "model" }));
+	// A pattern analyst's card for the idea's buyer and problem merges into it at any live stage, and opens its case.
+	const late = async () => {
+		const p = structuredClone(PATTERN);
+		p.idea_card = { ...card(), buyer: c.buyer, problem: c.problem };
+		const filed = ok(await filePatternCard(s.control, x.t.patterns, p, T0));
+		assert.deepEqual([filed.idea, filed.merged], [idea, true]);
+		return filed.pattern_card;
+	};
+	const inModel = await late();
+	const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0));
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }), refusal("pattern_card_unreviewed", inModel));
+	await review(s, x.t, inModel, "allow", T0);
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }));
+	const base = ok(await submitSimulation(s.control, x.t.sims, operating, holdbacks, { idea, model, kind: "base" }, T0)).run;
+	const rerun = ok(await submitSimulation(s.control, x.t.sims, operating, holdbacks, { idea, model, kind: "rerun", of: base }, T0)).run;
+	for (const r of [base, rerun]) await finish(s, r, PASSING);
+	ok(await fileSimulationReport(s.control, x.t.sims, operating, { idea, model, base_run: base, rerun, sensitivity: [], most_sensitive: "cac_cents", notes: "base and rerun match" }, T0));
+	// Into Test by registration.
+	const inSimulate = await late();
+	const first = registration(idea);
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, first, T1), refusal("pattern_card_unreviewed", inSimulate));
+	await review(s, x.t, inSimulate, "allow", T0);
+	ok(await registerExperiment(s.control, x.t.lead, operating, first, T1));
+	// A second registration while in Test, and the move into Pitch.
+	const inTest = await late();
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(idea), T1), refusal("pattern_card_unreviewed", inTest));
+	assert.deepEqual(ok(await gradeExperiment(s.control, x.t.reviewer, { experiment: first.experiment as never, paid_orders: 6, spend_cents: 28_000, notes: "six paid orders in the window" }, T1)), { passed: true });
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }), refusal("pattern_card_unreviewed", inTest));
+	await review(s, x.t, inTest, "block", T0);
+	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }), refusal("pattern_card_unreviewed", inTest));
+	await review(s, x.t, inTest, "allow", T0);
+	ok(await registerExperiment(s.control, x.t.lead, operating, registration(idea), T1));
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }));
+	// Sending an idea back or archiving it is not moving it on, so an unreviewed card never holds those.
+	const archived = await modeling(x);
+	const p = structuredClone(PATTERN);
+	p.idea_card = (await s.admin.query("select facts from idea where id = $1", [archived])).rows[0].facts;
+	const stuck = ok(await filePatternCard(s.control, x.t.patterns, p, T0));
+	assert.equal(stuck.idea, archived);
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: archived, to: "archived", reason: "the card's pattern needs a licence" }));
+});
+
 test("Model into Simulate: a model record with ordered ranges and simulation code, each later record naming the one it replaces", async () => {
 	const x = await fresh();
 	const idea = await modeling(x);

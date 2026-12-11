@@ -137,8 +137,7 @@ type Pack = { launch_constraints: { passes: boolean; excluded_category: string }
 
 // Screen's exit. A memo idea with a "no" operability line or a failed launch-constraint check never reaches Screen: the
 // import archives it. A card idea needs its latest evidence pack to pass the launch constraints in no excluded
-// category, with every operability line yes, and each of its pattern cards reviewed in a decided compliance case on the
-// entity's research business that does not block it (G-64).
+// category, with every operability line yes. Its pattern cards are `move`'s check.
 async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
 	if (idea.card_key === null) return screened(idea.facts, policy, idea.owner_minutes_override);
 	const pack: Pack | undefined = (
@@ -152,13 +151,19 @@ async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promi
 		if (answer !== "yes") throw new Refusal(answer === "no" ? "operability_no" : "operability_open", line);
 	}
 	screened(pack, policy, idea.owner_minutes_override);
+}
+
+// G-64: each of the idea's pattern cards reviewed in a decided compliance case on the entity's research business that
+// does not block it. A card merges into an idea at any live stage, so every forward move out of Screen or later checks
+// it, and so does every registration.
+async function patternCardsReviewed(c: Db, idea: IdeaId): Promise<void> {
 	const unreviewed = await c.query(
 		`select p.id from pattern_card p where p.idea = $1 and not exists (
 			select from compliance_case k join business b on b.id = k.business join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id
 			where b.entity = p.entity and b.research and o.payload ->> 'pattern_card' = p.id and k.state = 'decided'
 			and (select d.payload ->> 'outcome' from event d where d.type = 'case.decided' and d.payload ->> 'case' = k.id order by d.seq desc limit 1) <> 'block'
 		) order by p.id limit 1`,
-		[idea.id],
+		[idea],
 	);
 	if (unreviewed.rows[0]) throw new Refusal("pattern_card_unreviewed", unreviewed.rows[0].id);
 }
@@ -228,8 +233,10 @@ export async function notAuthor(c: Db, ctx: Ctx, idea: IdeaId): Promise<void> {
 export async function move(c: Db, ctx: Ctx, policy: ResearchPolicy, idea: IdeaRow, to: keyof typeof MOVES, reason: string | null): Promise<void> {
 	const m = MOVES[to].find((x) => x.from.includes(idea.stage));
 	if (!m) throw new Refusal("wrong_stage", idea.stage);
-	if (LIVE.indexOf(to as Stage) > LIVE.indexOf(idea.stage)) await notAuthor(c, ctx, idea.id);
+	const forward = LIVE.indexOf(to as Stage) > LIVE.indexOf(idea.stage);
+	if (forward) await notAuthor(c, ctx, idea.id);
 	await m.guard(c, policy, idea);
+	if (forward && idea.stage !== "source") await patternCardsReviewed(c, idea.id);
 	if (m.wip) await room(c, ctx.entity, m.wip, policy);
 	await c.query("update idea set stage = $2, archived_reason = $3 where id = $1", [idea.id, to, to === "archived" ? reason : null]);
 	await append(c, ctx, "idea.moved", null, { idea: idea.id, from: idea.stage, to, reason });
@@ -379,6 +386,8 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 			return { experiment: g.experiment, business: was.business, forecast: was.forecast, ceiling: was.ceiling, false_fail_bps: was.false_fail_bps, false_pass_bps: was.false_pass_bps, created: false };
 		}
 		if (idea.stage !== "simulate" && idea.stage !== "test") throw new Refusal("wrong_stage", idea.stage);
+		// From Simulate, the move into Test checks the pattern cards. A second registration in Test moves nothing.
+		if (idea.stage === "test") await patternCardsReviewed(c, idea.id);
 		if (rates.false_fail_bps > policy.experiments.max_false_fail_bps) throw new Refusal("false_fail_above_limit", String(rates.false_fail_bps));
 		if (rates.false_pass_bps > policy.experiments.max_false_pass_bps) throw new Refusal("false_pass_above_limit", String(rates.false_pass_bps));
 		await room(c, ctx.entity, "test", policy);
