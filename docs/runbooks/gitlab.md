@@ -17,6 +17,8 @@ The operator's steps for the company's internal GitLab, deployed from [`infra/gi
 
 Run these in `dev` and record each number.
 
+Only Restore and Port scan can run today. Every other row needs `power`, the runner dispatch or the version check running in a deployed executor, and that wiring is not built: see [not here yet](../../infra/gitlab/README.md#not-here-yet). PR-17 runs the executor as a deployed process. Until then, record each of those rows as waiting on it. The Upgrade section's first step waits on it too.
+
 | Check | How | Record |
 |---|---|---|
 | Idle stop | Leave the tool with no work for `provisioning.self_hosted_idle_minutes_before_stop` minutes, 30 at launch. | the Activity Log's backup run command and deallocate, with their times, and the `backup.finished` event with trigger `stop` |

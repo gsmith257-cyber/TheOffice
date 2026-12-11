@@ -50,4 +50,4 @@ Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each
 - Reconciliation of an ambiguous call against the provider's effects feed: PR-09c.
 - Running `entry.ts`'s `start` and `host.ts`'s `serve` as the deployed executor process: PR-17.
 - A size limit on a request body. `requestFor` bounds a body's depth, not its size, and no build plan entry sets one yet.
-- In `infra/`: wiring the Azure applier, `power`, and the two cycle ports into the running executor, the reconciliation job that runs the applier's `lookup` over attempts with no result, and a `provider.called` row on the `Send` seam.
+- In `infra/`: wiring the Azure applier, `power`, and the two cycle ports into the running executor, with PR-17's deployed process. The reconciliation job that runs the applier's `lookup` over attempts with no result, and a `provider.called` row on the `Send` seam: no build plan entry names them yet.
