@@ -65,7 +65,7 @@ Each venture has a board showing its objectives, tickets, tasks, releases, staff
 
 ## The live office
 
-The office is a projection of the `event` stream. It never writes back. The launch version is a React page with a lightweight room map, and a richer rendering can come later without changing the event contract.
+The office is a projection of the `event` stream. It never writes back. The launch version is a server-rendered page of the owner's console, with a room map drawn as a section through the building: a floor for each venture over a ground floor of shared rooms. The page asks for new events every half second and redraws only what changed. A richer rendering can come later without changing the event contract.
 
 - Each venture has a room. Research, executive review, compliance and finance have shared rooms.
 - Each role with an open task has an avatar labeled with its role and task. The states `working`, `waiting`, `held`, `idle` and `offline` look different from each other.
@@ -74,4 +74,4 @@ The office is a projection of the `event` stream. It never writes back. The laun
 - A chronological table and keyboard navigation give the same information as the map.
 - The office shows working summaries, actions and evidence. It never shows model reasoning traces or credentials.
 
-Owner controls in the office call `control`, through the same policy checks as every other request, and are audited: drill down, pause and resume with a reason, revoke a connector, open the vault page, change the policy by signature, and clear an owner exception.
+Owner controls in the office call `control`, through the same policy checks as every other request, and are audited: drill down, pause and resume with a reason, revoke a connector, open the vault page, change the policy by signature, and clear an owner exception. At launch the office links each desk to the console page that holds the control, which sends it to `control` like any other owner command. Revoking a connector and the vault page join when the console has them.

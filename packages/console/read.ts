@@ -13,6 +13,7 @@ import { staffingView } from "./staffing.ts";
 import { taskTypeRows } from "./tasktypes.ts";
 import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
 import { boardOf, portfolioRows } from "./board/board.ts";
+import { officeFeed } from "./office/read.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -210,6 +211,9 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		};
 	}
 
+	// The live office: one projection of the event stream per console process (office/README.md).
+	const office = officeFeed(pool, entity);
+
 	return {
 		policy,
 		state,
@@ -226,6 +230,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		staffing: (now: Instant) => staffingView(pool, entity, now),
 		ventures: (at: Instant, policy: AtRiskPolicy) => portfolioRows(pool, entity, at, policy),
 		board: (business: string, at: Instant, policy: AtRiskPolicy) => boardOf(pool, entity, business, at, policy),
+		office,
 	};
 }
 

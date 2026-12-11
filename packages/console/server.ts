@@ -16,6 +16,8 @@ import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
+import { after, formatCursor, parseCursor } from "./office/project.ts";
+import { delta, liveHandoff, officePage, REGIONS } from "./office/page.ts";
 import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
 import { staffingPage } from "./staffing.ts";
@@ -55,6 +57,7 @@ const BODY_LIMIT = 256 * 1024;
 const STATIC: Record<string, [string, string]> = {
 	"/static/console.css": ["text/css; charset=utf-8", "console.css"],
 	"/static/console.js": ["text/javascript; charset=utf-8", "console.js"],
+	"/static/office.js": ["text/javascript; charset=utf-8", "office.js"],
 	"/static/passkey.js": ["text/javascript; charset=utf-8", "passkey.js"],
 	"/static/timer.js": ["text/javascript; charset=utf-8", "timer.js"],
 	"/static/board.js": ["text/javascript; charset=utf-8", "board.js"],
@@ -194,6 +197,23 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Staffing", staffingPage(await cfg.reads.staffing(at), staffingPolicy));
 				case "/ventures":
 					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
+				case "/office": {
+					const desk = url.searchParams.get("desk");
+					await cfg.reads.office.refresh();
+					const { office, rendered } = cfg.reads.office.office(desk, at);
+					return show("Office", officePage(office, rendered, desk, at));
+				}
+				case "/office/live": {
+					// The regions whose markup differs from the hashes the page sent, each as little as the page lacks
+					// (delta()), and the handoffs whose events committed after the page's cursor: the only ones it animates.
+					// An idle poll gets the cursor alone.
+					const since = parseCursor(url.searchParams.get("since"));
+					if (!since) return send(400, "text/plain", "since must be a cursor such as g0.a0");
+					await cfg.reads.office.refresh();
+					const { office: o, rendered } = cfg.reads.office.office(url.searchParams.get("desk"), at);
+					const regions = Object.fromEntries(REGIONS.filter((k) => url.searchParams.get(k) !== rendered[k].hash).map((k) => [k, delta(cfg.reads.office.known(url.searchParams.get(k)), rendered[k])]));
+					return send(200, "application/json", JSON.stringify({ cursor: formatCursor(o.cursor), regions, handoffs: after(o.handoffs, since).map(liveHandoff) }));
+				}
 			}
 			// A venture's board, only for a business of the signed-in entity.
 			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
