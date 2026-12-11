@@ -429,7 +429,7 @@ export function provisioning(cfg: Config) {
 	// register of subscriptions bought outside a plan, review tasks for renewals near their notice deadline,
 	// on_no_decision for reviews nobody decided by it, ends of cancelled terms, and a cancel task for each subscription
 	// idle for idle_days_before_cancel. Each subscription is its own transaction. Returns the cycle's output.
-	async function review(r: { at: Instant }): Promise<{ registered: string[]; renewal_due: string[]; cancel: string[]; no_decision: string[]; ended: string[] }> {
+	async function review(r: { at: Instant }): Promise<{ registered: string[]; renewal_due: string[]; cancel: string[]; no_decision: string[]; ended: string[]; refused: { subscription: string; task: "renewal" | "idle"; reason: string }[] }> {
 		const today = day(r.at);
 		// An idle cancel task the role closed without cancelling starts a fresh idle window on the day the review sees it.
 		await tx((c) =>
@@ -439,7 +439,9 @@ export function provisioning(cfg: Config) {
 				[entity, today],
 			),
 		);
-		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[] };
+		// A task open the task path refuses is recorded here and tried again on the next run; the review goes on.
+		const refused: { subscription: string; task: "renewal" | "idle"; reason: string }[] = [];
+		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[], refused };
 		const subs = (await pool.query(SUB, [entity])).rows as (Sub & Registered)[];
 		for (const due of reviewDay(subs, today, cfg.limits)) {
 			await tx(async (c) => {
@@ -453,7 +455,7 @@ export function provisioning(cfg: Config) {
 					cfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: s.owner_role, creator: null, input: { subscription: s.id, reason, deadline: on }, deadline: new Date(zoned(addDays(on, 1), "00:00", tz)).toISOString() }, c);
 				if (due.act === "open_review" && s.state === "active") {
 					const t = await open("renewal", due.deadline);
-					if (!t.ok) throw new Error(`review task for ${s.id} refused: ${t.reason}`);
+					if (!t.ok) return void refused.push({ subscription: s.id, task: "renewal", reason: t.reason });
 					await c.query("update subscription set state = 'renewal_due', review_task = $2 where id = $1", [s.id, t.task]);
 					await append(c, "subscription.renewal_due", s.business, { subscription: s.id, review_task: t.task, deadline: due.deadline });
 					out.renewal_due.push(s.id);
@@ -471,7 +473,7 @@ export function provisioning(cfg: Config) {
 					out.ended.push(s.id);
 				} else if (due.act === "idle_cancel") {
 					const t = await open("idle", deadline);
-					if (!t.ok) throw new Error(`cancel task for ${s.id} refused: ${t.reason}`);
+					if (!t.ok) return void refused.push({ subscription: s.id, task: "idle", reason: t.reason });
 					await c.query("update subscription set cancel_task = $2, cancel_closed_on = null where id = $1", [s.id, t.task]);
 					out.cancel.push(s.id);
 				}

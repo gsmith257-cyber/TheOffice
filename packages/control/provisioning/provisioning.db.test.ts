@@ -676,3 +676,18 @@ test("Unit: a decision counts through its notice deadline day, and nobody's deci
 	assert.deepEqual(await subRow(dns), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
 });
 
+test("Unit: the review records a task open the task path refused, and carries on with the next subscription", async () => {
+	const l = await launched();
+	const [app, dns, data] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan")];
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
+	// The task path refuses the app's review task, as a cap or an unsynced registry would.
+	const open: W["tasks"]["open"] = async (t, c) => ((t.input as { subscription: string }).subscription === app ? { ok: false, reason: "fixture_refused", message: "refused" } : l.tasks.open(t, c));
+	const p = provisioning({ pool: s.control, entity: l.entity, tz: "UTC", infra: l.x, tasks: { open }, limits, verify: async () => true });
+	const out = await runReview({ entity: l.entity, p }, "2026-08-19");
+	assert.deepEqual(out.refused, [{ subscription: app, task: "renewal", reason: "fixture_refused" }]);
+	assert.deepEqual(sorted(out.renewal_due), sorted([dns, data]));
+	assert.equal((await subRow(app)).state, "active");
+	// The next day's review opens it.
+	assert.deepEqual((await runReview(l, "2026-08-20")).renewal_due, [app]);
+});
+

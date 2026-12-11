@@ -8,7 +8,7 @@ Build plan entry PR-12g, gates G-74 to G-76, as [venture infrastructure](../../.
 | `advance` | moves each started step from what its path reports: change plans, purchase requests and verified owner accounts. It registers a subscription once treasury reserved its cost |
 | `startChange`, `startPurchase`, `configured` | start a ready step through its own path, at its step's price, by its accountable role |
 | `decide`, `cancel`, `used` | the role's renewal decision and its cancellation, each closing the review or cancel task it answers, and the last-used day, each by the subscription's accountable role |
-| `review` | the `subscription.daily_review` cycle's body, which the loop runs: the register of subscriptions bought outside a plan, with defaults, review tasks, `on_no_decision` at the deadline, ends, idle cancel tasks, and releases past a term's end |
+| `review` | the `subscription.daily_review` cycle's body, which the loop runs: the register of subscriptions bought outside a plan, with defaults, review tasks, `on_no_decision` after the deadline, ends, idle cancel tasks, and releases past a term's end. A task open the task path refuses is listed in the output as `refused`, and the review goes on |
 | `teardown`, `tornDown` | the wind-down in reverse dependency order, and a role's report of its own teardown act |
 
 `subscription_lifecycle`, a trigger in migration 0031, allows only the lifecycle's moves and keeps the register's fields as first written. The ledger offers a subscription's month to a charge only while the subscription is live, so a charge past a cancelled subscription's end goes to suspense. Treasury's charge reserves no month from that end on, and `review` releases the months reserved past it before the cancellation.
