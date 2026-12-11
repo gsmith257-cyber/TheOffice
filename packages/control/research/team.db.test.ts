@@ -11,7 +11,7 @@ import { tx as caseTx, reopenCase } from "../compliance/cases.ts";
 import { hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { OPERABILITY } from "./memo.ts";
 import { latestModel, moveIdea, registerExperiment } from "./research.ts";
-import { caseOf, digestModel, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
+import { caseOf, digestModel, fail, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, overrideOwnerMinutes, submitSimulation } from "./team.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
@@ -355,6 +355,35 @@ test("G-65: a run is submitted with a fresh seed and the policy's runs and cap, 
 	await assert.rejects(s.admin.query("update simulation_run set result = '{}' where id = $1", [base.run]), { code: "55000" });
 	// The report's numbers are held to the rule.
 	await assert.rejects(s.admin.query("update simulation_report set passes = false where id = $1", [filed.report]), { code: "23514" });
+});
+
+test("G-65: a model record has one base run, so a marginal result is not rerun on fresh seeds until it passes, and a failed run is retried", async () => {
+	const x = await fresh();
+	const into = async () => {
+		const idea = await modeling(x);
+		const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0)) as ModelRecordId;
+		ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }));
+		return (sub: object) => submitSimulation(s.control, x.t.sims, operating, holdbacks, { idea, model, ...sub } as never, T0);
+	};
+	const submit = await into();
+	const first = ok(await submit({ kind: "base" }));
+	// A second base run on a fresh seed is refused while the first is submitted, and once it succeeded, even at 49.99%,
+	// one run count's noise under the 50% minimum.
+	assert.deepEqual(await submit({ kind: "base" }), refusal("base_run_exists", first.run));
+	await finish(s, first.run, { ...PASSING, p_signal: 0.4999 });
+	assert.deepEqual(await submit({ kind: "base" }), refusal("base_run_exists", first.run));
+	// The database holds it too, and a rerun or a sensitivity run on its seed is still taken.
+	const copy = "insert into simulation_run (id, entity, idea, model, variant, rerun_of, seed, runs, cpu_seconds_max, holdbacks, submitted_by, submitted_at) select $1, entity, idea, model, variant, null, seed + 1, runs, cpu_seconds_max, holdbacks, submitted_by, submitted_at from simulation_run where id = $2";
+	await assert.rejects(s.admin.query(copy, [newId("simulation_run"), first.run]), { code: "23505" });
+	ok(await submit({ kind: "rerun", of: first.run }));
+	ok(await submit({ kind: "sensitivity", base: first.run, assumption: "cac_cents", at: "low" }));
+	// A base run the runner recorded failed, as when the host refused the sandbox, may be submitted again.
+	const other = await into();
+	const lost = ok(await other({ kind: "base" }));
+	await fail(s, lost.run, "sandbox_unavailable");
+	const again = ok(await other({ kind: "base" }));
+	assert.notEqual(again.run, lost.run);
+	assert.deepEqual(await other({ kind: "base" }), refusal("base_run_exists", again.run));
 });
 
 test("G-66 Simulate: a report that fails the rule never registers, and the lead sends the idea back to Model for a new record or archives it", async () => {

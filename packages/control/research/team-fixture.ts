@@ -117,6 +117,11 @@ export async function finish(s: Scratch, run: SimulationRunId, result: object, c
 	await s.admin.query("update simulation_run set state = 'succeeded', code_version = $2, inputs = '{}', result = $3, cpu_ms = 5, finished_at = now() where id = $1", [run, code, result]);
 }
 
+// Record a submitted run as failed, as the runner does when the host refuses the sandbox or the process crashes.
+export async function fail(s: Scratch, run: SimulationRunId, failure = "crashed"): Promise<void> {
+	await s.admin.query("update simulation_run set state = 'failed', failure = $2, finished_at = now() where id = $1", [run, failure]);
+}
+
 // Take an idea in Model through Simulate: a model record whose test has the fields given, a base run and its rerun with
 // the result given, and the report. Returns whether the report passed.
 export async function simulated(s: Scratch, t: Team, idea: IdeaId, at: Instant, x: { test?: object; result?: object; replaces?: string; lead?: Ctx } = {}): Promise<boolean> {

@@ -105,6 +105,9 @@ create table simulation_run (
 	check (state <> 'succeeded' or num_nulls(code_version, inputs, cpu_ms) = 0)
 );
 create index simulation_run_idea on simulation_run (idea);
+-- A model record has one base run that is submitted or succeeded (G-65), so a marginal result is not drawn again on new
+-- seeds until it passes. A failed one leaves the index and may be retried. A rerun of the base run has its variant too.
+create unique index simulation_run_one_base on simulation_run (model) where variant ->> 'kind' = 'base' and rerun_of is null and state <> 'failed';
 
 create function simulation_run_is_final() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin

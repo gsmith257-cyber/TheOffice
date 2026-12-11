@@ -218,10 +218,13 @@ async function runOf(c: Db, ctx: Ctx, id: unknown, model: ModelRecordId): Promis
 	return r.rows[0];
 }
 const seedOf = () => crypto.getRandomValues(new Uint32Array(1))[0]!;
+// A base run, as simulation_run_one_base in migration 0034 reads it: a rerun of one has its variant too.
+const BASE_RUN = "variant ->> 'kind' = 'base' and rerun_of is null";
 
 // G-65: the simulation analyst submits a run of the idea's latest model record, which must have simulation code. A base
-// run gets a fresh seed, and the policy's run count and CPU cap. A rerun repeats a run exactly: its variant, seed, run
-// count, CPU cap and holdbacks. A sensitivity run moves one assumption to its low or high on a base run's seed. The
+// run gets a fresh seed, and the policy's run count and CPU cap. A record has one base run: another is refused while
+// one is submitted or succeeded, so a marginal result cannot be drawn again on new seeds until it passes, and a failed
+// one may be retried. A rerun repeats a run exactly: its variant, seed, run count, CPU cap and holdbacks. A sensitivity run moves one assumption to its low or high on a base run's seed. The
 // runner executes it (packages/runner/simulation).
 export async function submitSimulation(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, holdbacks: Holdbacks, s: Submission, at: Instant): Promise<Result<{ run: SimulationRunId; seed: number }>> {
 	if (!["base", "rerun", "sensitivity"].includes(s.kind) || (s.kind === "sensitivity" && (!ASSUMPTIONS.includes(s.assumption) || (s.at !== "low" && s.at !== "high")))) return { ok: false, reason: "invalid_field", field: "kind" };
@@ -234,6 +237,10 @@ export async function submitSimulation(pool: pg.Pool, ctx: Ctx, policy: Research
 		if (model.record.shape !== "subscription") throw new Refusal("no_simulation_code", model.record.shape);
 		const sim = policy.research_team.simulation;
 		let run: Omit<RunRow, "id" | "idea" | "model" | "state" | "code_version" | "inputs" | "result"> = { variant: { kind: "base" }, rerun_of: null, seed: String(seedOf()), runs: sim.runs, cpu_seconds_max: sim.cpu_seconds_max, holdbacks };
+		if (s.kind === "base") {
+			const live = (await c.query(`select id from simulation_run where model = $1 and ${BASE_RUN} and state <> 'failed'`, [model.id])).rows[0];
+			if (live) throw new Refusal("base_run_exists", live.id);
+		}
 		if (s.kind === "rerun") {
 			const of = await runOf(c, ctx, s.of, model.id);
 			run = { variant: of.variant, rerun_of: of.id, seed: of.seed, runs: of.runs, cpu_seconds_max: of.cpu_seconds_max, holdbacks: of.holdbacks };

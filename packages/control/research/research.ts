@@ -59,7 +59,8 @@ export type Reason =
 	| "rerun_mismatch"
 	| "unknown_experiment"
 	| "already_graded"
-	| "test_changed";
+	| "test_changed"
+	| "base_run_exists";
 export type Result<T, R extends string = Reason> = { ok: true; value: T } | { ok: false; reason: R; field: string | null };
 
 export class Refusal<R extends string = Reason> extends Error {

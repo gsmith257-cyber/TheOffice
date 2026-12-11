@@ -3,7 +3,7 @@
 Task type `research.simulation_report`, run by a simulation analyst for an idea in Simulate ([the research team](../../docs/spec/10-research-and-ventures.md#the-research-team)).
 
 1. Call `query` with the `task` view and read the model record by the id the task names. Never copy its values anywhere.
-2. Submit the base run with `submit`, naming the model record. The simulation runner reads the record by id, records the seed and the code version, adds holdbacks and stops a run at `research_team.simulation.cpu_seconds_max`.
+2. Submit the base run with `submit`, naming the model record. A record has one base run: `control` refuses another unless the runner recorded the first one failed. The simulation runner reads the record by id, records the seed and the code version, adds holdbacks and stops a run at `research_team.simulation.cpu_seconds_max`.
 3. Submit a rerun of the base run. `control` gives it the base run's seed, and the report is refused unless the rerun reproduces the base run exactly.
 4. Submit each sensitivity run, an assumption at its low or its high, on the base run's seed.
 5. Call `report` once, with kind `research.simulation_report`: the idea and model from your task, the base run, the rerun, the sensitivity runs, the most sensitive assumption and your notes. Its schema is `output.schema` in [`simulation_report.json`](simulation_report.json).
