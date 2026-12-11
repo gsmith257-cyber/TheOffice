@@ -87,6 +87,7 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 | `claimed`, `waiting` | the tool budget, expiry or handoff cap is exhausted | `failed` | `control` |
 | `waiting` | the owner exception it waits on passes its deadline | `failed`, with the reason recorded | `control` |
 | any non-terminal | the owner stop, a hold on its scope, or its supervisor cancels | `cancelled` | `control` |
+| any non-terminal | a subscription's review or cancel task, once its role decides the renewal or cancels the subscription ([subscriptions](18-venture-infrastructure.md#subscriptions-and-licenses)) | `cancelled` | `control` |
 
 `done`, `failed` and `cancelled` are terminal. A follow-up is a new task linked to the old one.
 

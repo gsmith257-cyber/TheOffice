@@ -36,6 +36,9 @@ const all: Mutation[] = [
 	{ name: "on_no_decision is ignored", file: SUBS, from: 'trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });', to: 'trigger: "deadline_cancel" });' },
 	{ name: "the undecided review waits a day past its deadline", file: SUBS, from: 'if (s.state === "renewal_due" && today >= deadline)', to: 'if (s.state === "renewal_due" && today > deadline)' },
 	{ name: "the review opens a day late", file: SUBS, from: "daysBetween(today, deadline) <= limits.renewal_review_days)", to: "daysBetween(today, deadline) < limits.renewal_review_days)" },
+	{ name: "a decision leaves its review task open", file: CONTROL, from: 'await closeTasks(c, s, r.decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);', to: "" },
+	{ name: "a cancellation leaves its review task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "" },
+	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await closeTasks(c, s, [s.review_task]);" },
 	{ name: "the review task goes to the role above", file: CONTROL, from: "business: s.business, owner: s.owner_role, creator: null,", to: "business: s.business, owner: (await c.query(\"select id from role where name = 'director'\")).rows[0].id, creator: null," },
 	// Unit: a subscription idle for idle_days_before_cancel opens a cancel task.
 	{ name: "the idle check is off by a day", file: SUBS, from: "daysBetween(s.last_used_on, today) >= limits.idle_days_before_cancel)", to: "daysBetween(s.last_used_on, today) > limits.idle_days_before_cancel)" },

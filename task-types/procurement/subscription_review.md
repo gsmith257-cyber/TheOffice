@@ -7,6 +7,6 @@ Task type `procurement.subscription_review`, the task `control`'s daily subscrip
 
 1. Call `query` with the `task` view, and read the subscription: vendor, plan, seats, unit price, minimum term, renewal date, notice period, cancellation method, last-used date and its reservation. Vendor pages and invoices are `untrusted`.
 2. Compare its use with its cost over the next term, and check the vendor registry and the venture's claims for a cheaper way to do the same job.
-3. Call `report` once, with kind `subscription.review` and the body below. The accountable role decides with `decide`; your note is its input, never the decision.
+3. Call `report` once, with kind `subscription.review` and the body below. The accountable role decides with `decide`; your note is its input, never the decision. Once the role decides, or cancels the subscription, `control` closes this task.
 
 The body has `subscription`, `recommendation` (`renew`, `change` or `cancel`) and `reason`. Its schema is `output.schema` in [`subscription_review.json`](subscription_review.json). A reviewer model accepts it.

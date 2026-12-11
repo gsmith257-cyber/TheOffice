@@ -268,8 +268,8 @@ export function provisioning(cfg: Config) {
 		return { ok: true, value: null };
 	}
 
-	type Sub = { id: SubscriptionId; business: BusinessId | null; owner_role: RoleId; state: SubscriptionState; renews_on: string; notice_days: number; min_term_months: number; on_no_decision: "renew" | "cancel"; ends_on: string | null };
-	const SUB = `select s.id, s.business, s.owner_role, s.state, to_char(s.renews_on, 'YYYY-MM-DD') as renews_on, s.notice_days, s.min_term_months, s.on_no_decision,
+	type Sub = { id: SubscriptionId; business: BusinessId | null; owner_role: RoleId; state: SubscriptionState; renews_on: string; notice_days: number; min_term_months: number; on_no_decision: "renew" | "cancel"; ends_on: string | null; review_task: TaskId | null; cancel_task: TaskId | null };
+	const SUB = `select s.id, s.business, s.owner_role, s.state, to_char(s.renews_on, 'YYYY-MM-DD') as renews_on, s.notice_days, s.min_term_months, s.on_no_decision, s.review_task, s.cancel_task,
 		to_char(s.ends_on, 'YYYY-MM-DD') as ends_on, to_char(coalesce(s.last_used_on, s.registered_at::date), 'YYYY-MM-DD') as last_used_on,
 		exists (select from task t where t.id = s.cancel_task and t.state in ('open', 'claimed', 'waiting')) as cancel_task_open
 		from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is not null`;
@@ -308,6 +308,14 @@ export function provisioning(cfg: Config) {
 		for (const m of months.rows) await t.release({ key: `${m.subscription}/release/${m.id}`, reservation: m.id as ReservationId, at });
 	}
 
+	// A role's decision answers the tasks opened for it, so control closes each one still open: the review task, and on
+	// a cancellation the idle cancel task too. A decision is no run with a result to accept (G-34), so the task ends
+	// `cancelled`.
+	async function closeTasks(c: pg.ClientBase, s: Sub, tasks: readonly (TaskId | null)[]): Promise<void> {
+		const closed = await c.query("update task set state = 'cancelled' where id = any($1) and state in ('open', 'claimed', 'waiting') returning id", [tasks.filter((t) => t !== null)]);
+		for (const t of closed.rows) await append(c, "task.cancelled", s.business, { task: t.id, task_type: REVIEW_TASK_TYPE, subscription: s.id });
+	}
+
 	// The accountable role decides a renewal review (06's `decide`): renew starts the next term, cancel ends this one.
 	async function decide(r: { subscription: SubscriptionId; by: RoleId; decision: "renew" | "cancel"; at: Instant }): Promise<Outcome<null>> {
 		const out = await tx(async (c): Promise<Outcome<null>> => {
@@ -316,6 +324,7 @@ export function provisioning(cfg: Config) {
 			if (s.state !== "renewal_due") return refuse("wrong_state");
 			if (r.by !== s.owner_role) return refuse("not_accountable");
 			await decided(c, s, r.decision, r.by, r.at);
+			await closeTasks(c, s, r.decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);
 			return { ok: true, value: null };
 		});
 		if (out.ok && r.decision === "cancel") await releaseMonths(r.at);
@@ -331,6 +340,7 @@ export function provisioning(cfg: Config) {
 			if (r.by !== s.owner_role) return refuse("not_accountable");
 			if (s.state === "renewal_due") await decided(c, s, "cancel", r.by, r.at);
 			else await cancelled(c, s, r.by, r.at);
+			await closeTasks(c, s, [s.review_task, s.cancel_task]);
 			return { ok: true, value: null };
 		});
 		if (out.ok) await releaseMonths(r.at);

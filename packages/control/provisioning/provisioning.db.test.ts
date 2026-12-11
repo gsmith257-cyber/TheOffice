@@ -334,6 +334,8 @@ const runReview = async (l: L, day: string) => {
 	return (await s.admin.query("select output from cycle_run where entity = $1 and loop = 'subscription.daily_review' and planned_at = $2", [l.entity, dayAt(day)])).rows[0].output;
 };
 const sorted = (xs: readonly string[]) => [...xs].sort();
+// The state of a subscription's review task or cancel task.
+const taskState = async (sub: SubscriptionId, task: "review_task" | "cancel_task") => (await s.admin.query(`select t.state from subscription s join task t on t.id = s.${task} where s.id = $1`, [sub])).rows[0]?.state;
 
 test("Unit: a renewal review left undecided becomes due at its notice deadline, and the subscription follows its on_no_decision", async () => {
 	const l = await launched();
@@ -347,7 +349,10 @@ test("Unit: a renewal review left undecided becomes due at its notice deadline, 
 	assert.equal(REVIEW_TASK_TYPE, "procurement.subscription_review");
 	// The GM decides the app's review; the platform lead cannot decide it for the GM.
 	assert.equal(reason(await l.p.decide({ subscription: app, by: l.role.platform_lead, decision: "renew", at: dayAt("2026-08-21") })), "not_accountable");
+	assert.equal(await taskState(app, "review_task"), "open");
 	ok(await l.p.decide({ subscription: app, by: l.role.gm, decision: "renew", at: dayAt("2026-08-21") }));
+	// The decision answers the review, so its task closes.
+	assert.equal(await taskState(app, "review_task"), "cancelled");
 	// Nobody decides the others. On the deadline each follows its on_no_decision: hosting and a tool are cancelled and
 	// end at their term's end.
 	assert.deepEqual((await runReview(l, "2026-09-02")).no_decision, []);
@@ -375,7 +380,16 @@ test("Unit: a subscription idle for provisioning.idle_days_before_cancel opens o
 	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [domain]);
 	const t = (await s.admin.query("select t.owner_role, t.input ->> 'reason' as reason from subscription s join task t on t.id = s.cancel_task where s.id = $1", [domain])).rows[0];
 	assert.deepEqual(t, { owner_role: l.role.gm, reason: "idle" });
+	// The data plan's renewal review opened on 1 September. The role cancels it before its deadline, which answers
+	// the review: its task closes.
+	const data = await subOf(l, "data_plan");
+	assert.equal(await taskState(data, "review_task"), "open");
+	ok(await l.p.cancel({ subscription: data, by: l.role.gm, at: dayAt("2026-09-02") }));
+	assert.equal(await taskState(data, "review_task"), "cancelled");
 	assert.deepEqual((await runReview(l, "2026-09-05")).cancel, [], "one cancel task while it is open");
+	// The role cancels the idle domain, and its cancel task closes.
+	ok(await l.p.cancel({ subscription: domain, by: l.role.gm, at: dayAt("2026-09-05") }));
+	assert.equal(await taskState(domain, "cancel_task"), "cancelled");
 });
 
 test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, removal plans through the board, and the dispute window waited for", async () => {
