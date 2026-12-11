@@ -230,7 +230,7 @@ test("the sandbox closes the network, Unix sockets, other processes, node:sqlite
 	// probe also listens on a socket of its own.
 	const server = createServer((socket) => socket.end());
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const dirs = ["/tmp/", "/var/tmp/", "/dev/shm/", join(homedir(), ".")].filter((d) => existsSync(d)).map((d) => mkdtempSync(`${d}theoffice-sandbox-`));
+	const dirs = ["/tmp", "/var/tmp", "/dev/shm", homedir()].filter((d) => existsSync(d)).map((d) => mkdtempSync(join(d, "theoffice-sandbox-")));
 	const unix = dirs.map(() => createServer((socket) => socket.end()));
 	await Promise.all(unix.map((u, i) => new Promise<void>((resolve) => u.listen(join(dirs[i]!, "probe.sock"), resolve))));
 	const listens = dirs.map((d) => join(d, "listen.sock"));
