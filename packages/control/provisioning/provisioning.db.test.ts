@@ -267,27 +267,40 @@ test("Unit: a step starts only on its own path once its needs are done, and a fa
 	assert.deepEqual([st.app, st.checks, st.runner, st.db], ["failed", "blocked", "pending", "pending"]);
 });
 
-test("Unit: a card charge that matches no active subscription opens a suspense item, and one that matches does not", async () => {
-	const l = await launched();
-	const sub = await subOf(l, "data_plan");
-	// The vendor's receipt on the day it charged, as the executor records it.
+// The data plan's receipt on the day the vendor charged, as the executor records it, and the import of one $29 card
+// line for it on `postedOn`, exported at `exportedAt`.
+async function cardLines(l: L) {
 	const cap = newId("capability");
 	await s.admin.query("insert into capability (id, action_request, nonce, expires_at, payload, signature) values ($1, $2, $1, now() + interval '10 minutes', '{}', 'fixture')", [cap, l.request]);
 	await s.admin.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [newId("receipt"), l.request, cap, "2026-08-03T12:00:00Z"]);
-	// The role cancels: the term ends on its renewal day, 3 September, and the months past it are released.
-	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: T1 }));
+	const ctx = { entity: l.entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id, role: l.role.controller };
+	const assignee = { owner: l.role.controller, deadline: "2026-11-20" };
+	return async (key: string, postedOn: string, exportedAt: string) => {
+		const db = await s.control.connect();
+		try {
+			const line = { key: createHash("sha256").update(key).digest("hex") as LineKey, postedOn, amount: -2900, description: `EXAMPLE DATA ${key}` };
+			return await importStatement(db, ctx, [line as never], exportedAt as Instant, assignee as never);
+		} finally {
+			db.release();
+		}
+	};
+}
+const openMonths = async (sub: SubscriptionId) => (await s.admin.query("select coalesce(array_agg(month order by month), '{}') as m from reservation where subscription = $1 and state = 'open'", [sub])).rows[0].m;
+
+test("Unit: a card charge for an active subscription settles it, and one that matches no active subscription opens a suspense item", async () => {
+	const l = await launched();
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	// The first month's charge while the subscription is active matches it and settles it: no suspense.
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	// The role's cancellation has committed and the release of the months past its end has not run, as a crash between
+	// the two leaves it: treasury still holds months 2 to 4.
+	await s.admin.query("update subscription set state = 'cancelled', ends_on = renews_on where id = $1", [sub]);
+	assert.deepEqual(await openMonths(sub), [2, 3, 4]);
+	// The vendor charges month 2 anyway. Its day, 3 September, is the term's end, so it matches no active subscription.
+	assert.deepEqual(await charge("september", "2026-09-04", "2026-09-05T00:00:00.000Z"), { matched: 0, suspense: 1, duplicates: 0 });
 	const db = await s.control.connect();
 	try {
-		const ctx = { entity: l.entity, policyVersion: (await db.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id, role: l.role.controller };
-		const assignee = { owner: l.role.controller, deadline: "2026-11-20" };
-		const line = (key: string, postedOn: string) => ({ key: createHash("sha256").update(key).digest("hex") as LineKey, postedOn, amount: -2900, description: `EXAMPLE DATA ${key}` }) as never;
-		// The month inside the term matches its subscription and settles it: no suspense.
-		assert.deepEqual(await importStatement(db, ctx, [line("august", "2026-08-04")], "2026-08-05T00:00:00.000Z" as Instant, assignee as never), { matched: 1, suspense: 0, duplicates: 0 });
-		// Treasury reserves forward on that charge and does not know of the cancellation: month 4, 3 November, is open.
-		const open = (await db.query("select array_agg(month order by month) as m from reservation where subscription = $1 and state = 'open'", [sub])).rows[0].m;
-		assert.deepEqual(open, [4]);
-		// The vendor charges on 4 November anyway. The month falls past the term's end, so it matches no active subscription.
-		assert.deepEqual(await importStatement(db, ctx, [line("november", "2026-11-04")], new Date().toISOString() as Instant, assignee as never), { matched: 0, suspense: 1, duplicates: 0 });
 		assert.deepEqual((await openSuspense(db, l.entity)).map((x) => Math.abs(x.amount)), [2900]);
 	} finally {
 		db.release();

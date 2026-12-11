@@ -28,7 +28,7 @@ const all: Mutation[] = [
 	{ name: "a reserved change plan registers no subscription", file: CONTROL, from: "if (sub && !s.subscription) await register(c, p, s, sub, r.at);\n\t\t\t\t\tif (plan === \"applied\")", to: "if (plan === \"applied\")" },
 	{ name: "the register records no item kind's renewal rule", file: CONTROL, from: "itemKind(step), step.on_no_decision ?? \"cancel\", p.id,", to: "itemKind(step), \"cancel\", p.id," },
 	// Unit: a card charge that matches no active subscription opens a suspense item.
-	{ name: "a charge for a cancelled subscription's last month opens suspense", file: "packages/control/ledger/ledger.ts", from: "s.state in ('active', 'renewal_due')\n", to: "s.state in ('active', 'renewal_due') and false\n" },
+	{ name: "a charge for an active subscription opens suspense", file: "packages/control/ledger/ledger.ts", from: "s.state in ('active', 'renewal_due')\n", to: "s.state in ('active', 'renewal_due') and false\n" },
 	{ name: "a charge past a cancelled subscription's end settles", file: "packages/control/ledger/ledger.ts", from: "< s.ends_on))))`", to: "< s.ends_on + 10000))))`" },
 	// Unit: an undecided review follows on_no_decision at the notice deadline.
 	{ name: "on_no_decision is ignored", file: SUBS, from: 'trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });', to: 'trigger: "deadline_cancel" });' },
