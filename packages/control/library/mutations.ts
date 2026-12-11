@@ -25,7 +25,7 @@ const all: Mutation[] = [
 	{ name: "db-self-approval", file: DB, from: "constraint library_version_not_self check (reviewer is distinct from author),", to: "constraint library_version_not_self check (true)," },
 	{ name: "control-any-reviewer", file: CONTROL, from: `if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");`, to: "" },
 	// G-82: a legal item is approved only with counsel's confirmation of one of its files.
-	{ name: "control-legal-without-counsel", file: CONTROL, from: "const confirmed = !!a.counsel && SEMVER.test(v.version) && v.files.some(", to: "const confirmed = true || v.files.some(" },
+	{ name: "control-legal-without-counsel", file: CONTROL, from: "const confirmed = !!a.counsel && v.files.some(", to: "const confirmed = true || v.files.some(" },
 	{ name: "db-legal-without-counsel", file: DB, from: "if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists", to: "if false and not exists" },
 	// G-82: versions are semver.
 	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", core: true },

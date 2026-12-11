@@ -19,7 +19,6 @@ import {
 	type LibraryPolicy,
 	parseRecord,
 	REVIEWERS,
-	SEMVER,
 	SLUG,
 	type Update,
 	updatesFor,
@@ -177,7 +176,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (v.status !== "draft") refuse("wrong_state");
 			const reviewer = await roleOf(c, a.role);
 			const author = await roleOf(c, v.author);
-			const confirmed = !!a.counsel && SEMVER.test(v.version) && v.files.some((f: { sha256: string }) => f.sha256 === a.counsel!.sha256);
+			const confirmed = !!a.counsel && v.files.some((f: { sha256: string }) => f.sha256 === a.counsel!.sha256);
 			const problems = checkItem({ ...asItem(v), status: "approved", reviewer: reviewer.id, counsel_confirmed: confirmed }, cfg.allowed);
 			if (problems.length) refuse(problems[0]!.code);
 			if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");

@@ -120,7 +120,10 @@ const STALE_LOCK_MS = 60_000;
 // from that row, so the replay passes over a card commit, which names nothing but its path.
 const CARD = new RegExp(`^(?:ventures/biz_[0-7][0-9A-HJKMNP-TV-Z]{25}/)?library/(?:legal|brand|design|code|infra|vendor|support)/[a-z0-9]+(?:-[a-z0-9]+)*/ITEM\\.md$`);
 const cardMessage = (path: string) => `library: card ${path}\n`;
-const isCardCommit = (message: string) => message.startsWith("library: card ") && message === cardMessage(message.slice(14, -1)) && CARD.test(message.slice(14, -1));
+const isCardCommit = (message: string) => {
+	const path = message.slice("library: card ".length, -1);
+	return message === cardMessage(path) && CARD.test(path);
+};
 
 export function messageOf(w: Write): string {
 	const lines = Object.entries(TRAILERS).map(([k, f]) => `${k}: ${w[f] ?? "none"}`);
@@ -239,6 +242,11 @@ export function brain(cfg: Config) {
 	const snapshot = async (): Promise<Snapshot> => {
 		const head = await git.head();
 		return { head, files: await git.files(head) };
+	};
+	// A file's text in a snapshot, or null.
+	const textAt = async (s: Snapshot, path: string): Promise<string | null> => {
+		const blob = s.files.get(path);
+		return blob ? ((await git.blobs([blob])).get(blob) ?? null) : null;
 	};
 	async function parsed(s: Snapshot, paths: readonly string[]): Promise<Map<string, ClaimFile>> {
 		const text = await git.blobs(paths.map((p) => s.files.get(p) ?? ""));
@@ -456,8 +464,7 @@ export function brain(cfg: Config) {
 					const found = [["path", c.path], ["card", c.text]].flatMap(([p, t]) => scan(t ?? "").map((rule) => `${p}: ${rule}`));
 					if (found.length) refuse("scan", found);
 					const s = await snapshot();
-					const blob = s.files.get(c.path);
-					if (blob && (await git.blobs([blob])).get(blob) === c.text) return { path: c.path, commit: s.head, changed: false };
+					if ((await textAt(s, c.path)) === c.text) return { path: c.path, commit: s.head, changed: false };
 					await cfg.beforeWrite?.();
 					const id = (await git.write(s.head, { [c.path]: c.text }, cardMessage(c.path), c.at)) ?? refuse(((await git.lockAge()) ?? 0) > STALE_LOCK_MS ? "locked" : "conflict");
 					await cfg.worker.sync(id).catch(() => undefined);
@@ -465,11 +472,7 @@ export function brain(cfg: Config) {
 				}),
 			),
 		// A card's text at the head, or null.
-		cardText: async (path: string): Promise<string | null> => {
-			const s = await snapshot();
-			const blob = s.files.get(path);
-			return blob ? ((await git.blobs([blob])).get(blob) ?? null) : null;
-		},
+		cardText: async (path: string): Promise<string | null> => textAt(await snapshot(), path),
 
 		// A directory's README.md, for a caller who may read its scope. It is rendered at read time, so it lists the claims
 		// current at `at` even before the daily expire job moves a stale one; the stored copy is for a reader of the repository.
