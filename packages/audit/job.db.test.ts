@@ -69,6 +69,29 @@ test("a transcript delete the store refuses is printed, one line each, and recor
 	}
 });
 
+test("reconcile reads the executor's last window up to its end, and reports a gap only once that end is a reconcile interval old", async () => {
+	const exec = new pg.Pool({ connectionString: s.url("office_executor"), max: 1 });
+	exec.on("error", () => {});
+	try {
+		const T = Date.parse("2026-12-11T06:00:00.000Z");
+		const at = (h: number) => new Date(T + h * 3_600_000).toISOString();
+		await exec.query("select append_event($1, 'effects.read', $2, null, (select id from policy_version where entity = $2), $3)", [
+			newId("event"),
+			s.entity,
+			{ connector: "con_probe", provider: "probe", since: at(-72), until: at(0), effects: [{ kind: "charge", ref: "stray_b", at: at(-2), amount_cents: 500 }] },
+		]);
+		const probe = async (lagHours: number) => ((await within("reconcile", new Date(T + lagHours * 3_600_000))) as { type: string; connector?: string; ref?: string; gap?: string }[]).filter((o) => o.connector === "con_probe");
+		assert.deepEqual((await probe(1 / 60)).map((o) => [o.type, o.ref]), [["effect.unexplained", "stray_b"]], "a minute after the read, its window is reconciled to its end");
+		assert.deepEqual((await probe(23)).map((o) => [o.type, o.ref]), [["effect.unexplained", "stray_b"]], "23 hours on, the read is still fresh");
+		const late = await probe(25);
+		assert.deepEqual(late.map((o) => o.type), ["audit.feed_gap"], "25 hours on, the executor has stopped reading");
+		assert.match(late[0]!.gap!, /has not read con_probe's effects feed since 2026-12-11T06:00:00.000Z/);
+		assert.equal(await count("effect.unexplained"), 1, "the stray is recorded once");
+	} finally {
+		await exec.end();
+	}
+});
+
 const purgedOf = async (run: string) => (await s.admin.query("select payload from event where type = 'transcript.purged' and payload ->> 'run' = $1", [run])).rows.map((r) => r.payload);
 
 test("the transcript purge deletes before it records, so an append made while the store deletes does not wait", async () => {

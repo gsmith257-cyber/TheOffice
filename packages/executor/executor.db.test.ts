@@ -784,10 +784,10 @@ test("G-71: the executor reads a window of the effects feed through the adapter,
 	u.username = "office_audit";
 	const audit = new pg.Pool({ connectionString: u.toString(), max: 2 });
 	try {
-		const r = await reconcile({ db: audit, entity: w.entity }, [storedFeed(audit, w.connector)], new Date(since), new Date(until));
+		const r = await reconcile({ db: audit, entity: w.entity }, [storedFeed(audit, w.connector, 24)], new Date(since), new Date(until));
 		assert.deepEqual([r.matched, r.unexplained.map((e) => e.ref).sort(), r.gaps], [1, ["stray_a", "stray_b"], []], "the purchase is explained, the strays are not");
-		const later = await storedFeed(audit, w.connector).read(new Date(until), new Date(Date.parse(until) + 86_400_000));
-		assert.ok("gap" in later && /has not read/.test(later.gap), "a window the executor did not read is a gap");
+		const later = await storedFeed(audit, w.connector, 24).read(new Date(Date.parse(until) + 3_600_000), new Date(Date.parse(until) + 25 * 3_600_000));
+		assert.ok("gap" in later && /has not read/.test(later.gap), "a window the executor stopped reading more than a day ago is a gap");
 	} finally {
 		await close(audit);
 	}

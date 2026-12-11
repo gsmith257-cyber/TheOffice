@@ -23,21 +23,25 @@ export const LAUNCH_GAPS: Record<string, string> = {
 };
 export const gapFeed = (connector: string): FeedSource => ({ connector, read: async () => ({ connector, gap: LAUNCH_GAPS[connector] ?? "no effects feed reader" }) });
 
-// A connector's feed as the executor read it: the latest `effects.read` of the connector whose window covers the one
-// asked for, and the effects it lists inside that window. The job makes no provider call: the executor, which holds
-// the keys, read the feed through the connector's own adapter. No covering read is a gap, never an unexplained effect.
-export const storedFeed = (db: pg.Pool, connector: string): FeedSource => ({
+// A connector's feed as the executor read it. The job makes no provider call: the executor, which holds the keys, read
+// the feed through the connector's own adapter, before the job runs. So the window is read up to the end of the
+// latest `effects.read` that reaches back to its start, or to `until` if that comes first, and lists the effects in
+// between. A window no read reaches back to, or a read that ended more than `staleHours` before `until`, is a gap,
+// never an unexplained effect.
+export const storedFeed = (db: pg.Pool, connector: string, staleHours: number): FeedSource => ({
 	connector,
 	async read(since, until) {
 		const r = (
 			await db.query(
-				`select payload from event where type = 'effects.read' and payload ->> 'connector' = $1
-				and (payload ->> 'since')::timestamptz <= $2 and (payload ->> 'until')::timestamptz >= $3 order by seq desc limit 1`,
-				[connector, since.toISOString(), until.toISOString()],
+				`select payload from event where type = 'effects.read' and payload ->> 'connector' = $1 and (payload ->> 'since')::timestamptz <= $2
+				order by (payload ->> 'until')::timestamptz desc, seq desc limit 1`,
+				[connector, since.toISOString()],
 			)
 		).rows[0]?.payload;
-		if (!r) return { connector, gap: `the executor has not read ${connector}'s effects feed for ${since.toISOString()} to ${until.toISOString()}` };
-		const inWindow = (e: { at: string }) => Date.parse(e.at) >= since.getTime() && Date.parse(e.at) < until.getTime();
+		if (!r) return { connector, gap: `the executor has not read ${connector}'s effects feed from ${since.toISOString()}` };
+		const end = Math.min(until.getTime(), Date.parse(r.until));
+		if (end < until.getTime() - staleHours * 3_600_000) return { connector, gap: `the executor has not read ${connector}'s effects feed since ${r.until}, more than ${staleHours} hours before ${until.toISOString()}` };
+		const inWindow = (e: { at: string }) => Date.parse(e.at) >= since.getTime() && Date.parse(e.at) < end;
 		return { connector, effects: (r.effects as Omit<Effect, "connector" | "provider">[]).filter(inWindow).map((e) => ({ ...e, connector, provider: String(r.provider) })) };
 	},
 });
