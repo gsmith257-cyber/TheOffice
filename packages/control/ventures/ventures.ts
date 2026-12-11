@@ -23,9 +23,10 @@ class Refused extends Error {
 	}
 }
 
-// The records the repository does not hold yet, each one function the combine wires to its record: PR-12g's
-// subscription register for live subscriptions, and whichever entries record launch tests, campaigns, wind-down
-// notice receipts and unrelated paying customers. Null means no record, which refuses as `record_missing`.
+// Each close record's source, one function each. Live subscriptions come from PR-12g's subscription register. The
+// others are records the repository does not hold yet, which a later change wires: launch tests, live checkouts,
+// campaigns, wind-down notice receipts and unrelated paying customers. Null means no record, which refuses as
+// `record_missing`.
 export type VentureSources = {
 	// How many of checkout, fulfillment, support and refund are untested.
 	launchUntested(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
@@ -36,7 +37,11 @@ export type VentureSources = {
 	payingCustomers(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
 };
 const none = async () => null;
-export const NO_RECORDS: VentureSources = { launchUntested: none, liveCheckouts: none, liveCampaigns: none, liveSubscriptions: none, customersWithoutNotice: none, payingCustomers: none };
+// The business's subscriptions that still renew, `active` or `renewal_due`. A cancelled one runs to its term's end
+// with its renewal cancelled, which is what commercially_closed asks (docs/spec/03-domain-model.md).
+const liveSubscriptions = async (c: pg.ClientBase, business: BusinessId) =>
+	Number((await c.query("select count(*) as n from subscription where business = $1 and state in ('active', 'renewal_due')", [business])).rows[0].n);
+export const RECORDS: VentureSources = { launchUntested: none, liveCheckouts: none, liveCampaigns: none, liveSubscriptions, customersWithoutNotice: none, payingCustomers: none };
 
 const iso = (d: Date | string) => new Date(d).toISOString();
 const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
@@ -44,7 +49,7 @@ const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'am
 
 export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources> }) {
 	const { pool, policy } = cfg;
-	const sources: VentureSources = { ...NO_RECORDS, ...cfg.sources };
+	const sources: VentureSources = { ...RECORDS, ...cfg.sources };
 
 	async function tx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T | Refusal> {
 		const c = await pool.connect();

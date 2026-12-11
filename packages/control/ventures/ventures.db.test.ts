@@ -204,6 +204,23 @@ test("G-43: each close record refuses from its record, and a record nobody keeps
 	assert.deepEqual(await v.move(close), { ok: true, from: "winding_down", to: "commercially_closed" });
 });
 
+test("G-43: the subscription register is the live-subscription record: a subscription that still renews refuses the close, and a cancelled one running to its term's end does not", async () => {
+	const winding = await venture("winding_down");
+	const { liveSubscriptions: _, ...others } = clean;
+	const register = ventures({ pool: s.control, policy, sources: others });
+	const close = { entity: w.entity, business: winding, event: "commercially_closed", by: await gm(winding), verifiedBy: roles.ceo!, at: ago(0) } as const;
+	const sub = newId("subscription");
+	await s.admin.query("insert into subscription (id, business, owner_role, renews_on, monthly_cents, min_term_months) values ($1, $2, $3, current_date + 20, 2900, 1)", [sub, winding, await gm(winding)]);
+	assert.deepEqual(await register.move(close), { ok: false, reason: "live_subscription" });
+	const [tty, review] = [newId("task_type"), newId("task")];
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [review, winding, tty, await gm(winding)]);
+	await s.admin.query("update subscription set state = 'renewal_due', review_task = $2 where id = $1", [sub, review]);
+	assert.deepEqual(await register.move(close), { ok: false, reason: "live_subscription" });
+	await s.admin.query("update subscription set state = 'cancelled', ends_on = current_date + 20 where id = $1", [sub]);
+	assert.deepEqual(await register.move(close), { ok: true, from: "winding_down", to: "commercially_closed" });
+});
+
 test("G-43: an open holdback of either kind refuses financially_closed, and a released one does not", async () => {
 	for (const kind of ["refund", "dispute"] as const) {
 		const biz = await venture("commercially_closed");

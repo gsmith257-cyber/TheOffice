@@ -38,7 +38,7 @@ Nothing outside the tests calls this module yet. Until the callers below exist, 
 
 A recovery experiment does not go through research's `registerExperiment` and has no error rates: it tests an operating venture's exit thresholds over a dated window, and research's power designs cover acquisition only ([registering an experiment](../../../docs/spec/10-research-and-ventures.md#registering-an-experiment)). `authorizeRecovery` archives its forecast through research's `archive()`, with the exit thresholds as the pass rule, and 0033 refuses a `venture_recovery` row without that forecast at commit (G-41).
 
-Records the repository does not keep yet are `VentureSources`, one function each, and each answers null until wired, which refuses as `record_missing`: PR-12g's subscription register for `liveSubscriptions`, and the entries that record launch tests, live checkouts, campaigns, wind-down notice receipts and unrelated paying customers. Suspense items carry no business, so any open one in the entity blocks `financially_closed`. Taxes filed stays an owner exception and is not checked.
+Each close record's source is a `VentureSources` function. `liveSubscriptions` counts the business's subscriptions in PR-12g's register that still renew, `active` or `renewal_due`; a cancelled one running to its term's end does not block the close. Records the repository does not keep yet answer null until wired, which refuses as `record_missing`: launch tests, live checkouts, campaigns, wind-down notice receipts and unrelated paying customers. Nothing in production builds `ventures()` with its sources yet. Suspense items carry no business, so any open one in the entity blocks `financially_closed`. Taxes filed stays an owner exception and is not checked.
 
 ## Run and test
 
