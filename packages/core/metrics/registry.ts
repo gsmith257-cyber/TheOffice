@@ -126,11 +126,7 @@ export async function readMetric(q: Queryable, name: string, scope: Scope, from:
 }
 
 // Every registered metric for one venture as of a time, in registry order: what the console and the API show.
-export async function readMetrics(q: Queryable, scope: Scope, at: string): Promise<Reading[]> {
-	const out: Reading[] = [];
-	for (const m of METRICS) out.push(await readMetric(q, m.name, scope, "-infinity", at));
-	return out;
-}
+export const readMetrics = (q: Queryable, scope: Scope, at: string): Promise<Reading[]> => Promise.all(METRICS.map((m) => readMetric(q, m.name, scope, "-infinity", at)));
 
 // A key result's latest stored reading (docs/spec/16-objectives-and-delivery.md#objectives), as a lateral subquery for a
 // caller's join: the one place outside control that names metric_reading.

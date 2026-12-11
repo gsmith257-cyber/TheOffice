@@ -120,12 +120,13 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 
 	async function closeRecords(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<CloseRecords> {
 		const policyDays = (await c.query("select (document -> 'holdbacks' ->> 'dispute_days')::integer as days from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.days;
+		const lastSale = (await c.query("select max(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded'", [business])).rows[0].at;
 		return {
 			live_checkouts: await sources.liveCheckouts(c, business),
 			live_campaigns: await sources.liveCampaigns(c, business),
 			live_subscriptions: await sources.liveSubscriptions(c, business),
 			customers_without_notice: await sources.customersWithoutNotice(c, business),
-			last_sale_at: ((r) => (r ? iso(r) : null))((await c.query("select max(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded'", [business])).rows[0].at),
+			last_sale_at: lastSale ? iso(lastSale) : null,
 			// G-14 keeps the policy's dispute_days at least the processor manifest's window.
 			dispute_days: policyDays ?? Number.POSITIVE_INFINITY,
 			open_refunds:
@@ -208,17 +209,16 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 				JSON.stringify(windows),
 			]);
 			if (verdict.verdict !== "watch") return { ok: true as const, verdict, moved: false };
-			const moved = await c.query("savepoint watch").then(() =>
-				decideAndRecord(c, { ...x, event: "watch_triggered", by: null, actors: ["control"], given: { watch_evaluation: null }, evaluatedAt: x.at }).then(
-					() => true,
-					async (e) => {
-						if (!(e instanceof Refused)) throw e;
-						await c.query("rollback to savepoint watch");
-						return false;
-					},
-				),
-			);
-			return { ok: true as const, verdict, moved };
+			// A refused move, such as under a hold, keeps the venture where it is and the verdict recorded.
+			await c.query("savepoint watch");
+			try {
+				await decideAndRecord(c, { ...x, event: "watch_triggered", by: null, actors: ["control"], given: { watch_evaluation: null }, evaluatedAt: x.at });
+				return { ok: true as const, verdict, moved: true };
+			} catch (e) {
+				if (!(e instanceof Refused)) throw e;
+				await c.query("rollback to savepoint watch");
+				return { ok: true as const, verdict, moved: false };
+			}
 		});
 	}
 

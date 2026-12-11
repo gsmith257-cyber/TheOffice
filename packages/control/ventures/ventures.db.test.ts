@@ -189,6 +189,8 @@ test("Recovery: a watch venture's director authorizes a dated experiment with a 
 	for (let i = 0; i < 10; i++) await sale(con, biz, ago(9 - i / 2), i < 2);
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "exit_met", by: dir, at: ago(0) }), { ok: false, reason: "exit_not_met" });
 	for (let i = 0; i < 30; i++) await sale(con, biz, ago(4 - i / 10));
+	// The thresholds now hold, but not after the deadline.
+	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "exit_met", by: dir, at: ago(-21) }), { ok: false, reason: "exit_not_met" });
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "exit_met", by: dir, at: ago(0) }), { ok: true, from: "turnaround", to: "operating" });
 });
 
