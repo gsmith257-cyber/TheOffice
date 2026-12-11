@@ -270,7 +270,7 @@ export function provisioning(cfg: Config) {
 
 	type Sub = { id: SubscriptionId; business: BusinessId | null; owner_role: RoleId; state: SubscriptionState; renews_on: string; notice_days: number; min_term_months: number; on_no_decision: "renew" | "cancel"; ends_on: string | null; review_task: TaskId | null; cancel_task: TaskId | null };
 	const SUB = `select s.id, s.business, s.owner_role, s.state, to_char(s.renews_on, 'YYYY-MM-DD') as renews_on, s.notice_days, s.min_term_months, s.on_no_decision, s.review_task, s.cancel_task,
-		to_char(s.ends_on, 'YYYY-MM-DD') as ends_on, to_char(coalesce(s.last_used_on, s.registered_at::date), 'YYYY-MM-DD') as last_used_on,
+		to_char(s.ends_on, 'YYYY-MM-DD') as ends_on, to_char(greatest(coalesce(s.last_used_on, s.registered_at::date), s.cancel_closed_on), 'YYYY-MM-DD') as idle_since,
 		exists (select from task t where t.id = s.cancel_task and t.state in ('open', 'claimed', 'waiting')) as cancel_task_open
 		from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is not null`;
 	const lockSub = async (c: pg.Pool | pg.ClientBase, id: string): Promise<Sub | undefined> => (await c.query(`${SUB} and s.id = $2 for update of s`, [entity, id])).rows[0];
@@ -373,6 +373,14 @@ export function provisioning(cfg: Config) {
 	// transaction. Returns the cycle's output.
 	async function review(r: { at: Instant }): Promise<{ renewal_due: string[]; cancel: string[]; no_decision: string[]; ended: string[] }> {
 		const today = day(r.at);
+		// An idle cancel task the role closed without cancelling starts a fresh idle window on the day the review sees it.
+		await tx((c) =>
+			c.query(
+				`update subscription s set cancel_closed_on = $2 from task t where t.id = s.cancel_task and t.state not in ('open', 'claimed', 'waiting') and s.cancel_closed_on is null
+				and coalesce(s.entity, (select b.entity from business b where b.id = s.business)) = $1`,
+				[entity, today],
+			),
+		);
 		const subs = (await pool.query(SUB, [entity])).rows as (Sub & Registered)[];
 		const out = { renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[] };
 		for (const due of reviewDay(subs, today, cfg.limits)) {
@@ -396,6 +404,8 @@ export function provisioning(cfg: Config) {
 					// default answers as the deadline day ends, so a review on the day after it gives a cancellation in time,
 					// and a later review gives it late.
 					await decided(c, s, due.trigger === "deadline_renew" ? "renew" : "cancel", null, r.at, addDays(today, -1));
+					// A cancellation answers the idle cancel task too.
+					if (due.trigger === "deadline_cancel") await closeTasks(c, s, [s.cancel_task]);
 					out.no_decision.push(s.id);
 				} else if (due.act === "end" && s.state === "cancelled") {
 					await c.query("update subscription set state = 'ended' where id = $1", [s.id]);
@@ -404,7 +414,7 @@ export function provisioning(cfg: Config) {
 				} else if (due.act === "idle_cancel") {
 					const t = await open("idle", deadline);
 					if (!t.ok) throw new Error(`cancel task for ${s.id} refused: ${t.reason}`);
-					await c.query("update subscription set cancel_task = $2 where id = $1", [s.id, t.task]);
+					await c.query("update subscription set cancel_task = $2, cancel_closed_on = null where id = $1", [s.id, t.task]);
 					out.cancel.push(s.id);
 				}
 			});

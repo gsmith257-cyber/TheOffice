@@ -535,3 +535,28 @@ test("Unit: clearing suspense reserves no month from a cancelled subscription's 
 	assert.deepEqual(await months(sub), ["1:settled", "2:open", "3:open"]);
 });
 
+test("Unit: an idle cancel task the role closed opens again only after a fresh idle window", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan"]) await l.p.used({ subscription: await subOf(l, st), on: "2027-09-01" });
+	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [domain]);
+	// The role closes the task and keeps the domain. The review sees it closed on 3 September, which starts 30 new days.
+	await s.admin.query("update task set state = 'cancelled' from subscription s where s.cancel_task = task.id and s.id = $1", [domain]);
+	assert.deepEqual((await runReview(l, "2026-09-03")).cancel, []);
+	assert.deepEqual((await runReview(l, "2026-10-02")).cancel, []);
+	assert.deepEqual((await runReview(l, "2026-10-03")).cancel, [domain]);
+	assert.equal(await taskState(domain, "cancel_task"), "open");
+});
+
+test("Unit: the default cancellation at the notice deadline closes the idle cancel task it answers", async () => {
+	const l = await launched();
+	const data = await subOf(l, "data_plan");
+	for (const st of ["app", "dns", "domain"]) await l.p.used({ subscription: await subOf(l, st), on: "2027-09-01" });
+	assert.ok((await runReview(l, "2026-08-20")).renewal_due.includes(data));
+	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [data]);
+	assert.ok((await runReview(l, "2026-09-03")).no_decision.includes(data));
+	assert.deepEqual([(await subRow(data)).state, await taskState(data, "cancel_task")], ["cancelled", "cancelled"]);
+	const events = (await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'task.cancelled' and payload ->> 'subscription' = $2", [l.entity, data])).rows[0].n;
+	assert.equal(events, 1);
+});
+

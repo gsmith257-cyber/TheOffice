@@ -49,7 +49,9 @@ const all: Mutation[] = [
 	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await closeTasks(c, s, [s.review_task]);" },
 	{ name: "the review task goes to the role above", file: CONTROL, from: "business: s.business, owner: s.owner_role, creator: null,", to: "business: s.business, owner: (await c.query(\"select id from role where name = 'director'\")).rows[0].id, creator: null," },
 	// Unit: a subscription idle for idle_days_before_cancel opens a cancel task.
-	{ name: "the idle check is off by a day", file: SUBS, from: "daysBetween(s.last_used_on, today) >= limits.idle_days_before_cancel)", to: "daysBetween(s.last_used_on, today) > limits.idle_days_before_cancel)" },
+	{ name: "the idle check is off by a day", file: SUBS, from: "daysBetween(s.idle_since, today) >= limits.idle_days_before_cancel)", to: "daysBetween(s.idle_since, today) > limits.idle_days_before_cancel)" },
+	{ name: "a closed cancel task reopens the next day", file: CONTROL, from: "set cancel_closed_on = $2 from task t", to: "set cancel_closed_on = null from task t" },
+	{ name: "the default cancellation leaves the idle cancel task open", file: CONTROL, from: 'if (due.trigger === "deadline_cancel") await closeTasks(c, s, [s.cancel_task]);', to: "" },
 	{ name: "an open cancel task gets a second one", file: SUBS, from: "&& !s.cancel_task_open && daysBetween", to: "&& daysBetween" },
 	// Teardown: reverse order, the dispute window.
 	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },

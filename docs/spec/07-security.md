@@ -88,7 +88,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `followup` | `control` | nobody |
 | `library_item` | `control` | nobody |
 | `provisioning_plan` | `control`, when its checks pass | `control`, only `state`, when the venture's teardown starts |
-| `subscription` | `control`, through treasury, in the transaction that reserves its purchase (G-75) | `control`, only `renews_on`, `state`, `ends_on`, `last_used_on`, `review_task`, `cancel_task`, `owner_role`, `vendor`, `plan_name`, `seats`, `unit_cents`, `billing_period`, `cancellation`, `notice_days`, `data_classes`, `terms_case`, `item_kind`, `on_no_decision`, `provisioning_plan`, `step` and `registered_at`. A trigger allows only the lifecycle's moves and writes the register's fields once. |
+| `subscription` | `control`, through treasury, in the transaction that reserves its purchase (G-75) | `control`, only `renews_on`, `state`, `ends_on`, `last_used_on`, `review_task`, `cancel_task`, `cancel_closed_on`, `owner_role`, `vendor`, `plan_name`, `seats`, `unit_cents`, `billing_period`, `cancellation`, `notice_days`, `data_classes`, `terms_case`, `item_kind`, `on_no_decision`, `provisioning_plan`, `step` and `registered_at`. A trigger allows only the lifecycle's moves and writes the register's fields once. |
 | `journal_entry` | `control` | nobody. A correction is a reversal and a new entry. |
 | `posting` | `control`, with its journal entry | nobody |
 | `account` | the migrations, with the launch chart of accounts | nobody. A new account is a new migration. |

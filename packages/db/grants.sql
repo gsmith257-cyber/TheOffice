@@ -257,7 +257,7 @@ grant select on table statement_line to office_audit;
 grant select on table statement_line to office_console;
 grant select, insert on table statement_line to office_control;
 grant select on table subscription to office_console;
-grant select, insert, update (renews_on, state, ends_on, last_used_on, review_task, cancel_task, owner_role, vendor, plan_name, seats, unit_cents, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step, registered_at) on table subscription to office_control;
+grant select, insert, update (renews_on, state, ends_on, last_used_on, review_task, cancel_task, cancel_closed_on, owner_role, vendor, plan_name, seats, unit_cents, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step, registered_at) on table subscription to office_control;
 grant select on table task to office_console;
 grant select, insert, update (state) on table task to office_control;
 grant select on table task to office_runner;

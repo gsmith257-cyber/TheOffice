@@ -91,7 +91,7 @@ test("the lifecycle is the table of 18 and nothing more", () => {
 	assert.equal(addMonths("2026-12-11", 12), "2027-12-11");
 });
 
-const sub = (over: Partial<Registered> = {}): Registered => ({ id: "sub_a", state: "active", renews_on: "2027-01-11", notice_days: 0, on_no_decision: "cancel", ends_on: null, last_used_on: "2027-01-05", cancel_task_open: false, ...over });
+const sub = (over: Partial<Registered> = {}): Registered => ({ id: "sub_a", state: "active", renews_on: "2027-01-11", notice_days: 0, on_no_decision: "cancel", ends_on: null, idle_since: "2027-01-05", cancel_task_open: false, ...over });
 const L = { renewal_review_days: operating.provisioning.renewal_review_days, idle_days_before_cancel: operating.provisioning.idle_days_before_cancel };
 
 test("a review opens renewal_review_days before the notice deadline, and the deadline applies on_no_decision", () => {
@@ -106,7 +106,7 @@ test("a review opens renewal_review_days before the notice deadline, and the dea
 });
 
 test("a subscription unused for idle_days_before_cancel gets one cancel task", () => {
-	const idle = sub({ renews_on: "2027-06-01", last_used_on: "2026-11-01" });
+	const idle = sub({ renews_on: "2027-06-01", idle_since: "2026-11-01" });
 	assert.deepEqual(review([idle], "2026-11-30", L), []);
 	assert.deepEqual(review([idle], "2026-12-01", L), [{ subscription: "sub_a", act: "idle_cancel" }]);
 	assert.deepEqual(review([{ ...idle, cancel_task_open: true }], "2026-12-01", L), []);

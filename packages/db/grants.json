@@ -72,7 +72,7 @@
 		"followup": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"library_item": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"provisioning_plan": {"office_control": ["SELECT", "INSERT", "UPDATE (state)"], "office_console": ["SELECT"]},
-		"subscription": {"office_control": ["SELECT", "INSERT", "UPDATE (renews_on, state, ends_on, last_used_on, review_task, cancel_task, owner_role, vendor, plan_name, seats, unit_cents, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step, registered_at)"], "office_console": ["SELECT"]},
+		"subscription": {"office_control": ["SELECT", "INSERT", "UPDATE (renews_on, state, ends_on, last_used_on, review_task, cancel_task, cancel_closed_on, owner_role, vendor, plan_name, seats, unit_cents, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step, registered_at)"], "office_console": ["SELECT"]},
 		"journal_entry": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"account": {"office_control": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"closed_period": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},

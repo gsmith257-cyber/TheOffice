@@ -63,6 +63,8 @@ alter table subscription add column last_used_on date;
 alter table subscription add column ends_on date;
 alter table subscription add column review_task text references task;
 alter table subscription add column cancel_task text references task;
+-- The day the daily review first saw the last idle cancel task closed, which starts a fresh idle window.
+alter table subscription add column cancel_closed_on date;
 alter table subscription add check (registered_at is null or (vendor is not null and plan_name is not null and seats is not null and unit_cents is not null and billing_period is not null and cancellation is not null and notice_days is not null and data_classes is not null and item_kind is not null and on_no_decision is not null and renews_on is not null));
 -- G-76: only hosting, domains and mailboxes renew with nobody deciding.
 alter table subscription add check (on_no_decision is distinct from 'renew' or item_kind in ('hosting', 'domain', 'mailbox'));

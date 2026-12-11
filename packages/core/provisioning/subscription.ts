@@ -49,8 +49,9 @@ export type Registered = {
 	notice_days: number;
 	on_no_decision: OnNoDecision;
 	ends_on: string | null;
-	// The last day the vendor or the connector reported use, or the day it was registered when it has none yet.
-	last_used_on: string;
+	// The day its idle window starts: the last day the vendor or the connector reported use, the day it was registered
+	// when it has none yet, or the day the review saw its last cancel task closed, whichever is latest.
+	idle_since: string;
 	cancel_task_open: boolean;
 };
 
@@ -64,8 +65,8 @@ export type Due =
 
 // The daily review on the local day `today`. A review opens `renewal_review_days` before the notice deadline, which is
 // the renewal date when the vendor asks no notice. On the deadline day a review nobody decided follows on_no_decision.
-// A cancelled subscription ends on its end day. A live subscription unused for `idle_days_before_cancel` whole days
-// gets one cancel task for its role.
+// A cancelled subscription ends on its end day. A live subscription idle for `idle_days_before_cancel` whole days
+// gets one cancel task for its role, and another only after a fresh idle window once that task closes.
 export function review(subs: readonly Registered[], today: string, limits: ReviewLimits): Due[] {
 	const out: Due[] = [];
 	for (const s of subs) {
@@ -73,7 +74,7 @@ export function review(subs: readonly Registered[], today: string, limits: Revie
 		if (s.state === "active" && daysBetween(today, deadline) <= limits.renewal_review_days) out.push({ subscription: s.id, act: "open_review", deadline });
 		if (s.state === "renewal_due" && today >= deadline) out.push({ subscription: s.id, act: "no_decision", trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });
 		if (s.state === "cancelled" && s.ends_on !== null && today >= s.ends_on) out.push({ subscription: s.id, act: "end" });
-		if ((s.state === "active" || s.state === "renewal_due") && !s.cancel_task_open && daysBetween(s.last_used_on, today) >= limits.idle_days_before_cancel) out.push({ subscription: s.id, act: "idle_cancel" });
+		if ((s.state === "active" || s.state === "renewal_due") && !s.cancel_task_open && daysBetween(s.idle_since, today) >= limits.idle_days_before_cancel) out.push({ subscription: s.id, act: "idle_cancel" });
 	}
 	return out;
 }
