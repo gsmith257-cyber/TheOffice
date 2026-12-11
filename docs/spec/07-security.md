@@ -131,6 +131,9 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `model_record` | `control`, when a quant analyst files one | nobody. A new record names the one it replaces. |
 | `simulation_run` | `control`, when a simulation analyst submits a run | `runner`, only `state`, `code_version`, `inputs`, `result`, `cpu_ms`, `failure` and `finished_at`, once, when the run ends. A trigger refuses any change to a finished run. |
 | `simulation_report` | `control`, when a simulation analyst files the report, with the Simulate rule's result and the test's error rates that `control` computes | nobody |
+| `ci_result` | `executor`, when it reads a venture commit's pipeline on the internal GitLab, with its green verdict | nobody |
+| `preview_check` | `control`, when a QA worker of the venture records its release check of a commit on the preview revision | nobody |
+| `synthetic_run` | `control`, when the hourly synthetic check runs, with the ticket a failure filed and the release it rolled back | nobody |
 
 ## Untrusted input
 

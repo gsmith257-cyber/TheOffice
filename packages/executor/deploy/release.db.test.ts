@@ -1,0 +1,253 @@
+// Build plan PR-12e's Result and its release items against Postgres, the fake GitLab and the fake Container Apps: a
+// fixture bug a synthetic check finds becomes a ticket, a developer fixes it with a regression test, QA verifies it,
+// and the release ships; a release with red CI, no QA pass, an open S1 or no rollback is refused (G-60), through
+// control and by release_refusal() in the database; and a failed synthetic check after a release rolls it back and
+// opens an S1.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/deploy/release.db.test.ts
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import pg from "pg";
+import { calls, projectPath } from "../../connectors/gitlab/gitlab.ts";
+import type { ActionOf } from "../../core/authority/action.ts";
+import type { SignedCapability } from "../../core/authority/capability.ts";
+import { revisionOf } from "../../core/authority/release.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { authority } from "../../control/authority/authority.ts";
+import { delivery } from "../../control/delivery/delivery.ts";
+import { releases } from "../../control/delivery/release.ts";
+import { loadTaskTypes, REPO } from "../../control/tasks/load.ts";
+import { taskControl } from "../../control/tasks/tasks.ts";
+import { close, type Scratch, scratch, vectors } from "../../control/treasury/fixture.ts";
+import { openTreasury } from "../../control/treasury/treasury.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { CHECKS, runChecks, serveFiles, siteFiles } from "../../../rehearsal/checks/run.ts";
+import { ARM_TOKEN, GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
+import { direct } from "../infra/send.ts";
+import { installCi } from "./ci.ts";
+import { CONTAINER_APPS, deployer } from "./deploy.ts";
+import { ciImage, FakeContainerApps } from "./fake.ts";
+import { deliveryRecord, deployedOf } from "./record.ts";
+
+const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
+const owner = generateKeyPairSync("ed25519");
+const signing = generateKeyPairSync("ed25519");
+const APP = "qha-web";
+let s: Scratch;
+let executor: pg.Pool;
+
+before(async () => {
+	s = await scratch("release");
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	executor = new pg.Pool({ connectionString: u.toString(), max: 2 });
+});
+after(async () => {
+	await close(executor);
+	await s.drop();
+});
+
+function ok<T>(r: { ok: true; value: T } | { ok: false; reason: string }): T {
+	if (!r.ok) assert.fail(`refused: ${r.reason}`);
+	return r.value;
+}
+function done<T>(r: T | { ok: false; reason: string; message: string }): T {
+	if (r && typeof r === "object" && "ok" in r && r.ok === false) assert.fail(`refused: ${(r as { reason: string }).reason}`);
+	return r as T;
+}
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+
+// A venture whose product runs as a Container Apps app, its GitLab project with the CI template, its people, and
+// control's authority, delivery and releases over one scratch database.
+async function venture() {
+	const w = world({ vm: "running" });
+	w.clock.advance(GITLAB_BOOT_MS);
+	const now = () => new Date(w.clock.now()).toISOString() as Instant;
+	const entity = newId("legal_entity") as LegalEntityId;
+	const business = w.newVenture() as BusinessId;
+	const role = { owner: newId("role") as RoleId, ceo: newId("role") as RoleId, gm: newId("role") as RoleId, qa: newId("role") as RoleId, dev: newId("role") as RoleId };
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Quiet Hours Audio', 'operating')", [business, entity]);
+	await s.admin.query("insert into role values ($1, null, 'owner'), ($2, null, 'ceo'), ($3, $6, 'gm'), ($4, $6, 'qa'), ($5, $6, 'worker')", [role.owner, role.ceo, role.gm, role.qa, role.dev, business]);
+	const task = newId("task") as TaskId;
+	const tty = newId("task_type");
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, business, tty, role.dev]);
+	await openTreasury(s.control, entity);
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	for (const k of ["infra", "data", "scope"]) ok(await a.delegate(signDocument({ role: role.gm, kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	const tasks = taskControl({
+		pool: s.control, registry: loadTaskTypes(), policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review: async () => ({ reviewer: role.qa, accepted: true, reason: null }), tz: "UTC",
+		caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
+	});
+	await tasks.sync();
+	const d = delivery({ pool: s.control, tasks, policy: operating });
+
+	// GitLab: the project with the template, its runner, and a developer's sandbox token.
+	const tokens = new Map<string, string>();
+	await w.tool.use("setup-a", async () => {
+		await w.glSend(calls.createProject(business, w.gl.group.id));
+		await installCi(w.glSend, business, operating.provisioning.open_source_allowed, []);
+		const r = await w.ci.register(business, `runner-${business.toLowerCase()}`);
+		tokens.set(`job-${business.toLowerCase()}`, r.token);
+		w.ventures.push({ business, project: r.project, job: jobOf(`job-${business.toLowerCase()}`) });
+	});
+	w.azure.onExecution = ciImage(w.gl, tokens);
+	const path = projectPath(business);
+	const token = ((await w.glSend(calls.sandboxToken(business, "sandbox-dev-a", "2026-12-15"))) as { token: string }).token;
+	let n = 0;
+	const change = async (files: Record<string, string>): Promise<string> => {
+		const branch = `fix-${++n}`;
+		w.gl.push(token, path, branch, { ...w.gl.clone(token, path).get("main"), ...files });
+		await w.gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: branch, target_branch: "main", title: `Fix ${n}` });
+		for (let i = 0; i < 10 && w.gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) {
+			await w.tool.use("ci-a", () => w.ci.dispatch());
+			await new Promise((r) => setImmediate(r));
+		}
+		return w.gl.pipelines.at(-1)!.sha!;
+	};
+
+	// Container Apps: the app's live revision serves the site with the fixture bug, a checkout page without its price.
+	const apps = new FakeContainerApps(ARM_TOKEN, w.clock.now);
+	const site = siteFiles();
+	const buggy = { ...site, "checkout.html": site["checkout.html"]!.replace("Pay $49", "Pay") };
+	apps.sites.set("registry.office.internal/qha:base", buggy);
+	apps.addApp(APP, "registry.office.internal/qha:base", "base");
+	const arm = direct(CONTAINER_APPS, apps, { credential: () => ARM_TOKEN, stopped: () => false });
+	const dep = deployer({
+		arm, gitlab: w.glSend, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), controlKey: signing.publicKey, now: w.clock.now,
+		// control's G-60 rule on the signed action itself, right before the switch.
+		recheck: async (x) => (await s.control.query("select release_refusal($1::jsonb) as why", [x])).rows[0].why,
+		deployedOf: (r) => deployedOf(executor, r), record: deliveryRecord({ pool: executor, entity }),
+	});
+	const rel = releases({ pool: s.control, delivery: d, checks: CHECKS, rollback: (r) => dep.rollback(r) });
+	const live = (label?: string) => runChecks(`https://${APP}.example`, serveFiles(apps.serve(APP, label)));
+	const hourly = () => rel.hourly({ entity, at: now(), sites: async () => [{ business, results: await live() }] });
+	const draft = (x: { commit: string; image: string; rollback: string | null; fixes: string[] }) => ({ kind: "deploy.release", entity, business, expires_at: "2026-12-18T00:00:00.000Z", app: APP, ...x });
+	// Submit, the GM's approval, the reservation step and the capability; the release's resolved action.
+	const approve = async (x: Parameters<typeof draft>[0]) => {
+		const sub = ok(await a.submit({ requester: role.dev, task, draft: draft(x), at: now() }));
+		ok(await a.decide({ request: sub.request, approver: role.gm, outcome: { outcome: "approved", expires_at: "2026-12-18T00:00:00.000Z" as Instant }, at: now() }));
+		ok(await a.reserve({ request: sub.request, at: now() }));
+		const cap: SignedCapability = ok(await a.issue({ request: sub.request, at: now() }));
+		const action = (await s.admin.query("select action from action_request where id = $1", [sub.request])).rows[0].action as ActionOf<"deploy.release">;
+		return { request: sub.request, cap, action };
+	};
+	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, live, hourly, draft, approve };
+}
+
+test("Result: a fixture bug a synthetic check finds becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships", async () => {
+	const v = await venture();
+	const { entity, business, role } = v;
+
+	// The hourly checks find the checkout page without its price: an S1 ticket that holds checkout, with its P0 task.
+	const found = await v.hourly();
+	assert.deepEqual(found.failed, [`${business}/checkout`]);
+	assert.equal(found.tickets.length, 1);
+	const ticket = found.tickets[0]!;
+	const t = (await s.admin.query("select severity, breaks, source, state, p0_task from ticket where id = $1", [ticket])).rows[0];
+	assert.deepEqual([t.severity, t.breaks, t.source, t.state, t.p0_task !== null], ["S1", ["checkout"], "synthetic_check", "new", true]);
+	assert.equal(await v.d.checkoutHeld(business), true);
+	assert.deepEqual((await v.hourly()).tickets, [], "the next hour's failure records the run against the open ticket");
+
+	done(await v.d.triage({ entity, ticket, by: role.qa, severity: "S1", breaks: ["checkout"], owner: role.dev, at: v.now() }));
+	done(await v.d.claim({ entity, ticket, by: role.dev, at: v.now() }));
+
+	// The developer's regression test fails on the buggy page, then passes with the fix.
+	const regression = { "tests/checkout.json": JSON.stringify({ file: "checkout.html", contains: ["Pay $49"] }) };
+	const red = await v.change({ ...regression, "checkout.html": v.site["checkout.html"]!.replace("Pay $49", "Pay") });
+	const fix = await v.change({ ...regression, "checkout.html": v.site["checkout.html"]! });
+	assert.notEqual(red, fix);
+	const fixRev = revisionOf("qha-web", fix);
+	const base = "qha-web--base";
+
+	// G-60: red CI, a fix under review that names no ticket, no QA pass and no rollback are refused at submission.
+	v.apps.sites.set("registry.office.internal/qha:red", v.site);
+	assert.deepEqual((await v.dep.preview({ business, app: "qha-web", commit: red, image: "registry.office.internal/qha:red" })), { ok: false, reason: "ci_not_green" });
+	const sub = async (x: Parameters<typeof v.draft>[0]) => reason(await v.a.submit({ requester: role.dev, task: v.task, draft: v.draft(x), at: v.now() }));
+	assert.equal(await sub({ commit: red, image: "registry.office.internal/qha:red", rollback: base, fixes: [ticket] }), "ci_not_green");
+	v.apps.sites.set("registry.office.internal/qha:fix", v.site);
+	assert.deepEqual(await v.dep.preview({ business, app: "qha-web", commit: fix, image: "registry.office.internal/qha:fix" }), { ok: true, revision: fixRev });
+	assert.equal(v.apps.live("qha-web"), base, "a preview takes no traffic");
+	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), "no_preview_pass");
+
+	// QA runs the journeys against the preview's own URL and records the pass.
+	const preview = await v.live("preview");
+	assert.ok(preview.every((r) => r.passed));
+	done(await v.rel.checkPreview({ entity, business, commit: fix, revision: fixRev, by: role.qa, passed: true, findings: [], at: v.now() }));
+	assert.equal(reason(await v.rel.checkPreview({ entity, business, commit: fix, revision: fixRev, by: role.dev, passed: true, findings: [], at: v.now() })), "not_qa");
+	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), "open_ticket", "the S1 is still in progress");
+	done(await v.d.openReview({ entity, ticket, by: role.dev, pull_request: "MR !2", at: v.now() }));
+	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [] }), "open_ticket", "a release that does not name the S1 waits for it");
+	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: null, fixes: [ticket] }), "no_rollback");
+	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: fixRev, fixes: [ticket] }), "no_rollback", "a release is not its own rollback");
+
+	// The same rule in the database, for a decision written by any path.
+	const why = async (x: Record<string, unknown>) => (await s.control.query("select release_refusal($1::jsonb) as why", [{ kind: "deploy.release", business, commit: fix, revision: fixRev, rollback: base, fixes: [ticket], ...x }])).rows[0].why;
+	assert.deepEqual([await why({}), await why({ commit: red }), await why({ fixes: [] }), await why({ rollback: null }), await why({ commit: "f".repeat(40) })], [null, "ci_not_green", "open_ticket", "no_rollback", "ci_not_green"]);
+
+	// The GM approves, control issues the capability, and the executor moves all traffic to the fix.
+	const r = await v.approve({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] });
+	assert.deepEqual([r.action.revision, r.action.rollback], [fixRev, base]);
+	assert.deepEqual(await v.dep.release(r.cap, r.action), { ok: true, revision: fixRev });
+	assert.equal(v.apps.live("qha-web"), fixRev);
+	assert.deepEqual(await v.dep.release(r.cap, { ...r.action, rollback: "qha-web--other" }), { ok: false, reason: "not_this_action" });
+	done(await v.d.ship({ entity, ticket, release: r.request, at: v.now() }));
+	assert.equal(await v.d.checkoutHeld(business), false, "the shipped fix ends the S1's checkout hold");
+
+	// The next hourly run passes on the released code, and QA, who wrote no part of the fix, closes the ticket.
+	v.w.clock.advance(10 * 60_000);
+	assert.deepEqual((await v.hourly()).failed, []);
+	assert.ok(await v.rel.lastPass(business, "checkout"));
+	assert.deepEqual(done(await v.d.verify({ entity, ticket, by: role.qa, check: { passed: true, on: r.request }, at: v.now() })), { ok: true, state: "closed", checkout_held: false });
+	assert.equal(v.apps.live("qha-web"), fixRev, "no rollback after a passing run");
+});
+
+test("Unit: a failed synthetic check within an hour after a release rolls it back and opens an S1", async () => {
+	const v = await venture();
+	const { entity, business, role } = v;
+	// The buggy base is first fixed and released, so the venture has no open S1.
+	await v.hourly();
+	const first = (await s.admin.query("select id from ticket where business = $1", [business])).rows[0].id as string;
+	done(await v.d.triage({ entity, ticket: first, by: role.qa, severity: "S1", breaks: ["checkout"], owner: role.dev, at: v.now() }));
+	done(await v.d.claim({ entity, ticket: first, by: role.dev, at: v.now() }));
+	const fix = await v.change({ "checkout.html": v.site["checkout.html"]! });
+	v.apps.sites.set("registry.office.internal/qha:fix", v.site);
+	ok(await v.dep.preview({ business, app: "qha-web", commit: fix, image: "registry.office.internal/qha:fix" }).then((x) => (x.ok ? { ok: true as const, value: x } : { ok: false as const, reason: x.reason })));
+	done(await v.rel.checkPreview({ entity, business, commit: fix, revision: revisionOf("qha-web", fix), by: role.qa, passed: true, findings: [], at: v.now() }));
+	done(await v.d.openReview({ entity, ticket: first, by: role.dev, pull_request: "MR !1", at: v.now() }));
+	const r1 = await v.approve({ commit: fix, image: "registry.office.internal/qha:fix", rollback: "qha-web--base", fixes: [first] });
+	assert.equal((await v.dep.release(r1.cap, r1.action)).ok, true);
+	done(await v.d.ship({ entity, ticket: first, release: r1.request, at: v.now() }));
+	v.w.clock.advance(2 * 60 * 60_000);
+	await v.hourly();
+	done(await v.d.verify({ entity, ticket: first, by: role.qa, check: { passed: true, on: r1.request }, at: v.now() }));
+
+	// A release whose checkout form posts to the wrong place passes CI and QA's preview check, then fails in the hour.
+	const broken = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
+	const bad = await v.change(broken);
+	v.apps.sites.set("registry.office.internal/qha:bad", broken);
+	ok(await v.dep.preview({ business, app: "qha-web", commit: bad, image: "registry.office.internal/qha:bad" }).then((x) => (x.ok ? { ok: true as const, value: x } : { ok: false as const, reason: x.reason })));
+	done(await v.rel.checkPreview({ entity, business, commit: bad, revision: revisionOf("qha-web", bad), by: role.qa, passed: true, findings: [], at: v.now() }));
+	const r2 = await v.approve({ commit: bad, image: "registry.office.internal/qha:bad", rollback: revisionOf("qha-web", fix), fixes: [] });
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", bad));
+
+	v.w.clock.advance(20 * 60_000);
+	const out = await v.hourly();
+	assert.deepEqual(out.rolled_back, [r2.request]);
+	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix), "all traffic back on the named rollback");
+	const t = (await s.admin.query("select severity, breaks, p0_task, evidence from ticket where id = $1", [out.tickets[0]])).rows[0];
+	assert.deepEqual([t.severity, t.breaks, t.p0_task !== null], ["S1", ["checkout"], true]);
+	assert.equal(await v.d.checkoutHeld(business), true);
+	const ev = (await s.admin.query("select payload from event where type = 'release.rolled_back' and business = $1", [business])).rows.map((x) => x.payload);
+	assert.deepEqual(ev.map((p) => [p.action_request, p.from, p.to, p.check]), [[r2.request, revisionOf("qha-web", bad), revisionOf("qha-web", fix), "checkout"]]);
+
+	// A failure more than an hour after a release rolls nothing back.
+	v.w.clock.advance(2 * 60 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, []);
+});

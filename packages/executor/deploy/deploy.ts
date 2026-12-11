@@ -1,0 +1,100 @@
+// The executor's releases (build plan PR-12e, gate G-60, docs/spec/16-objectives-and-delivery.md#releases): each venture's
+// product runs as a Container Apps app in multiple revision mode, and a release is a traffic switch to a revision named
+// for its commit (learn.microsoft.com/azure/container-apps/revisions, traffic-splitting and blue-green-deployment, read
+// 11 December 2026: a revisionSuffix gives the revision a deterministic name, ingress.traffic weights revisions by name,
+// and a label gives one revision its own URL).
+//
+//   preview   a CI-green commit becomes the revision <app>--<12 digits>, with no traffic and the label `preview`, whose
+//             URL QA checks. A preview is no release: nothing reaches customers, so it needs no capability.
+//   release   a signed deploy.release capability for this action, rechecked through control (holds, the owner stop and
+//             G-60's facts) and CI checked again against GitLab, then all traffic to the release's revision.
+//   rollback  all traffic to the revision the release named, when a synthetic check fails within the hour after it.
+//
+// Every call goes through the executor's Send; each release, preview and rollback is recorded as the executor's event.
+import type { KeyObject } from "node:crypto";
+import { verifyCapability, type SignedCapability } from "../../core/authority/capability.ts";
+import type { ActionOf } from "../../core/authority/action.ts";
+import { digestOf } from "../../core/authority/digest.ts";
+import { revisionOf } from "../../core/authority/release.ts";
+import type { BusinessId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import type { Call } from "../connector.ts";
+import { manifestOf, type Send } from "../infra/send.ts";
+import { type CiStatus, ciStatus } from "./ci.ts";
+
+export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
+export const PREVIEW_LABEL = "preview";
+
+type Release = ActionOf<"deploy.release">;
+// A venture's app: the Resource Manager path of its Container Apps app.
+export type AppRef = { subscription: string; group: string; app: string };
+export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "ci.read"; business: BusinessId; payload: Record<string, unknown> };
+export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview";
+export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
+
+export function deployer(cfg: {
+	arm: Send;
+	gitlab: Send;
+	// Where each venture's app lives.
+	app: (business: BusinessId) => AppRef;
+	controlKey: KeyObject;
+	now: () => number;
+	// control's recheck right before the switch: authority's blockers and G-60's facts, or null when the release may go.
+	recheck: (a: Release) => Promise<string | null>;
+	// The release.deployed payload of a release, by its action request, for a rollback.
+	deployedOf: (release: string) => Promise<{ business: BusinessId; app: string; revision: string; rollback: string } | null>;
+	record: (r: Recorded) => Promise<void>;
+}) {
+	const iso = () => new Date(cfg.now()).toISOString();
+	const update = (ref: AppRef, body: Record<string, unknown>, key: string | null): Call => ({ operation: "app.update", params: { ...ref }, query: {}, body, key });
+	const ref = (business: BusinessId, app: string): AppRef => ({ ...cfg.app(business), app });
+	const live = async (r: AppRef): Promise<string> => {
+		const got = (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number }[] } } } };
+		return got.properties?.configuration?.ingress?.traffic?.find((t) => t.weight === 100)?.revisionName ?? "";
+	};
+
+	// The commit's CI as GitLab reports it now, recorded for control's checks.
+	async function readCi(business: BusinessId, commit: string): Promise<CiStatus> {
+		const s = await ciStatus(cfg.gitlab, business, commit);
+		await cfg.record({ type: "ci.read", business, payload: { ...s, at: iso() } });
+		return s;
+	}
+
+	async function preview(x: { business: BusinessId; app: string; commit: string; image: string }): Promise<Deployed> {
+		if (!(await readCi(x.business, x.commit)).green) return { ok: false, reason: "ci_not_green" };
+		const r = ref(x.business, x.app);
+		const revision = revisionOf(x.app, x.commit);
+		const current = await live(r);
+		await cfg.arm(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`));
+		await cfg.arm(update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: current, weight: 100 }, { revisionName: revision, weight: 0, label: PREVIEW_LABEL }] } } } }, `${revision}:preview`));
+		await cfg.record({ type: "release.previewed", business: x.business, payload: { app: x.app, commit: x.commit, image: x.image, revision, at: iso() } });
+		return { ok: true, revision };
+	}
+
+	async function release(signed: SignedCapability, a: Release): Promise<Deployed> {
+		const v = verifyCapability(signed, cfg.controlKey, iso() as Instant);
+		if (!v.ok) return { ok: false, reason: "bad_capability", detail: v.reason ?? v.errors.join("; ") };
+		if (v.value.kind !== "deploy.release" || v.value.digest !== digestOf(a) || v.value.business !== a.business) return { ok: false, reason: "not_this_action" };
+		const refused = await cfg.recheck(a);
+		if (refused) return { ok: false, reason: "refused_by_control", detail: refused };
+		if (!(await readCi(a.business, a.commit)).green) return { ok: false, reason: "ci_not_green" };
+		const r = ref(a.business, a.app);
+		const revisions = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string }[] };
+		const names = (revisions.value ?? []).map((x) => x.name);
+		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
+		await cfg.arm(update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: a.revision, weight: 100 }] } } } }, v.value.idempotency_key));
+		await cfg.record({ type: "release.deployed", business: a.business, payload: { action_request: v.value.request, capability: v.value.capability, business: a.business, app: a.app, commit: a.commit, revision: a.revision, rollback: a.rollback, at: iso() } });
+		return { ok: true, revision: a.revision };
+	}
+
+	async function rollback(x: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }> {
+		const d = await cfg.deployedOf(x.release);
+		if (!d || d.business !== x.business) throw new Error(`no release ${x.release} of ${x.business} to roll back`);
+		await cfg.arm(update(ref(d.business, d.app), { properties: { configuration: { ingress: { traffic: [{ revisionName: d.rollback, weight: 100 }] } } } }, `${x.release}:rollback`));
+		await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });
+		return { revision: d.rollback };
+	}
+
+	return { preview, release, rollback, readCi };
+}
+export type Deployer = ReturnType<typeof deployer>;

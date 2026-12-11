@@ -1,0 +1,117 @@
+// control's side of venture releases (build plan PR-12e, docs/spec/16-objectives-and-delivery.md#releases and
+// #qa-and-tickets): QA's release check on the preview revision, which deploy.release's checks read, and the hourly
+// synthetic checks. A failed check files a ticket through delivery's file (PR-12d's tickets), once per open problem: an
+// hour that finds the same check still failing records the run against the open ticket. A failed check within an hour
+// after a release makes the executor roll back to the release's named rollback, and the ticket is an S1. An S1 names
+// what it breaks: the check's own, or checkout when the check names none, since the site's journeys failed with it.
+import type pg from "pg";
+import { newId } from "../../core/ids.ts";
+import type { Breaks, Severity } from "../../core/tickets/tickets.ts";
+import type { Delivery } from "./delivery.ts";
+
+export type Refusal = { ok: false; reason: string; message: string };
+const OPEN = ["new", "triaged", "in_progress", "in_review", "verifying"];
+
+// A check as rehearsal/checks/checks.json defines it, and one run's result (rehearsal/checks/run.ts).
+export type CheckDef = { name: string; breaks: readonly Breaks[]; severity: Severity };
+export type CheckResult = { check: string; passed: boolean; evidence: Record<string, unknown> | null };
+// The executor's rollback port: traffic back to the release's named rollback, recorded as release.rolled_back.
+export type Rollback = (r: { business: string; release: string; check: string; at: string }) => Promise<{ revision: string }>;
+// The checks' port: each operating venture's site, run now.
+export type Sites = (at: string) => Promise<{ business: string; results: CheckResult[] }[]>;
+
+export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file">; checks: readonly CheckDef[]; rollback: Rollback }) {
+	const { pool } = cfg;
+	const event = (c: pg.ClientBase, type: string, entity: string, business: string, payload: Record<string, unknown>, role: string | null) =>
+		c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, entity, business, payload, role]);
+
+	// QA's release check of a commit on its preview revision. The database refuses a role that is not QA of the venture.
+	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Record<string, unknown>[]; at: string }): Promise<{ ok: true; preview_check: string } | Refusal> {
+		const c = await pool.connect();
+		try {
+			await c.query("begin");
+			const role = (await c.query("select r.name, r.business, b.entity from role r left join business b on b.id = $2 where r.id = $1", [x.by, x.business])).rows[0];
+			if (!role || role.name !== "qa" || (role.business !== null && role.business !== x.business) || role.entity !== x.entity) {
+				await c.query("rollback");
+				return { ok: false, reason: "not_qa", message: "a QA worker of the venture records its release check" };
+			}
+			const id = String((await c.query("insert into preview_check (business, commit_sha, revision, qa_role, passed, findings, checked_at) values ($1, $2, $3, $4, $5, $6, $7) returning id", [x.business, x.commit, x.revision, x.by, x.passed, JSON.stringify(x.findings), x.at])).rows[0].id);
+			await event(c, "release.checked", x.entity, x.business, { preview_check: id, commit: x.commit, revision: x.revision, passed: x.passed, findings: x.findings.length }, x.by);
+			await c.query("commit");
+			return { ok: true, preview_check: id };
+		} catch (e) {
+			await c.query("rollback").catch(() => {});
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
+
+	// The release a failure rolls back: the venture's latest release.deployed within the hour before the check, not yet
+	// rolled back.
+	async function recentRelease(business: string, at: string): Promise<string | null> {
+		const r = await pool.query(
+			`select d.payload ->> 'action_request' as release from event d where d.business = $1 and d.type = 'release.deployed'
+			and (d.payload ->> 'at')::timestamptz > $2::timestamptz - interval '1 hour' and (d.payload ->> 'at')::timestamptz <= $2::timestamptz
+			and not exists (select from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
+			order by d.seq desc limit 1`,
+			[business, at],
+		);
+		return r.rows[0]?.release ?? null;
+	}
+
+	// One hourly run: every venture's checks, each recorded; a failure files or keeps its ticket, and rolls back a
+	// release of the last hour first.
+	async function hourly(x: { entity: string; at: string; sites: Sites }): Promise<{ failed: string[]; rolled_back: string[]; tickets: string[] }> {
+		const out = { failed: [] as string[], rolled_back: [] as string[], tickets: [] as string[] };
+		for (const site of await x.sites(x.at)) {
+			for (const r of site.results) {
+				const def = cfg.checks.find((d) => d.name === r.check);
+				let ticket: string | null = null;
+				let rolled: string | null = null;
+				if (!r.passed && def) {
+					out.failed.push(`${site.business}/${r.check}`);
+					const release = await recentRelease(site.business, x.at);
+					if (release) {
+						await cfg.rollback({ business: site.business, release, check: r.check, at: x.at });
+						rolled = release;
+						out.rolled_back.push(release);
+					}
+					ticket = (await pool.query("select s.ticket from synthetic_run s join ticket t on t.id = s.ticket where s.business = $1 and s.check_name = $2 and t.state = any($3) order by s.id desc limit 1", [site.business, r.check, OPEN])).rows[0]?.ticket ?? null;
+					if (!ticket || rolled) {
+						const s1 = rolled !== null || def.severity === "S1";
+						const filed = await cfg.delivery.file({
+							entity: x.entity, business: site.business, by: null, kind: "bug", severity: s1 ? "S1" : def.severity,
+							breaks: s1 ? (def.breaks.length ? [...def.breaks] : ["checkout"]) : [],
+							summary: `The ${r.check} check fails${rolled ? " after a release, rolled back" : ""}`.slice(0, 200),
+							source: "synthetic_check", found_by: `synthetic check ${r.check}`, evidence: { ...(r.evidence ?? {}), ...(rolled ? { rolled_back: rolled } : {}) }, key_result: null, at: x.at,
+						});
+						if (!filed.ok) throw new Error(`synthetic check ${r.check}: ${filed.reason}`);
+						ticket = filed.ticket;
+						out.tickets.push(ticket);
+					}
+				}
+				const c = await pool.connect();
+				try {
+					await c.query("begin");
+					await c.query("insert into synthetic_run (business, check_name, passed, evidence, ran_at, ticket, rolled_back) values ($1, $2, $3, $4, $5, $6, $7)", [site.business, r.check, r.passed, r.passed ? null : JSON.stringify(r.evidence ?? {}), x.at, ticket, rolled]);
+					await event(c, "synthetic.checked", x.entity, site.business, { check: r.check, passed: r.passed, ticket, rolled_back: rolled }, null);
+					await c.query("commit");
+				} catch (e) {
+					await c.query("rollback").catch(() => {});
+					throw e;
+				} finally {
+					c.release();
+				}
+			}
+		}
+		return out;
+	}
+
+	// The check that found a ticket passes on the released code: QA's verify names this run.
+	const lastPass = async (business: string, check: string): Promise<string | null> =>
+		(await pool.query("select id from synthetic_run where business = $1 and check_name = $2 and passed order by id desc limit 1", [business, check])).rows[0]?.id?.toString() ?? null;
+
+	return { checkPreview, hourly, recentRelease, lastPass };
+}
+export type Releases = ReturnType<typeof releases>;

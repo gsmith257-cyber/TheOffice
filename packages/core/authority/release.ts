@@ -1,0 +1,30 @@
+// Gate G-60's release checks (build plan PR-12e, docs/spec/16-objectives-and-delivery.md#releases): a deploy.release
+// goes ahead only when CI is green on its commit, QA passed that commit on a preview environment, no S1 or S2 ticket is
+// open against its scope, and it names a rollback other than the revision it makes. Tickets carry their venture and no
+// narrower component, so a release's scope is its venture. Pure: control reads the facts at submit and again before it
+// issues the capability, and migration 0038's trigger refuses an approval that does not meet them.
+
+export type ReleaseFacts = {
+	// The commit's latest pipeline the executor read, with its green verdict (packages/executor/deploy/ci.ts).
+	ci: { pipeline: number; green: boolean } | null;
+	// QA's latest release check of the commit on the preview environment.
+	preview: { id: string; passed: boolean } | null;
+	// Tickets of the venture that are open (new to verifying) at S1 or S2, but for those the release fixes: named in its
+	// `fixes` and in review, so a fix can ship past the ticket it fixes.
+	open_s1_s2: readonly string[];
+	rollback: string | null;
+	revision: string;
+};
+
+export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "open_ticket" | "no_rollback";
+
+export function releaseGate(f: ReleaseFacts): ReleaseRefusal | null {
+	if (!f.ci?.green) return "ci_not_green";
+	if (!f.preview?.passed) return "no_preview_pass";
+	if (f.open_s1_s2.length) return "open_ticket";
+	if (!f.rollback || f.rollback === f.revision) return "no_rollback";
+	return null;
+}
+
+// The revision a release makes: its app and the commit's first 12 digits, the revision suffix Container Apps names it by.
+export const revisionOf = (app: string, commit: string): string => `${app}--${commit.slice(0, 12)}`;
