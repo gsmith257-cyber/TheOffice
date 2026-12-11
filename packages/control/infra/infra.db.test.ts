@@ -438,6 +438,31 @@ test("PR-09b S2: the loop's daily infra.plan_expiry cycle runs expire() and reco
 	assert.equal((await runs()).length, 1);
 });
 
+test("PR-09b S2: expire() frees ended plans in id order and stops at a release treasury refuses, so a later plan keeps its cost and the cycle records no run", async () => {
+	const w = await world();
+	const early = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
+	await approved(w, early.plan);
+	ok(await w.x.reserve({ plan: early.plan, at: T1 }));
+	// The second $39 plan takes the pilot envelope.
+	const later = ok(await w.submit({ expires_at: hoursAfter(T1, 5), rollback: "stop the server, then check it stopped" }, "pilot"));
+	await approved(w, later.plan);
+	ok(await w.x.reserve({ plan: later.plan, at: T1 }));
+	assert.ok(early.plan < later.plan, "the early plan comes first in id order");
+	// The early plan's last month, which free() releases first, is open in its row but outside the state treasury loads
+	// for the entity: treasury's state and its rows disagree, and treasury refuses the release.
+	const other = newId("legal_entity");
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	await s.admin.query("update reservation set entity = $2 where id = (select r.id from reservation r join action_request q on q.id = r.action_request where q.action ->> 'plan' = $1 order by r.month desc limit 1)", [early.plan, other]);
+	const refused = await w.x.expire({ at: hoursAfter(T1, 5) });
+	assert.equal(reason(refused), "treasury_rejected");
+	assert.deepEqual([await w.stateOf(early.plan), await w.stateOf(later.plan)], ["expired", "expired"]);
+	assert.deepEqual(await reservationsOf(later.plan), ["open", "open", "open"], "the run stopped at the early plan, so the later one keeps its cost");
+	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
+	await assert.rejects(l.expirePlans(hoursAfter(T1, 5), hoursAfter(T1, 6), w.x.expire), /plan expiry refused: treasury_rejected/);
+	assert.deepEqual([await reservationsOf(early.plan), await reservationsOf(later.plan)], [["open", "open", "open"], ["open", "open", "open"]]);
+	assert.equal((await s.admin.query("select count(*)::int as n from cycle_run where entity = $1 and loop = 'infra.plan_expiry'", [w.entity])).rows[0].n, 0);
+});
+
 test("PR-09b S2: a failed plan frees its cost, unless a resource it lists already changed", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
