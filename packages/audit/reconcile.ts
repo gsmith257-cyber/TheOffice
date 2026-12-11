@@ -17,7 +17,7 @@ export interface FeedSource {
 // manifest and adapter on 11 December 2026. Until each has one, its FeedSource answers the gap.
 export const LAUNCH_GAPS: Record<string, string> = {
 	processor:
-		"balance_transactions takes a payout, and the receiver reads it only for a payout Stripe reconciled, so no read lists a day's charges and refunds; a charge ties to its checkout only through metadata.order, which the checkout's provider.called row holds as a request digest, not in plain",
+		"the adapter has no effects window read: its balance_transactions call is built only for a payout Stripe reconciled, though the list can be read without a payout and paged with starting_after; a charge also ties to its checkout only through metadata.order, which the checkout's provider.called row holds as a request digest, not in plain",
 	"m365-mail": "messages.delta is read for the inbox by the inbound cycle; sent.lookup's query names only $filter, so a window of Sent Items gets Graph's first page and no next link",
 	sendgrid: "messages.lookup has a fixed limit of 10 and the adapter sets its query to one key, so it cannot page a day's send log from Email Activity",
 };
