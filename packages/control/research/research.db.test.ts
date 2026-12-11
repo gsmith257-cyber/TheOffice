@@ -499,7 +499,16 @@ test("the database holds one research business per entity and keeps it out of th
 	const [research] = await researchBusinesses();
 	assert.ok(research, "an earlier test's registration opened the research business");
 	await assert.rejects(s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true)", [newId("business"), w.entity]), { code: "23505" });
-	await assert.rejects(s.admin.query("update business set state = 'operating' where id = $1", [research.id]), { code: "23514" });
+	// With a transition record, migration 0033's venture trigger lets the move through, so the refusal is the research check's.
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("insert into venture_transition (business, from_state, event, to_state, decided_by, at) values ($1, 'incubating', 'launched', 'operating', $2, now())", [research.id, lead.role]);
+		await assert.rejects(c.query("update business set state = 'operating' where id = $1", [research.id]), { code: "23514", constraint: "business_research_not_venture" });
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
 });
 
 test("the importer: each fixture memo imports to the same records twice, and a memo missing a field is refused with it named", async () => {
