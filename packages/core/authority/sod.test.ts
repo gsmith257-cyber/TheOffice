@@ -44,3 +44,15 @@ test("G-22: removing a rule's test, or landing a pending rule's PR without one, 
 	assert.deepEqual(untested(SOD, without, landed), ["SOD-12 has no test"]);
 	assert.deepEqual(untested(SOD, tested, new Set([...landed, "PR-13"])), ["SOD-06 has no test, and PR-13 has landed"]);
 });
+
+// Batch 2 combine: SOD-11 has its tests (delivery.db.test.ts, tickets.test.ts), so it is pending on no PR. The check
+// passes with them, and fails without them whether or not PR-12d has landed.
+test("G-22: SOD-11 is pending on no PR, so its tests pass the check and removing them fails it before PR-12d lands", () => {
+	const tested = testedIds(tests(join(root, "packages")));
+	assert.ok(tested.has("SOD-11"));
+	assert.equal("pending" in SOD["SOD-11"], false);
+	const without = new Set([...tested].filter((id) => id !== "SOD-11"));
+	const before = new Set([...landed].filter((id) => id !== "PR-12d"));
+	assert.deepEqual(untested(SOD, without, before), ["SOD-11 has no test"]);
+	assert.deepEqual(untested(SOD, tested, before), []);
+});

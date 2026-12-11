@@ -12,7 +12,7 @@ export const SOD = {
 	"SOD-08": { rule: "A connector author cannot grant its own production scopes" },
 	"SOD-09": { rule: "A CEO staffing decision cites the Controller's input", pending: "PR-12c" },
 	"SOD-10": { rule: "A change plan's requester never approves it" },
-	"SOD-11": { rule: "A developer never verifies its own fix", pending: "PR-12d" },
+	"SOD-11": { rule: "A developer never verifies its own fix" },
 	"SOD-12": { rule: "A card action needs both the CEO and the Controller, and neither requests it" },
 	"SOD-13": { rule: "Only an owner signature changes policy" },
 } as const satisfies Record<string, { rule: string; pending?: string }>;
