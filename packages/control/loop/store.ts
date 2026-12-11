@@ -1,7 +1,7 @@
 // The loop on Postgres, as office_control: cycle runs, the watchdog pass, and the read the console shows. Business
 // rules stay in cycles.ts and watchdog.ts; this file loads their snapshot, records what they decide, and places the
 // treasury hold through the authority port.
-import type pg from "pg";
+import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -16,6 +16,7 @@ import { usedBps, weekStart } from "../../runner/usage.ts";
 import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
+	// office_control's pool. Each cycle run also opens one session of its own with these settings, for its claim.
 	pool: pg.Pool;
 	entity: LegalEntityId;
 	// The entity's IANA time zone: every cycle time is local.
@@ -143,17 +144,23 @@ export function loop(cfg: LoopConfig) {
 	// One run end to end: started, its body, then its output. The run first claims its planned time with a lock held until
 	// it is recorded, so two calls for one planned time take turns, and a run already recorded completed does nothing: a
 	// second call calls no body. A body that throws records nothing and releases the claim, so a later call runs it again
-	// and the watchdog records the run missed at its deadline.
+	// and the watchdog records the run missed at its deadline. The claim is a session of its own, opened with the pool's
+	// settings and ended with the run, which releases its lock: started, the body and the output draw on the whole pool,
+	// so a run never waits on a pool it holds a connection of.
 	async function run(name: string, business: string | null, planned: Instant, body: () => Promise<unknown>, now: () => Instant): Promise<Recorded> {
-		return tx(pool, async (claim) => {
-			await claim.query("select pg_advisory_xact_lock(hashtext('theoffice cycle run'), hashtext($1))", [`${entity}/${name}/${business ?? "-"}/${Date.parse(planned)}`]);
+		const claim = new pg.Client(pool.options);
+		await claim.connect();
+		try {
+			await claim.query("select pg_advisory_lock(hashtext('theoffice cycle run'), hashtext($1))", [`${entity}/${name}/${business ?? "-"}/${Date.parse(planned)}`]);
 			const done = await claim.query("select from cycle_run where entity = $1 and loop = $2 and business is not distinct from $3::text and planned_at = $4 and state = 'completed'", [entity, name, business, planned]);
 			if (done.rowCount) return { ok: false, reason: "already_recorded" };
 			const started = now();
 			await start(name, business, planned, started);
 			const output = await body();
-			return complete(name, business, planned, output, now(), started);
-		});
+			return await complete(name, business, planned, output, now(), started);
+		} finally {
+			await claim.end();
+		}
 	}
 
 	// The daily money check (G-15): its problems are the run's output, and the pass that follows acts on them.

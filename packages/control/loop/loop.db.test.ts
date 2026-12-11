@@ -457,6 +457,43 @@ test("Unit: two concurrent runs of one planned time run the body once and the ot
 	}
 });
 
+// Batch 2 combine fixer F (S1): a run holds its claim on a connection of its own, outside the pool, so started, the body
+// and the output keep the whole pool.
+test("Unit: a run holds its claim outside the pool, so a pool of one connection, or of two for two runs at once, never waits forever", async () => {
+	for (const [max, runs] of [
+		[1, 1],
+		[2, 2],
+	] as const) {
+		const pool = new pg.Pool({ connectionString: controlUrl(), max, options: "-c lock_timeout=10000" });
+		pool.on("error", () => undefined);
+		pool.on("connect", (c) => c.on("error", () => undefined));
+		try {
+			const w = await world({}, false, pool);
+			// Each run plans its own day, and each body asks the loop's pool for a connection, as a job built on it would.
+			const all = Promise.all(
+				Array.from({ length: runs }, (_, i) =>
+					w.l.backfillProcessors(at(zoned(`2026-12-0${i + 1}`, "00:00", TZ)), at(zoned(`2026-12-0${i + 1}`, "01:00", TZ)), async () => (await pool.query("select 1 as n")).rows),
+				),
+			);
+			all.catch(() => undefined);
+			const ran = await within(10_000, all);
+			if (ran === "timeout") {
+				// A run stuck on the pool holds its claim: end it, so the pool can close.
+				await s.admin.query(`select pg_terminate_backend(pid) ${ADVISORY} and pid is not null`);
+				assert.fail(`a pool of ${max} and ${runs} run(s) at once waits forever`);
+			}
+			assert.deepEqual(
+				ran.map((r) => r.ok && r.state),
+				Array(runs).fill("completed"),
+			);
+			assert.equal(await advisoryLocks(true), 0, "no claim outlives its run");
+		} finally {
+			// A pool that a stuck run still waits on never ends.
+			await within(5_000, close(pool));
+		}
+	}
+});
+
 test("Unit: late output finds its run by loop, business and planned time, counts once after invalid output, and the money alert keys its planned time in ISO form (loop rv2 probe Q9)", async () => {
 	const day = (d: string, hm: string) => at(zoned(d, hm, TZ));
 	const w = await world({ "money.invariants": day("2026-12-08", "06:00"), "reconcile.daily": day("2026-12-08", "00:00"), "self_hosted.version_check": day("2026-12-08", "00:00") });
