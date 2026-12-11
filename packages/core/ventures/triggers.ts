@@ -9,7 +9,9 @@ export type VenturePolicy = {
 	refund_trigger_min_orders: number;
 	refund_rate_max_bps: number;
 	contribution_target_cents: number;
-	owner_capital: { min_customers: number; min_days: number; min_orders: number };
+	// G-18's downside and concentration limits are the owner's values, and no policy holds them yet. The comparison
+	// with a proposal lands with them; until then mayProposeOwnerCapital refuses every proposal.
+	owner_capital: { min_customers: number; min_days: number; min_orders: number; downside_limit_cents?: number; concentration_limit_bps?: number };
 };
 
 const HOUR_MS = 3_600_000;

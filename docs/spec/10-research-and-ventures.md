@@ -124,7 +124,15 @@ Automatic venture triggers compare a window of results with its target. At launc
 - The `watch` trigger needs two consecutive sufficiently sampled windows below target. A refund-rate trigger needs at least 10 orders in the window. An operational miss, such as an undelivered order, triggers `watch` at once.
 - A stale or missing payment feed is a data incident, not a drop in sales. The GM checks freshness before any trigger is evaluated.
 
-The `ventures` section of `spec/policy/operating.launch.json` holds these numbers, and [`packages/core/ventures`](../../packages/core/ventures/triggers.ts) applies them, with golden vectors in `spec/ventures/`. The payment feed is as fresh as the entity's last completed `processor.backfill` cycle and is stale after `payment_feed_max_age_hours`. A material operational miss is an S1 ticket filed in the window. Three values are launch defaults that no owner decision covers yet: a stale feed after 24 hours, as the bank feed's, a refund threshold of 10%, and a contribution target of zero per window, so a window below break-even is below target.
+The `ventures` section of `spec/policy/operating.launch.json` holds these numbers, and [`packages/core/ventures`](../../packages/core/ventures/triggers.ts) applies them, with golden vectors in `spec/ventures/`. The payment feed is as fresh as the entity's last completed `processor.backfill` cycle and is stale after `payment_feed_max_age_hours`. A material operational miss is an S1 ticket filed in the window. Three values are launch defaults awaiting the owner's decision, and the policy keeps them until the owner decides:
+
+| Key | Launch default |
+|---|---|
+| `payment_feed_max_age_hours` | 24, the bank feed's |
+| `refund_rate_max_bps` | 1000, a refund threshold of 10% |
+| `contribution_target_cents` | 0 per window, so a window below break-even is below target |
+
+`spec/ventures/vectors.ts` runs inside `packages/core`'s test, because the CI workflow does not list it.
 
 ## Limits on work in progress
 
@@ -156,6 +164,8 @@ The CEO may propose more owner cash when all of these hold:
 - a concrete use for the next tranche, with its stop condition
 
 The 60-day, 30-order test replaces the source plan's "two consecutive 30-day periods". Under the delivery reviewer's assumed cost model, two 30-day periods let a venture losing $40 a month pass within six months about one time in five. The 60-day, 30-order values are launch defaults chosen without a simulation. At launch volume, 30 orders may take several months, renewals included. Revisit the values before the first capital request.
+
+`mayProposeOwnerCapital` in [`packages/core/ventures`](../../packages/core/ventures/capital.ts) checks these conditions from the venture's records (G-18). The downside and concentration limits are the owner's values, and no policy holds them yet. Until `ventures.owner_capital` in the operating policy holds them, the predicate refuses every proposal with `no_downside_limit` and `no_concentration_limit`, and the comparison with a proposal lands with the values.
 
 ## Intervention and shutdown
 

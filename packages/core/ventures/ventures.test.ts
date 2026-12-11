@@ -61,14 +61,24 @@ test("G-43: each close record refuses with its own reason, and a record nobody k
 
 const facts = { paying_customers: 5, first_order_at: daysBefore(60), orders: 30, contribution_cents: 1, open_suspense: 0, open_issues: 0, use: { purpose: "a second channel", stop_condition: "stop at a $200 loss" } };
 
+// The owner has not set the downside and concentration limits, so the launch policy refuses every proposal for them.
+const UNSET = ["no_downside_limit", "no_concentration_limit"];
+
 test("G-18: a proposal at 59 days is refused, and every condition refuses on its own", () => {
-	assert.deepEqual(mayProposeOwnerCapital(facts, policy.owner_capital, NOW), { ok: true });
-	assert.deepEqual(mayProposeOwnerCapital({ ...facts, first_order_at: daysBefore(59) }, policy.owner_capital, NOW), { ok: false, reasons: ["too_soon"] });
+	assert.deepEqual(mayProposeOwnerCapital(facts, policy.owner_capital, NOW), { ok: false, reasons: UNSET });
+	assert.deepEqual(mayProposeOwnerCapital({ ...facts, first_order_at: daysBefore(59) }, policy.owner_capital, NOW), { ok: false, reasons: ["too_soon", ...UNSET] });
 	assert.deepEqual(
 		mayProposeOwnerCapital({ paying_customers: 4, first_order_at: null, orders: 29, contribution_cents: 0, open_suspense: 1, open_issues: 1, use: { purpose: "x", stop_condition: " " } }, policy.owner_capital, NOW),
-		{ ok: false, reasons: ["too_few_customers", "too_soon", "too_few_orders", "contribution_not_positive", "unreconciled", "open_issue", "no_use"] },
+		{ ok: false, reasons: ["too_few_customers", "too_soon", "too_few_orders", "contribution_not_positive", "unreconciled", "open_issue", "no_use", ...UNSET] },
 	);
-	assert.deepEqual(mayProposeOwnerCapital({ ...facts, paying_customers: null }, policy.owner_capital, NOW), { ok: false, reasons: ["record_missing"] });
+	assert.deepEqual(mayProposeOwnerCapital({ ...facts, paying_customers: null }, policy.owner_capital, NOW), { ok: false, reasons: ["record_missing", ...UNSET] });
+});
+
+test("G-18: while policy lacks the owner's downside or concentration limit, the proposal is refused and names it", () => {
+	assert.equal(policy.owner_capital.downside_limit_cents, undefined);
+	assert.equal(policy.owner_capital.concentration_limit_bps, undefined);
+	assert.deepEqual(mayProposeOwnerCapital(facts, { ...policy.owner_capital, concentration_limit_bps: 1 }, NOW), { ok: false, reasons: ["no_downside_limit"] });
+	assert.deepEqual(mayProposeOwnerCapital(facts, { ...policy.owner_capital, downside_limit_cents: 1 }, NOW), { ok: false, reasons: ["no_concentration_limit"] });
 });
 
 test("G-42: the golden vectors in spec/ventures pass and match vectors.json", () => {

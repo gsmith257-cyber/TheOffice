@@ -13,7 +13,7 @@ export type CapitalFacts = {
 	open_issues: number;
 	use: { purpose: string; stop_condition: string } | null;
 };
-export type CapitalRefusal = "record_missing" | "too_few_customers" | "too_soon" | "too_few_orders" | "contribution_not_positive" | "unreconciled" | "open_issue" | "no_use";
+export type CapitalRefusal = "record_missing" | "too_few_customers" | "too_soon" | "too_few_orders" | "contribution_not_positive" | "unreconciled" | "open_issue" | "no_use" | "no_downside_limit" | "no_concentration_limit";
 
 const DAY_MS = 86_400_000;
 
@@ -27,5 +27,7 @@ export function mayProposeOwnerCapital(f: CapitalFacts, p: VenturePolicy["owner_
 	if (f.open_suspense > 0) reasons.push("unreconciled");
 	if (f.open_issues > 0) reasons.push("open_issue");
 	if (!f.use || !f.use.purpose.trim() || !f.use.stop_condition.trim()) reasons.push("no_use");
+	if (p.downside_limit_cents === undefined) reasons.push("no_downside_limit");
+	if (p.concentration_limit_bps === undefined) reasons.push("no_concentration_limit");
 	return reasons.length ? { ok: false, reasons } : { ok: true };
 }
