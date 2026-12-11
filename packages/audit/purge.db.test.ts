@@ -3,6 +3,8 @@
 // verify_chains(), which the unfreeze runs, starts from that checkpoint.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/audit/purge.db.test.ts
 import assert from "node:assert/strict";
+import { auditOpen } from "../control/loop/store.ts";
+import type { LegalEntityId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { refusal, type Scratch, scratch } from "./fixture.ts";
 import { anchoredCheckpoint, purgeGeneral, verifyAll, writeSegments } from "./trail.ts";
@@ -89,7 +91,7 @@ test("a purge cuts at a segment boundary, then freeze and unfreeze pass and the 
 	s.clock.now = new Date(Date.now() + 400 * 86_400_000);
 	const purged = await purgeGeneral(s.ctx, 365, s.clock.now);
 	const ends = await segmentEnds();
-	assert.ok(purged && ends.length === 1, "the first segment's event went with the purge, the second's stays");
+	assert.ok(purged && "deleted" in purged && ends.length === 1, "the first segment's event went with the purge, the second's stays");
 	assert.equal(purged.seq, (await anchoredCheckpoint(s.store)).seq);
 	assert.equal(Number((await s.audit.query("select min(seq) as m from event where chain = 'general'")).rows[0].m), purged.seq + 1);
 	assert.equal(Number((await s.audit.query("select count(*) as n from event where chain = 'accounting'")).rows[0].n), 3, "no accounting event was purged");
@@ -97,6 +99,38 @@ test("a purge cuts at a segment boundary, then freeze and unfreeze pass and the 
 	await freeze(false);
 	const verdicts = await verifyAll(s.ctx);
 	assert.deepEqual(verdicts.map((v) => [v.chain, v.break, v.checkpoint_seq]), [["accounting", null, 0], ["general", null, purged.seq]]);
+});
+
+test("the purge refuses to delete a break the last verification found at or below its cut, and goes on once the chain verifies", async () => {
+	const t = await scratch("break");
+	try {
+		await t.events(10);
+		await writeSegments(t.ctx);
+		const rewrite = async (payload: string) => {
+			const c = await t.admin.connect();
+			try {
+				await c.query("begin");
+				await c.query("set local session_replication_role = replica");
+				await c.query("update event set payload = $1 where chain = 'general' and seq = 3", [payload]);
+				await c.query("commit");
+			} finally {
+				c.release();
+			}
+		};
+		const original = JSON.stringify((await t.admin.query("select payload from event where chain = 'general' and seq = 3")).rows[0].payload);
+		await rewrite('{"amount_cents": 1, "digest": "tampered"}');
+		assert.deepEqual((await verifyAll(t.ctx)).map((v) => [v.chain, v.break]), [["accounting", null], ["general", { seq: 3, reason: "hash_mismatch" }]]);
+		t.clock.now = new Date(Date.now() + 366 * 86_400_000);
+		assert.deepEqual(await purgeGeneral(t.ctx, 365, t.clock.now), { refused: "open_break", cut: 10, break: { seq: 3, reason: "hash_mismatch" } });
+		assert.equal(Number((await t.admin.query("select count(*) as n from event where chain = 'general' and seq <= 10")).rows[0].n), 10, "no event went");
+		assert.equal((await anchoredCheckpoint(t.store)).seq, 0, "no checkpoint was written");
+		assert.deepEqual((await auditOpen(t.admin, t.entity as LegalEntityId)).broken.map((b) => [b.chain, b.seq, b.reason]), [["general", 3, "hash_mismatch"]], "the break stays open");
+		await rewrite(original);
+		assert.deepEqual((await verifyAll(t.ctx)).map((v) => v.break), [null, null]);
+		assert.deepEqual(await purgeGeneral(t.ctx, 365, t.clock.now), { seq: 10, deleted: 10 }, "once the chain verifies, the purge goes on");
+	} finally {
+		await t.drop();
+	}
 });
 
 test("a changed stored checkpoint makes the unfreeze fail and the job report checkpoint_mismatch", async () => {

@@ -178,9 +178,19 @@ export async function verifyAll(ctx: Ctx): Promise<Verdict[]> {
 	return out;
 }
 
+// The general chain's latest verdict, when it is a break.
+async function openBreak(db: Queryable): Promise<Break | null> {
+	const r = (await db.query("select type, payload from event where chain = 'general' and type in ('audit.verified', 'audit.chain_broken') and payload ->> 'chain' = 'general' order by seq desc limit 1")).rows[0];
+	return r?.type === "audit.chain_broken" ? { seq: Number(r.payload.seq), reason: r.payload.reason } : null;
+}
+
+export type GeneralPurge = { seq: number; deleted: number } | { refused: "open_break"; cut: number; break: Break } | null;
+
 // Purge the general chain up to the end of the newest segment past `retentionDays`: write its head as the checkpoint to
 // the accounting container, then delete its events through purge_general_events(), which stores the same checkpoint.
-export async function purgeGeneral(ctx: Ctx, retentionDays: number, now: Date): Promise<{ seq: number; deleted: number } | null> {
+// While the latest general verification is a break at or below the cut, it purges nothing: deleting the broken events
+// would erase the break, and the next verification would pass.
+export async function purgeGeneral(ctx: Ctx, retentionDays: number, now: Date): Promise<GeneralPurge> {
 	const done = (await anchoredCheckpoint(ctx.store)).seq;
 	const cutoff = now.getTime() - retentionDays * 86_400_000;
 	const due = (await ctx.store.list("general", "segments/general/")).filter((b) => Date.parse(b.created_at) <= cutoff);
@@ -191,7 +201,11 @@ export async function purgeGeneral(ctx: Ctx, retentionDays: number, now: Date): 
 		// The checkpoint is written; a run that stopped before the database purge finishes it now.
 		const stored = Number((await ctx.db.query("select coalesce(max(seq), 0) as seq from chain_checkpoint where chain = 'general'")).rows[0].seq);
 		if (stored >= done) return null;
-	} else await createOnce(ctx.store, "accounting", checkpointName(seg.to_seq), Buffer.from(canonical({ chain: "general", seq: seg.to_seq, hash: seg.head_hash })));
+	}
+	const cut = Math.max(seg.to_seq, done);
+	const br = await openBreak(ctx.db);
+	if (br && br.seq <= cut) return { refused: "open_break", cut, break: br };
+	if (seg.to_seq > done) await createOnce(ctx.store, "accounting", checkpointName(seg.to_seq), Buffer.from(canonical({ chain: "general", seq: seg.to_seq, hash: seg.head_hash })));
 	const cp = await anchoredCheckpoint(ctx.store);
 	const r = await ctx.db.query("select purge_general_events($1, $2) as n", [cp.seq, cp.hash]);
 	return { seq: cp.seq, deleted: Number(r.rows[0].n) };

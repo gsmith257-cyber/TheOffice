@@ -54,6 +54,7 @@ After a point-in-time restore, the database can end before the last segment. The
 - **The bounds trigger.** `event_append_only` lets a `DELETE` through only when it runs as the table's owner and its caller on the call stack is `purge_general_events()`. A second trigger, `event_purge_bounds`, runs after the statement and refuses it if any deleted row is not a general event at or below a checkpoint stored in the same transaction. `UPDATE` and `TRUNCATE` stay refused for everyone.
 - **Retention runs from the segment blob's age.** A general segment is due for the purge once its blob is older than `audit.general_retention_days`, the same clock Azure's policy runs on. The purge cuts at the end of the newest due segment.
 - **A cited event stays.** A purge that would delete an event that a foreign key cites, such as a row in another table naming the event, fails as a whole, and the job reports it. The event stays until whatever cites it no longer does. That is safe, because a kept event only lengthens the retained chain.
+- **An open break stays.** While the general chain's latest verdict is `audit.chain_broken` at or below the cut, the purge deletes nothing and prints `audit.general_purge_refused` with the break. Deleting the broken events would erase the break, and the next verification would pass. The purge goes on once a later `audit.verified` closes it.
 
 ### Two chains, two retentions
 
