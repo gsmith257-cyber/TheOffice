@@ -29,6 +29,8 @@ const ALERTS: Readonly<Record<CheckName, { segments: number; change: string }>> 
 	money: { segments: 1, change: "Find why the money invariants fail, and fix the writer that breaks them." },
 	// backups/<tool>/<since> for a failure, backups/<tool>/stale/<since> for a VM that ran on with none: one problem.
 	backups: { segments: 2, change: "Find why the tool's backups fail or stop running, and fix the backup job or its schedule." },
+	// audit/broken/<chain>/<seq>/<reason> and audit/unexplained/<ref>: a broken chain, and effects the trail misses.
+	audit: { segments: 2, change: "Find the writer that broke the chain or the provider effects the trail does not record, and fix it." },
 };
 
 export const alertKey = (a: Pick<Alert, "check" | "key" | "to">): string =>

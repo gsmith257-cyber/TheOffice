@@ -377,3 +377,17 @@ table.timeline td[data-label="Task"], .handoffs li { overflow-wrap: anywhere; }
 	table.timeline td::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
 	dl.facts div { grid-template-columns: 1fr; gap: 0; }
 }
+
+/* The audit view: the two chains side by side where they fit, and a transcript as the CLI wrote it. */
+.audit-chains { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
+code.hash { font-size: 0.85rem; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+	/* The header row is hidden here, so each row's reference spans the card and each cell after it names its column.
+	   The read form keeps its own label. */
+	table.audit-effects thead, table.audit-runs thead { display: none; }
+	table.audit-effects tr, table.audit-runs tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.35rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
+	table.audit-effects :is(th, td), table.audit-runs :is(th, td) { border: 0; padding: 0; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+	table.audit-effects th, table.audit-runs th, table.audit-runs td.read { grid-column: 1 / -1; }
+	table.audit-effects td[data-label]::before, table.audit-runs td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
+}
+pre.transcript { background: oklch(95.5% 0.01 165); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; max-height: 70vh; overflow: auto; margin: 0; }

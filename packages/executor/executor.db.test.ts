@@ -14,6 +14,7 @@ import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
+import { reconcile, storedFeed } from "../audit/reconcile.ts";
 import { type Clock, type Request, requestDigest, type Transport } from "./connector.ts";
 import { type Config, type Executor, executor } from "./executor.ts";
 import { type Chaos, FakeVendor, LANDING_SECONDS, reliable, vendorManifest, virtualClock } from "./fake.ts";
@@ -762,4 +763,83 @@ test("The owner's release by hand: after a release control allows, no purchase r
 	const r = await ex.execute(cap);
 	assert.deepEqual([reason(r), !r.ok && r.recheck], ["recheck_failed", "unknown_reservation"]);
 	assert.equal(w.purchases(fake), 0, "no purchase reaches the provider after the release");
+});
+
+test("G-71: the window read compares effect times as instants, whatever offset the provider writes them in, and stores them in UTC", async () => {
+	const w = await world();
+	const { cap } = await w.ready();
+	const { ex, fake, clock } = await w.start();
+	assert.equal(reason(await ex.execute(cap)), "ok");
+	// The same instants written five hours behind UTC: as strings they sort before the window's start.
+	const read = fake.effects.read;
+	const behind = (at: string) => new Date(Date.parse(at) - 5 * 3_600_000).toISOString().replace("Z", "-05:00");
+	Object.assign(fake, { effects: { ...fake.effects, read: (...a: Parameters<typeof read>) => ((p) => ({ ...p, effects: p.effects.map((e) => ({ ...e, at: behind(e.at) })) }))(read(...a)) } });
+	const since = new Date(clock.now() - 60_000).toISOString() as Instant;
+	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
+	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: true, effects: 1 });
+	const stored = (await s.admin.query("select payload -> 'effects' -> 0 ->> 'at' as at from event where entity = $1 and type = 'effects.read'", [w.entity])).rows[0].at;
+	assert.equal(stored, new Date(Date.parse(stored)).toISOString(), "stored in UTC");
+});
+
+test("G-71: the executor reads a window of the effects feed through the adapter, and the audit job explains the charge the trail holds and finds the two it does not", async () => {
+	const w = await world();
+	const { cap } = await w.ready();
+	const { ex, fake, clock } = await w.start();
+	assert.equal(reason(await ex.execute(cap)), "ok");
+	// Two charges the provider made that no action in the trail asked for.
+	fake.charges.push({ ref: "stray_a", amount_cents: 700, at: clock.now() }, { ref: "stray_b", amount_cents: 800, at: clock.now() });
+	const since = new Date(clock.now() - 3_600_000).toISOString() as Instant;
+	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
+	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: true, effects: 3 });
+	const pages = fake.received.filter((r) => r.path === "/v1/charges");
+	assert.equal(pages.length, 2, "three charges at two a page");
+	const called = (await s.admin.query("select count(*) as n from event where entity = $1 and type = 'provider.called' and payload ->> 'operation' = 'charges'", [w.entity])).rows[0].n;
+	assert.equal(Number(called), pages.length, "each page has its provider.called row");
+
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const audit = new pg.Pool({ connectionString: u.toString(), max: 2 });
+	try {
+		const r = await reconcile({ db: audit, entity: w.entity }, [storedFeed(audit, w.connector, 24)], new Date(since), new Date(until));
+		assert.deepEqual([r.matched, r.unexplained.map((e) => e.ref).sort(), r.gaps], [1, ["stray_a", "stray_b"], []], "the purchase is explained, the strays are not");
+		const later = await storedFeed(audit, w.connector, 24).read(new Date(Date.parse(until) + 3_600_000), new Date(Date.parse(until) + 25 * 3_600_000));
+		assert.ok("gap" in later && /has not read/.test(later.gap), "a window the executor stopped reading more than a day ago is a gap");
+	} finally {
+		await close(audit);
+	}
+});
+
+test("G-71: an effect whose time does not parse is kept by the window read, and the audit job reports it unexplained", async () => {
+	const w = await world();
+	const { cap } = await w.ready();
+	const { ex, fake, clock } = await w.start();
+	assert.equal(reason(await ex.execute(cap)), "ok");
+	fake.charges.push({ ref: "stray_t", amount_cents: 900, at: clock.now() });
+	const read = fake.effects.read;
+	Object.assign(fake, { effects: { ...fake.effects, read: (...a: Parameters<typeof read>) => ((p) => ({ ...p, effects: p.effects.map((e) => (e.ref === "stray_t" ? { ...e, at: "yesterday afternoon" } : e)) }))(read(...a)) } });
+	const since = new Date(clock.now() - 3_600_000).toISOString() as Instant;
+	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
+	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: true, effects: 2 }, "the window read keeps it");
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const audit = new pg.Pool({ connectionString: u.toString(), max: 2 });
+	try {
+		const r = await reconcile({ db: audit, entity: w.entity }, [storedFeed(audit, w.connector, 24)], new Date(since), new Date(until));
+		assert.deepEqual([r.matched, r.unexplained.map((e) => [e.ref, e.at])], [1, [["stray_t", "yesterday afternoon"]]]);
+	} finally {
+		await close(audit);
+	}
+});
+
+test("G-71: a window read that builds a call on an operation other than the manifest's effects_feed is refused and sends nothing", async () => {
+	const w = await world();
+	const { ex, fake, clock } = await w.start();
+	// An adapter whose window read asks for a purchase lookup, a read the manifest allows but not its effects feed.
+	Object.assign(fake, { effects: { ...fake.effects, window: () => fake.lookup("k_v9") } });
+	const since = new Date(clock.now() - 3_600_000).toISOString() as Instant;
+	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
+	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: false, reason: "disallowed" });
+	assert.equal(fake.received.length, 0, "nothing reached the provider");
+	const rows = (await s.admin.query("select type from event where entity = $1 and type in ('provider.called', 'effects.read')", [w.entity])).rows;
+	assert.deepEqual(rows, [], "no call and no read was recorded");
 });

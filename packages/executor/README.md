@@ -47,7 +47,7 @@ Only what [who writes each table](../../docs/spec/07-security.md#who-writes-each
 - The connector lifecycle command that moves `tested` to `live`, with the owner's recovery date and a scope grant by another role: the first real connector, PR-10.
 - The vault binding and signed bundles: PR-17 and PR-18.
 - The other stop-runbook actions, `ads.pause` and `mail.cancel_scheduled`: the connectors that have them.
-- Reconciliation of an ambiguous call against the provider's effects feed: PR-09c.
+- Reconciliation of an ambiguous call against the provider's effects feed: PR-09c built `readEffects`, the window read through an adapter's optional `effects`, which records `effects.read` for the audit job. The fake vendor has one; each launch connector's adapter still lacks one ([`LAUNCH_GAPS`](../audit/reconcile.ts)), and nothing schedules the read until the entry is deployed (PR-17).
 - Running `entry.ts`'s `start` and `host.ts`'s `serve` as the deployed executor process: PR-17.
 - A size limit on a request body. `requestFor` bounds a body's depth, not its size, and no build plan entry sets one yet.
 - In `infra/`: wiring the Azure applier, `power`, and the two cycle ports into the running executor, with PR-17's deployed process. The reconciliation job that runs the applier's `lookup` over attempts with no result, and a `provider.called` row on the `Send` seam: no build plan entry names them yet.

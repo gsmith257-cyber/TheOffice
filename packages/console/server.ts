@@ -23,6 +23,7 @@ import { ladderOf, taskTypesPage } from "./tasktypes.ts";
 import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
 import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
+import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -47,6 +48,8 @@ export type ConsoleConfig = {
 	// The control plane's time zone, an IANA name: the month whose follow-up record the board shows, as G-63 counts it.
 	tz: string;
 	now?: () => Instant;
+	// The owner's transcript reads, through control (PR-09c). Without it the console reads no transcript.
+	transcripts?: TranscriptPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -196,6 +199,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Staffing", staffingPage(await cfg.reads.staffing(at), staffingPolicy));
 				case "/ventures":
 					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
+				case "/audit":
+					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
@@ -231,6 +236,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 		const at = now();
 		const by = session.public;
 		switch (path) {
+			case "/audit/transcript": {
+				// The text goes only into this response, never a URL or a later page, and only after control recorded the read.
+				if (!cfg.transcripts) return send(404, "text/plain", "not found");
+				const run = f.get("run") ?? "";
+				const r = await cfg.transcripts.read(by, run, f.get("reason") ?? "");
+				return r.ok ? show("Transcript", transcriptPage(run, r.text)) : back("/audit", r, "");
+			}
 			case "/signout":
 				sessions.delete(sid);
 				return redirect("/", { "set-cookie": cookie("office_session", "x", 0) });

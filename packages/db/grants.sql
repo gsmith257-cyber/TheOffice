@@ -70,6 +70,8 @@ grant select on table capability_operation to office_console;
 grant select on table ceiling to office_console;
 grant select, insert, update (used_cents, limit_cents) on table ceiling to office_control;
 grant select on table ceiling to office_executor;
+grant select on table chain_checkpoint to office_audit;
+grant select on table chain_checkpoint to office_console;
 grant select on table challenge to office_audit;
 grant select on table challenge to office_console;
 grant select, insert on table challenge to office_control;
@@ -90,6 +92,7 @@ grant select, insert on table closed_period to office_control;
 grant select on table compliance_case to office_console;
 grant select, insert, update (state, review_on) on table compliance_case to office_control;
 grant select on table compliance_case to office_runner;
+grant select (id, business, provider, state) on table connector to office_audit;
 grant select on table connector to office_console;
 grant select, insert, update (state) on table connector to office_control;
 grant select on table connector to office_executor;
@@ -284,6 +287,8 @@ grant select on table task_type_state to office_runner;
 grant select on table ticket to office_console;
 grant select, insert, update (state, severity, breaks, owner_role, due_at, claimed_by, pull_request, released_in, verified_by, verified_on, duplicate_of, reason, p0_task) on table ticket to office_control;
 grant select on table ticket to office_runner;
+grant select on table transcript_citation to office_audit;
+grant select, insert on table transcript_citation to office_control;
 grant select on table treasury to office_console;
 grant select, insert, update (cleared_cents, reserve_share_cents, limit_basis_cents, feed_as_of) on table treasury to office_control;
 grant select on table treasury to office_executor;
@@ -315,6 +320,7 @@ grant execute on function lock_chain_heads to office_control, office_executor;
 grant execute on function append_events to office_control;
 grant execute on function objective_verdict to office_control;
 grant execute on function checkout_held to office_console, office_control;
+grant execute on function purge_general_events to office_audit;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),
@@ -361,6 +367,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('delegation.signed', 'office_control', false, false),
 	('deposit.cleared', 'office_control', true, false),
 	('effect.unexplained', 'office_audit', false, false),
+	('effects.read', 'office_executor', false, false),
 	('envelope.moved', 'office_control', true, false),
 	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),

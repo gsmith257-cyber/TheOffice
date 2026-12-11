@@ -285,6 +285,16 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 	assert.ok(outputProblems(c, {}).length === 6);
 });
 
+test("Unit: an open chain break alerts the owner, and an unexplained effect alerts the Controller and the owner and holds treasury", () => {
+	assert.deepEqual(fire("audit", {}), [], "no findings, no alert");
+	const a = fire("audit", { audit: { broken: [{ chain: "accounting", seq: 18, reason: "segment_mismatch", at: NOW }], unexplained: [{ ref: "processor:ch_a", connector: "processor", kind: "charge", at: NOW }] } });
+	assert.deepEqual(a.map((x) => [x.key, x.to.map((r) => r.title), x.acts]), [
+		["audit/broken/accounting/18/segment_mismatch", ["owner"], []],
+		["audit/unexplained/processor:ch_a", ["controller", "owner"], [{ act: "treasury_hold" }]],
+	]);
+	assert.equal(pass({ ...empty, audit: { broken: [], unexplained: [] } }, L).length, pass(empty, L).length, "the check is one more call at the end of the pass");
+});
+
 test("supervisor follows the chain: worker to GM, GM to director or CEO, agents to the CEO, the CEO to the owner", () => {
 	assert.deepEqual(["worker", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
 	assert.equal(supervisor("gm", true), "director");

@@ -13,7 +13,7 @@ export type Act =
 	| { act: "treasury_hold" }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
@@ -49,7 +49,11 @@ export type Snapshot = {
 	// The minutes each self-hosted tool's VM was seen running since its latest good backup (`since`, null with none), by
 	// the runner dispatch's runs (PR-12h).
 	ran: readonly { tool: string; since: number | null; minutes: number }[];
+	// The audit job's open findings (store.ts auditOpen): each chain whose latest verdict is a break, and each
+	// unexplained provider effect no released treasury hold has answered.
+	audit?: AuditOpen;
 };
+export type AuditOpen = { broken: readonly { chain: string; seq: number; reason: string; at: number }[]; unexplained: readonly { ref: string; connector: string; kind: string; at: number }[] };
 
 export type Limits = {
 	p0_ceo_hours: number;
@@ -226,6 +230,15 @@ function backups(s: Snapshot): Alert[] {
 	return [...failed, ...stale];
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups };
+// The audit job's findings (docs/spec/17-audit-and-transcripts.md, G-69 and G-71): a broken chain alerts the owner, and
+// an unexplained provider effect alerts the Controller and the owner and places a treasury hold on the entity.
+function audit(s: Snapshot): Alert[] {
+	return [
+		...(s.audit?.broken ?? []).map((b): Alert => ({ check: "audit", key: `audit/broken/${b.chain}/${b.seq}/${b.reason}`, to: [at("owner")], subject: `the ${b.chain} chain is broken at seq ${b.seq}: ${b.reason}`, acts: [] })),
+		...(s.audit?.unexplained ?? []).map((u): Alert => ({ check: "audit", key: `audit/unexplained/${u.ref}`, to: [at("controller"), at("owner")], subject: `${u.connector} reports a ${u.kind} the trail does not explain: ${u.ref}`, acts: [{ act: "treasury_hold" }] })),
+	];
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

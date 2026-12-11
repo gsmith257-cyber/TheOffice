@@ -18,7 +18,7 @@ const MUTATIONS: [string, string, string][] = [
 	["skip the checkpoint check", 'if (anchor && anchor.head_hash !== start.hash) return { seq: start.seq, reason: "checkpoint_mismatch" };', ""],
 	["accept a purge that cut a segment", 'if (s.from_seq <= start.seq) return { seq: start.seq, reason: "checkpoint_mismatch" };', ""],
 	["purge anywhere", "if (!seg) throw new Error(`purge: ${upTo} is not the end of a segment`);", ""],
-	["start every chain from genesis", "if (e.prev_hash !== (i === 0 ? start.hash : log[i - 1].hash))", "if (e.prev_hash !== (i === 0 ? GENESIS : log[i - 1].hash))"],
+	["start every chain from genesis", "if (e.prev_hash !== (i === 0 ? start.hash : log[i - 1]!.hash))", "if (e.prev_hash !== (i === 0 ? GENESIS : log[i - 1]!.hash))"],
 	["send money events to the general chain", "return moneyRail || accountingTypes.includes(type) ? \"accounting\" : \"general\";", "return accountingTypes.includes(type) ? \"accounting\" : \"general\";"],
 	["accept a log shorter than its anchors", 'if (last < s.to_seq) return { seq: last + 1, reason: "missing_after_anchor" };', "if (last < s.to_seq) return null;"],
 	["accept segment holes", "if (s.from_seq !== next ||", "if (false &&"],

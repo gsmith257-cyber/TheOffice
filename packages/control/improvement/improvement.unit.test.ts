@@ -16,6 +16,7 @@ test("one problem, one key: an alert's key keeps what recurs and drops when it h
 		[alert("feed", "feed/never"), alert("feed", "feed/2026-12-01T00:00:00.000Z")],
 		[alert("money", "money/2026-12-08T14:00:00.000Z"), alert("money", "money/2026-12-09T14:00:00.000Z")],
 		[alert("backups", "backups/gitlab/2026-12-08T03:00:00.000Z"), alert("backups", "backups/gitlab/stale/2026-12-09T03:00:00.000Z")],
+		[alert("audit", "audit/unexplained/evt_a"), alert("audit", "audit/unexplained/evt_b")],
 	];
 	for (const [a, b] of same) assert.equal(alertKey(a!), alertKey(b!), `${a!.key} and ${b!.key}`);
 	const apart = [
@@ -26,6 +27,7 @@ test("one problem, one key: an alert's key keeps what recurs and drops when it h
 		[alert("routes", "routes/early/claude-a/2026-12-01T00:00:00.000Z"), alert("routes", "routes/warning/claude-a")],
 		[alert("staffing", "staffing/request/stf_1"), alert("staffing", "staffing/idle/role_1")],
 		[alert("backups", "backups/gitlab/2026-12-08T03:00:00.000Z"), alert("backups", "backups/runner/2026-12-08T03:00:00.000Z")],
+		[alert("audit", "audit/broken/general/41/prev_mismatch"), alert("audit", "audit/unexplained/evt_a")],
 	];
 	for (const [a, b] of apart) assert.notEqual(alertKey(a!), alertKey(b!), `${a!.key} and ${b!.key}`);
 });
