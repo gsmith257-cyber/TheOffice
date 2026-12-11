@@ -89,9 +89,11 @@ test("a read carries the manifest's fixed query key and its own, as urlOf orders
 	assert.deepEqual([seen[0]!.method, seen[0]!.url, seen[0]!.headers["content-type"], seen[0]!.body], ["GET", url.pathname + url.search, undefined, ""]);
 });
 
-test("an error answer throws GitLabError with its HTTP status and GitLab's error code, which the executor reads as refused", async () => {
+test("an answer outside 2xx throws GitLabError with its HTTP status and GitLab's error code, which the executor reads as refused", async () => {
 	const path = "/api/v4/version";
 	for (const [status, body, code] of [
+		// A redirect is no answer from the API: the transport follows none, and a write it sent did not happen there.
+		[302, "", null],
 		[403, JSON.stringify({ error: "insufficient_scope", error_description: "The request requires higher privileges than provided by the access token.", scope: "read_api" }), "insufficient_scope"],
 		[404, JSON.stringify({ message: "404 Project Not Found" }), null],
 		[502, "<html><body>Bad Gateway</body></html>", null],

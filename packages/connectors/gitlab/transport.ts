@@ -1,7 +1,7 @@
 // The HTTPS transport to the internal GitLab. It builds the URL only with urlOf, sends the automation token in the
 // PRIVATE-TOKEN header and the body as JSON, trusts only the company's internal CA (the instance's certificate is not
-// publicly signed, and the VM has no public name), and sends each request once. A lost answer is NoResponse, and an
-// error answer throws with its HTTP status and GitLab's error code, as the executor expects.
+// publicly signed, and the VM has no public name), and sends each request once. A lost answer is NoResponse, and any
+// answer outside 2xx, a redirect included, throws with its HTTP status and GitLab's error code, as the executor expects.
 import type { Agent } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { NoResponse, type Request, type Transport, urlOf } from "../../executor/connector.ts";
@@ -29,7 +29,7 @@ export function gitlabTransport(o: { ca: string; timeoutMs?: number; agent?: Age
 						const status = res.statusCode ?? 0;
 						// GitLab answers an error with `message`, or, for a token it refuses, OAuth's `error` and its description.
 						const e = (json ?? {}) as { message?: unknown; error?: unknown; error_description?: unknown };
-						if (status >= 400) reject(new GitLabError(status, String(e.message ?? e.error_description ?? ""), typeof e.error === "string" ? e.error : null));
+						if (status < 200 || status > 299) reject(new GitLabError(status, String(e.message ?? e.error_description ?? ""), typeof e.error === "string" ? e.error : null));
 						else resolve(json);
 					});
 					res.on("error", (e) => reject(new NoResponse(`gitlab: the answer to ${r.method} ${r.path} broke off: ${e.name}`)));
