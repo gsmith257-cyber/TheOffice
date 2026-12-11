@@ -28,7 +28,7 @@ test("one monthly release behind with no newer patch is within the policy", () =
 
 test("a newer patch release is a security release, due within the patch days", () => {
 	const u = verdict("18.5.1", RELEASES_FIXTURE, POLICY, NOW);
-	assert.deepEqual(u, { tool: "gitlab", current: "18.5.1", latest: "18.6.0", behind: 1, security: { tag: "v18.5.2-ee", released_at: "2026-11-12T00:00:00.000Z", due_by: "2026-11-19T00:00:00.000Z" } });
+	assert.deepEqual(u, { tool: "gitlab", current: "18.5.1", latest: "18.6.0", behind: 1, security: { tag: "v18.5.2-ee", released_at: "2026-11-12T00:00:00.000Z", due_by: "2026-11-19T00:00:00.000Z" }, due_by: "2026-11-19T00:00:00.000Z" });
 });
 
 test("two monthly releases behind opens an upgrade, release candidates and upcoming releases aside", () => {
@@ -39,6 +39,7 @@ test("two monthly releases behind opens an upgrade, release candidates and upcom
 	const crossMajor = verdict("17.11.4", [rel("v18.0.0-ee", "2026-05-21"), rel("v18.1.0-ee", "2026-06-18")], POLICY, NOW);
 	assert.equal(crossMajor?.behind, 2);
 	assert.equal(crossMajor?.security, null);
+	assert.equal(crossMajor?.due_by, "2026-12-18T00:00:00.000Z", "with no security release out, the upgrade is due the patch days after the check");
 });
 
 test("an unreadable running version stops the check rather than passing it", () => {

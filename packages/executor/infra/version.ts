@@ -18,6 +18,8 @@ export type Upgrade = {
 	behind: number;
 	// The earliest patch release newer than the running version, and the day it must be applied by.
 	security: { tag: string; released_at: Instant; due_by: Instant } | null;
+	// When the upgrade is due: the security release's day, or with none out, the patch days from the check.
+	due_by: Instant;
 };
 
 type Version = readonly [number, number, number];
@@ -44,8 +46,9 @@ export function verdict(current: string, releases: readonly Release[], policy: P
 	const behind = new Set(out.filter((r) => r.v[0] > cur[0] || r.v[1] > cur[1]).map((r) => `${r.v[0]}.${r.v[1]}`)).size;
 	const patches = out.filter((r) => r.v[2] > 0).sort((a, b) => a.at - b.at);
 	const first = patches[0];
-	const security = first ? { tag: first.tag, released_at: new Date(first.at).toISOString() as Instant, due_by: new Date(first.at + policy.security_patch_days * 86_400_000).toISOString() as Instant } : null;
-	return behind >= policy.max_minor_releases_behind || security ? { tool: "gitlab", current: show(cur), latest: show(latest.v), behind, security } : null;
+	const dueFrom = (t: number) => new Date(t + policy.security_patch_days * 86_400_000).toISOString() as Instant;
+	const security = first ? { tag: first.tag, released_at: new Date(first.at).toISOString() as Instant, due_by: dueFrom(first.at) } : null;
+	return behind >= policy.max_minor_releases_behind || security ? { tool: "gitlab", current: show(cur), latest: show(latest.v), behind, security, due_by: security?.due_by ?? dueFrom(now) } : null;
 }
 
 // The cycle's port: the upgrades the `self_hosted.version_check` run records as its output. `current` is the version

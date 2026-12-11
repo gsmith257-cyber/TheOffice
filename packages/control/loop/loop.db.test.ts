@@ -11,12 +11,14 @@ import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
 import { backupRecord, latestBackup } from "../../executor/infra/record.ts";
 import { authority } from "../authority/authority.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { taskControl } from "../tasks/tasks.ts";
 import { close, fund, type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { dayOf, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
-import { type Clock, loop, loopStatus, watchEvery } from "./store.ts";
+import { type Clock, loop, loopStatus, type UpgradeDue, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -980,29 +982,82 @@ test("PR-12h: an executor outage of the every-minute runner dispatch raises one 
 	assert.ok(took < 10_000, `${took.toFixed(0)} ms`);
 });
 
+// control's task opener over the registry in task-types/, for the version check's upgrade tasks, held by the world's
+// Platform lead.
+async function upgradeTasks(w: Awaited<ReturnType<typeof world>>) {
+	const tasks = taskControl({
+		pool: s.control,
+		registry: loadTaskTypes(),
+		policy: operating.loop.ladder,
+		briefingCap: operating.loop.briefing_max_tokens,
+		review: async () => ({ reviewer: w.role.ceo!, accepted: true, reason: null }),
+		tz: TZ,
+		caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
+	});
+	await tasks.sync();
+	return { tasks, lead: w.role.platform_lead! };
+}
+
 test("PR-12h: the version check runs daily through its port and records the upgrades due once; a day whose port threw is recorded missed at 10:00, to the Platform lead", async () => {
 	const tue = zoned("2026-12-08", "00:00", TZ);
 	const wed = zoned("2026-12-09", "00:00", TZ);
 	const w = await world({ "self_hosted.version_check": at(tue) });
-	const upgrades = [{ tool: "gitlab", current: "17.3.1", latest: "17.5.2", behind: 2, security: null }];
+	const up = await upgradeTasks(w);
+	const upgrades = [{ tool: "gitlab", current: "17.3.1", latest: "17.5.2", behind: 2, security: null, due_by: at(tue + 7 * 24 * H) }];
 	let calls = 0;
 	const check = async () => {
 		calls++;
 		return upgrades;
 	};
-	assert.equal(await w.l.checkVersions(at(tue), at(tue + 5 * 60_000), check).then((r) => r.ok && r.state), "completed");
-	assert.deepEqual(await w.l.checkVersions(at(tue), at(tue + H), check), { ok: false, reason: "already_recorded" });
+	assert.equal(await w.l.checkVersions(at(tue), at(tue + 5 * 60_000), check, up).then((r) => r.ok && r.state), "completed");
+	assert.deepEqual(await w.l.checkVersions(at(tue), at(tue + H), check, up), { ok: false, reason: "already_recorded" });
 	assert.equal(calls, 1);
-	await assert.rejects(w.l.checkVersions(at(wed), at(wed + 5 * 60_000), async () => Promise.reject(new Error("releases unreachable"))), /releases unreachable/);
+	await assert.rejects(w.l.checkVersions(at(wed), at(wed + 5 * 60_000), async () => Promise.reject(new Error("releases unreachable")), up), /releases unreachable/);
 	const raised = (await w.l.watch(at(zoned("2026-12-09", "10:00", TZ)))).raised.filter((a) => a.check === "cycles");
 	assert.deepEqual(
 		raised.map((a) => [a.key, a.to, a.subject]),
 		[[`cycles/self_hosted.version_check/-/${at(wed)}`, [{ title: "platform_lead", business: null }], `self_hosted.version_check missed its deadline at ${minute(zoned("2026-12-09", "10:00", TZ))}`]],
 	);
+	const [task] = (await s.admin.query("select id from task where owner_role = $1", [up.lead])).rows.map((r) => String(r.id));
 	assert.deepEqual(await runsOf(w.entity, "self_hosted.version_check"), [
-		[at(tue), "completed", { upgrades }],
+		[at(tue), "completed", { upgrades, tasks: [task] }],
 		[at(wed), "missed", null],
 	]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [up.lead]);
+});
+
+// SF6: G-79's upgrade task. The check's upgrades open a platform.self_hosted_upgrade task for the Platform lead, one open
+// task per tool and version, due when the upgrade is.
+test("G-79: an upgrade due opens one upgrade task for the Platform lead per version, kept while it is open, and opened again once it closes (PR-12h)", async () => {
+	const day = (d: number) => zoned(`2026-12-${String(8 + d).padStart(2, "0")}`, "00:00", TZ);
+	const w = await world({ "self_hosted.version_check": at(day(0)) });
+	const up = await upgradeTasks(w);
+	const upgrade = (latest: string, due: string) => ({ tool: "gitlab", current: "18.4.3", latest, behind: 2, security: { tag: "v18.5.1-ee", released_at: "2026-11-12T00:00:00.000Z", due_by: due }, due_by: due });
+	const v186 = upgrade("18.6.0", "2026-11-19T00:00:00.000Z");
+	const v187 = { ...upgrade("18.7.0", "2026-12-25T00:00:00.000Z"), security: null };
+	const open = async () =>
+		(
+			await s.admin.query(
+				"select t.id, tt.name as type, t.owner_role, t.input, t.deadline, t.priority from task t join task_type tt on tt.id = t.task_type where t.owner_role = $1 and t.state in ('open', 'claimed', 'waiting') order by t.input ->> 'latest'",
+				[w.role.platform_lead],
+			)
+		).rows.map((t) => [t.type, t.owner_role, t.input, at(t.deadline.getTime()), t.priority]);
+	const checkOn = (d: number, found: UpgradeDue[]) => w.l.checkVersions(at(day(d)), at(day(d) + 5 * 60_000), async () => found, up);
+	assert.equal((await checkOn(0, [v186])).ok, true);
+	const first = [["platform.self_hosted_upgrade", w.role.platform_lead, { tool: "gitlab", current: "18.4.3", latest: "18.6.0", behind: 2, security: "v18.5.1-ee" }, "2026-11-19T00:00:00.000Z", "P1"]];
+	assert.deepEqual(await open(), first);
+	assert.equal((await checkOn(1, [v186])).ok, true);
+	assert.deepEqual(await open(), first, "the next day's check keeps the open task for 18.6.0 and opens no second one");
+	await checkOn(2, [v187]);
+	assert.deepEqual(await open(), [...first, ["platform.self_hosted_upgrade", w.role.platform_lead, { tool: "gitlab", current: "18.4.3", latest: "18.7.0", behind: 2 }, "2026-12-25T00:00:00.000Z", "P1"]]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.platform_lead]);
+	await checkOn(3, [v187]);
+	assert.equal((await open()).length, 1, "a version whose task closed while it is still due opens a new one");
+	await checkOn(4, []);
+	assert.equal((await open()).length, 1);
+	const outputs = (await runsOf(w.entity, "self_hosted.version_check")).map(([, state, output]) => [state, (output as { tasks: string[] }).tasks.length]);
+	assert.deepEqual(outputs, [["completed", 1], ["completed", 1], ["completed", 1], ["completed", 1], ["completed", 0]]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.platform_lead]);
 });
 
 void vectors;

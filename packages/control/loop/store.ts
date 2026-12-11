@@ -3,9 +3,10 @@
 // treasury hold through the authority port.
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
+import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
+import type { taskControl } from "../tasks/tasks.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
 import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
@@ -45,7 +46,12 @@ export type ProcessorBackfill = () => Promise<readonly object[]>;
 // The internal GitLab's cycle ports, which run in the executor's process (PR-12h): the self_hosted.version_check
 // cycle's upgrades due (packages/executor/infra/version.ts versionCheck), and the runners.dispatch cycle's runner
 // executions started, with whether the VM ran at that minute (packages/executor/infra/runners.ts dispatchPort).
-export type GitLabPort = () => Promise<readonly object[]>;
+export type UpgradeDue = { tool: string; current: string; latest: string; behind: number; security: { tag: string } | null; due_by: string };
+export type GitLabPort = () => Promise<readonly UpgradeDue[]>;
+// G-79: the version check opens each upgrade due as a task of this type, through control's task opener, for the entity's
+// Platform lead (lead, a role id).
+export const UPGRADE_TASK_TYPE = "platform.self_hosted_upgrade";
+export type UpgradeTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; lead: RoleId };
 export type DispatchPort = () => Promise<{ started: readonly object[]; running: boolean }>;
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
@@ -213,7 +219,32 @@ export function loop(cfg: LoopConfig) {
 	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
 	// PR-12h's daily version check and runner dispatch, each run as its cycle through its executor port, the same way.
-	const checkVersions = (planned: Instant, at: Instant, check: GitLabPort) => run("self_hosted.version_check", null, planned, async () => ({ upgrades: await check() }), () => at);
+	// Each upgrade the check finds due is a task for the Platform lead, due when the upgrade is, kept while one for that
+	// tool and version is open (G-79): the run's output names each upgrade's task. A refused task fails the run.
+	const checkVersions = (planned: Instant, at: Instant, check: GitLabPort, up: UpgradeTasks) =>
+		run(
+			"self_hosted.version_check",
+			null,
+			planned,
+			async () => {
+				const upgrades = await check();
+				const tasks: string[] = [];
+				for (const u of upgrades) tasks.push(await upgradeTask(u, up));
+				return { upgrades, tasks };
+			},
+			() => at,
+		);
+	async function upgradeTask(u: UpgradeDue, up: UpgradeTasks): Promise<string> {
+		const open = await pool.query(
+			"select t.id from task t join task_type tt on tt.id = t.task_type where tt.name = $1 and t.owner_role = $2 and t.state in ('open', 'claimed', 'waiting') and t.input ->> 'tool' = $3 and t.input ->> 'latest' = $4",
+			[UPGRADE_TASK_TYPE, up.lead, u.tool, u.latest],
+		);
+		if (open.rows[0]) return String(open.rows[0].id);
+		const input = { tool: u.tool, current: u.current, latest: u.latest, behind: u.behind, ...(u.security ? { security: u.security.tag } : {}) };
+		const r = await up.tasks.open({ type: UPGRADE_TASK_TYPE, entity, business: null, owner: up.lead, creator: null, input, deadline: u.due_by });
+		if (!r.ok) throw new Error(`the ${u.tool} ${u.latest} upgrade task was refused: ${r.reason}: ${r.message}`);
+		return r.task;
+	}
 	const dispatchRunners = (planned: Instant, at: Instant, dispatch: DispatchPort) => run("runners.dispatch", null, planned, dispatch, () => at);
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
