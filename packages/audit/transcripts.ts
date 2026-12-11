@@ -158,7 +158,8 @@ export async function readTranscript(
 	).rows[0];
 	const types = (who && CITING[who.title]) ?? [];
 	if (!who || (who.title !== "owner" && !types.some((t) => who.cited_by.includes(t)))) return { ok: false, reason: "not_permitted" };
-	if (!reason.trim()) return { ok: false, reason: "no_reason" };
+	// The console's form caps the reason at 200 characters; a request that skips the form meets the same cap here.
+	if (!reason.trim() || reason.length > 200) return { ok: false, reason: "no_reason" };
 	const body = await store.get("runs", transcriptName(run));
 	if (!body) return { ok: false, reason: "not_stored" };
 	await control.query("select append_event($1, 'transcript.viewed', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, $4)", [

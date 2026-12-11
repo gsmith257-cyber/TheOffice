@@ -315,6 +315,16 @@ test("a read whose transcript.viewed record fails returns no text", async () => 
 	await assert.rejects(readTranscript(recordFails, s.store, s.entity, { role: s.role }, run, "case review"), /the record did not commit/);
 });
 
+test("a read reason longer than the console form's 200 characters is refused on the server and records nothing", async () => {
+	s.clock.now = new Date();
+	const run = await storedRun();
+	const viewed = async () => Number((await s.admin.query("select count(*) as n from event where type = 'transcript.viewed' and payload ->> 'run' = $1", [run])).rows[0].n);
+	assert.deepEqual(await readTranscript(s.control, s.store, s.entity, { role: s.role }, run, "x".repeat(201)), { ok: false, reason: "no_reason" });
+	assert.equal(await viewed(), 0);
+	assert.equal((await readTranscript(s.control, s.store, s.entity, { role: s.role }, run, "x".repeat(200))).ok, true);
+	assert.equal(await viewed(), 1);
+});
+
 test("a transcript with two holds stays held when one is released, and goes once both are", async () => {
 	s.clock.now = new Date();
 	const run = await storedRun();
