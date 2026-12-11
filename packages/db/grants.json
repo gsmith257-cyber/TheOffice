@@ -86,8 +86,8 @@
 		"staffing_allowance": {"office_control": ["SELECT", "INSERT", "UPDATE (pool, amount_bps, set_by, set_at)"], "office_console": ["SELECT"]},
 		"worker": {"office_control": ["SELECT", "INSERT", "UPDATE (state, allowance_bps, task_types, retired_at, retired_reason)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"staffing_input": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
-		"metric": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
-		"metric_reading": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
+		"metric": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
+		"metric_reading": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"idea": {"office_control": ["SELECT", "INSERT", "UPDATE (stage, archived_reason)"], "office_console": ["SELECT"]},
 		"forecast": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]}
 	},
