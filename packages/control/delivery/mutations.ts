@@ -99,7 +99,8 @@ const all: Mutation[] = [
 	m("rv1 R19 the P0 task commits outside the ticket's transaction", "packages/control/tasks/tasks.ts", "await (within ? body(within) : tx(pool, body));", "await tx(pool, body);", "delivery"),
 	// rv1's R20 re-anchored at SF6: the hold reads the row's checkout flag, so keying it on the operation's name again
 	// holds a flagged operation of another name too little and an unflagged `checkout` too much.
-	m("rv1 R20 the hold keys on the operation's name, not the flag", MIG, "new.payload -> 'checkout' = 'true'::jsonb", "lower(new.payload ->> 'operation') = 'checkout'", "delivery"),	m("rv1 R21 the insert rules apply to nobody", MIG, "if current_user = 'office_control' and (", "if current_user = 'nobody' and (", "delivery"),
+	m("rv1 R20 the hold keys on the operation's name, not the flag", MIG, "new.payload -> 'checkout' = 'true'::jsonb", "lower(new.payload ->> 'operation') = 'checkout'", "delivery"),
+	m("rv1 R21 the insert rules apply to nobody", MIG, "if current_user = 'office_control' and (", "if current_user = 'nobody' and (", "delivery"),
 	m("rv1 R22 the board reads the event log again", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "t.severity = 'S1' and k.state in ${LIVE} and exists (select from event e where e.type = 'task.created' and e.payload ->> 'task' = k.id) as p0", "board"),
 	// f2: a ticket's P0 task is its own, and only its own follows the owner (rv1's S1).
 	m("a ticket's P0 task may be another venture's", MIG, "where k.id = new.p0_task and k.business = new.business and tt.name", "where k.id = new.p0_task and tt.name", "delivery"),
