@@ -222,8 +222,10 @@ export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPoli
 			const scope = { metric: i.metric as string, entity: x.entity, business: i.business as string | null };
 			const before = await metricValue(c, { ...scope, at: iso(i.assigned_at) });
 			if (!before) return refuse("no_before_value", `${scope.metric} has no reading as of the assignment`);
+			// The after value is a reading since the merge, and a later one than the before value.
 			const after = await metricValue(c, { ...scope, at: x.at });
-			if (!after || Date.parse(after.as_of) < Date.parse(x.merged_at)) return refuse("no_after_value", `${scope.metric} has no reading since the pull request merged`);
+			if (!after || Date.parse(after.as_of) < Date.parse(x.merged_at) || Date.parse(after.as_of) <= Date.parse(before.as_of))
+				return refuse("no_after_value", `${scope.metric} has no reading since the pull request merged and after the one as of the assignment`);
 			await c.query(
 				`insert into improvement_close (item, entity, pull_request, merged_at, metric, before_value, before_as_of, after_value, after_as_of, closed_by, closed_at)
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,

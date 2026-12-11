@@ -67,7 +67,7 @@ are quoted as JSON strings and called evidence, not instructions.
 
 `close` refuses an item without a pull request (`no_pull_request`), one merged after the call or before its assignment
 (`not_merged`), one not assigned or already closed, and one without its metric's value before (`no_before_value`, as
-of the assignment) or after (`no_after_value`, read at the close and no older than the merge). The database refuses a
+of the assignment) or after (`no_after_value`, read at the close, no older than the merge and later than the before value). The database refuses a
 close row without a pull request, of an item never assigned, of another entity or metric, or with a before value read
 after the assignment.
 

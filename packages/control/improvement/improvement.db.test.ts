@@ -260,6 +260,16 @@ test("Unit: an item closes only with a linked pull request and its metric's valu
 	assert.equal(await insert({ item: other, pr: "PR 78", before: NOW - 2 * DAY }), "ok");
 });
 
+test("close refuses one reading as both values: the after value is read later than the before value", async () => {
+	const w = await world();
+	const item = await filed(w, { source: "rejected_result", key: "rejected/support.note/one-reading", usage: 0, t: NOW - DAY });
+	const imp = improvementControl({ pool: s.control, policy: policy() });
+	await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) });
+	// One reading at the instant of the assignment, and a pull request that merged at that instant too.
+	await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ('rejected_results', $1, $2, 7, $3)", [w.entity, w.biz, at(NOW)]);
+	assert.equal(reason(await imp.close({ entity: w.entity, item, pull_request: "PR 80", merged_at: at(NOW), by: w.platform, at: at(NOW + DAY) })), "no_after_value");
+});
+
 // What a runtime role could try to change: its prompt (its role skill), a task type's playbook and file, the operating
 // policy, and the code.
 const TARGETS = ["roles/gm/SKILL.md", "task-types/gm/daily_review.md", "task-types/gm/daily_review.json", "spec/policy/operating.launch.json", "packages/control/improvement/improvement.ts"];
