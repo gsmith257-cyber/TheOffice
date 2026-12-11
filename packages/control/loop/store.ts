@@ -197,7 +197,8 @@ export function loop(cfg: LoopConfig) {
 
 	async function snapshot(at: Instant, db: pg.Pool | pg.ClientBase = pool): Promise<Snapshot> {
 		const now = Date.parse(at);
-		const businesses = (await db.query("select id from business where entity = $1 and state <> all($2) order by id", [entity, CLOSED])).rows.map((r) => String(r.id));
+		// The research business is no venture (03): no business cycle runs for it.
+		const businesses = (await db.query("select id from business where entity = $1 and state <> all($2) and not research order by id", [entity, CLOSED])).rows.map((r) => String(r.id));
 		const recorded = new Map<string, "completed" | "missed">();
 		for (const r of (await db.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2", [entity, iso(now - LOOKBACK_MS)])).rows)
 			recorded.set(`${r.loop}/${r.business ?? "-"}/${ms(r.planned_at)}`, r.state);

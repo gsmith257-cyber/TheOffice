@@ -274,15 +274,45 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 		const none = ok(await w.submit({ business: w.business, rollback: "start the replica" }));
 		assert.equal(reason(await w.x.approveIncident({ plan: none.plan, by: w.role.ceo, at: when })), "other_incident");
 		const closed = ok(await w.submit({ business: w.business, incident: ticket, rollback: "restore the snapshot" }));
-		const c = await s.control.connect();
-		await c.query("begin");
-		await c.query("select lock_chain_heads()");
-		await c.query("select append_event($1, 'ticket.transitioned', $2, $3, (select id from policy_version where entity = $2), $4, $5)", [newId("event"), w.entity, w.business, { ticket, from: "open", to: "closed" }, w.role.gm]);
-		await c.query("commit");
-		c.release();
+		await end(ticket, w.business, "closed", minor);
 		assert.equal(reason(await w.x.approveIncident({ plan: closed.plan, by: w.role.ceo, at: when })), "incident_closed");
 	}
 });
+
+// Moves a ticket to an end state through the moves ticket_rules() allows, writing what control's moves write.
+async function end(ticket: TicketId, business: BusinessId, state: "closed" | "duplicate" | "wont_fix", other: TicketId) {
+	const set = (sql: string, values: unknown[] = []) => s.admin.query(`update ticket set ${sql} where id = $1`, [ticket, ...values]);
+	// Triage gives an S1 its due time and its P0 task, a live developer.fix_s1_ticket task of its venture for it.
+	const type = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'developer.fix_s1_ticket', 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type")])).rows[0].id;
+	const p0 = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, input) select $1, business, $2, owner_role, now() + interval '1 day', jsonb_build_object('ticket', id) from ticket where id = $3", [p0, type, ticket]);
+	await set("state = 'triaged', due_at = now() + interval '1 day', p0_task = $2", [p0]);
+	if (state === "wont_fix") return set("state = 'wont_fix', reason = 'not reproducible'");
+	if (state === "duplicate") return set("state = 'duplicate', duplicate_of = $2", [other]);
+	const qa = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, business]);
+	for (const move of ["state = 'in_progress', claimed_by = owner_role", "state = 'in_review', pull_request = 'PR 1'", "state = 'verifying', released_in = 'v1'"]) await set(move);
+	return set("state = 'closed', verified_by = $2, verified_on = 'v1'", [qa]);
+}
+
+// Board's S1 rules call a ticket open in core/tickets' OPEN states; infra reads the same state, not the event log.
+for (const state of ["closed", "duplicate", "wont_fix"] as const)
+	test(`PR-09b Unit: an S1 ticket that ended ${state} opens no S1 path, and one a ticket.transitioned event alone names closed still does`, async () => {
+		const w = await world();
+		const [ticket, other, evented] = [newId("ticket"), newId("ticket"), newId("ticket")] as TicketId[];
+		await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $4, $5, 'S1'), ($2, $4, $5, 'S2'), ($3, $4, $5, 'S1')", [ticket, other, evented, w.business, w.role.gm]);
+		await end(ticket as TicketId, w.business, state, other as TicketId);
+		const ended = ok(await w.submit({ business: w.business, incident: ticket }));
+		assert.equal(reason(await w.x.approveIncident({ plan: ended.plan, by: w.role.ceo, at: T1 })), "incident_closed");
+		const c = await s.control.connect();
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		await c.query("select append_event($1, 'ticket.transitioned', $2, $3, (select id from policy_version where entity = $2), $4, $5)", [newId("event"), w.entity, w.business, { ticket: evented, from: "new", to: "closed" }, w.role.gm]);
+		await c.query("commit");
+		c.release();
+		const live = ok(await w.submit({ business: w.business, incident: evented, rollback: "restore the snapshot" }));
+		assert.equal(ok(await w.x.approveIncident({ plan: live.plan, by: w.role.ceo, at: T1 })).ticket, evented);
+	});
 
 test("G-55: a plan's reservation records its routed approver and counts toward the velocity cap like any agent approval", async () => {
 	const w = await world();

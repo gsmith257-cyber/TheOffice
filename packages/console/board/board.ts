@@ -47,6 +47,7 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 	return [...out.values()];
 }
 
+// Every venture of the entity. The research business is no venture (03), so it has no row.
 export async function portfolioRows(pool: pg.Pool, entity: string, at: string, policy: AtRiskPolicy): Promise<VentureRow[]> {
 	const [ventures, objs] = await Promise.all([
 		pool.query(
@@ -55,7 +56,7 @@ export async function portfolioRows(pool: pg.Pool, entity: string, at: string, p
 				(select count(*) from ticket t where t.business = b.id and t.severity = 'S1' and t.state in ${OPEN})::int as s1,
 				(select count(*) from ticket t where t.business = b.id and t.severity = 'S2' and t.state in ${OPEN})::int as s2,
 				checkout_held(b.id) as held
-			from business b where b.entity = $1 order by b.name collate "C", b.id`,
+			from business b where b.entity = $1 and not b.research order by b.name collate "C", b.id`,
 			[entity],
 		),
 		objectives(pool, entity, null, at, policy),
@@ -68,7 +69,8 @@ export async function portfolioRows(pool: pg.Pool, entity: string, at: string, p
 }
 
 export async function boardOf(pool: pg.Pool, entity: string, business: string, at: string, policy: AtRiskPolicy): Promise<Board | null> {
-	const b = (await pool.query("select id, name, state, checkout_held(id) as held from business where id = $1 and entity = $2", [business, entity])).rows[0];
+	// The research business is no venture (03), so it has no board.
+	const b = (await pool.query("select id, name, state, checkout_held(id) as held from business where id = $1 and entity = $2 and not research", [business, entity])).rows[0];
 	if (!b) return null;
 	const [objs, tickets, done, tasks, holds] = await Promise.all([
 		objectives(pool, entity, business, at, policy),

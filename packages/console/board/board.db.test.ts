@@ -30,8 +30,11 @@ after(() => w.close());
 // The text of each ticket column on a board page, by its heading.
 const columns = (html: string) =>
 	Object.fromEntries([...html.matchAll(/<section class="column" data-col aria-labelledby="col-(\w+)">([\s\S]*?)<\/section>/g)].map((m) => [m[1], m[2] as string]));
-// A time this many days before now; a negative count is in the future.
-const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+// A time this many days before the file's start; a negative count is in the future. One clock for the file, so a test
+// that names the same day twice gets the same instant: read twice from Date.now(), a key result's deadline could fall a
+// millisecond after its objective's and be refused as after_objective (the R10 flake).
+const NOW = Date.now();
+const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
 
 test("PR-12d Result: the owner opens a venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight", async () => {
 	const r = await c.get(`/ventures/${f.biz}`);
@@ -72,6 +75,17 @@ test("PR-12d Result: the portfolio view lists every venture with its objectives'
 		[f.biz, "Ledgerline Templates", "|Operating|1 active, 1 draft |1 at risk|1| open S1|2| open S2|Checkout |Held|"],
 		[f.other, "Quiet Hours Audio", "|Operating|none yet|0| open S1|1| open S2|Checkout |Open|"],
 	]);
+});
+
+test("Board: the research business is no venture, so the portfolio lists no row for it and it has no board (03)", async () => {
+	const research = newId("business");
+	await w.s.admin.query("insert into business (id, entity, name, state, research) values ($1, $2, 'Research', 'incubating', true)", [research, w.entity]);
+	try {
+		assert.deepEqual((await portfolioRows(w.s.admin, w.entity, new Date().toISOString(), accountability)).map((v) => v.name), ["Ledgerline Templates", "Quiet Hours Audio"]);
+		assert.equal((await c.get(`/ventures/${research}`)).status, 404);
+	} finally {
+		await w.s.admin.query("delete from business where id = $1", [research]);
+	}
 });
 
 test("Board: another entity's business, or a path that names no business, is not found", async () => {
