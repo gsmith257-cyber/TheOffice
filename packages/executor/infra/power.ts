@@ -70,6 +70,9 @@ export function power(cfg: PowerConfig) {
 	let ranSinceBackup = cfg.lastBackup?.ok === false;
 	// When the last backup began, or the VM started with nothing left to back up: the day counts from here.
 	let backedUpAt = cfg.lastBackup?.at ?? clock.now();
+	// How long after backedUpAt the next backup is due: a day, or an hour after a failed one.
+	const retryMs = Math.min(3_600_000, backupEveryMs);
+	let every = cfg.lastBackup?.ok === false ? retryMs : backupEveryMs;
 	let version: string | null = null;
 	let leaseId = 0;
 	const backups: Backup[] = [];
@@ -183,6 +186,7 @@ export function power(cfg: PowerConfig) {
 			ok = false;
 		}
 		if (!ok) ranSinceBackup = true;
+		every = ok ? backupEveryMs : retryMs;
 		const b = { at, ok, command: name, trigger };
 		backups.push(b);
 		unrecorded.push(b);
@@ -210,7 +214,7 @@ export function power(cfg: PowerConfig) {
 		const quiet = !leases.size && !waiters.length && !busy;
 		if (quiet && clock.now() - lastActive >= idleMs) return stop();
 		const age = clock.now() - backedUpAt;
-		if (!ranSinceBackup || age < backupEveryMs || (!quiet && age < backupEveryMs + idleMs)) return;
+		if (!ranSinceBackup || age < every || (!quiet && age < every + idleMs)) return;
 		state = "backing_up";
 		await backup(quiet ? "idle" : "forced");
 		state = "running";

@@ -889,6 +889,10 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 		// Another tool's backup is not this tool's: a restart of the executor reads the gitlab one it recorded last.
 		await backupRecord({ pool: executor, entity: w.entity, tool: "wiki", vm: "vm-wiki" })({ at: NOW - H / 2, ok: true, command: "office-backup-w", trigger: "stop" });
 		assert.deepEqual(await last(), { at: NOW - H, ok: false });
+		// N6: a second failure in a row keeps the one alert open under the first failure's key: no new key, nothing cleared.
+		await record({ at: NOW - H / 4, ok: false, command: "office-backup-b2", trigger: "forced" });
+		const again = await w.l.watch(at(NOW + H / 4));
+		assert.deepEqual([again.raised.filter((a) => a.check === "backups"), again.cleared], [[], []]);
 		await record({ at: NOW + H, ok: true, command: "office-backup-c", trigger: "stop" });
 		assert.deepEqual((await w.l.watch(at(NOW + 2 * H))).cleared, [`backups/gitlab/${at(NOW - H)}`]);
 	} finally {

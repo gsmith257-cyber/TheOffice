@@ -291,7 +291,7 @@ test("supervisor follows the chain: worker to GM, GM to director or CEO, agents 
 });
 
 test("G-79: a self-hosted tool whose latest backup failed alerts the Platform lead, keyed by that backup, until one succeeds (PR-12h)", () => {
-	const failed = { tool: "gitlab", at: NOW - H, ok: false, command: "office-backup-a" };
+	const failed = { tool: "gitlab", at: NOW - H, ok: false, command: "office-backup-a", since: NOW - H };
 	const a = fire("backups", { backups: [failed] });
 	assert.deepEqual(to(a), ["platform_lead"]);
 	assert.equal(a[0]?.key, `backups/gitlab/${new Date(NOW - H).toISOString()}`);
@@ -303,7 +303,7 @@ test("G-79: a self-hosted tool whose latest backup failed alerts the Platform le
 
 test("G-79: a self-hosted tool whose VM has run more than 26 hours since its last good backup alerts the Platform lead, keyed by that backup (PR-12h)", () => {
 	const good = NOW - 30 * H;
-	const ran = (minutes: number, since: number | null = good) => fire("backups", { backups: [{ tool: "gitlab", at: good, ok: true, command: "office-backup-a" }], ran: [{ tool: "gitlab", since, minutes }] });
+	const ran = (minutes: number, since: number | null = good) => fire("backups", { backups: [{ tool: "gitlab", at: good, ok: true, command: "office-backup-a", since: good }], ran: [{ tool: "gitlab", since, minutes }] });
 	assert.deepEqual(ran(26 * 60), [], "26 hours of running is within the executor's ceiling");
 	const a = ran(26 * 60 + 1);
 	assert.deepEqual(to(a), ["platform_lead"]);

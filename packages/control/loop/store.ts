@@ -338,10 +338,19 @@ export function loop(cfg: LoopConfig) {
 		};
 	}
 
-	// Each self-hosted tool's latest backup.finished, which the executor records for every backup (PR-12h).
+	// Each self-hosted tool's latest backup.finished, which the executor records for every backup (PR-12h), and the first
+	// of the failures in a row it ends, if it failed.
 	async function latestBackups(db: pg.Pool | pg.ClientBase): Promise<Snapshot["backups"]> {
-		const rows = (await db.query("select distinct on (payload ->> 'tool') payload from event where entity = $1 and type = 'backup.finished' order by payload ->> 'tool', seq desc", [entity])).rows;
-		return rows.map(({ payload: p }) => ({ tool: String(p.tool), at: Date.parse(p.at), ok: p.ok === true, command: String(p.command) }));
+		const rows = (
+			await db.query(
+				`select distinct on (payload ->> 'tool') payload, (select min((f.payload ->> 'at')::timestamptz) from event f where f.entity = $1 and f.type = 'backup.finished'
+					and f.payload ->> 'tool' = event.payload ->> 'tool' and f.payload ->> 'ok' = 'false' and f.seq > coalesce((select max(g.seq) from event g where g.entity = $1
+					and g.type = 'backup.finished' and g.payload ->> 'tool' = event.payload ->> 'tool' and g.payload ->> 'ok' = 'true'), 0)) as since
+				from event where entity = $1 and type = 'backup.finished' order by payload ->> 'tool', seq desc`,
+				[entity],
+			)
+		).rows;
+		return rows.map(({ payload: p, since }) => ({ tool: String(p.tool), at: Date.parse(p.at), ok: p.ok === true, command: String(p.command), since: since === null ? Date.parse(p.at) : ms(since) }));
 	}
 
 	// The minutes the runner dispatch found the GitLab VM running since its latest good backup, within the lookback: the

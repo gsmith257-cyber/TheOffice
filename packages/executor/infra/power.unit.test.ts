@@ -273,6 +273,27 @@ test("a failed backup is recorded as failed, the VM still deallocates, and the s
 	assert.deepEqual(triggers(w), ["stop:failed", "stop:ok"]);
 });
 
+// N2: a busy VM whose backup failed is not left a day more without a good one.
+test("a failed backup is retried an hour later, not the next day", async () => {
+	const w = world({ idleMinutes: 30 });
+	const lease = await w.tool.acquire("sandbox-a");
+	w.azure.failCommands = true;
+	while (!w.recorded.length) {
+		w.clock.advance(10 * 60_000);
+		await w.tool.tick();
+	}
+	assert.deepEqual(triggers(w), ["forced:failed"]);
+	const failed = w.recorded[0]!.at;
+	w.azure.failCommands = false;
+	while (w.recorded.length < 2 && w.clock.now() < failed + 3 * H) {
+		w.clock.advance(10 * 60_000);
+		await w.tool.tick();
+	}
+	assert.deepEqual(triggers(w), ["forced:failed", "forced:ok"]);
+	assert.ok(w.recorded[1]!.at <= failed + H + 40 * 60_000, "an hour after the failure, plus the idle minutes' grace under work");
+	w.tool.release(lease);
+});
+
 test("a backup whose record fails is kept, the tick reports the failure, and the next tick records it", async () => {
 	let down = true;
 	const got: Backup[] = [];
