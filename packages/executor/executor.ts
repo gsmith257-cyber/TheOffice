@@ -454,7 +454,8 @@ export function executor(cfg: Config) {
 			if (!a.ok) return a;
 			const page = feed.read(c, a.answer);
 			// Times compare as instants, whatever offset or precision the adapter writes, and are stored in UTC. One that
-			// does not parse is kept as written, so the audit job still sees the effect.
+			// does not parse is kept as written: the audit job lists it in every window this read covers, and records
+			// `effect.unexplained` for it unless the trail holds its story.
 			for (const e of page.effects) {
 				const t = Date.parse(e.at);
 				if (Number.isNaN(t)) effects.push(e);

@@ -27,7 +27,8 @@ export const gapFeed = (connector: string): FeedSource => ({ connector, read: as
 // the feed through the connector's own adapter, before the job runs. So the window is read up to the end of the
 // latest `effects.read` that reaches back to its start, or to `until` if that comes first, and lists the effects in
 // between. A window no read reaches back to, or a read that ended more than `staleHours` before `until`, is a gap,
-// never an unexplained effect.
+// never an unexplained effect. An effect whose time does not parse cannot be placed outside the window, so it is listed
+// too, and is unexplained unless the trail holds its story.
 export const storedFeed = (db: pg.Pool, connector: string, staleHours: number): FeedSource => ({
 	connector,
 	async read(since, until) {
@@ -41,7 +42,10 @@ export const storedFeed = (db: pg.Pool, connector: string, staleHours: number): 
 		if (!r) return { connector, gap: `the executor has not read ${connector}'s effects feed from ${since.toISOString()}` };
 		const end = Math.min(until.getTime(), Date.parse(r.until));
 		if (end < until.getTime() - staleHours * 3_600_000) return { connector, gap: `the executor has not read ${connector}'s effects feed since ${r.until}, more than ${staleHours} hours before ${until.toISOString()}` };
-		const inWindow = (e: { at: string }) => Date.parse(e.at) >= since.getTime() && Date.parse(e.at) < end;
+		const inWindow = (e: { at: string }) => {
+			const t = Date.parse(e.at);
+			return Number.isNaN(t) || (t >= since.getTime() && t < end);
+		};
 		return { connector, effects: (r.effects as Omit<Effect, "connector" | "provider">[]).filter(inWindow).map((e) => ({ ...e, connector, provider: String(r.provider) })) };
 	},
 });

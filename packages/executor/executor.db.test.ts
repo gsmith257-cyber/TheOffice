@@ -809,6 +809,28 @@ test("G-71: the executor reads a window of the effects feed through the adapter,
 	}
 });
 
+test("G-71: an effect whose time does not parse is kept by the window read, and the audit job reports it unexplained", async () => {
+	const w = await world();
+	const { cap } = await w.ready();
+	const { ex, fake, clock } = await w.start();
+	assert.equal(reason(await ex.execute(cap)), "ok");
+	fake.charges.push({ ref: "stray_t", amount_cents: 900, at: clock.now() });
+	const read = fake.effects.read;
+	Object.assign(fake, { effects: { ...fake.effects, read: (...a: Parameters<typeof read>) => ((p) => ({ ...p, effects: p.effects.map((e) => (e.ref === "stray_t" ? { ...e, at: "yesterday afternoon" } : e)) }))(read(...a)) } });
+	const since = new Date(clock.now() - 3_600_000).toISOString() as Instant;
+	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
+	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: true, effects: 2 }, "the window read keeps it");
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const audit = new pg.Pool({ connectionString: u.toString(), max: 2 });
+	try {
+		const r = await reconcile({ db: audit, entity: w.entity }, [storedFeed(audit, w.connector, 24)], new Date(since), new Date(until));
+		assert.deepEqual([r.matched, r.unexplained.map((e) => [e.ref, e.at])], [1, [["stray_t", "yesterday afternoon"]]]);
+	} finally {
+		await close(audit);
+	}
+});
+
 test("G-71: a window read that builds a call on an operation other than the manifest's effects_feed is refused and sends nothing", async () => {
 	const w = await world();
 	const { ex, fake, clock } = await w.start();
