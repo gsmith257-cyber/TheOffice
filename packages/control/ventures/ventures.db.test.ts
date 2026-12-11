@@ -221,7 +221,7 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 test("G-44: the data dictionary fills the metric table, and a snapshot stores each registered metric's reading", async () => {
 	await v.syncRegistry();
 	await v.syncRegistry();
-	assert.deepEqual((await s.admin.query("select name from metric order by name")).rows.map((r) => r.name), ["venture.contribution", "venture.net_revenue", "venture.orders", "venture.refund_rate_bps", "venture.refunded_orders"]);
+	assert.deepEqual((await s.admin.query(`select name from metric order by name collate "C"`)).rows.map((r) => r.name), ["venture.contribution", "venture.net_revenue", "venture.orders", "venture.refund_rate_bps", "venture.refunded_orders"]);
 	const biz = await venture("operating");
 	const con = await connector(biz);
 	for (let i = 0; i < 4; i++) await sale(con, biz, ago(5 - i), i === 0);
