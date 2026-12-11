@@ -245,7 +245,9 @@ grant select on table processor_posting to office_audit;
 grant select on table processor_posting to office_console;
 grant select, insert on table processor_posting to office_control;
 grant select on table provisioning_plan to office_console;
-grant select, insert on table provisioning_plan to office_control;
+grant select, insert, update (state) on table provisioning_plan to office_control;
+grant select on table provisioning_step to office_console;
+grant select, insert, update (state, change_plan, owner_exception, action_request, subscription, reason, teardown, removal_plan) on table provisioning_step to office_control;
 grant select on table receipt to office_audit;
 grant select on table receipt to office_console;
 grant select on table receipt to office_control;
@@ -270,7 +272,7 @@ grant select on table statement_line to office_audit;
 grant select on table statement_line to office_console;
 grant select, insert on table statement_line to office_control;
 grant select on table subscription to office_console;
-grant select, insert, update (renews_on) on table subscription to office_control;
+grant select, insert, update (renews_on, state, ends_on, last_used_on, review_task, cancel_task, cancel_closed_on, owner_role, vendor, plan_name, seats, unit_cents, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step, registered_at) on table subscription to office_control;
 grant select on table task to office_console;
 grant select, insert, update (state) on table task to office_control;
 grant select on table task to office_runner;
@@ -409,6 +411,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('provisioning.planned', 'office_control', false, false),
 	('provisioning.step_done', 'office_control', false, false),
 	('provisioning.step_failed', 'office_control', false, false),
+	('provisioning.step_started', 'office_control', false, false),
+	('provisioning.step_torn_down', 'office_control', false, false),
 	('release.deployed', 'office_executor', false, false),
 	('release.rolled_back', 'office_executor', false, false),
 	('research.business_opened', 'office_control', false, false),
@@ -422,6 +426,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('standing_authorization.signed', 'office_control', false, false),
 	('subscription.cancelled', 'office_control', true, false),
 	('subscription.ended', 'office_control', true, false),
+	('subscription.registered', 'office_control', false, false),
+	('subscription.renewal_decided', 'office_control', false, false),
 	('subscription.renewal_due', 'office_control', false, false),
 	('subscription.renewed', 'office_control', true, false),
 	('subscription.started', 'office_control', true, false),

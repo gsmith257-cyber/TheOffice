@@ -1,0 +1,605 @@
+// Provisioning plans and the subscription register on Postgres (build plan PR-12g, gates G-74 to G-76,
+// docs/spec/18-venture-infrastructure.md). packages/core/provisioning decides every rule; this module loads what a rule
+// needs, runs it, and writes the outcome and its event in one transaction as office_control. A step runs through its
+// own path and none other: a change plan through infra's board, an owner exception through the owner's batch, a
+// purchase through authority, and a configure step through its role's report.
+//
+// Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
+// A call into another module that opens its own transaction (infra.submit, treasury's release) runs outside ours.
+import type pg from "pg";
+import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import type { ChangePlanBody } from "../../core/infra/plan.ts";
+import { planDigest } from "../../core/infra/plan.ts";
+import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
+import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, parsePlan, type ProvisioningPlan, type ProvisioningStep, type StepState, teardownOrder, totals } from "../../core/provisioning/plan.ts";
+import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import type { Category } from "../../core/treasury/policy.ts";
+import type { Infra } from "../infra/infra.ts";
+import { dayOf, zoned } from "../loop/cycles.ts";
+import type { taskControl } from "../tasks/tasks.ts";
+import { monthDay, monthlyCents, treasury, within } from "../treasury/treasury.ts";
+
+export const REVIEW_TASK_TYPE = "procurement.subscription_review";
+const WEEK_MS = 7 * 86_400_000;
+
+export type Config = {
+	pool: pg.Pool;
+	entity: LegalEntityId;
+	// The control plane's IANA time zone: register days, review days and deadlines are local, as the loop's are.
+	tz: string;
+	infra: Pick<Infra, "submit">;
+	tasks: Pick<ReturnType<typeof taskControl>, "open">;
+	// The operating policy's `provisioning` keys and treasury's forecast horizon.
+	limits: Limits & ReviewLimits;
+	// Whether the account an owner exception's packet names exists at the provider, as the owner made it. Production reads
+	// the provider through the executor and adds the vendor to the registry; tests use a fake.
+	verify: (r: { plan: ProvisioningPlanId; step: string; packet: unknown }) => Promise<boolean>;
+};
+
+export type Refusal =
+	| "invalid_plan"
+	| "unknown_business"
+	| "unknown_role"
+	| "unknown_plan"
+	| "unknown_step"
+	| "wrong_kind"
+	| "wrong_state"
+	| "not_ready"
+	| "step_mismatch"
+	| "unknown_request"
+	| "unknown_subscription"
+	| "not_accountable"
+	| "label_taken"
+	| "not_winding_down"
+	| (string & {});
+export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal; problems?: readonly { step: string | null; code: string }[]; errors?: readonly string[] };
+const refuse = <T>(reason: Refusal, extra: object = {}): Outcome<T> => ({ ok: false, reason, ...extra });
+
+type StepRow = { step: string; kind: string; owner_role: RoleId; state: StepState; change_plan: ChangePlanId | null; owner_exception: OwnerExceptionId | null; action_request: ActionRequestId | null; subscription: SubscriptionId | null; teardown: string; removal_plan: ChangePlanId | null };
+type Loaded = { id: ProvisioningPlanId; business: BusinessId | null; body: ProvisioningPlan; state: string; steps: Map<string, StepRow> };
+
+export function provisioning(cfg: Config) {
+	const { pool, entity, tz } = cfg;
+	const day = (at: Instant) => dayOf(Date.parse(at), tz);
+
+	async function tx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+		const c = await pool.connect();
+		try {
+			await c.query("begin");
+			await c.query("select lock_chain_heads()");
+			const v = await body(c);
+			await c.query("commit");
+			return v;
+		} catch (e) {
+			await c.query("rollback");
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
+
+	async function append(c: pg.ClientBase, type: string, business: string | null, payload: object): Promise<void> {
+		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
+		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, entity, business, policy, payload]);
+	}
+
+	async function load(c: pg.Pool | pg.ClientBase, plan: ProvisioningPlanId, lock = false): Promise<Loaded | null> {
+		const p = (await c.query(`select id, business, body, state from provisioning_plan where id = $1 and entity = $2${lock ? " for update" : ""}`, [plan, entity])).rows[0];
+		if (!p) return null;
+		const steps = (await c.query("select * from provisioning_step where plan = $1", [plan])).rows as StepRow[];
+		return { id: p.id, business: p.business, body: p.body, state: p.state, steps: new Map(steps.map((s) => [s.step, s])) };
+	}
+	const stepOf = (p: Loaded, id: string): ProvisioningStep | undefined => p.body.steps.find((s) => s.id === id);
+	const states = (p: Loaded) => new Map([...p.steps].map(([k, v]) => [k, v.state]));
+
+	// Whether `by` answers for a plan: its business's GM, or the Platform lead for a company plan. Company roles name no
+	// entity, so the caller's own title decides, never a role looked up by title.
+	const answersFor = async (by: RoleId, business: BusinessId | null): Promise<boolean> =>
+		Boolean((await pool.query("select from role where id = $1 and name = $2 and business is not distinct from $3", [by, business ? "gm" : "platform_lead", business])).rowCount);
+
+	// G-74: a plan is stored only when it parses, every check passes, its business's GM sends it (the Platform lead for a
+	// company plan), and every step's role exists for the plan's business. Its owner exceptions then open at once if
+	// nothing holds them. A plan is unique by its business and label: a retry of the same plan returns the stored one.
+	async function accept(r: { by: RoleId; plan: unknown; at: Instant }): Promise<Outcome<{ plan: ProvisioningPlanId; committed_cents: number; owner_minutes: number }>> {
+		const parsed = parsePlan(r.plan);
+		if (!parsed.ok) return refuse("invalid_plan", { errors: parsed.errors });
+		const body = parsed.value;
+		const problems = check(body, cfg.limits);
+		if (problems.length) return refuse(problems[0]!.code, { problems });
+		const business = body.business === "company" ? null : (body.business as BusinessId);
+		if (business && !(await pool.query("select from business where id = $1 and entity = $2", [business, entity])).rowCount) return refuse("unknown_business");
+		if (!(await answersFor(r.by, business))) return refuse("not_accountable");
+		const roles = new Map<string, RoleId>();
+		for (const title of new Set(body.steps.map((s) => s.owner_role.replaceAll("-", "_")))) {
+			if (!ROLE_TITLES.includes(title as RoleTitle)) return refuse("unknown_role");
+			const role = (await pool.query("select id from role where name = $1 and (business = $2 or business is null) order by business nulls last, id limit 1", [title, business])).rows[0]?.id;
+			if (!role) return refuse("unknown_role");
+			roles.set(title, role);
+		}
+		const t = totals(body, cfg.limits);
+		const id = await tx(async (c): Promise<ProvisioningPlanId | null> => {
+			const stored = (await c.query("select id, body = $4::jsonb as same from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3", [entity, business, body.id, JSON.stringify(body)])).rows[0];
+			if (stored) return stored.same ? stored.id : null;
+			const id = newId("provisioning_plan") as ProvisioningPlanId;
+			await c.query("insert into provisioning_plan (id, business, entity, label, body, accepted_at) values ($1, $2, $3, $4, $5, $6)", [id, business, entity, body.id, JSON.stringify(body), r.at]);
+			for (const s of body.steps) await c.query("insert into provisioning_step (plan, step, kind, owner_role) values ($1, $2, $3, $4)", [id, s.id, s.kind, roles.get(s.owner_role.replaceAll("-", "_"))]);
+			await append(c, "provisioning.planned", business, { plan: id, label: body.id, by: r.by, committed_cents: t.committed_cents, monthly_cents: t.monthly_cents, owner_minutes: t.owner_minutes, owner_exceptions: t.owner_exceptions });
+			return id;
+		});
+		if (!id) return refuse("label_taken");
+		// On a retry this opens only what a crash before it left unopened.
+		await advance({ plan: id, at: r.at });
+		return { ok: true, value: { plan: id, committed_cents: t.committed_cents, owner_minutes: t.owner_minutes } };
+	}
+
+	// The subscription a step's reservation made, if treasury reserved it: a change plan's through its infra.change
+	// request, a purchase's through its own request.
+	async function subscriptionOf(c: pg.ClientBase, s: StepRow): Promise<SubscriptionId | null> {
+		const q = s.change_plan
+			? "select r.subscription from reservation r join action_request q on q.id = r.action_request where q.action ->> 'kind' = 'infra.change' and q.action ->> 'plan' = $1 and r.subscription is not null limit 1"
+			: "select subscription from reservation where action_request = $1 and subscription is not null limit 1";
+		const ref = s.change_plan ?? s.action_request;
+		return ref ? ((await c.query(q, [ref])).rows[0]?.subscription ?? null) : null;
+	}
+
+	// The renewal date of a subscription registered on `today`: the first end of a term, counted from its first month's
+	// day, that falls after today (docs/spec/05-treasury.md#recurring-costs).
+	const renewsAfter = (firstDay: string, minTermMonths: number, today: string): string => {
+		const term = termMonths(minTermMonths);
+		let k = 1;
+		while (addMonths(firstDay, k * term) <= today) k++;
+		return addMonths(firstDay, k * term);
+	};
+	const firstDayOf = async (c: pg.ClientBase, sub: SubscriptionId): Promise<string> => (await c.query(`select to_char(${monthDay("$1", "1")}, 'YYYY-MM-DD') as day`, [sub])).rows[0].day;
+
+	// The register's fields, once, from the step that bought the subscription. Its term runs from its first month's day.
+	async function register(c: pg.ClientBase, p: Loaded, s: StepRow, sub: SubscriptionId, at: Instant): Promise<void> {
+		const step = stepOf(p, s.step)!;
+		const source = s.change_plan
+			? (await c.query("select body ->> 'provider' as vendor, body -> 'data' as data from change_plan where id = $1", [s.change_plan])).rows[0]
+			: (await c.query("select action ->> 'vendor' as vendor, coalesce(action -> 'data_classes', '[]') as data from action_request where id = $1", [s.action_request])).rows[0];
+		const today = day(at);
+		const done = await c.query(
+			`update subscription set owner_role = $2, vendor = $3, plan_name = $4, seats = 1, unit_cents = $5, billing_period = 'month', cancellation = $6, notice_days = $7,
+				data_classes = $8, terms_case = $9, item_kind = $10, on_no_decision = $11, provisioning_plan = $12, step = $13, registered_at = $14, renews_on = $15, last_used_on = $16
+			where id = $1 and registered_at is null`,
+			[sub, s.owner_role, source.vendor, step.title, step.monthly_cents, step.cancellation, step.notice_days ?? 0, source.data, step.license_case ?? null, itemKind(step), step.on_no_decision ?? "cancel", p.id, s.step, at, renewsAfter(await firstDayOf(c, sub), step.min_term_months, today), today],
+		);
+		await c.query("update provisioning_step set subscription = $3 where plan = $1 and step = $2", [p.id, s.step, sub]);
+		if (done.rowCount) await append(c, "subscription.registered", p.business, { subscription: sub, plan: p.id, step: s.step, item_kind: itemKind(step), on_no_decision: step.on_no_decision ?? "cancel" });
+	}
+
+	async function finish(c: pg.ClientBase, p: Loaded, s: StepRow, state: "done" | "failed" | "blocked", reason: string | null): Promise<void> {
+		await c.query("update provisioning_step set state = $3, reason = $4 where plan = $1 and step = $2", [p.id, s.step, state, reason]);
+		s.state = state;
+		await append(c, state === "done" ? "provisioning.step_done" : "provisioning.step_failed", p.business, { plan: p.id, step: s.step, ...(reason ? { reason } : {}) });
+	}
+
+	// Moves every started step on from its path's record, blocks what a failure stops, and opens the owner exceptions
+	// once all of them are ready, together, in one transaction (G-74: one sitting). Safe to run again at any time: it
+	// changes only what its records say changed. Returns each step's state and the steps ready for their role.
+	async function advance(r: { plan: ProvisioningPlanId; at: Instant }): Promise<Outcome<{ states: Record<string, StepState>; ready: string[] }>> {
+		const before = await load(pool, r.plan);
+		if (!before) return refuse("unknown_plan");
+		// An account the owner made is verified at the provider before any lock is taken: the port may write too.
+		const verified = new Set<string>();
+		for (const s of before.steps.values())
+			if (s.kind === "owner_exception" && s.state === "started" && (await pool.query("select from owner_exception where id = $1 and cleared_at is not null", [s.owner_exception])).rowCount)
+				if (await cfg.verify({ plan: r.plan, step: s.step, packet: stepOf(before, s.step)?.packet })) verified.add(s.step);
+		return tx(async (c) => {
+			const p = (await load(c, r.plan, true))!;
+			for (const s of p.steps.values()) {
+				if (s.state !== "started") continue;
+				if (s.kind === "change_plan") {
+					const plan = (await c.query("select state from change_plan where id = $1", [s.change_plan])).rows[0]?.state;
+					const sub = s.subscription ?? (await subscriptionOf(c, s));
+					if (sub && !s.subscription) await register(c, p, s, sub, r.at);
+					if (plan === "applied") await finish(c, p, s, "done", null);
+					else if (["rejected", "failed", "expired"].includes(plan)) await finish(c, p, s, "failed", `change plan ${s.change_plan} is ${plan}`);
+				} else if (s.kind === "purchase") {
+					const q = (await c.query("select state from action_request where id = $1", [s.action_request])).rows[0]?.state;
+					const sub = s.subscription ?? (await subscriptionOf(c, s));
+					if (sub && !s.subscription) await register(c, p, s, sub, r.at);
+					if (sub) await finish(c, p, s, "done", null);
+					else if (["rejected", "expired", "returned"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
+				} else if (s.kind === "owner_exception" && verified.has(s.step)) await finish(c, p, s, "done", null);
+			}
+			const next = nextSteps(p.body, states(p));
+			for (const id of next.blocked) await finish(c, p, p.steps.get(id)!, "blocked", `a step it needs failed: ${stepOf(p, id)!.needs.filter((n) => ["failed", "blocked"].includes(p.steps.get(n)!.state)).join(", ")}`);
+			if (p.state === "running") for (const id of next.exceptions) await openException(c, p, p.steps.get(id)!, r.at);
+			return { ok: true as const, value: { states: Object.fromEntries(states(p)), ready: nextSteps(p.body, states(p)).ready } };
+		});
+	}
+
+	// One owner exception with its onboarding packet. advance opens a plan's exceptions in one transaction.
+	async function openException(c: pg.ClientBase, p: Loaded, s: StepRow, at: Instant): Promise<void> {
+		const step = stepOf(p, s.step)!;
+		const packet = step.packet!;
+		const ox = newId("owner_exception") as OwnerExceptionId;
+		const act = `${step.title}: create the account at ${packet.vendor} (${step.owner_minutes} owner minutes). ${packet.steps.map((x, i) => `${i + 1}. ${x}`).join(" ")}`;
+		await c.query("insert into owner_exception (id, business, deadline, act, packet) values ($1, $2, $3, $4, $5)", [ox, p.business, new Date(Date.parse(at) + WEEK_MS).toISOString(), act, JSON.stringify({ ...packet, plan: p.id, step: s.step, owner_minutes: step.owner_minutes })]);
+		await c.query("update provisioning_step set state = 'started', owner_exception = $3 where plan = $1 and step = $2", [p.id, s.step, ox]);
+		s.state = "started";
+		await append(c, "owner.exception_opened", p.business, { owner_exception: ox, act, plan: p.id, step: s.step });
+		await append(c, "provisioning.step_started", p.business, { plan: p.id, step: s.step, owner_exception: ox });
+	}
+
+	// A pending step whose needs are all done, of the kind the call runs, which only its accountable role starts.
+	async function readyStep(plan: ProvisioningPlanId, step: string, kind: ProvisioningStep["kind"], by: RoleId): Promise<Outcome<{ p: Loaded; s: StepRow; def: ProvisioningStep }>> {
+		const p = await load(pool, plan);
+		if (!p) return refuse("unknown_plan");
+		const s = p.steps.get(step);
+		const def = stepOf(p, step);
+		if (!s || !def) return refuse("unknown_step");
+		if (s.kind !== kind) return refuse("wrong_kind");
+		if (s.state !== "pending" || p.state !== "running") return refuse("wrong_state");
+		if (!def.needs.every((n) => p.steps.get(n)?.state === "done")) return refuse("not_ready");
+		if (by !== s.owner_role) return refuse("not_accountable");
+		return { ok: true, value: { p, s, def } };
+	}
+
+	async function started(p: Loaded, s: StepRow, column: "change_plan" | "action_request", ref: string): Promise<Outcome<null>> {
+		return tx(async (c) => {
+			const n = await c.query(`update provisioning_step set state = 'started', ${column} = $3 where plan = $1 and step = $2 and state = 'pending'`, [p.id, s.step, ref]);
+			if (!n.rowCount) return refuse<null>("wrong_state");
+			await append(c, "provisioning.step_started", p.business, { plan: p.id, step: s.step, [column]: ref });
+			return { ok: true as const, value: null };
+		});
+	}
+
+	const sameCost = (def: ProvisioningStep, t: { unit_cents: number; tax_cents: number; usage_cap_cents: number; fees_cents: number; min_term_months: number; period: string }) =>
+		monthlyCents(t as never) === def.monthly_cents && t.fees_cents === def.setup_cents && (t.period === "once" ? def.monthly_cents === 0 : t.min_term_months === def.min_term_months);
+
+	// A change plan step goes to the review board through infra (PR-09b), with the plan its role drafted. The plan must
+	// cost what the step committed. A retry after a crash finds the plan it submitted by its digest and links it.
+	async function startChange(r: { plan: ProvisioningPlanId; step: string; by: RoleId; body: ChangePlanBody; task: TaskId; category: Category; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
+		const got = await readyStep(r.plan, r.step, "change_plan", r.by);
+		if (!got.ok) return got;
+		const { p, s, def } = got.value;
+		if (!sameCost(def, r.body.cost.terms) || r.body.business !== p.business) return refuse("step_mismatch");
+		const digest = planDigest(r.body);
+		let id = (await pool.query("select id from change_plan c where entity = $1 and digest = $2 and not exists (select from provisioning_step s where s.change_plan = c.id)", [entity, digest])).rows[0]?.id as ChangePlanId | undefined;
+		let approvers: readonly string[] = [];
+		if (!id) {
+			const sub = await cfg.infra.submit({ requester: r.by, task: r.task, plan: r.body, category: r.category, at: r.at });
+			if (!sub.ok) return refuse(sub.reason);
+			({ plan: id, approvers } = sub.value);
+		}
+		const done = await started(p, s, "change_plan", id);
+		return done.ok ? { ok: true, value: { change_plan: id, approvers } } : done;
+	}
+
+	// A purchase step runs through the purchase path: the request procurement submitted through authority, for the
+	// step's terms, naming this plan and step. Treasury's reservation makes its subscription record (G-75), which advance
+	// registers, and the daily review leaves it to the step even when treasury reserved it first.
+	async function startPurchase(r: { plan: ProvisioningPlanId; step: string; by: RoleId; request: ActionRequestId; at: Instant }): Promise<Outcome<null>> {
+		const got = await readyStep(r.plan, r.step, "purchase", r.by);
+		if (!got.ok) return got;
+		const { p, s, def } = got.value;
+		const q = (await pool.query("select action from action_request where id = $1 and action ->> 'kind' = 'purchase' and action ->> 'entity' = $2", [r.request, entity])).rows[0];
+		if (!q) return refuse("unknown_request");
+		const named = q.action.provisioning;
+		if (!sameCost(def, q.action.terms) || (q.action.business ?? null) !== p.business || named?.plan !== p.id || named?.step !== s.step) return refuse("step_mismatch");
+		return started(p, s, "action_request", r.request);
+	}
+
+	// A configure step is done when its accountable role says so.
+	async function configured(r: { plan: ProvisioningPlanId; step: string; by: RoleId; at: Instant }): Promise<Outcome<null>> {
+		const got = await readyStep(r.plan, r.step, "configure", r.by);
+		if (!got.ok) return got;
+		const { p, s } = got.value;
+		await tx(async (c) => finish(c, p, s, "done", null));
+		return { ok: true, value: null };
+	}
+
+	type Sub = { id: SubscriptionId; business: BusinessId | null; owner_role: RoleId; state: SubscriptionState; renews_on: string; notice_days: number; min_term_months: number; on_no_decision: "renew" | "cancel"; ends_on: string | null; review_task: TaskId | null; cancel_task: TaskId | null };
+	const SUB = `select s.id, s.business, s.owner_role, s.state, to_char(s.renews_on, 'YYYY-MM-DD') as renews_on, s.notice_days, s.min_term_months, s.on_no_decision, s.review_task, s.cancel_task,
+		to_char(s.ends_on, 'YYYY-MM-DD') as ends_on, to_char(greatest(coalesce(s.last_used_on, s.registered_at::date), s.cancel_closed_on), 'YYYY-MM-DD') as idle_since,
+		exists (select from task t where t.id = s.cancel_task and t.state in ('open', 'claimed', 'waiting')) as cancel_task_open
+		from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is not null`;
+	const lockSub = async (c: pg.Pool | pg.ClientBase, id: string): Promise<Sub | undefined> => (await c.query(`${SUB} and s.id = $2 for update of s`, [entity, id])).rows[0];
+
+	// The months of the term starting `from` that treasury does not hold yet, reserved now in this transaction, each keyed
+	// by the decision and the month so a retry reserves it once. They copy the subscription's latest month and its
+	// approval. A month treasury rejects records treasury.rejected, and the feed's next sync or a suspense clearing
+	// reserves it (docs/spec/05-treasury.md#recurring-costs).
+	const reserveTerm = (c: pg.ClientBase, s: Sub, decision: string, from: string, by: RoleId | null, at: Instant) => within(c, entity, by).renew(`${decision}/${from}`, at, s.id);
+
+	// A renewal decided: renew starts the next term and reserves it whole; cancel ends the subscription at its term's
+	// end. `by` is null when the notice deadline decided, and `given` is the local day the cancellation counts as given
+	// to the vendor.
+	async function decided(c: pg.ClientBase, s: Sub, decision: "renew" | "cancel", by: RoleId | null, at: Instant, given: string): Promise<void> {
+		// Undecided when by is null. Combine item: PR-12f's follow-up record joins here too.
+		const payload = { subscription: s.id, decision, by, ...(by === null ? { undecided: true } : {}) };
+		if (decision === "renew") {
+			const next = addMonths(s.renews_on, termMonths(s.min_term_months));
+			await c.query("update subscription set state = 'active', renews_on = $2 where id = $1", [s.id, next]);
+			await append(c, "subscription.renewal_decided", s.business, { ...payload, renews_on: next });
+			await reserveTerm(c, s, "renewal", s.renews_on, by, at);
+		} else {
+			await append(c, "subscription.renewal_decided", s.business, payload);
+			await cancelled(c, s, by, at, given);
+		}
+	}
+
+	// A cancellation given by the notice deadline ends the term at its renewal date. One given after it is too late to
+	// stop the next term, which the vendor bills, so the subscription ends at that term's end and treasury keeps that
+	// term reserved (18, Teardown step 1).
+	async function cancelled(c: pg.ClientBase, s: Sub, by: RoleId | null, at: Instant, given: string): Promise<void> {
+		const late = given > noticeDeadline(s.renews_on, s.notice_days);
+		const ends = late ? addMonths(s.renews_on, termMonths(s.min_term_months)) : s.renews_on;
+		await c.query("update subscription set state = 'cancelled', ends_on = $2 where id = $1", [s.id, ends]);
+		await append(c, "subscription.cancelled", s.business, { subscription: s.id, ends_on: ends, by, at });
+		if (late) await reserveTerm(c, s, "cancellation", s.renews_on, by, at);
+	}
+
+	// The months past a cancelled subscription's end that treasury reserved before the cancellation (a charge after it
+	// reserves none), and every open month of an ended one, are released, each under its own key, so a second run
+	// releases only what a crash left. A notice period's months stay reserved.
+	async function releaseMonths(at: Instant): Promise<void> {
+		const months = await pool.query(
+			`select r.id, r.subscription from reservation r join subscription s on s.id = r.subscription left join business b on b.id = s.business
+			where coalesce(s.entity, b.entity) = $1 and r.state = 'open' and (s.state = 'ended' or (s.state = 'cancelled' and ${monthDay("s.id", "r.month")} >= s.ends_on))
+			order by r.subscription, r.month desc`,
+			[entity],
+		);
+		const t = treasury(pool, entity);
+		for (const m of months.rows) await t.release({ key: `${m.subscription}/release/${m.id}`, reservation: m.id as ReservationId, at });
+	}
+
+	// A role's decision answers the tasks opened for it, so control closes each one still open: the review task, and on
+	// a cancellation the idle cancel task too. A decision is no run with a result to accept (G-34), so the task ends
+	// `cancelled`.
+	async function closeTasks(c: pg.ClientBase, s: Sub, tasks: readonly (TaskId | null)[]): Promise<void> {
+		const closed = await c.query("update task set state = 'cancelled' where id = any($1) and state in ('open', 'claimed', 'waiting') returning id", [tasks.filter((t) => t !== null)]);
+		for (const t of closed.rows) await append(c, "task.cancelled", s.business, { task: t.id, task_type: REVIEW_TASK_TYPE, subscription: s.id });
+	}
+
+	// The accountable role decides a renewal review (06's `decide`): renew starts the next term, cancel ends this one.
+	async function decide(r: { subscription: SubscriptionId; by: RoleId; decision: "renew" | "cancel"; at: Instant }): Promise<Outcome<null>> {
+		const out = await tx(async (c): Promise<Outcome<null>> => {
+			const s = await lockSub(c, r.subscription);
+			if (!s) return refuse("unknown_subscription");
+			if (s.state !== "renewal_due") return refuse("wrong_state");
+			if (r.by !== s.owner_role) return refuse("not_accountable");
+			await decided(c, s, r.decision, r.by, r.at, day(r.at));
+			await closeTasks(c, s, r.decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);
+			return { ok: true, value: null };
+		});
+		if (out.ok && r.decision === "cancel") await releaseMonths(r.at);
+		return out;
+	}
+
+	// The role cancels an active subscription; it ends at its term's end.
+	async function cancel(r: { subscription: SubscriptionId; by: RoleId; at: Instant }): Promise<Outcome<null>> {
+		const out = await tx(async (c): Promise<Outcome<null>> => {
+			const s = await lockSub(c, r.subscription);
+			if (!s) return refuse("unknown_subscription");
+			if (s.state !== "active" && s.state !== "renewal_due") return refuse("wrong_state");
+			if (r.by !== s.owner_role) return refuse("not_accountable");
+			if (s.state === "renewal_due") await decided(c, s, "cancel", r.by, r.at, day(r.at));
+			else await cancelled(c, s, r.by, r.at, day(r.at));
+			await closeTasks(c, s, [s.review_task, s.cancel_task]);
+			return { ok: true, value: null };
+		});
+		if (out.ok) await releaseMonths(r.at);
+		return out;
+	}
+
+	// Usage from the vendor's API or the connector's calls, as the subscription's accountable role reports it: the
+	// last-used day only moves forward.
+	async function used(r: { subscription: SubscriptionId; by: RoleId; on: string }): Promise<Outcome<null>> {
+		const s = (await pool.query(`${SUB} and s.id = $2`, [entity, r.subscription])).rows[0] as Sub | undefined;
+		if (!s) return refuse("unknown_subscription");
+		if (r.by !== s.owner_role) return refuse("not_accountable");
+		await pool.query("update subscription set last_used_on = greatest(coalesce(last_used_on, $2::date), $2::date) where id = $1", [r.subscription, r.on]);
+		return { ok: true, value: null };
+	}
+
+	// A subscription its plan step registers: its request started a step, or names a purchase step of its business's
+	// running plan that is still pending, which advance registers once the step starts with it.
+	const FOR_A_STEP = `exists (select from reservation r join action_request q on q.id = r.action_request where r.subscription = s.id and (
+		exists (select from provisioning_step p where p.action_request = q.id or p.change_plan = q.action ->> 'plan')
+		or exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where pp.id = q.action -> 'provisioning' ->> 'plan' and p.step = q.action -> 'provisioning' ->> 'step'
+			and p.kind = 'purchase' and p.state = 'pending' and pp.state = 'running' and pp.business is not distinct from s.business)))`;
+
+	// G-76: a subscription bought outside a plan, which no step registers, is registered once with defaults for what its
+	// request does not carry (18, Subscriptions and licenses): its request id as its plan, one seat, no notice and no
+	// data classes but a change plan's own. A change plan buys hosting or a domain, cancelled through the API, and renews
+	// when nobody decides; a purchase is a tool, cancelled on the billing page, and is cancelled. Its terms run from its
+	// first month's day, and it is idle from the day it registers. The step check runs again under the lock, since a
+	// step may start with its request in between.
+	async function registerOffPlan(at: Instant, today: string): Promise<string[]> {
+		const found = await pool.query(
+			`select s.id from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is null and s.state = 'active'
+			and not ${FOR_A_STEP} order by s.id`,
+			[entity],
+		);
+		const registered: string[] = [];
+		for (const { id } of found.rows)
+			await tx(async (c) => {
+				const s = (
+					await c.query(
+						`select s.id, s.business, s.monthly_cents, s.min_term_months, to_char(${monthDay("s.id", "1")}, 'YYYY-MM-DD') as first_day, q.id as request, x.id is not null as change,
+						coalesce(x.body ->> 'provider', q.action ->> 'vendor') as vendor, coalesce(x.body -> 'data', '[]') as data,
+						exists (select from jsonb_array_elements(x.body -> 'resources') e where e ->> 'id' ilike '%/providers/Microsoft.DomainRegistration/domains/%') as domain
+						from subscription s join reservation r on r.subscription = s.id and r.month = 1 join action_request q on q.id = r.action_request
+						left join change_plan x on q.action ->> 'kind' = 'infra.change' and x.id = q.action ->> 'plan'
+						where s.id = $1 and s.registered_at is null and not ${FOR_A_STEP} for update of s`,
+						[id],
+					)
+				).rows[0];
+				if (!s) return;
+				const kind: ItemKind = s.change ? (s.domain ? "domain" : "hosting") : "tool";
+				const onNoDecision = MAY_RENEW.includes(kind) ? "renew" : "cancel";
+				await c.query(
+					`update subscription set vendor = $2, plan_name = $3, seats = 1, unit_cents = $4, billing_period = 'month', cancellation = $5, notice_days = 0, data_classes = $6,
+					item_kind = $7, on_no_decision = $8, registered_at = $9, renews_on = $10, last_used_on = $11 where id = $1`,
+					[s.id, s.vendor, s.request, s.monthly_cents, s.change ? "api" : "billing_page", s.data, kind, onNoDecision, at, renewsAfter(s.first_day, s.min_term_months, today), today],
+				);
+				await append(c, "subscription.registered", s.business, { subscription: s.id, request: s.request, item_kind: kind, on_no_decision: onNoDecision, defaults: true });
+				// A change plan carries its data classes. A purchase's request carries none and no terms case, so the owner
+				// gets the license determination (04, the owner exceptions inbox): whether it is a license, under which
+				// terms, and which data classes it receives.
+				if (!s.change) {
+					const ox = newId("owner_exception") as OwnerExceptionId;
+					const act = `Subscription ${s.id} from ${s.vendor}, bought outside a plan by request ${s.request}, is registered as a tool with no data classes. Decide whether it is a license, under which terms case, and which data classes it receives; the GM cancels it if it may not run.`;
+					await c.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3, $4)", [ox, s.business, new Date(Date.parse(at) + WEEK_MS).toISOString(), act]);
+					await append(c, "owner.exception_opened", s.business, { owner_exception: ox, act, subscription: s.id });
+				}
+				registered.push(s.id);
+			});
+		return registered;
+	}
+
+	// The daily subscription review, the loop's subscription.daily_review cycle (G-76). On the run's local day: the
+	// register of subscriptions bought outside a plan, review tasks for renewals near their notice deadline,
+	// on_no_decision for reviews nobody decided by it, ends of cancelled terms, and a cancel task for each subscription
+	// idle for idle_days_before_cancel. Each subscription is its own transaction. Returns the cycle's output.
+	async function review(r: { at: Instant }): Promise<{ registered: string[]; renewal_due: string[]; cancel: string[]; no_decision: string[]; ended: string[]; refused: { subscription: string; task: "renewal" | "idle"; reason: string }[] }> {
+		const today = day(r.at);
+		// An idle cancel task the role closed without cancelling starts a fresh idle window on the day the review sees it.
+		await tx((c) =>
+			c.query(
+				`update subscription s set cancel_closed_on = $2 from task t where t.id = s.cancel_task and t.state not in ('open', 'claimed', 'waiting') and s.cancel_closed_on is null
+				and coalesce(s.entity, (select b.entity from business b where b.id = s.business)) = $1`,
+				[entity, today],
+			),
+		);
+		// A task open the task path refuses is recorded here and tried again on the next run; the review goes on.
+		const refused: { subscription: string; task: "renewal" | "idle"; reason: string }[] = [];
+		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[], refused };
+		const subs = (await pool.query(SUB, [entity])).rows as (Sub & Registered)[];
+		for (const due of reviewDay(subs, today, cfg.limits)) {
+			await tx(async (c) => {
+				const s = await lockSub(c, due.subscription);
+				if (!s) return;
+				// A cancel task is due by the notice deadline, the last day a cancellation saves the next term, or in a week once
+				// that day has passed. A task is due as its deadline day ends.
+				const notice = noticeDeadline(s.renews_on, s.notice_days);
+				const deadline = notice >= today ? notice : addDays(today, 7);
+				const open = (reason: "renewal" | "idle", on: string) =>
+					cfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: s.owner_role, creator: null, input: { subscription: s.id, reason, deadline: on }, deadline: new Date(zoned(addDays(on, 1), "00:00", tz)).toISOString() }, c);
+				if (due.act === "open_review" && s.state === "active") {
+					const t = await open("renewal", due.deadline);
+					if (!t.ok) return void refused.push({ subscription: s.id, task: "renewal", reason: t.reason });
+					await c.query("update subscription set state = 'renewal_due', review_task = $2 where id = $1", [s.id, t.task]);
+					await append(c, "subscription.renewal_due", s.business, { subscription: s.id, review_task: t.task, deadline: due.deadline });
+					out.renewal_due.push(s.id);
+				} else if (due.act === "no_decision" && s.state === "renewal_due") {
+					// G-76: an undecided review follows on_no_decision. Combine item: PR-12f's follow-up record joins here. The
+					// default answers as the deadline day ends, so a review on the day after it gives a cancellation in time,
+					// and a later review gives it late.
+					await decided(c, s, due.trigger === "deadline_renew" ? "renew" : "cancel", null, r.at, addDays(today, -1));
+					// A cancellation answers the idle cancel task too.
+					if (due.trigger === "deadline_cancel") await closeTasks(c, s, [s.cancel_task]);
+					out.no_decision.push(s.id);
+				} else if (due.act === "end" && s.state === "cancelled") {
+					await c.query("update subscription set state = 'ended' where id = $1", [s.id]);
+					await append(c, "subscription.ended", s.business, { subscription: s.id, at: r.at });
+					out.ended.push(s.id);
+				} else if (due.act === "idle_cancel") {
+					const t = await open("idle", deadline);
+					if (!t.ok) return void refused.push({ subscription: s.id, task: "idle", reason: t.reason });
+					await c.query("update subscription set cancel_task = $2, cancel_closed_on = null where id = $1", [s.id, t.task]);
+					out.cancel.push(s.id);
+				}
+			});
+		}
+		await releaseMonths(r.at);
+		return out;
+	}
+
+	// The teardown at wind-down (18, Teardown), run by the plan's GM, in reverse dependency order: a step comes down only
+	// after every step that needs it is down. Its subscription is cancelled, a change plan's resources leave through a
+	// removal plan, and a step that waits for the dispute window waits. A purchase whose request is undecided waits for
+	// its decision. Any other step's teardown is its role's act, which `tornDown` records. Run it again as removal plans
+	// apply, requests are decided and the window passes; it changes only what moved.
+	async function teardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; at: Instant }): Promise<Outcome<Record<string, string>>> {
+		const p0 = await load(pool, r.plan);
+		if (!p0) return refuse("unknown_plan");
+		if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");
+		if (!p0.business || (await pool.query("select state from business where id = $1", [p0.business])).rows[0]?.state !== "winding_down") return refuse("not_winding_down");
+		// The plan opens no owner exception from here on, and each one still open is withdrawn from the owner's batch: its
+		// step created nothing.
+		await tx(async (c) => {
+			const p = (await load(c, r.plan, true))!;
+			await c.query("update provisioning_plan set state = 'tearing_down' where id = $1 and state = 'running'", [p.id]);
+			for (const s of p.steps.values()) {
+				if (s.kind !== "owner_exception" || s.state !== "started") continue;
+				if (!(await c.query("update owner_exception set cleared_at = $2 where id = $1 and cleared_at is null", [s.owner_exception, r.at])).rowCount) continue;
+				await append(c, "owner.exception_cleared", p.business, { owner_exception: s.owner_exception, withdrawn: true, plan: p.id, step: s.step });
+				await finish(c, p, s, "failed", `owner exception ${s.owner_exception} withdrawn at wind-down`);
+			}
+		});
+		// A purchase decided since the last run registers its subscription, or fails, before anything comes down.
+		await advance({ plan: r.plan, at: r.at });
+		const waiting = Date.parse(r.at) < Date.parse(r.disputeWindowEnds);
+		for (const id of teardownOrder(p0.body)) {
+			const p = (await load(pool, r.plan))!;
+			const s = p.steps.get(id)!;
+			const def = stepOf(p, id)!;
+			if (s.teardown === "done") continue;
+			const dependents = p.body.steps.filter((x) => x.needs.includes(id));
+			if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;
+			if (s.kind === "purchase" && s.state === "started") continue;
+			// Nothing was created: the step never started, failed or was blocked, or its change plan never applied. Only an
+			// account the owner cleared may exist unverified. Nothing waits for the window.
+			const unapplied = s.kind === "change_plan" && s.state !== "done";
+			const nothing = s.state !== "done" && !(s.kind === "owner_exception" && s.state === "started");
+			if (!nothing && def.after_dispute_window && waiting) {
+				if (s.teardown !== "waiting") await pool.query("update provisioning_step set teardown = 'waiting' where plan = $1 and step = $2", [p.id, id]);
+				continue;
+			}
+			const sub = s.subscription ? await lockSub(pool, s.subscription) : undefined;
+			if (sub && (sub.state === "active" || sub.state === "renewal_due")) {
+				const c0 = await cancel({ subscription: sub.id, by: sub.owner_role, at: r.at });
+				if (!c0.ok) return c0 as Outcome<never>;
+			}
+			if (nothing) await tx(async (c) => tornDownIn(c, p, s, unapplied && s.change_plan ? `change plan ${s.change_plan} never applied` : "nothing was created"));
+			else if (s.kind === "change_plan") {
+				if (!s.removal_plan) {
+					const applied = (await pool.query("select body from change_plan where id = $1", [s.change_plan])).rows[0].body as ChangePlanBody;
+					const sub2 = await cfg.infra.submit({ requester: s.owner_role, task: r.task, plan: r.removal(id, applied), category: r.category, at: r.at });
+					if (!sub2.ok) return refuse(sub2.reason);
+					await pool.query("update provisioning_step set teardown = 'started', removal_plan = $3 where plan = $1 and step = $2", [p.id, id, sub2.value.plan]);
+				} else if ((await pool.query("select state from change_plan where id = $1", [s.removal_plan])).rows[0]?.state === "applied") await tx(async (c) => tornDownIn(c, p, s, `removal plan ${s.removal_plan} applied`));
+			} else if (s.kind === "purchase") await tx(async (c) => tornDownIn(c, p, s, `subscription ${s.subscription} cancelled`));
+			else if (s.teardown === "none") await pool.query("update provisioning_step set teardown = 'started' where plan = $1 and step = $2", [p.id, id]);
+		}
+		const p = (await load(pool, r.plan))!;
+		return { ok: true, value: Object.fromEntries([...p.steps].map(([k, v]) => [k, v.teardown])) };
+	}
+
+	async function tornDownIn(c: pg.ClientBase, p: Loaded, s: StepRow, how: string): Promise<void> {
+		await c.query("update provisioning_step set teardown = 'done' where plan = $1 and step = $2", [p.id, s.step]);
+		await append(c, "provisioning.step_torn_down", p.business, { plan: p.id, step: s.step, how });
+	}
+
+	// The accountable role reports a teardown that is its own act, such as archiving the repository.
+	async function tornDown(r: { plan: ProvisioningPlanId; step: string; by: RoleId; at: Instant }): Promise<Outcome<null>> {
+		const p = await load(pool, r.plan);
+		const s = p?.steps.get(r.step);
+		if (!p || !s) return refuse(p ? "unknown_step" : "unknown_plan");
+		if (s.teardown !== "started" || s.kind === "change_plan" || s.kind === "purchase") return refuse("wrong_state");
+		if (r.by !== s.owner_role) return refuse("not_accountable");
+		await tx(async (c) => tornDownIn(c, p, s, `reported by ${r.by}`));
+		return { ok: true, value: null };
+	}
+
+	// The register as the console and the board read it.
+	async function registered(): Promise<{ id: SubscriptionId; state: SubscriptionState; vendor: string; plan_name: string; item_kind: string; unit_cents: number; renews_on: string; on_no_decision: string; step: string | null }[]> {
+		return (
+			await pool.query(
+				`select s.id, s.state, s.vendor, s.plan_name, s.item_kind, s.unit_cents::int as unit_cents, to_char(s.renews_on, 'YYYY-MM-DD') as renews_on, s.on_no_decision, s.step
+				from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is not null order by s.step, s.id`,
+				[entity],
+			)
+		).rows;
+	}
+
+	return { accept, advance, startChange, startPurchase, configured, decide, cancel, used, review, teardown, tornDown, registered };
+}
+
+export type Provisioning = ReturnType<typeof provisioning>;

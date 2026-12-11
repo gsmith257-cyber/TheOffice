@@ -39,7 +39,7 @@ The CEO's weekly batch carries the packets, and a launch's packets reach the own
 
 - **Model.** The quant analyst's model record includes the venture's bill of materials, naming each [company library](19-company-library.md#reuse-before-you-create) item it reuses. That is every account, resource, tool, license and subscription the offer needs, each with its setup cost, monthly cost, minimum term, path and owner minutes. The model's fixed costs come from this list. A stack the offer cannot carry then fails in Simulate, not after launch.
 - **Screen.** The agent-operability test gains a line: the stack has a path. Every item on the bill has one of the three paths above, and the owner minutes fit the cap.
-- **Pitch.** The pitch sets `stack_budget_cents`: the share of the first tranche that covers set-up and the stack's commitments at the forecast horizon. It also states the owner minutes the launch needs.
+- **Pitch.** The pitch sets `stack_budget_cents`: the share of the first tranche that covers set-up and the stack's commitments at the forecast horizon. It also states the owner minutes the launch needs. No pitch record carries the figure yet, so until one does, `control` checks a plan against the `stack_budget_cents` the plan itself declares.
 - **Incubate.** The GM turns the bill into a provisioning plan (`prv_`), a list of steps with their dependencies. `control` refuses the plan unless every rule below holds. Then the steps run in dependency order, each through its own path. A failed step stops only the steps that need it.
 
 The rules `control` checks, which `checkPlan` implements:
@@ -54,6 +54,8 @@ The rules `control` checks, which `checkPlan` implements:
 - The setup costs, plus each monthly charge over the longer of `forecast_horizon_months` and its minimum term, total no more than `stack_budget_cents`. An annual plan therefore commits all twelve months at once.
 
 The example plan commits $110.58 at the horizon. Two owner exceptions take 25 minutes: the support mailbox and the data provider's account.
+
+`control` accepts a venture's plan only from its GM, and a company plan only from the Platform lead. It keeps one plan per business and label, so a retry returns the stored plan and another plan under that label is refused. Only a step's accountable role starts it, and only a subscription's accountable role reports its use, decides its renewal or cancels it. `control` runs these same checks, imported from `spec/provisioning/plan.ts`, and refuses a plan with the first problem's code. It also refuses `renew_not_allowed`: a step may set `on_no_decision` to renew only when it creates hosting, a domain or a mailbox. A step may also give the vendor's `notice_days` and mark itself `after_dispute_window` for the teardown. An accepted plan opens all its owner exceptions in one transaction, once every one of them is ready, so they reach the owner in one weekly batch. A change plan step starts only through a change plan at its step's price, which goes to the [review board](16-objectives-and-delivery.md#infrastructure-changes), and a purchase step only through a purchase request at its step's price that names the plan and the step.
 
 ## The standard stack
 
@@ -143,18 +145,23 @@ Every recurring charge and every license is a subscription (`sub_`). Each record
 
 | From | Trigger | To |
 |---|---|---|
-| none | its purchase settles, or its account is verified | `active` |
-| `active` | `provisioning.renewal_review_days` before the renewal | `renewal_due`, with a review task for the accountable role |
+| none | treasury reserves its purchase or its change plan's cost, in the same transaction (G-75) | `active` |
+| `active` | `provisioning.renewal_review_days` before the notice deadline: the renewal date less the vendor's notice period, and at least the day before it | `renewal_due`, with a review task for the accountable role, due as the deadline day ends |
 | `renewal_due` | the role decides to renew | `active`, with the next term reserved |
-| `renewal_due` | the role decides to cancel, or the notice deadline passes and `on_no_decision` is cancel | `cancelled`, ending at the term's end |
+| `renewal_due` | the role decides to cancel, or the notice deadline passes and `on_no_decision` is cancel | `cancelled`, ending at the term's end, or, when given after the notice deadline, at the next term's end, with that term reserved at once |
 | `renewal_due` | the notice deadline passes and `on_no_decision` is renew | `active`, with a follow-up to the role above |
-| `active` | the role cancels it | `cancelled` |
+| `active` | the role cancels it | `cancelled`, ending as above |
 | `cancelled` | the term ends | `ended` |
 
 The rules:
 
-- No recurring charge runs without a subscription record. A card charge that matches no active subscription goes to suspense, which blocks new reservations until the Controller resolves it. See [feed freshness](05-treasury.md#feed-freshness).
+- No recurring charge runs without a subscription record. A card charge that matches no active subscription goes to suspense, which blocks new reservations until the Controller resolves it. See [feed freshness](05-treasury.md#feed-freshness). The ledger matches a charge to a subscription's first open month, by amount, merchant and the day of its receipt plus one month for each later month, and offers that month only while the subscription is `active` or `renewal_due`, or `cancelled` with the month's day before its term's end. So a charge for an ended subscription, or for a month past a cancelled one's end, goes to suspense even when treasury still holds a reservation for it.
+- The provisioning step that created a subscription fills in its register fields once, from the plan's step: vendor, plan, unit price, cancellation, notice days, data classes, terms case, item kind and `on_no_decision`, which defaults to cancel. Its term runs from its first month's day, as [recurring costs](05-treasury.md#recurring-costs) defines it, however late the step registers it. A database trigger allows only the moves in the table above and keeps those fields as first written.
+- A purchase request for a plan's step names the plan and the step, and only a request that names them starts the step. While that step is pending in a running plan, the daily review leaves the request's subscription to it, even when treasury reserved the purchase first, so the step fills in the register, not the defaults below.
+- A subscription bought outside a plan is registered by the next daily review, once, with defaults for what its request does not carry: its request id as the plan, one seat, no notice period, and no data classes but a change plan's own. A change plan buys hosting or a domain, cancelled through the API, which renews when nobody decides. A purchase is a tool, cancelled on the billing page, which is cancelled. Its terms run from its first month's day, and its idle days from the day it registers. A purchase's request carries no data classes and no terms case, so its registration also opens an owner exception for the license determination: whether it is a license, under which terms, and which data classes it receives.
+- `control` runs the daily review as the `subscription.daily_review` cycle: it registers subscriptions bought outside a plan, opens review tasks (`procurement.subscription_review`), applies `on_no_decision` on the day after the deadline, since a decision counts through the deadline day, ends cancelled subscriptions at their term's end, releases the reservations past that end, and opens cancel tasks for idle subscriptions. Treasury reserves no month from a cancelled subscription's end on, neither for a charge nor for a retry, since it reads the end before it reserves forward, so the review releases only months reserved before the cancellation.
 - An undecided renewal review is a follow-up, and it climbs the [accountability chain](14-operating-loop.md#accountability) like any other.
+- The role's decision answers its review task, and a cancellation answers an idle cancel task too. `control` cancels each such task that is still open, in the decision's transaction, because a decision is no run with a result to accept.
 - A subscription unused for `provisioning.idle_days_before_cancel`, 30 at launch, opens a cancel task for its role. Usage comes from the vendor's API where it reports usage, and otherwise from the connector's calls.
 - Compliance reviews each license's terms before its purchase. A per-person seat that several agents share breaks most terms of that kind. An agent may use a license only when its terms allow automated use or name the company as the licensee. Assets shipped in a product also need the right to redistribute.
 - Venture code uses open-source dependencies under the licenses in `provisioning.open_source_allowed` only. CI checks every dependency's license. Any other license opens a compliance case before the pull request can merge.
@@ -171,6 +178,8 @@ When a venture moves to `winding_down`, the GM runs the plan's teardown in rever
 5. Archive the brand kit, the designs and any reusable code in the [company library](19-company-library.md#brands). They are company property and are never deleted.
 
 Gate G-43 already refuses to close a venture with a live subscription or connector.
+
+`control` runs the teardown from the plan it accepted, only for the venture's GM, and refuses it while the venture is not `winding_down`. A step comes down only once every step that needs it is down. When the teardown starts, the plan's owner exceptions still open are withdrawn from the owner's batch. A step that created nothing, because it never started, failed, its change plan never applied or its owner exception was withdrawn, is down at once. A purchase whose request is still undecided comes down once the request is decided or expires, with its subscription cancelled if treasury reserved it. A step marked `after_dispute_window` waits for the window. Otherwise its subscription is cancelled, a change plan step's resources leave through a removal plan that goes to the review board like any other, and any other step's teardown is its role's act, which the role reports. Each run changes only what moved since the last.
 
 ## Who does what
 

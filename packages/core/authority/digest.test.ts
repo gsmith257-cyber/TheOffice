@@ -80,5 +80,13 @@ test("a draft is parsed at the boundary: registry ids only, and every field type
 	assert.equal(parseDraft({ ...draft, account: "54" }).ok, false);
 	assert.equal(parseDraft({ ...draft, terms: { ...draft.terms, unit_cents: -1 } }).ok, false);
 	assert.equal(parseDraft({ ...draft, terms: { ...draft.terms, period: "once" } }).ok, false, "a one-off purchase has no minimum term");
+	// A purchase for a provisioning plan's step names the plan and the step. Left out, the field is absent, so the digest
+	// of a purchase that names none is as before.
+	const ref = { plan: "prv_01JDQ0000000000000000000AA", step: "data_plan" };
+	assert.deepEqual(parseDraft({ ...draft, provisioning: ref }), { ok: true, value: { ...draft, provisioning: ref } });
+	assert.equal(parseDraft({ ...draft, provisioning: { plan: "biz_01JDQ0000000000000000000AA", step: "data_plan" } }).ok, false);
+	assert.equal(parseDraft({ ...draft, provisioning: { plan: ref.plan } }).ok, false);
+	const parsed = parseDraft(draft);
+	assert.ok(parsed.ok && !Object.hasOwn(parsed.value, "provisioning"));
 	void [checkout_domain, payment_details, quoted_at, amount_cents, currency];
 });

@@ -147,7 +147,10 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 	// A payment's day is its receipt's, in UTC, a month later for each later month of a subscription,
 	// and its reference is the merchant its request names. A reservation is the entity's when its own
 	// business is. A settled reservation matches its actual amount, and an open one its reserved
-	// amount. A subscription offers only its first open month, the one its next charge settles.
+	// amount. A subscription offers only its first open month, the one its next charge settles, and only while the
+	// subscription is live: active, due for renewal, or cancelled with the month's day before its term's end
+	// (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses). A charge for an ended subscription, or for a
+	// cancelled one past its end, matches no active subscription and goes to suspense (G-75).
 	// Company hosting's reservations name no business and have no receipt, so none matches here: its bank
 	// line goes to suspense, and the Controller names the reservation it covers (docs/spec/05-treasury.md#recurring-costs).
 	const purchases = await db.query<{ res: string; amount: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId }>(
@@ -159,7 +162,9 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 		join business b on b.id = r.business
 		left join lateral (select c.id, c.recorded_at from receipt c where c.action_request = q.id order by c.recorded_at, c.id collate "C" limit 1) c on true
 		where b.entity = $1 and not ${TAKEN}
-		and (r.state = 'settled' or (r.state = 'open' and (r.subscription is null or r.month = (select min(o.month) from reservation o where o.subscription = r.subscription and o.state = 'open'))))`,
+		and (r.state = 'settled' or (r.state = 'open' and (r.subscription is null or r.month = (select min(o.month) from reservation o where o.subscription = r.subscription and o.state = 'open'))))
+		and (r.subscription is null or exists (select from subscription s where s.id = r.subscription and (s.state in ('active', 'renewal_due')
+			or (s.state = 'cancelled' and (c.recorded_at at time zone 'UTC') + make_interval(months => coalesce(r.month, 1) - 1) < s.ends_on))))`,
 		[entity],
 	);
 	const financing = await db.query<{ id: string; amount: string; reference: string | null; day: IsoDate | null }>(

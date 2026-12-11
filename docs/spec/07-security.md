@@ -87,8 +87,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
 | `followup` | `control`, in a watchdog pass | `control`, only `acting_role`, `level`, `held_since`, `due_at`, `acted_until` and `closed_at`, through the [follow-up rules](14-operating-loop.md#accountability). A trigger keeps a closed follow-up closed and moves it up one level at a time. |
 | `library_item` | `control` | nobody |
-| `provisioning_plan` | `control` | nobody |
-| `subscription` | `control` | `control`, only `renews_on`, when it renews |
+| `provisioning_plan` | `control`, when its checks pass | `control`, only `state`, when the venture's teardown starts |
+| `subscription` | `control`, through treasury, in the transaction that reserves its purchase (G-75) | `control`, only `renews_on`, `state`, `ends_on`, `last_used_on`, `review_task`, `cancel_task`, `cancel_closed_on`, `owner_role`, `vendor`, `plan_name`, `seats`, `unit_cents`, `billing_period`, `cancellation`, `notice_days`, `data_classes`, `terms_case`, `item_kind`, `on_no_decision`, `provisioning_plan`, `step` and `registered_at`. A trigger allows only the lifecycle's moves and writes the register's fields once. |
 | `journal_entry` | `control` | nobody. A correction is a reversal and a new entry. |
 | `posting` | `control`, with its journal entry | nobody |
 | `account` | the migrations, with the launch chart of accounts | nobody. A new account is a new migration. |
@@ -124,6 +124,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `improvement_review` | `control`, once per weekly improvement review that ran, with its assignments | nobody |
 | `chain_checkpoint` | `purge_general_events()`, for the audit job, in the transaction that deletes the general events at or below it | nobody. A trigger refuses an insert from anywhere else, and every update or delete, even for the table's owner. |
 | `transcript_citation` | `control`, when a compliance case or a challenge cites an agent run. Foreign keys tie each row to its case, or to its challenge and challenger. | nobody |
+| `provisioning_step` | `control`, with its plan | `control`, only `state`, `change_plan`, `owner_exception`, `action_request`, `subscription`, `reason`, `teardown` and `removal_plan`, as the step runs through its path and comes down at wind-down |
 
 ## Untrusted input
 
