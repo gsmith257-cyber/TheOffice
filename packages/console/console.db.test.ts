@@ -72,6 +72,19 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 	assert.equal(await count("select count(*) as n from event where type = 'owner.resume' and payload ->> 'hold' = $1", [hold]), 1);
 });
 
+test("The Cash page keeps the research business's stop and shows it as research, not a venture stage (03)", async () => {
+	const research = newId("business");
+	await w.s.admin.query("insert into business (id, entity, name, state, research) values ($1, $2, 'Research', 'incubating', true)", [research, w.entity]);
+	try {
+		const { home } = await signedIn();
+		const row = home.html.split('<h2 id="biz">')[1]?.split("<tr><td>Research</td>")[1]?.split("</tr>")[0] ?? "";
+		assert.match(row, /^<td>research<\/td>/);
+		assert.match(row, new RegExp(`name="business" value="${research}"><button class="danger">Stop Research</button>`));
+	} finally {
+		await w.s.admin.query("delete from business where id = $1", [research]);
+	}
+});
+
 test("Without the owner's session or with a stale form, nothing reaches control", async () => {
 	const anon = client(w.base);
 	const home = await anon.get("/");

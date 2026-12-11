@@ -235,3 +235,14 @@ test("A renamed venture shows on the next poll with no event", async () => {
 		await w.s.admin.query("update business set name = 'Quiet Hours Audio' where id = $1", [w.businesses[1]]);
 	}
 });
+
+// Last in the file: the research business and its task stay.
+test("The research business is no venture: it gets no floor, and its tasks sit in the shared Research room (03, 12)", async () => {
+	const research = newId("business") as BusinessId;
+	await w.s.admin.query("insert into business (id, entity, name, state, research) values ($1, $2, 'Lab Bench', 'incubating', true)", [research, w.entity]);
+	const task = await newTask(w.role.worker, "research.experiment_step", research);
+	const html = (await (await signedIn()).get("/office")).html;
+	assert.doesNotMatch(html, /Lab Bench/);
+	assert.match(html, new RegExp(`<section class="room shared" aria-labelledby="room-research" data-room="research">[\\s\\S]*?data-desk="research/${w.role.worker}"[\\s\\S]*?</section>`));
+	assert.match(html, new RegExp(`<tr data-task="${task}"[^>]*><td data-label="Since">[\\s\\S]*?<td data-label="Room">Research</td>`));
+});

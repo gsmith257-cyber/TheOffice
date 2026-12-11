@@ -66,7 +66,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			state(now),
 			policy(),
 			rows(
-				`select b.id, b.name, b.state, (select h.id from hold h where h.class = 'stop' and h.released_at is null and h.scope = 'business' and h.scope_ref = b.id order by h.placed_at limit 1) as stop
+				// The research business stays stoppable here, but it is no venture (03), so it shows no venture stage.
+				`select b.id, b.name, case when b.research then 'research' else b.state end as state, (select h.id from hold h where h.class = 'stop' and h.released_at is null and h.scope = 'business' and h.scope_ref = b.id order by h.placed_at limit 1) as stop
 				from business b where b.entity = $1 order by b.name, b.id collate "C"`,
 			),
 		]);

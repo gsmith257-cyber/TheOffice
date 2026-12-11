@@ -74,6 +74,17 @@ test("PR-12d Result: the portfolio view lists every venture with its objectives'
 	]);
 });
 
+test("Board: the research business is no venture, so the portfolio lists no row for it and it has no board (03)", async () => {
+	const research = newId("business");
+	await w.s.admin.query("insert into business (id, entity, name, state, research) values ($1, $2, 'Research', 'incubating', true)", [research, w.entity]);
+	try {
+		assert.deepEqual((await portfolioRows(w.s.admin, w.entity, new Date().toISOString(), accountability)).map((v) => v.name), ["Ledgerline Templates", "Quiet Hours Audio"]);
+		assert.equal((await c.get(`/ventures/${research}`)).status, 404);
+	} finally {
+		await w.s.admin.query("delete from business where id = $1", [research]);
+	}
+});
+
 test("Board: another entity's business, or a path that names no business, is not found", async () => {
 	const ent = newId("legal_entity");
 	const far = newId("business");

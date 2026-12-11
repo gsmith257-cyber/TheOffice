@@ -22,8 +22,9 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 	const tasks = new Map<TaskId, TaskFacts>();
 	const roles = new Map<RoleId, string>();
 	let businesses = new Map<BusinessId, string>();
+	let research = new Set<BusinessId>();
 	let running: Promise<void> | null = null;
-	// Moves when a refresh moves the cursor or the entity's ventures change: nothing else changes what the office shows.
+	// Moves when a refresh moves the cursor or the entity's businesses change: nothing else changes what the office shows.
 	let version = 0;
 	// The office of the current version, and its renders of the current minute by desk.
 	let shown: { version: number; office: Office; minute: string; rendered: Map<string, Rendered> } | null = null;
@@ -44,13 +45,16 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 		}
 		const newRoles = [...new Set([...events.map((e) => e.role), ...newTasks.map((t) => tasks.get(t)?.owner)].filter((r): r is RoleId => !!r && !roles.has(r)))];
 		if (newRoles.length) for (const r of (await pool.query("select id, name from role where id = any($1)", [newRoles])).rows) roles.set(r.id, r.name);
-		const ventures = new Map<BusinessId, string>((await pool.query("select id, name from business where entity = $1", [entity])).rows.map((b) => [b.id, b.name]));
-		const before = `${formatCursor(s.cursor)} ${JSON.stringify([...businesses])}`;
-		businesses = ventures;
+		// The research business is no venture (03): it gets no floor, and its tasks sit in the shared Research room.
+		const owned = (await pool.query("select id, name, research from business where entity = $1", [entity])).rows;
+		const mark = () => `${formatCursor(s.cursor)} ${JSON.stringify([...businesses])} ${JSON.stringify([...research])}`;
+		const before = mark();
+		businesses = new Map(owned.filter((b) => !b.research).map((b) => [b.id, b.name]));
+		research = new Set(owned.filter((b) => b.research).map((b) => b.id));
 		replay(events, s);
 		// A row parseEvent refused still moves the cursor, so it is read once.
 		for (const r of rows) s.cursor[r.chain as Chain] = Math.max(s.cursor[r.chain as Chain], Number(r.seq));
-		if (`${formatCursor(s.cursor)} ${JSON.stringify([...businesses])}` !== before) version++;
+		if (mark() !== before) version++;
 	}
 
 	return {
@@ -66,7 +70,7 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 		office(desk: string | null, now: Instant): { office: Office; rendered: Rendered } {
 			const minute = now.slice(0, 16);
 			if (shown?.version !== version) {
-				const facts: Facts = { tasks, roles, businesses };
+				const facts: Facts = { tasks, roles, businesses, research };
 				shown = { version, office: view(s, facts), minute, rendered: new Map() };
 			}
 			// A render is right for its minute only, so a new minute empties the memo, as an office event does.

@@ -13,7 +13,7 @@ The live office, build plan [PR-16](../../../docs/spec/13-build-plan.md#pr-16-of
 | `Facts` | from the `task`, `role` and `business` rows: each task's type, owner role, deadline and parent, the role names, and the entity's businesses |
 | `Office` | `view(state, facts)`: the rooms with their desks, the open tasks latest change first, the handoffs with both desks, and the cursor |
 
-A room is a venture of the entity, or one of the four shared rooms: Research, Executive review, Compliance and Finance. A task with a business sits in that venture's room. A task without one sits in a shared room by its role's name: research and analyst roles in Research, the compliance and law roles in Compliance, the controller, clerk and procurement in Finance, and every other role in Executive review. A desk is a room and a role. A task's role is its last claimant, else the task row's owner role, else the role that created it.
+A room is a venture of the entity, or one of the four shared rooms: Research, Executive review, Compliance and Finance. A task with a business sits in that venture's room. The entity's research business is no venture ([domain model](../../../docs/spec/03-domain-model.md#venture-lifecycle)): it gets no floor, and its tasks sit in Research. A task without one sits in a shared room by its role's name: research and analyst roles in Research, the compliance and law roles in Compliance, the controller, clerk and procurement in Finance, and every other role in Executive review. A desk is a room and a role. A task's role is its last claimant, else the task row's owner role, else the role that created it.
 
 ## Which events drive which state
 

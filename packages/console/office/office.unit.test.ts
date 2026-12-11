@@ -59,6 +59,7 @@ const facts: Facts = {
 		[B1, "Ledgerline Templates"],
 		[B2, "Quiet Hours Audio"],
 	]),
+	research: new Set(),
 };
 
 // The fixture stream: three handoffs among other changes, another entity's task, and a payload with fields the office

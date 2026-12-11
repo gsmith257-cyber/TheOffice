@@ -190,6 +190,15 @@ test("G-33: a daily report that fails its schema records cycle.missed, and the G
 	assert.equal(await w.l.mayCreateTask(w.biz, "P2", at(zoned("2026-12-10", "00:30", TZ))), true);
 });
 
+test("The research business is no venture: no business cycle is planned or missed for it (03)", async () => {
+	const w = await world({ "venture.daily_review": at(NOW - 30 * H) });
+	const research = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state, research) values ($1, $2, 'Research', 'incubating', true)", [research, w.entity]);
+	assert.deepEqual([...new Set((await w.l.snapshot(at(NOW))).runs.map((r) => r.business))], [w.biz]);
+	await w.l.watch(at(NOW));
+	assert.deepEqual((await s.admin.query("select distinct business from event where entity = $1 and type = 'cycle.missed'", [w.entity])).rows.map((r) => r.business), [w.biz]);
+});
+
 test("Unit and G-15: a planted invariant break places a treasury hold, and moving $10 between envelopes passes checkInvariants but fails the diff", async () => {
 	const w = await world({ "money.invariants": at(NOW - 2 * H) });
 	const planned = at(zoned("2026-12-09", "07:00", TZ));

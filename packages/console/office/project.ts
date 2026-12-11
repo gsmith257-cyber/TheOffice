@@ -122,7 +122,8 @@ export function parseEvent(r: EventRow, entity: LegalEntityId): OfficeEvent | nu
 
 // What the office knows of a task besides its events: the attributes fixed when it was created.
 export type TaskFacts = { owner: RoleId; type: string; deadline: Instant; parent: TaskId | null };
-export type Facts = { tasks: ReadonlyMap<TaskId, TaskFacts>; roles: ReadonlyMap<RoleId, string>; businesses: ReadonlyMap<BusinessId, string> };
+// `businesses` are the entity's ventures by name; `research` is its research business, which is no venture (03).
+export type Facts = { tasks: ReadonlyMap<TaskId, TaskFacts>; roles: ReadonlyMap<RoleId, string>; businesses: ReadonlyMap<BusinessId, string>; research: ReadonlySet<BusinessId> };
 
 // Where an event sits in the office's order: its second, then the general chain before the accounting chain, then its
 // seq. Within one chain that is commit order. The two chains record no order between them within one second, so the
@@ -314,7 +315,14 @@ export type Room = { key: RoomKey; name: string; shared: boolean; desks: Desk[] 
 export type HandoffView = Handoff & { fromDesk: string; toDesk: string; fromName: string; toName: string; room: string; taskType: string };
 export type Office = { rooms: Room[]; tasks: TaskView[]; handoffs: HandoffView[]; cursor: Cursor };
 
-const roomOf = (business: BusinessId | null, roleName: string): RoomKey => business ?? SHARED_ROLE[roleName.toLowerCase().replaceAll("_", "-")] ?? "executive";
+// A venture's task sits in its room, the research business's in the shared Research room, and an entity-wide task by its
+// role.
+const roomOf = (f: Facts, business: BusinessId | null, roleName: string): RoomKey => {
+	if (business) return f.research.has(business) ? "research" : business;
+	return SHARED_ROLE[roleName.toLowerCase().replaceAll("_", "-")] ?? "executive";
+};
+// Whether the entity owns a task's or a handoff's business: a task of a business it does not own has no room here.
+const owned = (f: Facts, business: BusinessId | null) => !business || f.businesses.has(business) || f.research.has(business);
 export const deskKey = (room: RoomKey, role: RoleId | null) => `${room}/${role ?? "unassigned"}`;
 
 function stateOf(t: Tracked & { lifecycle: Dated<Lifecycle> }, s: State): AvatarState {
@@ -328,11 +336,11 @@ function stateOf(t: Tracked & { lifecycle: Dated<Lifecycle> }, s: State): Avatar
 export function view(s: State, f: Facts): Office {
 	const name = (r: RoleId | null) => (r ? (f.roles.get(r) ?? "unknown role") : "unassigned");
 	// A task of a business this entity does not own has no room here, so it is on neither the map nor the table.
-	const shown = [...s.tasks.values()].filter((t): t is Tracked & { lifecycle: Dated<Lifecycle> } => !!t.lifecycle && (!t.business || f.businesses.has(t.business)));
+	const shown = [...s.tasks.values()].filter((t): t is Tracked & { lifecycle: Dated<Lifecycle> } => !!t.lifecycle && owned(f, t.business));
 	const tasks: TaskView[] = shown.map((t) => {
 		const facts = f.tasks.get(t.id);
 		const role = t.claims.at(-1)?.value ?? facts?.owner ?? t.creator;
-		const room = roomOf(t.business, name(role));
+		const room = roomOf(f, t.business, name(role));
 		// When the task's latest event is a claim that was a handoff, the role it came from.
 		const i = t.claims.findIndex((c) => c.event === t.last.value.event);
 		const [prev, cur] = [t.claims[i - 1], t.claims[i]];
@@ -367,10 +375,10 @@ export function view(s: State, f: Facts): Office {
 	const roomName = (k: RoomKey) => rooms.find((r) => r.key === k)?.name ?? "";
 	const handoffs = [...s.handoffs.values()]
 		.sort((a, b) => (a.pos < b.pos ? -1 : 1))
-		.filter((h) => !h.business || f.businesses.has(h.business))
+		.filter((h) => owned(f, h.business))
 		.map((h) => {
-			const to = roomOf(h.business, name(h.to));
-			const from = roomOf(h.business, name(h.from));
+			const to = roomOf(f, h.business, name(h.to));
+			const from = roomOf(f, h.business, name(h.from));
 			return { ...h, fromDesk: deskKey(from, h.from), toDesk: deskKey(to, h.to), fromName: name(h.from), toName: name(h.to), room: roomName(to), taskType: f.tasks.get(h.task)?.type ?? "unregistered task" };
 		});
 	return { rooms, tasks, handoffs, cursor: { ...s.cursor } };
