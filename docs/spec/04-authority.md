@@ -85,7 +85,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | A budget approval cannot release a hold. | separate permission kinds |
 | The executor cannot mark its own exception resolved. | the Controller's role owns reconciliation rows |
 | A claim's author cannot verify it. | the brain publisher's pre-commit check, and a nightly lint over the brain |
-| An investment proposer cannot grade its own result. | the Controller archives forecasts, and the independent reviewer grades them |
+| An investment proposer cannot grade its own result. | `control` archives forecasts for the Controller, and the independent reviewer grades them |
 | A connector author cannot grant its own production scopes. | `scope` grants come from a different role |
 | A CEO staffing decision, and the owner's staffing policy change, cites the Controller's input. | `control` refuses the decision without the consult attached, and a trigger on `decision` refuses the row |
 | A staffing decision's effects commit with the decision, whichever path decides it. | authority's `decide` runs the apply staffing registers for `staffing.request` in the decision's transaction, and refuses the decision when none is registered |

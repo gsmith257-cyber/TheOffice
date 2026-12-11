@@ -1,0 +1,138 @@
+# Research in control
+
+Build plan PR-15: the import of R-01 memos, idea stage moves, experiment registration with its forecast and loss cap,
+and the capital review memo, from [research and ventures](../../../docs/spec/10-research-and-ventures.md). Migration
+`0026_research.sql` holds the rows.
+
+| File | Holds |
+|---|---|
+| `power.ts` | the power function of each metric design (G-41): `paid_acquisition` ports `spec/research/power.ts` |
+| `memo.ts` | the memo format: its required fields, the parser, and Screen's archive reason |
+| `research.ts` | on Postgres: `importMemo`, `moveIdea` and `registerExperiment` |
+| `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18) |
+| `mutations.ts` | plants one defect at a time and checks that the tests catch it |
+
+```sh
+pnpm --filter @theoffice/control-research test       # tsc, the power port against the script, the memo format, the ranking
+DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-research test:db
+DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts
+```
+
+Each function that applies a limit takes a `ResearchPolicy`. The caller passes `experiments` (`max_false_fail_bps`,
+`max_false_pass_bps`), `loop.wip` (`screen`, `model`, `test`, `live_pilots`) and
+`loop.owner_minutes_per_idea_per_month` from Config's operating policy,
+[`spec/policy/operating.launch.json`](../../../spec/policy/operating.launch.json). Never pass
+`policy_version.document`: it holds only treasury keys.
+
+## The memo format
+
+An R-01 memo is `research/<name>.md`. The prose is for people. The importer reads only the memo block: the fenced
+block outside any other fence whose info string's first word is `research-memo`, as CommonMark tags it, such as
+` ```research-memo ` or ` ~~~research-memo `. It holds one JSON object with the fields the [operating loop](../../../docs/spec/14-operating-loop.md#research-starts-before-the-platform)
+lists. `fixtures/data-digest.md` is a complete example. Every field below is required, and a memo missing one is
+refused with the field's path.
+
+- **One block.** A file with two memo blocks is refused (`two_memo_blocks`), whatever their fences. A block inside
+  another fence, such as an example inside ` ~~~ ` or a longer backtick fence, is not read. A fence is CommonMark's:
+  three or more backticks or tildes indented at most three spaces, closed by a line of the same character at least
+  as long, or else by the end of the file. So a memo block left open runs to the end of the file and is read, as
+  CommonMark renders it.
+- **No fence the importer cannot place.** The importer does not track list items, and a list item changes where
+  CommonMark opens and ends a fence. So a file is refused (`ambiguous_fence`) when:
+  - the memo block opens indented one to three spaces. It may sit in a list item's fence, where CommonMark renders
+    it as plain code. A memo block opens at indent 0, where a line ends any list item.
+  - a fence opens indented one to three spaces and a later non-blank line, before it closes, is indented less. A list
+    item that holds the fence ends at that line, and the fence with it. A blank line holds only spaces and tabs.
+  - the first word of a fence's info string holds a `\` or an `&`. CommonMark decodes escapes and character
+    references there, so ` ```research&#45;memo ` is a memo block too.
+  - the file starts with a byte order mark and then a fence. cmark, which GitHub uses, drops the mark, and
+    commonmark.js keeps it as text, so only one of them opens the fence. Otherwise the importer drops the mark.
+- **No raw HTML.** HTML can hide part of the memo when it renders, and the hidden part would still be imported. So a
+  file is refused (`raw_html`) when any line outside the memo block meets one of CommonMark's HTML block start
+  conditions, types 1 to 7, comments included: a line indented at most three spaces that opens with `<!--`, `<?`,
+  `<!` and a letter, `<![CDATA[`, `<script`, `<pre`, `<style` or `<textarea`, a block tag such as `<div`, or a
+  complete tag alone on its line. That holds whatever the paragraph around it, and inside example fences too, since
+  a fence in a list item ends with the item: a memo cannot show HTML even in an example. Inline HTML after text and
+  autolinks such as `<https://...>` are fine.
+- **At most 256 kB, and a block of at most 64 kB.** A file over 256 kB is refused before it is read, so no memo holds
+  control's event loop, and a longer block before it is parsed. Both are `memo_too_large`, and both count bytes.
+- **LF, CRLF or CR.** Each ends a line, as in CommonMark. The memo's digest is of the file as given.
+- **Stored as given.** Postgres's jsonb refuses a NUL and a lone surrogate, so a text field below is at most 2,000
+  characters with neither (`invalid_field`). The block nests at most 32 levels, the memo object being the first, and
+  any other string or key in it with either is refused too (`not_json`). So is a number past a double's range, such
+  as `1e400`, which JSON reads as Infinity and jsonb would store as null.
+
+| Field | Holds |
+|---|---|
+| `memo` | the format version, `1` |
+| `buyer`, `substitute`, `purchase_trigger`, `channel`, `delivery` | text |
+| `launch_constraints.passes`, `launch_constraints.notes` | the [charter](../../../docs/spec/01-charter.md) check: true or false, and why |
+| `operability.<line>` | `{"answer": "yes" or "no", "evidence": "..."}` for each line of the [agent-operability test](../../../docs/spec/10-research-and-ventures.md#the-agent-operability-test): `recurring_operations`, `no_person`, `partners_api`, `stack_path`, `obligations_priced`, `compliance_path` |
+| `owner_minutes_per_month` | the estimated owner touches, in minutes |
+| `model.good_cac_cents`, `model.bad_cac_cents` | the metric's good and bad values from the model stage. Other model numbers may sit beside them. |
+| `test.hypothesis`, `test.refund_policy` | text |
+| `test.metric` | a metric with a power function: `paid_acquisition` |
+| `test.spend_ceiling_cents`, `test.pass_at_least`, `test.window_days` | the spend ceiling, the pass rule's paid orders, the window |
+| `test.false_fail`, `test.false_pass` | the rates as `node spec/research/power.ts` prints them, such as `9.7%` |
+
+The importer refuses a test past the largest design, more than 10,000 sales needed or expected
+(`design_out_of_range`). It computes both rates again and refuses a memo whose typed rates differ (`rate_mismatch`).
+A memo with a "no" on any operability line, or a failed launch-constraint check, is filed archived with that reason.
+Any other memo files an idea in Screen, within Screen's work-in-progress limit. `importMemo` takes the file's path and
+its text. A path that is not text, longer than 200 characters, or not one file directly in `research/` is refused
+before it is matched (`invalid_field`, on `source`), and text that is not a string is refused (`markdown`). A memo is keyed by its path: importing the same file
+again changes nothing and returns the same records, and a changed file at an imported path is refused
+(`memo_changed`), since its forecast is archived.
+
+## Rules and where each is enforced
+
+| Rule | Enforced by |
+|---|---|
+| The error rates come from code (G-41) | `registerExperiment` computes both from the idea's model-stage values. A registration that names a rate is refused (`rate_supplied`), as is a metric with no power function. It computes them before it takes the chain heads, so no other write waits on the sum, and refuses the registration (`memo_changed`) if the idea's facts differ once it holds the idea. |
+| A design needs and expects at most 10,000 sales | `parseRegistration` refuses a pass rule above 10,000 sales, and `registerExperiment` a spend ceiling that expects more than 10,000 at the idea's better acquisition cost, both as `design_out_of_range`. `parseMemo` refuses either in a memo. The sum takes one step per sale needed, and `node spec/research/power.ts --check` checks it against exact sums up to this size. |
+| A rate above `experiments.max_false_fail_bps` or `max_false_pass_bps` is refused | `registerExperiment`, with the limits from the operating policy it is given |
+| Every registered experiment has its forecast (G-41) | `registerExperiment` inserts both in one transaction, and a deferred constraint trigger refuses the commit otherwise |
+| The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
+| An idea's experiment runs under its entity's one research business | `registerExperiment` finds or opens it, and the database allows one per entity and keeps its state at `incubating`. See [the research business](#the-research-business). |
+| Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), an id the treasury already holds for an experiment with no registration is refused (`experiment_id_taken`), and so is a changed memo. |
+| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment: `moveIdea` refuses a move to anything but Model or archived (`invalid_field`). An archive needs a reason (`reason_required`), and a null reason is none. A reason that is blank, not text, longer than 2,000 characters, or holds a NUL or a lone surrogate is refused (`invalid_field`), as memo text is. A reason, and the import's archive reason, is kept to its first 500 characters, counted by code point so that a cut never splits a surrogate pair. Screen and Model hold at most their `loop.wip` limit of ideas. Test holds at most `loop.wip.test` experiments registered for ideas in Test, checked on every registration. Nothing records a result yet, so an experiment counts until its idea leaves Test. |
+| The forecast archive is the Controller's | control archives each forecast on the Controller's behalf in the transaction that files it: a memo's at import, an experiment's at registration, each option's when the CEO files the capital memo. Each row names the role that made it. Grading uses a subject's earliest forecast. |
+| The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again inside its own transaction, after it takes the chain heads, and refuses a ranking without holding cash, one out of the computed order, compared subject by subject and in length, and one that cites any treasury review but the latest |
+
+## The research business
+
+An experiment's row and its loss-cap ceiling each need a business, and an idea has none until Incubate creates the
+venture's. So an experiment registered for an idea runs under its entity's research business: one `business` row per
+entity, with `research` set.
+
+- **Found or created.** `registerExperiment` looks it up by entity. At the entity's first registration it opens it in
+  the same transaction, named `Research`, and appends `research.business_opened`. A unique index allows one per entity.
+- **Who creates it.** Only `control`, inside a registration. No role names a business in a registration or creates
+  the research business: a registration with a `business` field is refused (`unknown_field`).
+- **Not a venture.** A check keeps its state at `incubating`, and no lifecycle moves it. The capital memo leaves it out
+  of the ventures, the live-pilot count and the options.
+- **No treasury rule changes.** The research and pilot envelopes still pay for tests, and each experiment's loss cap is
+  its own `experiment_loss` ceiling on this business, set through the treasury's `within` like any other ceiling.
+
+## The capital memo
+
+`draftCapitalMemo` reads the latest `treasury.reviewed` event and its age, the treasury's state through its read-only
+snapshot (cleared cash, the reserve, committed cash, free cash, the limit basis and the envelopes), each venture's
+contribution to date from the ledger's postings to accounts 4000 to 5400, and the incubating ventures. It reads
+all of them in one read-only `repeatable read` transaction, so they agree with each other, and writes nothing.
+
+The options are an array of at most 100, and the CEO's ranking an array of at most one subject more than the options:
+anything else is refused (`invalid_option`) before the filing takes the chain heads. Each option names its subject once, and a second option for the same subject is refused
+(`invalid_option`). An option holds only its fields: an unknown key at any level is refused (`invalid_option`, naming
+its path), and control rebuilds each option from the fields it checked, so the memo holds nothing else. A subject is
+an idea in Pitch or an `operating` venture, since expansion is a tranche release on an `operating` venture
+([venture lifecycle](../../../docs/spec/03-domain-model.md#venture-lifecycle)). An unknown subject is refused
+(`unknown_subject`), an idea in any other stage (`not_in_pitch`), and a venture in any other state (`not_current`), in
+the draft and again in the filing.
+It ranks the options by expected incremental cash per dollar committed: the probability-weighted low, base and high
+cases over the commitment, compared as exact integers. Holding cash commits nothing and expects nothing, so an option
+ranks above it only when it expects to add cash, and a tie goes to holding cash. Options that tie with each other rank
+by subject. Then, keeping the order, it marks an
+option whose commitment, added to the unmarked options above it, exceeds free cash (`exceeds_free_cash`), and a new
+venture past `loop.wip.live_pilots` (`live_pilot_limit`). `fileCapitalMemo` appends the computed memo as `capital.memo`
+and archives each option's cases as a forecast.

@@ -269,4 +269,4 @@ Screening ideas spends no cash. Until the `runner` exists, the owner runs the re
 - estimated owner touches per month
 - the model-stage numbers and the cheapest disproving test, with its `spec/research/power.ts` error rates
 
-Build plan PR-15 imports these files. The first pilot can then be chosen by the time the rehearsal passes, not after.
+Build plan PR-15 imports these files, in the format its [README](../../packages/control/research/README.md#the-memo-format) gives: a `research-memo` block with these fields, and no raw HTML. The first pilot can then be chosen by the time the rehearsal passes, not after.

@@ -146,6 +146,8 @@ grant select on table fan_out_limit to office_control;
 grant select on table followup to office_console;
 grant select, insert on table followup to office_control;
 grant select on table followup to office_runner;
+grant select on table forecast to office_console;
+grant select, insert on table forecast to office_control;
 grant select on table hold to office_console;
 grant select, insert, update (released_at, released_by) on table hold to office_control;
 grant select on table hold to office_executor;
@@ -153,6 +155,8 @@ grant select on table hold to office_runner;
 grant select on table holdback to office_audit;
 grant select on table holdback to office_console;
 grant select, insert on table holdback to office_control;
+grant select on table idea to office_console;
+grant select, insert, update (stage, archived_reason) on table idea to office_control;
 grant select on table improvement_item to office_console;
 grant select, insert on table improvement_item to office_control;
 grant select on table improvement_item to office_runner;
@@ -312,6 +316,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('audit.verified', 'office_audit', false, false),
 	('backfill.truncated', 'office_executor', false, false),
 	('capability.issued', 'office_control', false, true),
+	('capital.memo', 'office_control', false, false),
 	('card.limit_recorded', 'office_control', false, false),
 	('case.decided', 'office_control', false, false),
 	('case.opened', 'office_control', false, false),
@@ -337,14 +342,18 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('deposit.cleared', 'office_control', true, false),
 	('effect.unexplained', 'office_audit', false, false),
 	('envelope.moved', 'office_control', true, false),
+	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),
 	('financing.recorded', 'office_control', true, false),
 	('followup.acted', 'office_control', false, false),
 	('followup.closed', 'office_control', false, false),
 	('followup.escalated', 'office_control', false, false),
 	('followup.opened', 'office_control', false, false),
+	('forecast.archived', 'office_control', false, false),
 	('hold.placed', 'office_control', false, false),
 	('hold.released', 'office_control', false, false),
+	('idea.filed', 'office_control', false, false),
+	('idea.moved', 'office_control', false, false),
 	('improvement.decided', 'office_control', false, false),
 	('improvement.proposed', 'office_control', false, false),
 	('journal.posted', 'office_control', true, false),
@@ -375,6 +384,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('provisioning.step_failed', 'office_control', false, false),
 	('release.deployed', 'office_executor', false, false),
 	('release.rolled_back', 'office_executor', false, false),
+	('research.business_opened', 'office_control', false, false),
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),
 	('reservation.settled', 'office_control', true, false),
