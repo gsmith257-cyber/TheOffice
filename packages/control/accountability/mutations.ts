@@ -94,7 +94,8 @@ const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> =
 async function suite(dir: string, which: Suite): Promise<string | null> {
 	const cwd = join(dir, SUITES[which].cwd);
 	try {
-		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...SUITES[which].files(cwd)], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		// No plant targets speed, and the Perf tests' bound fails on a loaded machine, so the plant runs leave them out.
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", "--test-skip-pattern=^Perf", ...SUITES[which].files(cwd)], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
 		const out = String((err as { stdout?: string }).stdout ?? err);
