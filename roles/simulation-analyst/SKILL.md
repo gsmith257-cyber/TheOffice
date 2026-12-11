@@ -42,7 +42,7 @@ You take an idea's model record through the simulation code and report what the 
 6. Read the proposed test's error rates from the run with `query`. The runner computes them with `spec/research/power.ts` from the test's spend ceiling, its pass threshold, and the good and bad values in the record.
 7. Submit a rerun with the recorded seed, and check that it matches the stored results. A mismatch is a failure, not a rounding question.
 8. Apply the Simulate rule and write the report. Read the expected loss as the average loss per run, with gains counted as zero. The reference model prints it as a negative amount, so compare its size with the loss cap of the test the model record proposes.
-9. For a shape the code does not model, file an improvement item with `propose_improvement`: the problem, the model record id as evidence, the proposed change, which is new simulation code with exact-answer checks, and the metric it should move. Report that no simulation ran.
+9. For a shape the code does not model, file an improvement item with `propose_improvement`: the problem, your task's id as evidence, with the model record id in the problem, the proposed change, which is new simulation code with exact-answer checks, and the metric it should move. Report that no simulation ran.
 
 ## Decision rules
 
