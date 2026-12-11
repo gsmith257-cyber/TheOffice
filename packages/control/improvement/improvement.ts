@@ -91,7 +91,8 @@ export async function file(c: pg.ClientBase, f: Filing): Promise<{ item: string;
 }
 
 // The watchdog's alerts as items, in the pass's own transaction: one item per problem a raised alert reports, and every
-// alert of the pass a signal of it.
+// alert of the pass a signal of it. Only newly raised alerts arrive here, so a raise is its key at the pass's time: an
+// alert that clears and is raised again is a second signal.
 export async function fileAlerts(c: pg.ClientBase, entity: string, alerts: readonly Alert[], at: string): Promise<void> {
 	const byKey = new Map<string, Alert[]>();
 	for (const a of alerts) {
@@ -110,7 +111,7 @@ export async function fileAlerts(c: pg.ClientBase, entity: string, alerts: reado
 			problem: `The watchdog raised a ${first.check} alert: ${first.subject}`,
 			evidence: { check: first.check, alerts: group.slice(0, 20).map((a) => a.key) },
 			proposed_change: alertChange(first.check),
-			signals: group.map((a) => ({ ref: a.key, usage_bps: 0 })),
+			signals: group.map((a) => ({ ref: `${a.key}@${at}`, usage_bps: 0 })),
 			event: { check: first.check },
 			at,
 		});

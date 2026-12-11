@@ -33,7 +33,7 @@ item has no key, so each proposal is its own item.
 
 | Source | Filed by | Key | Usage on its signal |
 |---|---|---|---|
-| `watchdog_alert` | `fileAlerts`, at the end of the watchdog pass in `loop/store.ts`, one item per check, subject and business | `watchdog/<check and subject>/<business>` | 0 |
+| `watchdog_alert` | `fileAlerts`, at the end of the watchdog pass in `loop/store.ts`, one item per check, subject and business. Each raise of an alert is a signal, so an alert that clears and is raised again adds one. | `watchdog/<check and subject>/<business>` | 0 |
 | `rejected_result` | `judgeRun` and `acceptByPerson` in `tasks/tasks.ts` | `rejected/<task type>/<business>` | the rejected run's plan usage; 0 for a person's rejection |
 | `incident` | `ladder` applying an incident | `incident/<task type>/<business>` | 0 |
 | `ladder_l2` | a task type entering L2 | `ladder_l2/<task type>/<business>` | the task type's usage on the rung |

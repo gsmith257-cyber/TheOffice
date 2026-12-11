@@ -153,9 +153,27 @@ test("Unit: one open item per problem: a repeat alert adds a signal to it, and a
 		],
 	);
 	const refs = (await s.admin.query("select ref from improvement_signal where item = $1 order by at, ref", [got[0].id])).rows.map((r) => r.ref);
-	assert.deepEqual(refs, [`tasks/${first}`, `tasks/${second}`]);
-	assert.deepEqual((await s.admin.query("select ref from improvement_signal where item = $1", [got[1].id])).rows, [{ ref: `tasks/${elsewhere}` }]);
+	assert.deepEqual(refs, [`tasks/${first}@${at(NOW - H)}`, `tasks/${second}@${at(NOW)}`]);
+	assert.deepEqual((await s.admin.query("select ref from improvement_signal where item = $1", [got[1].id])).rows, [{ ref: `tasks/${elsewhere}@${at(NOW)}` }]);
 	assert.equal((await events(w, "improvement.proposed")).length, 2);
+});
+
+test("an alert that clears and is raised again adds a signal to its open item for each raise", async () => {
+	const w = await world();
+	const late = await w.task(NOW - H);
+	const state = (await s.admin.query("select state from task where id = $1", [late])).rows[0].state;
+	await w.l.watch(at(NOW - H / 2));
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [late]);
+	assert.deepEqual((await w.l.watch(at(NOW - H / 4))).cleared, [`tasks/${late}`]);
+	await s.admin.query("update task set state = $2 where id = $1", [late, state]);
+	assert.deepEqual(
+		(await w.l.watch(at(NOW))).raised.map((a) => a.key),
+		[`tasks/${late}`],
+	);
+	assert.deepEqual(
+		(await items(w)).map((i) => [i.source_key, i.signals]),
+		[[`watchdog/tasks/${w.biz}`, 2]],
+	);
 });
 
 test("the weekly review assigns at most the policy's number, once per planned time, and a later review takes the next items", async () => {

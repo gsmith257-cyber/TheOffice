@@ -51,6 +51,8 @@ const all: Mutation[] = [
 	{ name: "Source: a person's rejection files no item", file: TASKS, from: "if (!x.accepted) await file(c, rejection(", to: "if (false) await file(c, rejection(", suite: "tasks" },
 	{ name: "Source: an incident files no item", file: TASKS, from: '\t\t\tif (e.kind === "incident")\n\t\t\t\tawait file(c, {', to: '\t\t\tif (false)\n\t\t\t\tawait file(c, {', suite: "tasks" },
 	{ name: "Source: the third adhoc repeat returns no item", file: TASKS, from: "if (r.filed) improvement = r.item;", to: "", suite: "tasks" },
+	// Fix round 1 (f1): one plant per fixed finding.
+	{ name: "F1: an alert raised again after it cleared adds no signal", file: IMP, from: "ref: `${a.key}@${at}`", to: "ref: a.key" },
 ];
 
 function copy(): string {
