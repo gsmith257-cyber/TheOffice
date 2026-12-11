@@ -44,5 +44,5 @@
 - `control`'s side of a verdict: the watchdog's `audit` check alerts the owner on an open break, and alerts the Controller and the owner and places a treasury hold on an open `effect.unexplained` (`packages/control/loop/`). Still missing: the `audit` hold on `audit.chain_broken` and the Controller's P0 task ([domain model](../../docs/spec/03-domain-model.md)).
 - The window read of each launch connector's effects feed, in the executor, which holds the provider keys.
 - The cited-reader check: no table records which transcripts a case, an audit or a challenge cites, so `readTranscript` takes the caller's answer.
-- The runner still uses its local store; the deploy wires `blobTranscripts(azureStore(...))` in its place.
+- The runner still uses its local store, and the console's `transcripts` port reads a file store in its test harness; the deploy wires `blobTranscripts(azureStore(...))` and `readTranscript` over it in their place. The console's Audit page ([`packages/console/audit/`](../console/audit/audit.ts)) shows each chain's head, last segment and last verdict, and every open `effect.unexplained`.
 - The archive of each monthly close package to the accounting container.

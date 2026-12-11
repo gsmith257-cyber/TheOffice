@@ -14,6 +14,7 @@ import { taskTypeRows } from "./tasktypes.ts";
 import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
 import { boardOf, portfolioRows } from "./board/board.ts";
 import { officeFeed } from "./office/read.ts";
+import { auditView } from "./audit/audit.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -232,6 +233,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		ventures: (at: Instant, policy: AtRiskPolicy) => portfolioRows(pool, entity, at, policy),
 		board: (business: string, at: Instant, policy: AtRiskPolicy) => boardOf(pool, entity, business, at, policy),
 		office,
+		audit: () => auditView(pool, entity),
 	};
 }
 

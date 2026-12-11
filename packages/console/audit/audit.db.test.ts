@@ -1,0 +1,83 @@
+// The console's audit and transcript views (build plan PR-09c, Result): the console shows each chain's head, its last
+// segment and its last verification, and every open effect.unexplained. A transcript read records transcript.viewed
+// before the text shows, and a read the owner gave no reason for, or of a run with no stored transcript, shows nothing.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/audit/audit.db.test.ts
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { type FeedSource, reconcile } from "../../audit/reconcile.ts";
+import { fileStore } from "../../audit/store.ts";
+import { verifyAll, writeSegments } from "../../audit/trail.ts";
+import { blobTranscripts } from "../../audit/transcripts.ts";
+import { newId } from "../../core/ids.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { client, type Harness, harness } from "../harness.ts";
+
+let w: Harness;
+let job: pg.Pool;
+let dir: string;
+before(async () => {
+	w = await harness("audit");
+	const u = new URL(w.s.url);
+	u.username = "office_audit";
+	job = new pg.Pool({ connectionString: u.toString(), max: 2 });
+	job.on("error", () => {});
+	dir = mkdtempSync(join(tmpdir(), "console-audit-job-"));
+});
+after(async () => {
+	await job.end();
+	rmSync(dir, { recursive: true, force: true });
+	await w.close();
+});
+
+const viewed = async () => (await w.s.admin.query("select payload from event where type = 'transcript.viewed' order by seq")).rows.map((r) => r.payload);
+
+test("Result: the console shows each chain's head, last segment and last verification, and every open effect.unexplained", async () => {
+	const ctx = { db: job, store: fileStore(dir, { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 }), entity: w.entity };
+	const c = client(w.base);
+	assert.equal((await c.signIn()).status, 200);
+	let page = (await c.get("/audit")).html;
+	assert.match(page, /<h1>Audit<\/h1>/);
+	assert.match(page, /Not verified yet/, "before the job runs, the view says so");
+	await writeSegments(ctx);
+	await verifyAll(ctx);
+	const feed: FeedSource = { connector: "processor", read: async () => ({ connector: "processor", effects: [{ connector: "processor", provider: "stripe", kind: "charge", ref: "ch_console_a", at: new Date().toISOString(), amount_cents: 900 }] }) };
+	await reconcile(ctx, [feed], new Date(Date.now() - 86_400_000), new Date());
+	const head = (await w.s.admin.query("select seq, hash from event where chain = 'accounting' order by seq desc limit 1")).rows[0];
+	const segment = (await w.s.admin.query("select payload from event where type = 'audit.segment_written' and payload ->> 'chain' = 'accounting' order by seq desc limit 1")).rows[0].payload;
+	page = (await c.get("/audit")).html;
+	assert.match(page, new RegExp(`seq ${head.seq} <code class="hash">${String(head.hash).slice(0, 16)}</code>`), "the accounting chain's head");
+	assert.match(page, new RegExp(`seq ${segment.from_seq} to ${segment.to_seq},`), "its last segment");
+	assert.equal((page.match(/<span class="pill ok">Verified<\/span>/g) ?? []).length, 2, "each chain's last verification");
+	assert.match(page, /<code>stripe:ch_console_a<\/code><\/th><td>processor<\/td><td>charge<\/td>/, "the open unexplained effect");
+});
+
+test("a transcript read from the console records transcript.viewed first, and a refused read shows and records nothing", async () => {
+	const run = newId("agent_run");
+	const other = newId("agent_run");
+	const writer = await blobTranscripts(w.transcriptStore).open(run);
+	await writer.write(`{"type":"result","note":"<script>x</script>"}\n`);
+	await writer.finish();
+	const c = client(w.base);
+	await c.signIn();
+	const before = (await viewed()).length;
+	const noReason = await c.post("/audit/transcript", { run, reason: "  " });
+	assert.doesNotMatch(noReason.html, /&lt;script&gt;x/, "no reason, no text");
+	assert.match(noReason.html, /Control refused: no reason/);
+	const missing = await c.post("/audit/transcript", { run: other, reason: "check" });
+	assert.match(missing.html, /Control refused: not stored/);
+	const forged = await c.post("/audit/transcript", { run: "../../etc/passwd", reason: "check" });
+	assert.match(forged.html, /Control refused: not stored/);
+	assert.equal((await viewed()).length, before, "a refused read records nothing");
+	const r = await c.post("/audit/transcript", { run, reason: "review the run" });
+	assert.equal(r.status, 200);
+	assert.match(r.html, /&lt;script&gt;x&lt;\/script&gt;/, "the text shows, escaped");
+	const last = (await viewed()).at(-1);
+	assert.equal(last.run, run);
+	assert.equal(last.reason, "review the run");
+	assert.equal(last.title, "owner");
+	assert.ok(last.session?.oid, "the event names the owner's console session");
+	assert.doesNotMatch((await c.get("/audit")).html, /&lt;script&gt;x/, "the audit view never shows a transcript's text");
+});

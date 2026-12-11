@@ -96,7 +96,8 @@ export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Dat
 
 // Who may read a transcript (G-73): the owner any, the independent reviewer and Compliance only one their own audit,
 // challenge or case cites. No other reader.
-export type Reader = { role: string; title: "owner" | "independent_reviewer" | "compliance" | string };
+// session: the owner's console session, which an owner command's event names (docs/spec/17-audit-and-transcripts.md).
+export type Reader = { role: string; title: "owner" | "independent_reviewer" | "compliance" | string; session?: object };
 export const mayRead = (reader: Reader, cited: boolean) => reader.title === "owner" || ((reader.title === "independent_reviewer" || reader.title === "compliance") && cited);
 
 // Read a transcript for `reader`, as control does. It records `transcript.viewed` with the reader and the reason, and
@@ -111,13 +112,14 @@ export async function readTranscript(
 	cited = false,
 ): Promise<{ ok: true; text: string } | { ok: false; reason: "not_permitted" | "no_reason" | "not_stored" }> {
 	if (!mayRead(reader, cited)) return { ok: false, reason: "not_permitted" };
+	if (!RUN.test(run)) return { ok: false, reason: "not_stored" };
 	if (!reason.trim()) return { ok: false, reason: "no_reason" };
 	const body = await store.get("runs", transcriptName(run));
 	if (!body) return { ok: false, reason: "not_stored" };
 	await control.query("select append_event($1, 'transcript.viewed', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, $4)", [
 		newId("event"),
 		entity,
-		JSON.stringify({ run, reader: reader.role, title: reader.title, reason: reason.trim() }),
+		JSON.stringify({ run, reader: reader.role, title: reader.title, reason: reason.trim(), ...(reader.session ? { session: reader.session } : {}) }),
 		reader.role,
 	]);
 	return { ok: true, text: body.toString("utf8") };

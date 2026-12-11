@@ -3,9 +3,13 @@
 // reading as office_console, and a fake Entra tenant. DATABASE_URL names a superuser, as in the other packages'
 // database tests. The console listens on localhost, the passkey's relying party.
 import { generateKeyPairSync } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileStore, retentionOf } from "../audit/store.ts";
+import { readTranscript } from "../audit/transcripts.ts";
 import pg from "pg";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
@@ -94,6 +98,9 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	}
 
 	const idp = await fakeEntra(OWNER);
+	// The transcript store, a write-once fake under the policy's retention, which the owner reads through control.
+	const transcriptDir = mkdtempSync(join(tmpdir(), `console-${tag}-`));
+	const transcriptStore = fileStore(transcriptDir, retentionOf(operating.audit));
 	const server = consoleServer({
 		entity,
 		owner: role.owner,
@@ -104,6 +111,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		secureCookies: false,
 		operating,
 		now,
+		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, title: "owner", session: by }, run, reason) },
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));
 
@@ -159,6 +167,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		submit,
 		submitOnce,
 		purchase,
+		transcriptStore,
 		// What the console's browser code puts in the signature field: the passkey's assertion over the body.
 		signBody: (body: string, over?: Over) => authenticator.sign(body, over),
 		async close() {
@@ -167,6 +176,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 			await idp.close();
 			await close(consolePool);
 			await s.drop();
+			rmSync(transcriptDir, { recursive: true, force: true });
 		},
 	};
 }
