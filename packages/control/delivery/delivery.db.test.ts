@@ -59,6 +59,14 @@ function ok<T>(r: T | { ok: false; reason: string; message: string }): T {
 	return r as T;
 }
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+// Paid orders the processor reported, a minute apart and ending before a time: the records a reading is computed from.
+let charges = 0;
+async function sales(business: string, connector: string, n: number, before: string): Promise<void> {
+	for (let i = 1; i <= n; i++) {
+		const id = ++charges;
+		await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.succeeded', $5, 4900, $6)", [connector, `evt_d${id}`, w.entity, business, `ch_d${id}`, new Date(Date.parse(before) - i * 60_000).toISOString()]);
+	}
+}
 // The SQLSTATE a statement fails with, or "ok".
 async function sql(q: pg.Pool, text: string, values: unknown[] = []): Promise<string> {
 	try {
@@ -100,7 +108,7 @@ test("G-44: only a metric of the registry is registered or read, and a name the 
 	assert.equal(reason(await d.registerMetric({ name: "paying_customers" })), "unregistered_metric");
 	// A row by a name the registry lacks, as the by-name registerMetric once wrote, takes no reading.
 	await s.admin.query("insert into metric (name, description) values ('paying_customers', 'by name')");
-	assert.equal(reason(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 1, as_of: "2026-01-20T00:00:00.000Z" })), "unregistered_metric");
+	assert.equal(reason(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", as_of: "2026-01-20T00:00:00.000Z" })), "unregistered_metric");
 	assert.equal((await s.admin.query("select count(*)::int as n from metric_reading where metric = 'paying_customers'")).rows[0].n, 0);
 	assert.equal((await s.admin.query("select description from metric where name = 'venture.orders'")).rows[0].description, metricNamed("venture.orders")!.definition);
 });
@@ -149,11 +157,13 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	ok(await d.approve({ entity: w.entity, objective: o.objective, by: w.director, at: "2026-01-02T00:00:00.000Z" }));
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-01-20T00:00:00.000Z" })), "before_deadline");
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
-	// A reading older than accountability.kr_data_max_age_days before the deadline decides nothing, even one that meets
-	// the target. Only control checks the age: the database checks the verdict, not the data's age (16).
-	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", value: 45, as_of: "2026-01-20T00:00:00.000Z" }));
+	// A reading older than accountability.kr_data_max_age_days before the deadline decides nothing. Only control checks
+	// the age: the database checks the verdict, not the data's age (16). control computes each reading from the
+	// registry's records, here 30 paid orders before 15 January, and takes no value from its caller (G-44).
+	await sales(w.a, w.con, 30, "2026-01-15T00:00:00.000Z");
+	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-01-20T00:00:00.000Z" }));
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
-	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", value: 30, as_of: "2026-01-31T00:00:00.000Z" }));
+	assert.deepEqual(ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-01-31T00:00:00.000Z" })), { ok: true, value: 30 });
 	// A reading's business belongs to its entity, by direct SQL too (v1's probe F).
 	assert.equal(await sql(s.control, "insert into metric_reading (metric, entity, business, value, as_of) values ('venture.orders', $1, $2, 1, now())", [w.other, w.a]), "23503");
 	// The metric misses the target, so neither control's role nor anyone else's update makes it achieved.
@@ -170,18 +180,20 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	ok(await d.approve({ entity: w.entity, objective: b.objective, by: w.ceo, at: "2026-01-02T00:00:00.000Z" }));
 	// Key results are set while the objective is a draft: an active one takes no more, by direct SQL either.
 	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), b.objective]), "23514");
-	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "venture.orders", value: 41, as_of: "2026-01-30T00:00:00.000Z" }));
+	await sales(w.b, w.conB, 41, "2026-01-25T00:00:00.000Z");
+	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "venture.orders", as_of: "2026-01-30T00:00:00.000Z" }));
 	assert.equal(await sql(s.control, "update objective set state = 'missed', decided_at = now() where id = $1", [b.objective]), "23514");
 	assert.deepEqual(ok(await d.decide({ entity: w.entity, objective: b.objective, at: "2026-02-01T00:00:00.000Z" })), { ok: true, state: "achieved" });
-	// A falling target is met at or below it: refunds from 300 bps to 100 are achieved at 90.
+	// A falling target is met at or below it: refunds from 300 bps to 100 are achieved at 0, with none of its 41 orders refunded.
 	const fall = ok(await d.propose(venture({ by: w.gmB, business: w.b, statement: "Cut refunds to 1%", key_results: [kr({ metric: "venture.refund_rate_bps", baseline: 300, target: 100 })] })));
 	ok(await d.approve({ entity: w.entity, objective: fall.objective, by: w.ceo, at: "2026-01-02T00:00:00.000Z" }));
-	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "venture.refund_rate_bps", value: 90, as_of: "2026-01-30T00:00:00.000Z" }));
+	assert.deepEqual(ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "venture.refund_rate_bps", as_of: "2026-01-30T00:00:00.000Z" })), { ok: true, value: 0 });
 	assert.deepEqual(ok(await d.decide({ entity: w.entity, objective: fall.objective, at: "2026-02-01T00:00:00.000Z" })), { ok: true, state: "achieved" });
 	// Its reading already meets the target, so only the deadline refuses a decision, through control and in the database.
 	const future = ok(await d.propose(venture({ deadline: "2099-01-01T00:00:00.000Z", key_results: [kr({ deadline: "2099-01-01T00:00:00.000Z" })] })));
 	ok(await d.approve({ entity: w.entity, objective: future.objective, by: w.director, at: "2026-01-02T00:00:00.000Z" }));
-	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", value: 99, as_of: "2026-02-15T00:00:00.000Z" }));
+	await sales(w.a, w.con, 10, "2026-02-10T00:00:00.000Z");
+	assert.deepEqual(ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-02-15T00:00:00.000Z" })), { ok: true, value: 40 });
 	assert.equal((await s.admin.query("select objective_verdict($1) as v", [future.objective])).rows[0].v, "achieved");
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: future.objective, at: "2026-02-16T00:00:00.000Z" })), "before_deadline");
 	assert.equal(await sql(s.control, "update objective set state = 'achieved', decided_at = now() where id = $1", [future.objective]), "23514");
