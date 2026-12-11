@@ -204,6 +204,96 @@ test("G-43: each close record refuses from its record, and a record nobody keeps
 	assert.deepEqual(await v.move(close), { ok: true, from: "winding_down", to: "commercially_closed" });
 });
 
+test("G-43: an open holdback of either kind refuses financially_closed, and a released one does not", async () => {
+	for (const kind of ["refund", "dispute"] as const) {
+		const biz = await venture("commercially_closed");
+		const con = await connector(biz, "revoked");
+		await sale(con, biz, ago(200));
+		const obligation = newId("obligation");
+		await s.admin.query("insert into obligation (id, entity, business, kind, amount_cents) values ($1, $2, $3, 'holdback', 4900)", [obligation, w.entity, biz]);
+		await s.admin.query("insert into holdback (obligation, connector, sale, kind, releases_at) values ($1, $2, $3, $4, now() + interval '30 days')", [obligation, con, `evt_s${charge}`, kind]);
+		const close = { entity: w.entity, business: biz, event: "financially_closed", by: roles.controller!, verifiedBy: roles.compliance!, at: ago(0) } as const;
+		assert.deepEqual(await v.move(close), { ok: false, reason: "holdback_open" }, kind);
+		await s.admin.query("update obligation set closed_at = now() where id = $1", [obligation]);
+		assert.deepEqual(await v.move(close), { ok: true, from: "commercially_closed", to: "financially_closed" }, kind);
+	}
+});
+
+test("G-42, G-43: the database refuses a forged move outside the table, to a state its row does not name, under a hold, or into winding_down without the CEO's approval", async () => {
+	// A row and a state change as office_control, past control, rolled back: the error, or ok.
+	const forge = async (business: BusinessId, row: [string, string, string, RoleId, RoleId | null, ActionRequestId | null], to = row[2]) => {
+		const c = await s.control.connect();
+		try {
+			await c.query("begin");
+			await c.query("insert into venture_transition (business, from_state, event, to_state, decided_by, verified_by, request, at) values ($1, $2, $3, $4, $5, $6, $7, now())", [business, ...row]);
+			return await c.query("update business set state = $2 where id = $1", [business, to]).then(() => "ok", (e: Error) => e.message);
+		} finally {
+			await c.query("rollback");
+			c.release();
+		}
+	};
+	const incubating = await venture("incubating");
+	assert.match(await forge(incubating, ["incubating", "recovered", "operating", roles.ceo!, null, null]), /no transition recovered from incubating to operating/);
+	assert.match(await forge(incubating, ["incubating", "launched", "operating", roles.ceo!, roles.controller!, null], "turnaround"), /only with its transition record/);
+	const watched = await venture("watch");
+	const hold = newId("hold");
+	await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'business', $2, 'compliance', 'compliance')", [hold, watched]);
+	try {
+		assert.match(await forge(watched, ["watch", "recovered", "operating", roles.ceo!, null, null]), /a hold stops every move but winding_down/);
+		assert.match(await forge(watched, ["watch", "no_testable_cause", "winding_down", roles.ceo!, null, await windDown(watched, "venture.wind_down", "pending_approval")]), /needs the CEO's approved venture\.wind_down/);
+		assert.equal(await forge(watched, ["watch", "no_testable_cause", "winding_down", roles.ceo!, null, await windDown(watched)]), "ok");
+	} finally {
+		await s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, roles.compliance]);
+	}
+	assert.deepEqual([await state(incubating), await state(watched)], ["incubating", "watch"]);
+});
+
+test("G-42: under a hold, evaluate records the watch verdict and moves nothing", async () => {
+	const biz = await venture("operating");
+	const con = await connector(biz);
+	for (let i = 0; i < 40; i++) await sale(con, biz, ago(69 - i / 2), i < 10);
+	await synced(ago(0.07));
+	const hold = newId("hold");
+	await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'business', $2, 'compliance', 'compliance')", [hold, biz]);
+	try {
+		assert.deepEqual(await v.evaluate({ entity: w.entity, business: biz, at: ago(0) }), { ok: true, verdict: { verdict: "watch", reason: "refund_rate" }, moved: false });
+	} finally {
+		await s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, roles.compliance]);
+	}
+	assert.equal(await state(biz), "operating");
+	assert.deepEqual((await s.admin.query("select verdict from venture_evaluation where business = $1", [biz])).rows, [{ verdict: "watch" }]);
+});
+
+test("G-42: the payment feed is the entity's own last completed backfill", async () => {
+	const biz = await venture("operating");
+	await sale(await connector(biz), biz, ago(5));
+	const at = new Date(NOW + 10 * DAY_MS).toISOString();
+	const hoursBefore = (h: number) => new Date(Date.parse(at) - h * 3_600_000).toISOString();
+	const other = newId("legal_entity");
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	const run = (entity: string, state: "completed" | "missed", when: string) =>
+		s.admin.query("insert into cycle_run (id, loop, planned_at, entity, deadline, started_at, state, output, reason, recorded_at) values ($1, 'processor.backfill', $2, $3, $2, $2, $4, $5, $6, $2)", [newId("cycle_run"), when, entity, state, state === "completed" ? {} : null, state === "missed" ? "fixture" : null]);
+	// The entity's last completed backfill is two days old. An hour ago its backfill was missed, and another entity's
+	// completed: neither makes this entity's feed fresh.
+	await run(w.entity, "completed", hoursBefore(48));
+	await run(w.entity, "missed", hoursBefore(1));
+	await run(other, "completed", hoursBefore(1));
+	assert.deepEqual(await v.evaluate({ entity: w.entity, business: biz, at }), { ok: true, verdict: { verdict: "data_incident", reason: "stale_feed" }, moved: false });
+});
+
+test("03: a watch venture's director moves it back to operating once the first sampled window since watch is in band", async () => {
+	const biz = await venture("watch");
+	const dir = await director(biz);
+	const con = await connector(biz);
+	// control moved it to watch 40 days ago, and it has had 30 orders since, none refunded and no S1.
+	await s.admin.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows) values ($1, $2, 'watch', 'contribution', '[]')", [biz, ago(40)]);
+	await s.admin.query("insert into venture_transition (business, from_state, event, to_state, evaluated_at, at) values ($1, 'operating', 'watch_triggered', 'watch', $2, $2)", [biz, ago(40)]);
+	for (let i = 0; i < 30; i++) await sale(con, biz, ago(39 - i / 2));
+	// The window closes 30 days after the move: before then nothing is back in band.
+	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "recovered", by: dir, at: ago(11) }), { ok: false, reason: "out_of_band" });
+	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "recovered", by: dir, at: ago(0) }), { ok: true, from: "watch", to: "operating" });
+});
+
 test("03: a wind-down needs the CEO's approved venture.wind_down, and a hold stops every move but winding down", async () => {
 	const biz = await venture("watch");
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "no_testable_cause", by: roles.ceo!, at: ago(0) }), { ok: false, reason: "no_wind_down" });
@@ -235,8 +325,10 @@ test("04: a venture's director is the director whose pool holds it, and the CEO 
 test("03: the GM moves a venture to operating and to commercially_closed, and its director verifies", async () => {
 	const biz = await venture("incubating");
 	const [dir, manager] = [await director(biz), await gm(biz)];
-	await sale(await connector(biz, "revoked"), biz, ago(2));
 	const step = (event: "launched" | "commercially_closed", by: RoleId, verifiedBy?: RoleId) => v.move({ entity: w.entity, business: biz, event, by, ...(verifiedBy ? { verifiedBy } : {}), at: ago(1) });
+	// No paid order yet, so no launch.
+	assert.deepEqual(await step("launched", manager, dir), { ok: false, reason: "no_paid_order" });
+	await sale(await connector(biz, "revoked"), biz, ago(2));
 	for (const event of ["launched", "commercially_closed"] as const) {
 		// The GM without its director's verification, and the director as the decider, are refused.
 		assert.deepEqual(await step(event, manager), { ok: false, reason: "not_decider" });
@@ -290,6 +382,14 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	// Without a record of unrelated paying customers, the proposal is refused.
 	const bare = ventures({ pool: s.control, policy });
 	assert.ok(((await bare.ownerCapital({ entity: w.entity, business: biz, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("record_missing"));
+	// A compliance case not yet decided is an open issue, referred or not.
+	const issue = async () => ((await v.ownerCapital({ entity: w.entity, business: biz, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("open_issue");
+	assert.equal(await issue(), false);
+	const kase = newId("compliance_case");
+	await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, 'referred')", [kase, biz]);
+	assert.equal(await issue(), true);
+	await s.admin.query("update compliance_case set state = 'decided' where id = $1", [kase]);
+	assert.equal(await issue(), false);
 });
 
 test("G-44: the data dictionary fills the metric table, and a snapshot stores each registered metric's reading", async () => {

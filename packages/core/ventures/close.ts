@@ -9,9 +9,12 @@ export type CloseRecords = {
 	live_campaigns: number | null;
 	live_subscriptions: number | null;
 	customers_without_notice: number | null;
-	// financially_closed adds: dispute windows passed, refunds settled, books reconciled, credentials revoked.
+	// financially_closed adds: dispute windows passed, final payouts received, refunds settled, books reconciled,
+	// credentials revoked.
 	last_sale_at: string | null;
 	dispute_days: number;
+	// The processor's open holdbacks on the venture's sales, of every kind: refund and dispute.
+	open_holdbacks: number;
 	open_refunds: number;
 	open_suspense: number;
 	live_connectors: number;
@@ -34,6 +37,7 @@ export function closeProblems(to: "commercially_closed" | "financially_closed", 
 	live(r.customers_without_notice, "notice_missing");
 	if (to === "financially_closed") {
 		if (disputeWindowOpen(r.last_sale_at, r.dispute_days, at)) out.push("dispute_window_open");
+		live(r.open_holdbacks, "holdback_open");
 		live(r.open_refunds, "refund_open");
 		live(r.open_suspense, "suspense_open");
 		live(r.live_connectors, "live_connector");

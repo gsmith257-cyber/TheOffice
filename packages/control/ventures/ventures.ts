@@ -132,9 +132,8 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 			last_sale_at: lastSale ? iso(lastSale) : null,
 			// G-14 keeps the policy's dispute_days at least the processor manifest's window.
 			dispute_days: policyDays ?? Number.POSITIVE_INFINITY,
-			open_refunds:
-				(await count(c, "select count(*) as n from holdback h join obligation o on o.id = h.obligation join processor_event s on s.connector = h.connector and s.id = h.sale where s.business = $1 and h.kind = 'refund' and o.closed_at is null", [business])) +
-				(await count(c, `select count(*) as n from action_request q join task k on k.id = q.task where k.business = $1 and q.action ->> 'kind' = 'refund' and q.state in ${OPEN_REQUEST}`, [business])),
+			open_holdbacks: await count(c, "select count(*) as n from holdback h join obligation o on o.id = h.obligation join processor_event s on s.connector = h.connector and s.id = h.sale where s.business = $1 and o.closed_at is null", [business]),
+			open_refunds: await count(c, `select count(*) as n from action_request q join task k on k.id = q.task where k.business = $1 and q.action ->> 'kind' = 'refund' and q.state in ${OPEN_REQUEST}`, [business]),
 			open_suspense: await openSuspense(c, entity),
 			live_connectors: await count(c, "select count(*) as n from connector where business = $1 and state <> 'revoked'", [business]),
 		};

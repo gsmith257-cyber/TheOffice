@@ -54,7 +54,7 @@ test("03: the GM decides launched and commercially_closed, and the director veri
 	}
 });
 
-const clean: CloseRecords = { live_checkouts: 0, live_campaigns: 0, live_subscriptions: 0, customers_without_notice: 0, last_sale_at: daysBefore(200), dispute_days: 120, open_refunds: 0, open_suspense: 0, live_connectors: 0 };
+const clean: CloseRecords = { live_checkouts: 0, live_campaigns: 0, live_subscriptions: 0, customers_without_notice: 0, last_sale_at: daysBefore(200), dispute_days: 120, open_holdbacks: 0, open_refunds: 0, open_suspense: 0, live_connectors: 0 };
 
 test("G-43: closing with a sale 119 days old is refused with dispute_window_open, and 120 days passes", () => {
 	assert.deepEqual(closeProblems("financially_closed", { ...clean, last_sale_at: daysBefore(119) }, NOW), ["dispute_window_open"]);
@@ -68,7 +68,7 @@ test("G-43: each close record refuses with its own reason, and a record nobody k
 	assert.deepEqual(closeProblems("commercially_closed", { ...clean, live_checkouts: 1, live_campaigns: 2, live_subscriptions: 1, customers_without_notice: 3 }, NOW), ["live_checkout", "live_campaign", "live_subscription", "notice_missing"]);
 	assert.deepEqual(closeProblems("commercially_closed", { ...clean, live_subscriptions: null }, NOW), ["record_missing"]);
 	assert.deepEqual(closeProblems("commercially_closed", { ...clean, open_refunds: 1, open_suspense: 1, live_connectors: 1 }, NOW), []);
-	assert.deepEqual(closeProblems("financially_closed", { ...clean, open_refunds: 1, open_suspense: 1, live_connectors: 1 }, NOW), ["refund_open", "suspense_open", "live_connector"]);
+	assert.deepEqual(closeProblems("financially_closed", { ...clean, open_holdbacks: 1, open_refunds: 1, open_suspense: 1, live_connectors: 1 }, NOW), ["holdback_open", "refund_open", "suspense_open", "live_connector"]);
 	assert.deepEqual(closeProblems("financially_closed", { ...clean, live_checkouts: 1 }, NOW), ["live_checkout"]);
 });
 

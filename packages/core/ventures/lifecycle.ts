@@ -86,7 +86,7 @@ export type MoveRefusal =
 	| "no_recovery"
 	| "exit_not_met"
 	| CloseProblem;
-export type CloseProblem = "live_checkout" | "live_campaign" | "live_subscription" | "notice_missing" | "dispute_window_open" | "refund_open" | "suspense_open" | "live_connector";
+export type CloseProblem = "live_checkout" | "live_campaign" | "live_subscription" | "notice_missing" | "dispute_window_open" | "holdback_open" | "refund_open" | "suspense_open" | "live_connector";
 
 export const rowOf = (from: VentureState, event: VentureEvent): VentureRow | undefined => ROWS.find((r) => r.from === from && r.event === event);
 
