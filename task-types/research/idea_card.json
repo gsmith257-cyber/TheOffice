@@ -1,0 +1,70 @@
+{
+	"name": "research.idea_card",
+	"role": "worker",
+	"skill": "creative",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P3",
+	"budget": { "calls": 40, "tokens": 200000, "usage_bps": 40 },
+	"tools": ["query", "report", "propose_claim", "consult"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"lens": { "type": "string", "maxLength": 200, "pattern": "\\S", "description": "the creative's one lens", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["lens"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "research.idea_cards",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"cards": {
+					"type": "array",
+					"maxItems": 10,
+					"description": "each idea card filed; control files each one, merging a card with an open idea's buyer and problem into it",
+					"items": {
+						"type": "object",
+						"properties": {
+							"buyer": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "who pays, named specifically enough to find", "x-data-class": "business_internal", "x-money": false },
+							"problem": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what the buyer has to get done or wants to stop", "x-data-class": "business_internal", "x-money": false },
+							"offer": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what the agents would sell and deliver", "x-data-class": "business_internal", "x-money": false },
+							"why_now": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what changed, with inference marked", "x-data-class": "business_internal", "x-money": false },
+							"evidence": {
+								"type": "array",
+								"maxItems": 20,
+								"description": "the evidence ids behind the demand signal, at least one",
+								"items": { "type": "string", "maxLength": 100, "pattern": "^[A-Za-z0-9_.:/-]+$", "x-data-class": "business_internal", "x-money": false }
+							},
+							"lens": { "type": "string", "maxLength": 200, "pattern": "\\S", "description": "the lens the card came from: the creative's, or the pattern for a pattern analyst", "x-data-class": "business_internal", "x-money": false }
+						},
+						"required": ["buyer", "problem", "offer", "why_now", "evidence", "lens"],
+						"additionalProperties": false
+					}
+				},
+				"dropped": {
+					"type": "array",
+					"maxItems": 20,
+					"description": "ideas dropped, each with the constraint it broke",
+					"items": {
+						"type": "object",
+						"properties": {
+							"idea": { "type": "string", "maxLength": 500, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+							"constraint": { "type": "string", "maxLength": 500, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false }
+						},
+						"required": ["idea", "constraint"],
+						"additionalProperties": false
+					}
+				}
+			},
+			"required": ["cards", "dropped"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "research/idea_card.eval.json",
+	"playbook": "research/idea_card.md"
+}

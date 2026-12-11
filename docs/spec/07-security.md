@@ -6,7 +6,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs, transcripts, and the plan usage ledger: plan account and plan usage rows. It submits action requests to `control`. |
+| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs, transcripts, and the plan usage ledger: plan account and plan usage rows, and each simulation run's result. It submits action requests to `control`. |
 | `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key, and the unsubscribe key that checks the link in each outbound message (G-50) and a new contact's confirmation link (G-23) | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business, and the unsubscribe key, which signs each outbound message's unsubscribe link and, through a key derived from it with HKDF, a new contact's confirmation link | receipts, external transactions from provider answers and feeds, inbound mail with its delta cursors and subscriptions, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
 | `console` | `control` only | the owner's session | nothing directly |
@@ -70,7 +70,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `payment_details` | `control`, from the owner when the vendor's account is created, and under an owner-approved `vendor.update_payment_details` decision | nobody. A change is a new row, usable 72 hours after its approval. |
 | `owner_decision_record` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new version. |
 | `connector` | `control` | `control`, only `state`, through the connector lifecycle |
-| `experiment` | `control`, when the test is registered | nobody. Its hypothesis and thresholds are fixed. |
+| `experiment` | `control`, when the test is registered | `control`, only `graded_by`, `observed`, `passed` and `graded_at`, once, when the independent reviewer grades its raw results. Its hypothesis and thresholds are fixed. |
 | `evaluation` | `control` | nobody |
 | `owner_exception` | `control` | `control`, only `cleared_at` |
 | `cycle_run` | `control` | nobody |
@@ -110,7 +110,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `staffing_input` | `control`, when the Controller answers a staffing consult with the numbers of the request's `StaffingFacts` snapshot, which a trigger compares | nobody |
 | `metric` | `control`, until PR-15b's metric registry fills it | nobody |
 | `metric_reading` | `control` | nobody. A correction is a later reading. |
-| `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
+| `idea` | `control`, when a research memo is imported or an idea card files it | `control`, only `stage`, `archived_reason` and `owner_minutes_override`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) and when the CEO overrides its owner-time estimate |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
 | `followup_action` | `control`, when the follow-up's holder or the role above records a typed action | nobody |
@@ -125,6 +125,12 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `chain_checkpoint` | `purge_general_events()`, for the audit job, in the transaction that deletes the general events at or below it | nobody. A trigger refuses an insert from anywhere else, and every update or delete, even for the table's owner. |
 | `transcript_citation` | `control`, when a compliance case or a challenge cites an agent run. Foreign keys tie each row to its case, or to its challenge and challenger. | nobody |
 | `provisioning_step` | `control`, with its plan | `control`, only `state`, `change_plan`, `owner_exception`, `action_request`, `subscription`, `reason`, `teardown` and `removal_plan`, as the step runs through its path and comes down at wind-down |
+| `idea_card` | `control`, when a creative or a pattern analyst files an idea card, merged or not. The Research lead files none. | nobody |
+| `pattern_card` | `control`, when a pattern analyst files one with its full not-copied list | nobody |
+| `evidence_pack` | `control`, when a market researcher files one | nobody |
+| `model_record` | `control`, when a quant analyst files one | nobody. A new record names the one it replaces. |
+| `simulation_run` | `control`, when a simulation analyst submits a run | `runner`, only `state`, `code_version`, `inputs`, `result`, `cpu_ms`, `failure` and `finished_at`, once, when the run ends. A trigger refuses any change to a finished run. |
+| `simulation_report` | `control`, when a simulation analyst files the report, with the Simulate rule's result and the test's error rates that `control` computes | nobody |
 
 ## Untrusted input
 

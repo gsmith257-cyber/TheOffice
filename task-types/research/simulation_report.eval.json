@@ -1,0 +1,23 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a report on the task's idea and model, with a rerun and sensitivity runs",
+			"input": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001" },
+			"output": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001", "base_run": "sim_01JF6Q3M8V0000000000000001", "rerun": "sim_01JF6Q3M8V0000000000000002", "sensitivity": ["sim_01JF6Q3M8V0000000000000003", "sim_01JF6Q3M8V0000000000000004"], "most_sensitive": "cac_cents", "notes": "the acquisition cost's high case flips the Simulate rule" },
+			"accepted": true
+		},
+		{
+			"name": "a report on another model record than the task names",
+			"input": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001" },
+			"output": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000009", "base_run": "sim_01JF6Q3M8V0000000000000001", "rerun": "sim_01JF6Q3M8V0000000000000002", "sensitivity": [], "most_sensitive": "cac_cents", "notes": "ran the older record" },
+			"accepted": false
+		},
+		{
+			"name": "a rerun that names the base run itself proves nothing",
+			"input": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001" },
+			"output": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001", "base_run": "sim_01JF6Q3M8V0000000000000001", "rerun": "sim_01JF6Q3M8V0000000000000001", "sensitivity": [], "most_sensitive": "cac_cents", "notes": "same run twice" },
+			"accepted": false
+		}
+	]
+}

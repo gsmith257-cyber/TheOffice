@@ -340,13 +340,17 @@ const registration = { experiment: "exp_01JF0000000000000000000000", idea: "idea
 
 test("a registration that types a rate or names a business is refused, and so is one with a field missing or a metric with no power function", () => {
 	assert.equal(parseRegistration(registration).ok, true);
+	// The hypothesis, metric, pass rule, spend ceiling, window and refund policy come from the model record's test, so a
+	// registration may leave them out.
+	const { hypothesis: _h, metric: _m, pass_at_least: _p, spend_ceiling_cents: _s, window_days: _w, refund_policy: _r, ...bare } = registration;
+	assert.deepEqual(parseRegistration(bare), { ok: true, value: bare });
 	assert.deepEqual(parseRegistration({ ...registration, false_pass_bps: 0 }), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
 	assert.deepEqual(parseRegistration({ ...registration, rates: {} }), { ok: false, reason: "rate_supplied", field: "rates" });
 	assert.deepEqual(parseRegistration({ ...registration, good_cac_cents: 1 }), { ok: false, reason: "unknown_field", field: "good_cac_cents" });
 	// control picks the research business, so a registration cannot route an experiment's loss to a venture's books.
 	assert.deepEqual(parseRegistration({ ...registration, business: "biz_01JF0000000000000000000000" }), { ok: false, reason: "unknown_field", field: "business" });
-	const { hypothesis: _, ...missing } = registration;
-	assert.deepEqual(parseRegistration(missing), { ok: false, reason: "missing_field", field: "hypothesis" });
+	const { idea: _, ...missing } = registration;
+	assert.deepEqual(parseRegistration(missing), { ok: false, reason: "missing_field", field: "idea" });
 	assert.deepEqual(parseRegistration({ ...registration, metric: "conversion_rate" }), { ok: false, reason: "no_power_function", field: "metric" });
 	// Its text is stored as given, so a lone surrogate or a NUL is refused.
 	for (const bad of ["\ud83d", "\u0000"]) assert.deepEqual(parseRegistration({ ...registration, hypothesis: `h ${bad}` }), { ok: false, reason: "invalid_field", field: "hypothesis" });

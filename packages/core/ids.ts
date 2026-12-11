@@ -41,6 +41,12 @@ export const ID_PREFIXES = {
 	evt: "event",
 	idea: "idea",
 	fct: "forecast",
+	card: "idea_card",
+	pat: "pattern_card",
+	evp: "evidence_pack",
+	mdl: "model_record",
+	sim: "simulation_run",
+	srp: "simulation_report",
 } as const;
 
 export type IdPrefix = keyof typeof ID_PREFIXES;
@@ -89,6 +95,12 @@ export type AgentRunId = Id<"agent_run">;
 export type EventId = Id<"event">;
 export type IdeaId = Id<"idea">;
 export type ForecastId = Id<"forecast">;
+export type IdeaCardId = Id<"idea_card">;
+export type PatternCardId = Id<"pattern_card">;
+export type EvidencePackId = Id<"evidence_pack">;
+export type ModelRecordId = Id<"model_record">;
+export type SimulationRunId = Id<"simulation_run">;
+export type SimulationReportId = Id<"simulation_report">;
 
 const PREFIX_OF = Object.fromEntries(Object.entries(ID_PREFIXES).map(([prefix, kind]) => [kind, prefix])) as Record<IdKind, IdPrefix>;
 
