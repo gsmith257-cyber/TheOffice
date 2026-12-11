@@ -87,7 +87,7 @@ const all: Mutation[] = [
 	{ name: "any director approves a venture's objective", file: "control/delivery/delivery.ts", from: '(title === "director" && by.role !== above?.role)', to: "false", suite: "delivery" },
 	// Verifier v1's plants: each survived until fixer f2's tests (S6), or was caught already (the last two).
 	{ name: "detection reads a key result's readings from after the pass", file: CONTROL, from: "o.business and r.as_of <= $2", to: "o.business and r.as_of <= $2::timestamptz + interval '3650 days'" },
-	{ name: "the board reads a key result's readings from after its instant", file: "console/board/board.ts", from: "o.business and r.as_of <= $3", to: "o.business and r.as_of <= $3::timestamptz + interval '3650 days'", suite: "board" },
+	{ name: "the board reads a key result's readings from after its instant", file: "console/board/board.ts", from: 'latestReadingSql("k.metric", "o.entity", "o.business", "$3")', to: "latestReadingSql(\"k.metric\", \"o.entity\", \"o.business\", \"$3::timestamptz + interval '3650 days'\")", suite: "board" },
 	{ name: "a hire is released by a claim of a worker that is not active", file: CONTROL, from: "where w.request = s.id and w.state = 'active'", to: "where w.request = s.id" },
 	{ name: "a rejected hire request still holds its follow-up", file: CONTROL, from: "and coalesce(q.state, 'approved') not in ('rejected', 'expired', 'returned')", to: "" },
 	{ name: "assign ignores the worker's room", file: CONTROL, from: "if (w.open >= cfg.open_tasks_per_role)", to: "if (false)" },
