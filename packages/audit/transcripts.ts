@@ -67,12 +67,16 @@ export async function applyHolds(ctx: Ctx): Promise<{ held: string[]; released: 
 	return out;
 }
 
+// A delete the store refused, which the job prints: a hold or a retention longer than the policy's keeps the blob.
+export type PurgeRefusal = { run: string; code: Refused["code"]; message: string };
+
 // The daily purge: each transcript on day `retentionDays` or later with no hold open is deleted, and `transcript.purged`
-// records it. The record commits only if the delete succeeded, so a refused delete records nothing.
-export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Date): Promise<string[]> {
+// records it. The record commits only if the delete succeeded, so a refused delete records nothing and is returned.
+export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Date): Promise<{ purged: string[]; refused: PurgeRefusal[] }> {
 	await applyHolds(ctx);
 	const open = await openHolds(ctx.db);
 	const purged: string[] = [];
+	const refused: PurgeRefusal[] = [];
 	for (const b of await ctx.store.list("runs", "transcripts/")) {
 		const run = runOf(b.name);
 		const age = Math.floor((now.getTime() - Date.parse(b.created_at)) / 86_400_000);
@@ -87,11 +91,12 @@ export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Dat
 		} catch (e) {
 			await c.query("rollback").catch(() => {});
 			if (!(e instanceof Refused)) throw e;
+			refused.push({ run, code: e.code, message: e.message });
 		} finally {
 			c.release();
 		}
 	}
-	return purged;
+	return { purged, refused };
 }
 
 // Who reads a transcript besides the owner, who reads any (G-73): each title with the records whose citation of a run lets

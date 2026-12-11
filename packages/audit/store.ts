@@ -131,6 +131,10 @@ export const sha256 = (b: Buffer | string) => createHash("sha256").update(b).dig
 // ("Version-level WORM policies"); Set Blob Legal Hold is `PUT ?comp=legalhold` with `x-ms-legal-hold` ("Set Blob Legal
 // Hold"). `runs` lives in the transcripts account, which keeps versions, so a purge deletes the current blob and then
 // each version by its `versionid`. Only the Live step in infra/audit/README.md proves this adapter.
+// Also from Learn, read 11 December 2026: List Blobs returns `LegalHold` only when `include` names `legalhold` ("List
+// Blobs", Remarks), so every list asks for it. A delete refused by a legal hold or a retention policy is 409
+// BlobImmutableDueToLegalHold or BlobImmutableDueToPolicy ("Azure Blob Storage error codes"); a 403 is a missing role or
+// network rule ("Troubleshoot 403 errors in Azure Blob Storage"), which no retention explains, so it is an error.
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: Buffer }) => Promise<{ status: number; headers: { get(name: string): string | null }; arrayBuffer(): Promise<ArrayBuffer> }>;
 export const STORAGE_VERSION = "2025-01-05";
 
@@ -141,12 +145,18 @@ export function azureStore(f: Fetch, accounts: { audit: string; transcripts: str
 		return { status: r.status, text: async () => Buffer.from(await r.arrayBuffer()).toString("utf8"), bytes: async () => Buffer.from(await r.arrayBuffer()) };
 	};
 	const refusal = (status: number, what: string): Error =>
-		status === 409 && /LegalHold/i.test(what) ? new Refused("held", what) : status === 409 || status === 403 ? new Refused("retained", what) : status === 404 ? new Refused("missing", what) : new Error(what);
+		status === 409 && /BlobImmutableDueToLegalHold/.test(what)
+			? new Refused("held", what)
+			: status === 409 && /BlobImmutableDueToPolicy/.test(what)
+				? new Refused("retained", what)
+				: status === 404
+					? new Refused("missing", what)
+					: new Error(what);
 	const listRaw = async (c: Container, prefix: string, versions: boolean): Promise<{ name: string; created_at: string; legal_hold: boolean; version: string | null }[]> => {
 		const out = [];
 		let marker = "";
 		do {
-			const q = new URLSearchParams({ restype: "container", comp: "list", prefix, ...(versions ? { include: "versions" } : {}), ...(marker ? { marker } : {}) });
+			const q = new URLSearchParams({ restype: "container", comp: "list", prefix, include: versions ? "versions,legalhold" : "legalhold", ...(marker ? { marker } : {}) });
 			const r = await call("GET", `${base(c)}?${q}`);
 			if (r.status !== 200) throw new Error(`List Blobs ${c}: ${r.status}`);
 			const xml = await r.text();

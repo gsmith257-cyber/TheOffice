@@ -55,7 +55,11 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 				case "purge": {
 					const general = await purgeGeneral(ctx, deps.policy.general_retention_days, deps.now);
 					const runs = await purgeTranscripts(ctx, deps.policy.transcript_retention_days, deps.now);
-					return [{ type: "audit.general_purged", ...general }, ...runs.map((run) => ({ type: "transcript.purged", run }))];
+					return [
+						{ type: "audit.general_purged", ...general },
+						...runs.purged.map((run) => ({ type: "transcript.purged", run })),
+						...runs.refused.map((r) => ({ type: "transcript.purge_refused", ...r })),
+					];
 				}
 				case "close":
 					return (await closeArchives(ctx)).map((a) => ({ type: "audit.close_archived", ...a }));
