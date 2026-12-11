@@ -39,7 +39,7 @@ const all: Mutation[] = [
 	{ name: "a replayed key applies again", file: "treasury.ts", edits: [['if ((await this.c.query("select from treasury_key where entity = $1 and id = $2", [this.entity, id])).rowCount) throw new Duplicate();', ""]] },
 	{ name: "suspense events are ignored", file: "treasury.ts", edits: [["latest where type = 'suspense.opened'", "latest where false"]] },
 	{ name: "a closed obligation still counts", file: "treasury.ts", edits: [["where entity = $1 and closed_at is null", "where entity = $1"]] },
-	{ name: "a charge does not reserve the next month", file: "treasury.ts", edits: [["Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months)", "month.month"]] },
+	{ name: "a charge does not reserve the next month", file: "treasury.ts", edits: [["m <= through && !renewal", "m <= month.month && !renewal"]] },
 	{ name: "the commitment ignores the minimum term", file: "treasury.ts", edits: [["Math.max(horizon, t.min_term_months)", "horizon"]] },
 	{ name: "the approver limit is checked on the month amount", file: "treasury.ts", edits: [["commitmentCents(r.terms, horizon), r.key)", "monthly, r.key)"]] },
 	{ name: "required ceilings are not derived", file: "treasury.ts", edits: [["return !capped || required.rows.some((r) => !named.includes(r.id));", "return false;"]] },

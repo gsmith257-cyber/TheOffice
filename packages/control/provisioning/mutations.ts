@@ -32,7 +32,14 @@ const all: Mutation[] = [
 	{ name: "a charge for an active subscription opens suspense", file: "packages/control/ledger/ledger.ts", from: "s.state in ('active', 'renewal_due')\n", to: "s.state in ('active', 'renewal_due') and false\n" },
 	{ name: "a charge past a cancelled subscription's end settles", file: "packages/control/ledger/ledger.ts", from: "< s.ends_on))))`", to: "< s.ends_on + 10000))))`" },
 	{ name: "a charge for a cancelled subscription's last month opens suspense", file: "packages/control/ledger/ledger.ts", from: "or (s.state = 'cancelled' and (c.recorded_at", to: "or (false and (c.recorded_at" },
-	{ name: "a charge reserves a month past a cancelled subscription's end", file: "packages/control/treasury/treasury.ts", from: "if (await pastEnd(tx.c, r.subscription, m)) break;", to: "" },
+	{ name: "a charge reserves a month past a cancelled subscription's end", file: "packages/control/treasury/treasury.ts", from: "case when s.ends_on is null then greatest(", to: "case when true then greatest(" },
+	// A renewal keeps the whole new term reserved.
+	{ name: "a renewal reserves nothing", file: CONTROL, from: 'await reserveTerm(c, s, "renewal", s.renews_on, by, at);', to: "" },
+	{ name: "treasury keeps only the first term reserved", file: "packages/control/treasury/treasury.ts", from: "from age(coalesce(s.ends_on, s.renews_on),", to: "from age(null::date," },
+	{ name: "a late cancellation reserves nothing", file: CONTROL, from: 'if (late) await reserveTerm(c, s, "cancellation", s.renews_on, by, at);', to: "" },
+	// Unit: a cancellation after the notice deadline ends at the next term's end.
+	{ name: "a late cancellation ends at the renewal date", file: CONTROL, from: "const ends = late ? addMonths(s.renews_on, termMonths(s.min_term_months)) : s.renews_on;", to: "const ends = s.renews_on;" },
+	{ name: "a cancellation on the deadline day is late", file: CONTROL, from: "const late = given > noticeDeadline(", to: "const late = given >= noticeDeadline(" },
 	// Unit: an undecided review follows on_no_decision at the notice deadline.
 	{ name: "on_no_decision is ignored", file: SUBS, from: 'trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });', to: 'trigger: "deadline_cancel" });' },
 	{ name: "the undecided review waits a day past its deadline", file: SUBS, from: 'if (s.state === "renewal_due" && today >= deadline)', to: 'if (s.state === "renewal_due" && today > deadline)' },

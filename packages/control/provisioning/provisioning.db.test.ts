@@ -464,11 +464,11 @@ test("Unit: a cancellation after the vendor's notice deadline ends at the next t
 	assert.deepEqual(await subRow(app), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-10-03" });
 	assert.deepEqual([await openMonths(dns), await openMonths(app)], [[1], [1, 2]]);
 	// The domain's year renews on 3 August 2027 with 30 days' notice. Cancelled after its deadline, the next year is
-	// owed, so none of its months is released.
+	// owed, and treasury reserves all of it at once.
 	await freshFeed(l, dayAt("2027-07-10"));
 	ok(await l.p.cancel({ subscription: domain, by: l.role.gm, at: dayAt("2027-07-10") }));
 	assert.deepEqual(await subRow(domain), { state: "cancelled", renews_on: "2027-08-03", ends_on: "2028-08-03" });
-	assert.deepEqual(await openMonths(domain), range(1, 12));
+	assert.deepEqual(await openMonths(domain), range(1, 24));
 });
 
 test("Unit: the charge for a month that a late cancellation still owes settles, and nothing goes to suspense", async () => {
@@ -480,5 +480,58 @@ test("Unit: the charge for a month that a late cancellation still owes settles, 
 	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: dayAt("2026-08-30") }));
 	assert.deepEqual(await charge("september", "2026-09-04", "2026-09-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual(await months(sub), ["1:settled", "2:settled", "3:released", "4:released"]);
+});
+
+test("Unit: a renewal keeps the whole new term reserved, and a month treasury rejects is reserved on the next feed sync", async () => {
+	const l = await launched((p) => void (step(p, "data_plan").min_term_months = 4), 4);
+	const sub = await subOf(l, "data_plan");
+	await l.p.used({ subscription: sub, on: "2027-08-01" });
+	const charge = await cardLines(l);
+	for (const [k, m] of [["aug", "08"], ["sep", "09"], ["oct", "10"], ["nov", "11"]] as const) assert.deepEqual(await charge(k, `2026-${m}-04`, `2026-${m}-05T00:00:00.000Z`), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await openMonths(sub), [5, 6, 7]);
+	assert.ok((await runReview(l, "2026-11-19")).renewal_due.includes(sub));
+	// The GM renews on 20 November for four more months, to 3 April 2027. The feed is stale, so treasury rejects the
+	// renewed term's month 8 (3 March), and records why.
+	const before = await rejected(l, sub);
+	ok(await l.p.decide({ subscription: sub, by: l.role.gm, decision: "renew", at: dayAt("2026-11-20") }));
+	assert.deepEqual(await subRow(sub), { state: "active", renews_on: "2027-04-03", ends_on: null });
+	assert.deepEqual((await rejected(l, sub)).slice(before.length), ["8:stale_feed"]);
+	// The next import syncs the feed and reserves it.
+	assert.deepEqual(await statement(l, [], "2026-11-21T00:00:00.000Z"), { matched: 0, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await openMonths(sub), [5, 6, 7, 8]);
+});
+
+test("Unit: a year renewed with nobody deciding has its whole next year reserved", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await l.p.used({ subscription: await subOf(l, st), on: "2028-01-01" });
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	assert.deepEqual(await subRow(domain), { state: "active", renews_on: "2028-08-03", ends_on: null });
+	assert.deepEqual(await openMonths(domain), range(1, 24));
+});
+
+test("Unit: clearing suspense reserves no month from a cancelled subscription's end on", async () => {
+	const l = await launched((p) => void (step(p, "data_plan").min_term_months = 3), 3);
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	assert.deepEqual(await openMonths(sub), [1, 2, 3]);
+	// An unknown debit opens suspense, so the August charge settles month 1 and treasury rejects month 4.
+	assert.deepEqual(await statement(l, [{ key: "mystery", postedOn: "2026-08-04", amount: -1234, description: "MYSTERY SHOP 991" }], "2026-08-05T00:00:00.000Z"), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-06T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await rejected(l, sub), ["4:open_suspense", "4:open_suspense"]);
+	// The GM cancels: the three-month term ends on 3 November, the day month 4 would start.
+	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: hoursAfter(dayAt("2026-08-06"), 1) }));
+	assert.deepEqual(await subRow(sub), { state: "cancelled", renews_on: "2026-11-03", ends_on: "2026-11-03" });
+	// The Controller clears the item on the day of the last import, while the feed is fresh. The retry reserves nothing.
+	const db = await s.control.connect();
+	try {
+		const item = (await openSuspense(db, l.entity))[0]!.item;
+		await clearSuspense(db, (await ctxOf(l)) as never, item as never, "5400" as never, "2026-08-06" as never);
+	} finally {
+		db.release();
+	}
+	assert.deepEqual(await months(sub), ["1:settled", "2:open", "3:open"]);
 });
 

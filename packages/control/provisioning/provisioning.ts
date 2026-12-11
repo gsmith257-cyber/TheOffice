@@ -18,7 +18,7 @@ import type { Category } from "../../core/treasury/policy.ts";
 import type { Infra } from "../infra/infra.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
 import type { taskControl } from "../tasks/tasks.ts";
-import { monthDay, monthlyCents, treasury } from "../treasury/treasury.ts";
+import { monthDay, monthlyCents, treasury, within } from "../treasury/treasury.ts";
 
 export const REVIEW_TASK_TYPE = "procurement.subscription_review";
 const WEEK_MS = 7 * 86_400_000;
@@ -275,9 +275,15 @@ export function provisioning(cfg: Config) {
 		from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is not null`;
 	const lockSub = async (c: pg.Pool | pg.ClientBase, id: string): Promise<Sub | undefined> => (await c.query(`${SUB} and s.id = $2 for update of s`, [entity, id])).rows[0];
 
-	// A renewal decided: renew reserves nothing here, since treasury keeps max(horizon, term) months reserved as each
-	// charge posts; cancel ends the subscription at its term's end. `by` is null when the notice deadline decided, and
-	// `given` is the local day the cancellation counts as given to the vendor.
+	// The months of the term starting `from` that treasury does not hold yet, reserved now in this transaction, each keyed
+	// by the decision and the month so a retry reserves it once. They copy the subscription's latest month and its
+	// approval. A month treasury rejects records treasury.rejected, and the feed's next sync or a suspense clearing
+	// reserves it (docs/spec/05-treasury.md#recurring-costs).
+	const reserveTerm = (c: pg.ClientBase, s: Sub, decision: string, from: string, by: RoleId | null, at: Instant) => within(c, entity, by).renew(`${decision}/${from}`, at, s.id);
+
+	// A renewal decided: renew starts the next term and reserves it whole; cancel ends the subscription at its term's
+	// end. `by` is null when the notice deadline decided, and `given` is the local day the cancellation counts as given
+	// to the vendor.
 	async function decided(c: pg.ClientBase, s: Sub, decision: "renew" | "cancel", by: RoleId | null, at: Instant, given: string): Promise<void> {
 		// Undecided when by is null. Combine item: PR-12f's follow-up record joins here too.
 		const payload = { subscription: s.id, decision, by, ...(by === null ? { undecided: true } : {}) };
@@ -285,6 +291,7 @@ export function provisioning(cfg: Config) {
 			const next = addMonths(s.renews_on, termMonths(s.min_term_months));
 			await c.query("update subscription set state = 'active', renews_on = $2 where id = $1", [s.id, next]);
 			await append(c, "subscription.renewal_decided", s.business, { ...payload, renews_on: next });
+			await reserveTerm(c, s, "renewal", s.renews_on, by, at);
 		} else {
 			await append(c, "subscription.renewal_decided", s.business, payload);
 			await cancelled(c, s, by, at, given);
@@ -292,11 +299,14 @@ export function provisioning(cfg: Config) {
 	}
 
 	// A cancellation given by the notice deadline ends the term at its renewal date. One given after it is too late to
-	// stop the next term, which the vendor bills, so the subscription ends at that term's end (18, Teardown step 1).
+	// stop the next term, which the vendor bills, so the subscription ends at that term's end and treasury keeps that
+	// term reserved (18, Teardown step 1).
 	async function cancelled(c: pg.ClientBase, s: Sub, by: RoleId | null, at: Instant, given: string): Promise<void> {
-		const ends = given > noticeDeadline(s.renews_on, s.notice_days) ? addMonths(s.renews_on, termMonths(s.min_term_months)) : s.renews_on;
+		const late = given > noticeDeadline(s.renews_on, s.notice_days);
+		const ends = late ? addMonths(s.renews_on, termMonths(s.min_term_months)) : s.renews_on;
 		await c.query("update subscription set state = 'cancelled', ends_on = $2 where id = $1", [s.id, ends]);
 		await append(c, "subscription.cancelled", s.business, { subscription: s.id, ends_on: ends, by, at });
+		if (late) await reserveTerm(c, s, "cancellation", s.renews_on, by, at);
 	}
 
 	// The months past a cancelled subscription's end that treasury reserved before the cancellation (a charge after it
