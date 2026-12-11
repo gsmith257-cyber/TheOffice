@@ -113,7 +113,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
-| `chain_checkpoint` | `purge_general_events()`, for the audit job, in the transaction that deletes the general events at or below it | nobody. A trigger refuses an update or a delete, even for the table's owner. |
+| `chain_checkpoint` | `purge_general_events()`, for the audit job, in the transaction that deletes the general events at or below it | nobody. A trigger refuses an insert from anywhere else, and every update or delete, even for the table's owner. |
 | `transcript_citation` | `control`, when a compliance case or a challenge cites an agent run. Foreign keys tie each row to its case, or to its challenge and challenger. | nobody |
 
 ## Untrusted input

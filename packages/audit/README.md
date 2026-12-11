@@ -30,7 +30,8 @@
 |---|---|
 | Only `purge_general_events()` deletes events, as the table's owner, and only general events at or below the checkpoint it stores in the same transaction. `UPDATE` and `TRUNCATE` stay refused. | the database: `event_append_only` reads its caller from the call stack, and `event_purge_bounds` checks every deleted row against `chain_checkpoint` (migration 0029) |
 | A purge cuts only at the end of a written general segment whose head the event at that seq has | the database: `purge_general_events()` |
-| `verify_chains()`, which the unfreeze runs, starts each chain from its latest checkpoint | the database (0029) |
+| Only `purge_general_events()` stores a checkpoint, even for the table's owner | the database: `chain_checkpoint_append_only` reads its caller from the call stack (0029) |
+| `verify_chains()`, which the unfreeze runs, starts each chain from its latest checkpoint, and names the checkpoint when an event at or below it was never purged | the database (0029) |
 | Verification answers as the model: same reason, same seq | `verify.ts`, checked against `spec/audit/chain.ts` case for case and on 1,000 random tamperings. Against Postgres, `audit.db.test.ts` makes each case in the table. The swap is the one mapping: a table ordered by `seq` cannot hold a swapped pair, so the test swaps two events' `seq` values and expects `prev_mismatch` at 4 where the model says `seq_gap` at 4. |
 | A purge that would delete an event a foreign key cites fails whole, and the event stays | the database's foreign keys; `purge.db.test.ts` |
 | The general purge deletes nothing while the chain's latest verdict is a break at or below its cut, and prints `audit.general_purge_refused` | `purgeGeneral`; `purge.db.test.ts` |

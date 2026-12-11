@@ -50,6 +50,28 @@ test("the table's owner, outside purge_general_events(), cannot delete, update o
 	}
 });
 
+test("the table's owner cannot store a checkpoint outside purge_general_events(), and the unfreeze names the checkpoint unpurged events sit under", async () => {
+	const insert = "insert into chain_checkpoint values ('general', 5, repeat('c', 64), now())";
+	const r = await refusal(asOwner(insert));
+	assert.equal(r.code, "55000");
+	assert.match(r.message, /only purge_general_events\(\) stores a checkpoint/);
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query(insert);
+		await c.query("set local session_replication_role = origin");
+		await c.query("set local session authorization office_audit");
+		await c.query("update write_freeze set frozen = true");
+		const u = await refusal(c.query("update write_freeze set frozen = false"));
+		assert.equal(u.code, "XX001");
+		assert.match(u.message, /the general chain still holds seq 1 at or below its checkpoint at seq 5/);
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+});
+
 test("the function refuses a cut that is not a written segment's end, and cannot delete an accounting event or a general event above its checkpoint", async () => {
 	const [first] = await segmentEnds();
 	assert.ok(first);

@@ -4,8 +4,9 @@ set role office_owner;
 -- plan PR-09c).
 
 -- Where the general chain's retained log starts: the seq and head hash of the last purged segment, one row per purge.
--- The audit job writes the same checkpoint to the accounting container before it purges. Only purge_general_events()
--- inserts a row, and a trigger refuses every change, even the table owner's.
+-- The audit job writes the same checkpoint to the accounting container before it purges. A trigger refuses every
+-- insert that purge_general_events() does not make, the caller it reads from the call stack, and every change, even the
+-- table owner's.
 create table chain_checkpoint (
 	chain text not null check (chain = 'general'),
 	seq bigint not null check (seq > 0),
@@ -15,11 +16,20 @@ create table chain_checkpoint (
 );
 
 create function chain_checkpoint_is_append_only() returns trigger language plpgsql set search_path = public, pg_temp as $$
+declare
+	stack text;
 begin
+	if tg_op = 'INSERT' then
+		get diagnostics stack = pg_context;
+		if split_part(stack, E'\n', 3) ~ '^PL/pgSQL function purge_general_events\(bigint,text\) line [0-9]+ at SQL statement$' then
+			return null;
+		end if;
+		raise exception 'chain_checkpoint: only purge_general_events() stores a checkpoint' using errcode = '55000';
+	end if;
 	raise exception 'chain_checkpoint is append-only: % refused', tg_op using errcode = '55000';
 end $$;
 
-create trigger chain_checkpoint_append_only before update or delete or truncate on chain_checkpoint
+create trigger chain_checkpoint_append_only before insert or update or delete or truncate on chain_checkpoint
 for each statement execute function chain_checkpoint_is_append_only();
 
 -- UPDATE and TRUNCATE stay refused for everyone. A DELETE passes only when the statement runs as the table's owner from
@@ -95,11 +105,13 @@ begin
 	return n;
 end $$;
 
--- The unfreeze's check starts each chain from its latest checkpoint, or from seq 0 and the genesis hash.
+-- The unfreeze's check starts each chain from its latest checkpoint, or from seq 0 and the genesis hash. An event at or
+-- below the checkpoint was never purged, and the refusal names both.
 create or replace function verify_chains() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 declare
 	head public.chain_head;
 	e public.event;
+	cp bigint;
 	n bigint;
 	prev text;
 begin
@@ -109,7 +121,11 @@ begin
 			n := 0;
 			prev := repeat('0', 64);
 		end if;
+		cp := n;
 		for e in select * from public.event where chain = head.chain order by seq loop
+			if e.seq <= cp then
+				raise exception 'write_freeze: the % chain still holds seq % at or below its checkpoint at seq %', head.chain, e.seq, cp using errcode = 'XX001';
+			end if;
 			n := n + 1;
 			if e.seq <> n or e.prev_hash <> prev or e.hash <> event_hash(e) then
 				raise exception 'write_freeze: the % chain breaks at seq %', head.chain, e.seq using errcode = 'XX001';
