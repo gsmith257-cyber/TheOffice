@@ -907,7 +907,7 @@ test("canonical_json gives the text 0001's canonical_json gives, for every code 
 			return sqlstate || ' ' || sqlerrm;
 		end $f$;
 		create temp table v as
-		select jsonb_build_object(s, s, 'k', jsonb_build_array(s, c, -c, c * 1.0, true, false, null, '{}'::jsonb, '[]'::jsonb)) as v
+		select jsonb_build_object(s, s, 'k', jsonb_build_array(s, c, -c, c * 1.0, true, false, null, '{}'::jsonb, '[]'::jsonb), 'n', -c * 1.00, 'm', c, 't', c % 2 = 0, 'z', null) as v
 		from (select p / 128 as c, string_agg(chr(p), '' order by p) as s from generate_series(1, 1114111) p where p not between 55296 and 57343 group by p / 128) x
 		union all select v from jsonb_array_elements('${JSON.stringify(nested)}') v
 		union all select v::jsonb from unnest(array['0', '-0', '1.0', '1e2', '-7', '9007199254740991', '-9007199254740991', '"x"', 'true', 'null', '[]', '{}']) v;
