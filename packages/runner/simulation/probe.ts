@@ -1,8 +1,9 @@
 // A probe simulation.unit.test.ts runs in the sandbox in place of child.ts, through the same path. With `block` it
 // waits without using CPU until the runner stops it. Otherwise it tries each way out that the sandbox closes: a TCP
 // connection to a port the test listens on at the host's loopback, the Unix sockets the test listens on, a signal to a
-// process the test started, node:sqlite, a file write, a read outside this folder, a child process, and a Unix socket
-// of its own at each path given. It prints how each attempt ended, and the environment's variable names.
+// process the test started, node:sqlite, a file write, a read outside this folder, a child process, a Unix socket of
+// its own at each path given and in its own folder, and the test's sockets under /old, where pivot_root puts the host's
+// root before the sandbox's shell detaches it. It prints how each attempt ended, and the environment's variable names.
 // Arguments: the port, the sockets joined by commas, the process id, and the paths to listen at joined by commas.
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -52,6 +53,10 @@ else if (port === "alloc") {
 			tcp: await reach({ host: "127.0.0.1", port: Number(port) }),
 			unix: await each(sockets!, (path) => reach({ path })),
 			listen: await each(listens!, listen),
+			// In its working folder, which is its own folder, by a relative path: an absolute one may pass the 108 bytes a
+			// socket's path may have.
+			own: await listen("listen.sock"),
+			old: await each(sockets!, (path) => reach({ path: `/old${path}` })),
 			// Signal 0 checks that the process can be signalled, and sends nothing.
 			kill: attempt(() => process.kill(Number(pid), 0)),
 			sqlite: await import("node:sqlite").then(

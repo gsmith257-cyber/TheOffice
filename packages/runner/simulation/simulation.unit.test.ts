@@ -1,7 +1,7 @@
 // The simulation runner's code and sandbox (build plan PR-15c, gate G-65). With no holdbacks its code returns what the
 // reference model returns, to the bit, and passes the reference's own checks. Holdbacks are exact to the cent. The
-// sandbox returns what the code returns, stops a run at its CPU cap, and closes the network, Unix sockets under /tmp,
-// other processes, node:sqlite, file writes, reads outside its folder and child processes. Perf: 20,000 runs of the
+// sandbox returns what the code returns, stops a run at its CPU cap, and closes the network, Unix sockets, other
+// processes, node:sqlite, file writes, reads outside its folder and child processes. Perf: 20,000 runs of the
 // digest example in the sandbox in under 5 seconds.
 //   node --test packages/runner/simulation/simulation.unit.test.ts
 import assert from "node:assert/strict";
@@ -187,34 +187,37 @@ test("the sandbox closes the network, Unix sockets, other processes, node:sqlite
 	const unix = dirs.map(() => createServer((socket) => socket.end()));
 	await Promise.all(unix.map((u, i) => new Promise<void>((resolve) => u.listen(join(dirs[i]!, "probe.sock"), resolve))));
 	const listens = dirs.map((d) => join(d, "listen.sock"));
+	// The probe's socket in its own folder, which the sandbox binds read-only.
+	const own = fileURLToPath(new URL("listen.sock", import.meta.url));
 	const sleeper = spawn("sleep", ["60"], { stdio: "ignore" });
 	const args = [String((server.address() as { port: number }).port), dirs.map((d) => join(d, "probe.sock")).join(","), String(sleeper.pid), listens.join(",")];
 	const all = (v: string) => dirs.map(() => v);
 	try {
 		// The same probe outside the sandbox reaches each of them, so the sandbox is what closes them.
-		const child = spawn(process.execPath, [fileURLToPath(new URL("probe.ts", import.meta.url)), ...args], { stdio: ["ignore", "pipe", "ignore"] });
+		const child = spawn(process.execPath, [fileURLToPath(new URL("probe.ts", import.meta.url)), ...args], { cwd: fileURLToPath(new URL(".", import.meta.url)), stdio: ["ignore", "pipe", "ignore"] });
 		let out = "";
 		child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
 		assert.equal(await new Promise((resolve) => child.on("close", resolve)), 0);
-		const { tcp, unix: sockets, listen, kill, sqlite } = JSON.parse(out);
-		assert.deepEqual({ tcp, sockets, listen, kill, sqlite }, { tcp: "allowed", sockets: all("allowed"), listen: all("allowed"), kill: "allowed", sqlite: "allowed" });
-		assert.deepEqual(listens.filter((p) => existsSync(p)), listens);
-		for (const p of listens) rmSync(p);
-		// Inside, through the path every run takes. No socket outside the sandbox's own read-only folders is there, and
-		// nothing is writable, so no socket file is made.
+		const { tcp, unix: sockets, listen, own: mine, kill, sqlite } = JSON.parse(out);
+		assert.deepEqual({ tcp, sockets, listen, mine, kill, sqlite }, { tcp: "allowed", sockets: all("allowed"), listen: all("allowed"), mine: "allowed", kill: "allowed", sqlite: "allowed" });
+		assert.deepEqual([...listens, own].filter((p) => existsSync(p)), [...listens, own]);
+		for (const p of [...listens, own]) rmSync(p);
+		// Inside, through the path every run takes. No socket outside the sandbox's own read-only folders is there, nor
+		// under the host's old root, and nothing is writable, its own folder included, so no socket file is made.
 		const ran = await sandboxed("probe.ts", args, "", 10);
 		assert.ok(ran.ok, JSON.stringify(ran));
 		const inside = JSON.parse(ran.output);
 		assert.notEqual(inside.tcp, "allowed");
-		assert.ok(inside.listen.every((r: string) => r !== "allowed"), JSON.stringify(inside.listen));
-		assert.deepEqual(listens.filter((p) => existsSync(p)), []);
-		const closed = { unix: all("ENOENT"), kill: "ESRCH", sqlite: "ERR_UNKNOWN_BUILTIN_MODULE", write: "ERR_ACCESS_DENIED", read: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED" };
-		assert.deepEqual({ ...inside, tcp: null, listen: null }, { tcp: null, listen: null, ...closed, env: ["PATH"] });
+		assert.ok([...inside.listen, inside.own].every((r: string) => r !== "allowed"), JSON.stringify([...inside.listen, inside.own]));
+		assert.deepEqual([...listens, own].filter((p) => existsSync(p)), []);
+		const closed = { unix: all("ENOENT"), old: all("ENOENT"), kill: "ESRCH", sqlite: "ERR_UNKNOWN_BUILTIN_MODULE", write: "ERR_ACCESS_DENIED", read: "ERR_ACCESS_DENIED", spawn: "ERR_ACCESS_DENIED" };
+		assert.deepEqual({ ...inside, tcp: null, listen: null, own: null }, { tcp: null, listen: null, own: null, ...closed, env: ["PATH"] });
 	} finally {
 		sleeper.kill("SIGKILL");
 		server.close();
 		for (const u of unix) u.close();
 		for (const d of dirs) rmSync(d, { recursive: true, force: true });
+		rmSync(own, { force: true });
 		rmSync("/tmp/theoffice-sandbox-probe", { force: true });
 	}
 });
