@@ -30,8 +30,11 @@ after(() => w.close());
 // The text of each ticket column on a board page, by its heading.
 const columns = (html: string) =>
 	Object.fromEntries([...html.matchAll(/<section class="column" data-col aria-labelledby="col-(\w+)">([\s\S]*?)<\/section>/g)].map((m) => [m[1], m[2] as string]));
-// A time this many days before now; a negative count is in the future.
-const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+// A time this many days before the file's start; a negative count is in the future. One clock for the file, so a test
+// that names the same day twice gets the same instant: read twice from Date.now(), a key result's deadline could fall a
+// millisecond after its objective's and be refused as after_objective (the R10 flake).
+const NOW = Date.now();
+const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
 
 test("PR-12d Result: the owner opens a venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight", async () => {
 	const r = await c.get(`/ventures/${f.biz}`);

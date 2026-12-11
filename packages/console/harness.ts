@@ -4,7 +4,7 @@
 // database tests. The console listens on localhost, the passkey's relying party.
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createServer as listener } from "node:net";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { authority } from "../control/authority/authority.ts";
@@ -29,13 +29,14 @@ export const PLAN = { period: "month", unit_cents: 2800, min_term_months: 12, fe
 export const VENDORS = { "example-hosting": 2800, "example-storage": 2600, "example-analytics": 3100, "example-backup": 2700, "example-search": 2900 } as const;
 export type Vendor = keyof typeof VENDORS;
 
-// A port nothing listens on, so the passkey's origin is known before the console starts.
-const freePort = () =>
-	new Promise<number>((done) => {
-		const l = listener().listen(0, "127.0.0.1", () => {
-			const { port } = l.address() as AddressInfo;
-			l.close(() => done(port));
-		});
+// The console's socket listens first, on a port the kernel picks, so the passkey's origin is known before the console
+// starts. Picking a port, closing it and listening on it later let another socket's bind take it in between, and a
+// listen error in a before() hook hangs node:test with no output (the owner.db flake). A listen error now rejects.
+const listening = () =>
+	new Promise<ReturnType<typeof createServer>>((done, fail) => {
+		const l = createServer();
+		l.once("error", fail);
+		l.listen(0, "127.0.0.1", () => done(l));
 	});
 
 export async function harness(tag: string, opts: { cents?: number; now?: () => Instant; enrolled?: boolean } = {}) {
@@ -46,7 +47,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	const owner = generateKeyPairSync("ed25519");
 	const signing = generateKeyPairSync("ed25519");
 	const T0 = new Date(Date.now() - 3_600_000).toISOString() as Instant;
-	const port = await freePort();
+	const http = await listening();
+	const { port } = http.address() as AddressInfo;
 	const base = `http://localhost:${port}`;
 	const entity = newId("legal_entity") as LegalEntityId;
 	// The owner's passkey: a software authenticator here, Chromium's virtual one in the live script. The operator's
@@ -103,7 +105,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		operating,
 		now,
 	});
-	await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+	http.on("request", (req, res) => server.emit("request", req, res));
 
 	// A purchase the owner must approve: the hosting plan's renewal, $336 over its term.
 	const purchase = (over: Record<string, unknown> = {}) => ({ kind: "purchase", entity, business: biz, vendor: hosting, account: "5400", category: "tools", ceilings: [], experiment: null, terms: PLAN, expires_at: hoursAfter(new Date().toISOString() as Instant, 24 * 7), ...over });
@@ -160,8 +162,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		// What the console's browser code puts in the signature field: the passkey's assertion over the body.
 		signBody: (body: string, over?: Over) => authenticator.sign(body, over),
 		async close() {
-			await new Promise<void>((done) => server.close(() => done()));
-			server.closeAllConnections();
+			await new Promise<void>((done) => http.close(() => done()));
+			http.closeAllConnections();
 			await idp.close();
 			await close(consolePool);
 			await s.drop();
