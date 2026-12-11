@@ -40,12 +40,14 @@
 
 ## Reconciliation
 
-`reconcile.ts` explains an effect when the trail holds its whole story: an `external_transaction` of that provider and reference, the `action.executed` or `action.ambiguous` that names it, and a `provider.called` row for the same capability. Anything else records `effect.unexplained` once per provider reference. No launch connector's feed can give a day's window yet, so each answers a gap that the job prints, not an unexplained effect. `LAUNCH_GAPS` says what each lacks.
+`reconcile.ts` explains an effect when the trail holds its whole story: an `external_transaction` of that provider and reference, the `action.executed` or `action.ambiguous` that names it, and a `provider.called` row for the same capability. Anything else records `effect.unexplained` once per provider reference.
+
+The window read is the executor's, since it holds the provider keys: `readEffects(connector, since, until)` in [`packages/executor/executor.ts`](../executor/executor.ts) sends the calls the connector's adapter builds in its optional `effects` member, only on the operation the manifest names in `effects_feed`, each with its `provider.called` row first under the holds and stops. It records what the pages list in one `effects.read` event. `storedFeed` reads the latest `effects.read` whose window covers the job's, so the job makes no provider call, and a window nobody read is a gap. The fake vendor's adapter has a window read, and `executor.db.test.ts` runs it end to end. No launch connector's adapter has one yet, so each answers a gap that the job prints, not an unexplained effect. `LAUNCH_GAPS` says what each lacks.
 
 ## Left open
 
 - `control`'s side of a verdict: the watchdog's `audit` check alerts the owner on an open break, and alerts the Controller and the owner and places a treasury hold on an open `effect.unexplained` (`packages/control/loop/`). Still missing: the `audit` hold on `audit.chain_broken` and the Controller's P0 task ([domain model](../../docs/spec/03-domain-model.md)).
-- The window read of each launch connector's effects feed, in the executor, which holds the provider keys.
+- Each launch connector's `effects` window read, as `LAUNCH_GAPS` lists, and the executor's daily schedule that calls `readEffects` for each live connector, which its entry wires when it is deployed (PR-17). The job reconciles the connectors it finds an `effects.read` for, so one the executor never read is silent until then.
 - Citations: `recordCitation` is control's write, and no role tool calls it yet. A case or challenge that cites a run should call it in the transaction that records the citation, and place the transcript's legal hold there too. The independent reviewer's audit needs a record before it can cite.
 - The runner still uses its local store, and the console's `transcripts` port reads a file store in its test harness; the deploy wires `blobTranscripts(azureStore(...))` and `readTranscript` over it in their place. The console's Audit page ([`packages/console/audit/`](../console/audit/audit.ts)) shows each chain's head, last segment and last verdict, and every open `effect.unexplained`.
 - The rest of each monthly close package (bank statements, receipts and invoices, tax workpapers): its producer replaces the ledger export at `closeArchive` and writes the whole package there.

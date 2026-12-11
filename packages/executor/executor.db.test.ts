@@ -14,6 +14,7 @@ import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
+import { reconcile, storedFeed } from "../audit/reconcile.ts";
 import { type Clock, type Request, requestDigest, type Transport } from "./connector.ts";
 import { type Config, type Executor, executor } from "./executor.ts";
 import { type Chaos, FakeVendor, LANDING_SECONDS, reliable, vendorManifest, virtualClock } from "./fake.ts";
@@ -762,4 +763,32 @@ test("The owner's release by hand: after a release control allows, no purchase r
 	const r = await ex.execute(cap);
 	assert.deepEqual([reason(r), !r.ok && r.recheck], ["recheck_failed", "unknown_reservation"]);
 	assert.equal(w.purchases(fake), 0, "no purchase reaches the provider after the release");
+});
+
+test("G-71: the executor reads a window of the effects feed through the adapter, and the audit job explains the charge the trail holds and finds the two it does not", async () => {
+	const w = await world();
+	const { cap } = await w.ready();
+	const { ex, fake, clock } = await w.start();
+	assert.equal(reason(await ex.execute(cap)), "ok");
+	// Two charges the provider made that no action in the trail asked for.
+	fake.charges.push({ ref: "stray_a", amount_cents: 700, at: clock.now() }, { ref: "stray_b", amount_cents: 800, at: clock.now() });
+	const since = new Date(clock.now() - 3_600_000).toISOString() as Instant;
+	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
+	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: true, effects: 3 });
+	const pages = fake.received.filter((r) => r.path === "/v1/charges");
+	assert.equal(pages.length, 2, "three charges at two a page");
+	const called = (await s.admin.query("select count(*) as n from event where entity = $1 and type = 'provider.called' and payload ->> 'operation' = 'charges'", [w.entity])).rows[0].n;
+	assert.equal(Number(called), pages.length, "each page has its provider.called row");
+
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const audit = new pg.Pool({ connectionString: u.toString(), max: 2 });
+	try {
+		const r = await reconcile({ db: audit, entity: w.entity }, [storedFeed(audit, w.connector)], new Date(since), new Date(until));
+		assert.deepEqual([r.matched, r.unexplained.map((e) => e.ref).sort(), r.gaps], [1, ["stray_a", "stray_b"], []], "the purchase is explained, the strays are not");
+		const later = await storedFeed(audit, w.connector).read(new Date(until), new Date(Date.parse(until) + 86_400_000));
+		assert.ok("gap" in later && /has not read/.test(later.gap), "a window the executor did not read is a gap");
+	} finally {
+		await close(audit);
+	}
 });

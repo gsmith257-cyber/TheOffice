@@ -13,15 +13,34 @@ export interface FeedSource {
 	read(since: Date, until: Date): Promise<FeedRead>;
 }
 
-// What each launch connector's `effects_feed` lacks for a daily window read, checked against its manifest and
-// adapter on 11 December 2026. Until each is built, its FeedSource answers the gap.
+// What each launch connector lacks for the executor's window read (its adapter's `effects`), checked against its
+// manifest and adapter on 11 December 2026. Until each has one, its FeedSource answers the gap.
 export const LAUNCH_GAPS: Record<string, string> = {
 	processor:
 		"balance_transactions takes a payout, and the receiver reads it only for a payout Stripe reconciled, so no read lists a day's charges and refunds; a charge ties to its checkout only through metadata.order, which the checkout's provider.called row holds as a request digest, not in plain",
-	"m365-mail": "messages.delta is read for the inbox by the inbound cycle; nothing reads or stores the Sent Items folder on a schedule",
+	"m365-mail": "messages.delta is read for the inbox by the inbound cycle; sent.lookup's query names only $filter, so a window of Sent Items gets Graph's first page and no next link",
 	sendgrid: "messages.lookup has a fixed limit of 10 and the adapter sets its query to one key, so it cannot page a day's send log from Email Activity",
 };
 export const gapFeed = (connector: string): FeedSource => ({ connector, read: async () => ({ connector, gap: LAUNCH_GAPS[connector] ?? "no effects feed reader" }) });
+
+// A connector's feed as the executor read it: the latest `effects.read` of the connector whose window covers the one
+// asked for, and the effects it lists inside that window. The job makes no provider call: the executor, which holds
+// the keys, read the feed through the connector's own adapter. No covering read is a gap, never an unexplained effect.
+export const storedFeed = (db: pg.Pool, connector: string): FeedSource => ({
+	connector,
+	async read(since, until) {
+		const r = (
+			await db.query(
+				`select payload from event where type = 'effects.read' and payload ->> 'connector' = $1
+				and (payload ->> 'since')::timestamptz <= $2 and (payload ->> 'until')::timestamptz >= $3 order by seq desc limit 1`,
+				[connector, since.toISOString(), until.toISOString()],
+			)
+		).rows[0]?.payload;
+		if (!r) return { connector, gap: `the executor has not read ${connector}'s effects feed for ${since.toISOString()} to ${until.toISOString()}` };
+		const inWindow = (e: { at: string }) => Date.parse(e.at) >= since.getTime() && Date.parse(e.at) < until.getTime();
+		return { connector, effects: (r.effects as Omit<Effect, "connector" | "provider">[]).filter(inWindow).map((e) => ({ ...e, connector, provider: String(r.provider) })) };
+	},
+});
 
 const key = (e: Pick<Effect, "provider" | "ref">) => `${e.provider}:${e.ref}`;
 

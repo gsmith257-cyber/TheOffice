@@ -347,6 +347,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('delegation.signed', 'office_control', false, false),
 	('deposit.cleared', 'office_control', true, false),
 	('effect.unexplained', 'office_audit', false, false),
+	('effects.read', 'office_executor', false, false),
 	('envelope.moved', 'office_control', true, false),
 	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),

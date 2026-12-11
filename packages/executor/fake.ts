@@ -34,7 +34,7 @@ export function vendorManifest(over: Record<string, unknown> = {}): Record<strin
 		operations: {
 			purchase: { effect: "write", method: "POST", host: VENDOR_HOST, path: "/v1/purchases" },
 			lookup: { effect: "read", method: "GET", host: VENDOR_HOST, path: "/v1/purchases/{key}" },
-			charges: { effect: "read", method: "GET", host: VENDOR_HOST, path: "/v1/charges" },
+			charges: { effect: "read", method: "GET", host: VENDOR_HOST, path: "/v1/charges", query: { created_gte: null, created_lt: null, starting_after: null } },
 		},
 		data_classes: ["business_internal", "payment_reference"],
 		auth: { method: "api_key", secrets: ["vendor-api-key"], scopes: ["purchases"] },
@@ -96,6 +96,20 @@ export class FakeVendor implements Adapter, Transport {
 		return a.charge ? { provider_ref: a.charge.ref, amount_cents: a.charge.amount_cents } : null;
 	}
 
+	// The effects feed's window read: the charges made in [created_gte, created_lt), two to a page, each page after the
+	// last charge of the one before.
+	readonly effects = {
+		window: (since: string, until: string): Call => ({ operation: "charges", params: {}, query: { created_gte: since, created_lt: until }, body: null, key: null }),
+		read: (call: Call, answer: unknown) => {
+			const a = answer as { data: Charge[]; has_more: boolean };
+			const last = a.data.at(-1);
+			return {
+				effects: a.data.map((c) => ({ kind: "charge", ref: c.ref, at: new Date(c.at).toISOString(), amount_cents: c.amount_cents })),
+				next: a.has_more && last ? { ...call, query: { ...call.query, starting_after: last.ref } } : null,
+			};
+		},
+	};
+
 	chargesFor(key: string): number {
 		this.land();
 		return this.charges.filter((c) => c.ref === key).length;
@@ -126,6 +140,12 @@ export class FakeVendor implements Adapter, Transport {
 			if (fate.response === "lost") throw new NoResponse("no response from the fake vendor");
 			const ref = decodeURIComponent(url.pathname.slice("/v1/purchases/".length));
 			return { charge: this.charges.find((c) => c.ref === ref) ?? null, note: this.echo };
+		}
+		if (r.method === "GET" && url.pathname === "/v1/charges") {
+			const from = Date.parse(r.query.created_gte ?? ""), to = Date.parse(r.query.created_lt ?? "");
+			const window = this.charges.filter((c) => c.at >= from && c.at < to);
+			const start = r.query.starting_after ? window.findIndex((c) => c.ref === r.query.starting_after) + 1 : 0;
+			return { data: window.slice(start, start + 2), has_more: window.length > start + 2 };
 		}
 		throw new Error(`the fake vendor has no route ${r.method} ${r.path}`);
 	}

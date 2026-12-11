@@ -55,7 +55,13 @@ export interface Adapter {
 	// Disallowed for never leaves, however the adapter built it: SendGrid's refuses a suppression bypass flag and a body
 	// without its footer (G-50).
 	check?(r: Request, action: Action | null): void;
+	// The window read of the manifest's effects feed, for an adapter whose feed can list a time window (G-71): the first
+	// call for [since, until), on the feed's operation, and what each answer lists with the call after it, or null.
+	readonly effects?: { window(since: string, until: string): Call; read(call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } };
 }
+
+// One effect the provider's own record lists, as the audit job matches it against the trail.
+export type FeedEffect = { kind: string; ref: string; at: string; amount_cents: number | null };
 
 // One write of a runbook's plan. `restore` is the call that puts back what it changes, as the adapter read it before
 // the write, which the write's provider.called row records for the owner's resume before the write is sent. `left`: a

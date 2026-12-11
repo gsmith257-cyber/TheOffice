@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { closeArchives } from "./close.ts";
-import { gapFeed, LAUNCH_GAPS, reconcile } from "./reconcile.ts";
+import { gapFeed, LAUNCH_GAPS, reconcile, storedFeed } from "./reconcile.ts";
 import { azureStore, type BlobStore } from "./store.ts";
 import { purgeGeneral, verifyAll, writeSegments } from "./trail.ts";
 import { purgeTranscripts } from "./transcripts.ts";
@@ -43,7 +43,10 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 					return (await verifyAll(ctx)).map((v) => (v.break ? { type: "audit.chain_broken", chain: v.chain, ...v.break } : { type: "audit.verified", chain: v.chain, head_seq: v.head_seq }));
 				case "reconcile": {
 					const since = new Date(deps.now.getTime() - 2 * deps.policy.reconcile_interval_hours * 3_600_000);
-					const r = await reconcile(ctx, Object.keys(LAUNCH_GAPS).map(gapFeed), since, deps.now);
+					// Each launch connector answers what its feed lacks. Every connector the executor has read a window of is
+					// matched from those reads, and one whose reads stopped answers a gap.
+					const read = (await deps.db.query("select distinct payload ->> 'connector' as c from event where type = 'effects.read'")).rows.map((r) => storedFeed(deps.db, String(r.c)));
+					const r = await reconcile(ctx, [...Object.keys(LAUNCH_GAPS).map(gapFeed), ...read], since, deps.now);
 					return [...r.unexplained.map((e) => ({ type: "effect.unexplained", ...e })), ...r.gaps.map((g) => ({ type: "audit.feed_gap", ...g })), { type: "audit.reconciled", matched: r.matched }];
 				}
 				case "purge": {

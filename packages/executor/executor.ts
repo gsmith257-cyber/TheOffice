@@ -27,7 +27,7 @@ import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
-import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
+import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, type FeedEffect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
 export type Config = {
@@ -439,6 +439,32 @@ export function executor(cfg: Config) {
 		}
 	}
 
+	// The daily window read of a connector's effects feed (G-71), through its adapter on the operation its manifest names
+	// in `effects_feed`. Each page goes through `call`, so its provider.called row commits first under the holds and
+	// stops, as every read's does. What the pages list in [since, until) is recorded in one `effects.read` event, which
+	// the audit job matches against the trail without a provider call of its own.
+	async function readEffects(id: ConnectorId, since: Instant, until: Instant): Promise<{ ok: true; effects: number } | (Answer & { ok: false })> {
+		const conn = live.get(id);
+		const feed = conn?.adapter.effects;
+		if (!conn || !feed || !("operation" in conn.manifest.effects_feed)) return { ok: false, reason: "no_connector" };
+		const effects: FeedEffect[] = [];
+		for (let c: Call | null = feed.window(since, until); c; ) {
+			if (c.operation !== conn.manifest.effects_feed.operation) return { ok: false, reason: "disallowed" };
+			const a = await call(id, c);
+			if (!a.ok) return a;
+			const page = feed.read(c, a.answer);
+			effects.push(...page.effects.filter((e) => e.at >= since && e.at < until));
+			c = page.next;
+		}
+		await pool.query("select append_event($1, 'effects.read', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [
+			newId("event"),
+			entity,
+			conn.business,
+			{ connector: conn.id, provider: conn.provider, since, until, effects },
+		]);
+		return { ok: true, effects: effects.length };
+	}
+
 	// The same call in the two steps a connector's inbound code takes, such as the mail connector's delta rounds and
 	// subscription writes (G-70): `record` commits the call's provider.called row and checks the holds and stops, and
 	// `send` sends only a call whose record committed, once. A refused record throws Unsent with the reason, so nothing
@@ -777,7 +803,7 @@ export function executor(cfg: Config) {
 		return out;
 	}
 
-	return { load, execute, recover, call, graph };
+	return { load, execute, recover, call, graph, readEffects };
 }
 
 export type Executor = ReturnType<typeof executor>;
