@@ -98,6 +98,8 @@ export async function storageToken(env: Record<string, string | undefined> = pro
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const task = process.argv[2] as Task;
 	if (!TASKS.includes(task)) throw new Error(`usage: node packages/audit/job.ts ${TASKS.join("|")}`);
+	// The operating policy's audit section, from the file as the console and the other control jobs read their
+	// sections (G-30). A signed policy_version document holds only treasury keys, so there is no audit section to read.
 	const policy: AuditPolicy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).audit;
 	const db = new pg.Pool(poolOptions(process.env.DATABASE_URL));
 	const store = azureStore(
