@@ -27,7 +27,9 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/i
 | `improvement_close` | once, with the pull request, its merge time, and the metric's value before and after |
 
 An item is open until it has a close row, and assigned once it has an assignment row. `file` keeps one open item per
-entity and source key under an advisory lock: a repeat of an open problem adds a signal, not a second item. An agent's
+entity and source key under an advisory lock: a repeat of an open problem adds a signal, not a second item. The
+database keeps the same rule for every writer: `improvement_item_open` takes that lock on insert and refuses a second
+open item for the key with 23505. Once an item closes, the problem files a new one. An agent's
 item has no key, so each proposal is its own item.
 
 ## Sources

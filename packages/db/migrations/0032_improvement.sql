@@ -93,4 +93,21 @@ begin
 end $$;
 create trigger improvement_close_check before insert on improvement_close for each row execute function improvement_close_check();
 
+-- One open item per entity and problem key, whoever inserts it: the insert takes the advisory lock that control's file()
+-- takes on the key, and is refused while an item with the key is open. It replaces 0023's index of one item per adhoc
+-- key ever, so adhoc work that recurs after its item closed files a new item.
+drop index improvement_item_adhoc;
+create function improvement_item_open() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	if new.source_key is null then
+		return new;
+	end if;
+	perform pg_advisory_xact_lock(hashtext('theoffice improvement'), hashtext(new.entity || '/' || new.source_key));
+	if exists (select from improvement_item i where i.entity = new.entity and i.source_key = new.source_key and not exists (select from improvement_close x where x.item = i.id)) then
+		raise exception 'improvement %: % already has an open item', new.id, new.source_key using errcode = '23505';
+	end if;
+	return new;
+end $$;
+create trigger improvement_item_open before insert on improvement_item for each row execute function improvement_item_open();
+
 reset role;

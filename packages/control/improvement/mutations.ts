@@ -59,6 +59,8 @@ const all: Mutation[] = [
 	{ name: "F4: the weekly improvement review's owner is an agent", file: "control/loop/cycles.ts", from: 'deadline: { minutes: 8 * 60 }, owner: "control" },', to: 'deadline: { minutes: 8 * 60 }, owner: "platform_lead" },' },
 	{ name: "F4: the review does not read its own record", file: IMP, from: '"select from improvement_review where entity = $1 and review = $2"', to: '"select from improvement_review where false"' },
 	{ name: "F5: close takes one reading as both values", file: IMP, from: " || Date.parse(after.as_of) <= Date.parse(before.as_of)", to: "" },
+	{ name: "F6: the database takes a second open item for a problem", file: SQL, from: "\t\traise exception 'improvement %: % already has an open item'", to: "\t\treturn new;\n\t\traise exception 'improvement %: % already has an open item'" },
+	{ name: "F6: an adhoc item that closed blocks the next one", file: SQL, from: "drop index improvement_item_adhoc;", to: "" },
 ];
 
 function copy(): string {

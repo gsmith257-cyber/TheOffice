@@ -159,6 +159,36 @@ test("Unit: one open item per problem: a repeat alert adds a signal to it, and a
 	assert.equal((await events(w, "improvement.proposed")).length, 2);
 });
 
+test("the database keeps one open item per problem: a second open item with the same key is refused", async () => {
+	const w = await world();
+	await filed(w, { source: "incident", key: "incident/direct", usage: 0, t: NOW - H });
+	const insert = () =>
+		code(s.control, "insert into improvement_item (id, metric, entity, business, source, problem, evidence, proposed_change, filed_at, source_key) values ($1, 'task_type_incidents', $2, $3, 'incident', 'p', '{}', 'c', now(), 'incident/direct')", [newId("improvement_item"), w.entity, w.biz]);
+	assert.equal(await insert(), "23505");
+	assert.deepEqual(
+		(await items(w)).map((i) => i.source_key),
+		["incident/direct"],
+	);
+});
+
+test("a problem that recurs after its item closed files a new item, repeated adhoc work included", async () => {
+	const w = await world();
+	const work = "a".repeat(64);
+	const repeat = (t: number) => inTx((c) => file(c, { entity: w.entity, business: w.biz, source: "adhoc_repeat", key: `adhoc/${work}`, adhoc_key: work, problem: "The same adhoc work ran again", evidence: {}, proposed_change: "Register a task type", signals: [{ ref: `task-${t}`, usage_bps: 0 }], at: at(t) }));
+	const first = await repeat(NOW - DAY);
+	const imp = improvementControl({ pool: s.control, policy: policy() });
+	await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) });
+	for (const [value, t] of [
+		[3, NOW - 2 * DAY],
+		[1, NOW + 2 * DAY],
+	])
+		await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ('adhoc_runs', $1, $2, $3, $4)", [w.entity, w.biz, value, at(t)]);
+	assert.ok((await imp.close({ entity: w.entity, item: first.item, pull_request: "PR 81", merged_at: at(NOW + DAY), by: w.platform, at: at(NOW + 3 * DAY) })).ok);
+	const again = await repeat(NOW + 4 * DAY);
+	assert.equal(again.filed, true);
+	assert.notEqual(again.item, first.item);
+});
+
 test("an alert that clears and is raised again adds a signal to its open item for each raise", async () => {
 	const w = await world();
 	const late = await w.task(NOW - H);
