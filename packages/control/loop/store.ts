@@ -140,16 +140,20 @@ export function loop(cfg: LoopConfig) {
 		return r;
 	}
 
-	// One run end to end: started, its body, then its output. A run already recorded completed does nothing, so a second
-	// run of the same planned time calls no body. A body that throws records nothing, so the watchdog records the run
-	// missed at its deadline.
+	// One run end to end: started, its body, then its output. The run first claims its planned time with a lock held until
+	// it is recorded, so two calls for one planned time take turns, and a run already recorded completed does nothing: a
+	// second call calls no body. A body that throws records nothing and releases the claim, so a later call runs it again
+	// and the watchdog records the run missed at its deadline.
 	async function run(name: string, business: string | null, planned: Instant, body: () => Promise<unknown>, now: () => Instant): Promise<Recorded> {
-		const done = await pool.query("select from cycle_run where entity = $1 and loop = $2 and business is not distinct from $3::text and planned_at = $4 and state = 'completed'", [entity, name, business, planned]);
-		if (done.rowCount) return { ok: false, reason: "already_recorded" };
-		const started = now();
-		await start(name, business, planned, started);
-		const output = await body();
-		return complete(name, business, planned, output, now(), started);
+		return tx(pool, async (claim) => {
+			await claim.query("select pg_advisory_xact_lock(hashtext('theoffice cycle run'), hashtext($1))", [`${entity}/${name}/${business ?? "-"}/${Date.parse(planned)}`]);
+			const done = await claim.query("select from cycle_run where entity = $1 and loop = $2 and business is not distinct from $3::text and planned_at = $4 and state = 'completed'", [entity, name, business, planned]);
+			if (done.rowCount) return { ok: false, reason: "already_recorded" };
+			const started = now();
+			await start(name, business, planned, started);
+			const output = await body();
+			return complete(name, business, planned, output, now(), started);
+		});
 	}
 
 	// The daily money check (G-15): its problems are the run's output, and the pass that follows acts on them.

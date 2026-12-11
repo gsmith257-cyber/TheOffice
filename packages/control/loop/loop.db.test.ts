@@ -408,6 +408,56 @@ test("Unit: the watchdog lock is the entity's alone and lasts one pass: another 
 	}
 });
 
+// Batch 2 combine stage C: run() claims its planned run before the body, so two calls for one planned time take turns
+// and exactly one body runs (feedCycle never backfills twice); the other answers already_recorded. A body that throws
+// records nothing and keeps no claim, so the next call runs the body again.
+test("Unit: two concurrent runs of one planned time run the body once and the other answers already_recorded, and a body that throws lets the next call run it", async () => {
+	const w = await world();
+	const pool = new pg.Pool({ connectionString: controlUrl(), max: 6, options: "-c lock_timeout=10000" });
+	try {
+		const l = loop({ pool, entity: w.entity, tz: TZ, live: {}, limits: LIMITS, treasuryHold: async () => Promise.reject(new Error("no pass here")), beat: async () => undefined });
+		const planned = at(zoned("2026-12-09", "00:00", TZ));
+		const clock = at(zoned("2026-12-09", "01:00", TZ));
+		let bodies = 0;
+		let open!: () => void;
+		const gate = new Promise<void>((r) => (open = r));
+		const backfill = async () => {
+			bodies++;
+			await gate;
+			return [];
+		};
+		const until = async (done: () => boolean | Promise<boolean>) => {
+			for (let i = 0; i < 100 && !(await done()); i++) await new Promise((r) => setTimeout(r, 50));
+		};
+		const first = l.backfillProcessors(planned, clock, backfill);
+		await until(() => bodies === 1);
+		const second = l.backfillProcessors(planned, clock, backfill);
+		// The second call either waits for the first's claim or, without one, runs its own body.
+		await until(async () => bodies > 1 || (await advisoryLocks(false)) > 0);
+		const seen = bodies;
+		open();
+		const results = await Promise.all([first, second]);
+		assert.equal(seen, 1, "one body runs while the first holds the planned run");
+		assert.deepEqual(
+			results.map((r) => (r.ok ? r.state : r.reason)),
+			["completed", "already_recorded"],
+		);
+		assert.equal(bodies, 1);
+		const runs = await s.admin.query("select state from cycle_run where entity = $1 and loop = 'processor.backfill'", [w.entity]);
+		assert.deepEqual(runs.rows, [{ state: "completed" }]);
+		assert.equal((await events(w.entity, "cycle.started")).length, 1);
+		// A body that throws records nothing and releases the claim: the next call for that planned time runs.
+		const next = at(zoned("2026-12-10", "00:00", TZ));
+		const later = at(zoned("2026-12-10", "01:00", TZ));
+		await assert.rejects(l.backfillProcessors(next, later, async () => Promise.reject(new Error("stripe unreachable"))), /stripe unreachable/);
+		const retried = await l.backfillProcessors(next, later, async () => []);
+		assert.deepEqual(retried.ok && retried.state, "completed");
+		assert.equal(await advisoryLocks(true), 0, "no claim outlives its run");
+	} finally {
+		await close(pool);
+	}
+});
+
 test("Unit: late output finds its run by loop, business and planned time, counts once after invalid output, and the money alert keys its planned time in ISO form (loop rv2 probe Q9)", async () => {
 	const day = (d: string, hm: string) => at(zoned(d, hm, TZ));
 	const w = await world({ "money.invariants": day("2026-12-08", "06:00"), "reconcile.daily": day("2026-12-08", "00:00"), "self_hosted.version_check": day("2026-12-08", "00:00") });
