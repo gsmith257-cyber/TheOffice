@@ -11,7 +11,8 @@ set role office_owner;
 alter table metric drop constraint metric_name_check;
 alter table metric add constraint metric_name_check check (name ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$' and length(name) <= 64);
 
--- G-42: each evaluation of the automatic trigger, with the windows and the payment feed it read.
+-- G-42: each evaluation of the automatic trigger, with the windows and the payment feed it read. control inserts every
+-- column but `tx` (grants.json), so a move to watch can name only an evaluation its own transaction made.
 create table venture_evaluation (
 	business text not null references business,
 	evaluated_at timestamptz not null,
@@ -19,6 +20,7 @@ create table venture_evaluation (
 	reason text check (reason in ('stale_feed', 'missing_feed', 'operational_miss', 'refund_rate', 'contribution', 'unsampled_window')),
 	feed_as_of timestamptz,
 	windows jsonb not null check (jsonb_typeof(windows) = 'array'),
+	tx bigint not null default txid_current(),
 	check ((verdict = 'none') = (reason is null)),
 	check ((verdict = 'data_incident') = (reason in ('stale_feed', 'missing_feed'))),
 	primary key (business, evaluated_at)
@@ -62,6 +64,8 @@ create table venture_transition (
 	check (verified_by <> decided_by)
 );
 create index venture_transition_business on venture_transition (business, id);
+-- G-42: one evaluation moves a venture to watch once.
+create unique index venture_transition_evaluation on venture_transition (business, evaluated_at) where evaluated_at is not null;
 
 create function venture_state_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
@@ -82,7 +86,7 @@ begin
 	) then
 		raise exception 'business %: no transition % from % to % (docs/spec/03-domain-model.md#venture-lifecycle)', new.id, t.event, old.state, new.state using errcode = '23514';
 	end if;
-	if t.event = 'watch_triggered' and not exists (select from public.venture_evaluation where business = new.id and evaluated_at = t.evaluated_at and verdict = 'watch') then
+	if t.event = 'watch_triggered' and not exists (select from public.venture_evaluation where business = new.id and evaluated_at = t.evaluated_at and verdict = 'watch' and tx = t.tx) then
 		raise exception 'business %: operating moves to watch only from a watch evaluation (G-42)', new.id using errcode = '23514';
 	end if;
 	-- docs/spec/03-domain-model.md#holds: under a hold a venture can still move to winding_down, and nowhere else.

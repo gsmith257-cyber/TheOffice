@@ -284,7 +284,7 @@ grant select on table vendor_quote to office_console;
 grant select, insert on table vendor_quote to office_control;
 grant select on table vendor_quote to office_runner;
 grant select on table venture_evaluation to office_console;
-grant select, insert on table venture_evaluation to office_control;
+grant select, insert (business, evaluated_at, verdict, reason, feed_as_of, windows) on table venture_evaluation to office_control;
 grant select on table venture_recovery to office_console;
 grant select, insert on table venture_recovery to office_control;
 grant select on table venture_transition to office_console;

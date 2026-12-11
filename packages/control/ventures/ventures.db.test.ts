@@ -107,6 +107,33 @@ test("PR-15b Result: a fixture venture moves to watch only from a trigger event"
 	assert.equal(new Date(t.evaluated_at).toISOString(), ago(0));
 });
 
+test("G-42: the database moves a venture to watch only on a watch evaluation of the same transaction, and only once", async () => {
+	const biz = await venture("operating");
+	// A watch verdict of 100 days ago, from another transaction, moves nothing.
+	await s.control.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows) values ($1, $2, 'watch', 'contribution', '[]')", [biz, ago(100)]);
+	const c = await s.control.connect();
+	try {
+		await c.query("begin");
+		await c.query("insert into venture_transition (business, from_state, event, to_state, evaluated_at, at) values ($1, 'operating', 'watch_triggered', 'watch', $2, now())", [biz, ago(100)]);
+		await assert.rejects(c.query("update business set state = 'watch' where id = $1", [biz]), { code: "23514", message: /only from a watch evaluation \(G-42\)/ });
+		await c.query("rollback");
+		// A fresh one moves it once: after a forged return to operating, the same evaluation cannot move it again.
+		await c.query("begin");
+		await c.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows) values ($1, $2, 'watch', 'contribution', '[]')", [biz, ago(1)]);
+		await c.query("insert into venture_transition (business, from_state, event, to_state, evaluated_at, at) values ($1, 'operating', 'watch_triggered', 'watch', $2, now())", [biz, ago(1)]);
+		await c.query("update business set state = 'watch' where id = $1", [biz]);
+		await c.query("insert into venture_transition (business, from_state, event, to_state, decided_by, at) values ($1, 'watch', 'recovered', 'operating', $2, now())", [biz, roles.ceo]);
+		await c.query("update business set state = 'operating' where id = $1", [biz]);
+		await assert.rejects(c.query("insert into venture_transition (business, from_state, event, to_state, evaluated_at, at) values ($1, 'operating', 'watch_triggered', 'watch', $2, now())", [biz, ago(1)]), { code: "23505" });
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+	// control cannot stamp an evaluation's transaction itself.
+	await assert.rejects(s.control.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows, tx) values ($1, $2, 'none', null, '[]', txid_current())", [biz, ago(3)]), { code: "42501" });
+	assert.equal(await state(biz), "operating");
+});
+
 test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and no transition", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
