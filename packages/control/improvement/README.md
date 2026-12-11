@@ -77,6 +77,8 @@ after the assignment.
 
 ## Not yet
 
-- No record holds failed tasks, escalations judged unnecessary or published lessons, so they file nothing.
+- Failed runs file nothing yet. The runner records them, as `agent_run.finished` with outcome `failed`, and cannot
+  write the backlog, so filing them waits for a reader in `control`. No code writes `task.failed` yet.
+- No record holds escalations judged unnecessary or published lessons, so they file nothing.
 - Nothing calls `close` yet: the console or a tool wires it once pull requests are linked to items.
 - Evidence takes task, run and event ids only. Other records, such as a model record, are cited in the problem's text.
