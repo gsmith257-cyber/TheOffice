@@ -189,7 +189,8 @@ A follow-up closes only through a typed action. A comment alone closes nothing.
 | replan | split the work into new tasks with owners and deadlines, or cancel what is no longer needed, with a reason |
 | extend | move the deadline once, by no more than its original length. A second extension needs the role above. |
 | recovery plan | for an objective at risk: the cause, the actions with owners and dates, and a new forecast. The role above must accept it. |
-| escalate | hand the work up with the reason the role cannot fix it |
+| accept | the role above accepts a recovery plan, named by its action number. An unaccepted plan holds off nothing. |
+| escalate | the holder hands the work up with the reason it cannot fix it |
 
 After an action, the next watchdog pass checks the item again. The follow-up closes when the condition clears, and otherwise stays open until the action's own deadline. That deadline is the new deadline for `extend`, the key result's deadline for an accepted recovery plan, and the follow-up's due time counted from the action for the others. A follow-up whose condition clears with no action stays open: its holder records the action that cleared it, or the follow-up climbs at its due time. Only the holder and the role above act on a follow-up, and only the holder escalates it: the role above acts on the work itself. `control` records each action with its `followup.acted` event, and the database makes `assign`'s and `extend`'s moves on the task.
 
