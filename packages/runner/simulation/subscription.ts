@@ -76,7 +76,7 @@ function binomial(n: number, prob: number, r: () => number): number {
 	return k;
 }
 
-const MONTH_DAYS = 30;
+export const MONTH_DAYS = 30;
 // What one payment holds, in cents, `age` days after it was paid (docs/spec/05-treasury.md#receipts-and-holdbacks): its
 // refund share until the offer's refund window closes, then its dispute share plus the processor's fee until the dispute
 // window closes, then nothing. The two never stack, and each rounds up to the cent. A payment refunded in full holds the

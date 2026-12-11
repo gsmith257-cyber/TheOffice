@@ -12,6 +12,7 @@ import type pg from "pg";
 import { type ExperimentId, type IdeaCardId, type IdeaId, type ModelRecordId, newId, parseId, type PatternCardId, type SimulationReportId, type SimulationRunId } from "../../core/ids.ts";
 import { parseSchema, type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { MONTH_DAYS } from "../../runner/simulation/subscription.ts";
 import { openCase } from "../compliance/cases.ts";
 import { OPERABILITY, text } from "./memo.ts";
 import { expectedSales, MAX_SALES, ratesBps } from "./power.ts";
@@ -175,8 +176,9 @@ type Model = { idea: IdeaId; replaces?: ModelRecordId; shape: string; simulation
 export const MAX_MONTHLY_SALES = 700;
 
 // A quant analyst's model record for an idea in Model. Each range is ordered, the good acquisition cost is below the
-// bad, the test's design is one control computes error rates for, and a record that follows another names it in
-// `replaces`, since a record a report cites never changes.
+// bad, the simulation spends at most the test's spend ceiling within its window, since Simulate evaluates the test's
+// signal and loss cap, the test's design is one control computes error rates for, and a record that follows another
+// names it in `replaces`, since a record a report cites never changes.
 export const fileModelRecord = (pool: pg.Pool, ctx: Ctx, raw: unknown, at: Instant) =>
 	fileAbout<Model>(
 		pool,
@@ -191,6 +193,8 @@ export const fileModelRecord = (pool: pg.Pool, ctx: Ctx, raw: unknown, at: Insta
 				if (m.test.good_cac_cents >= m.test.bad_cac_cents) throw new Refusal("invalid_record", "$.test.good_cac_cents is not below bad_cac_cents");
 				if (m.simulation.monthly_spend_cents / m.simulation.cac_cents.low > MAX_MONTHLY_SALES) throw new Refusal("design_out_of_range", "simulation.monthly_spend_cents");
 				if (expectedSales(testDesign(m.test)) > MAX_SALES) throw new Refusal("design_out_of_range", "test.spend_ceiling_cents");
+				if (m.simulation.months * m.simulation.monthly_spend_cents > m.test.spend_ceiling_cents) throw new Refusal("design_out_of_range", "simulation.monthly_spend_cents");
+				if (m.simulation.months * MONTH_DAYS > m.test.window_days) throw new Refusal("design_out_of_range", "simulation.months");
 			},
 		},
 		async (c, m) => {

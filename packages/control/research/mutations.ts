@@ -291,15 +291,19 @@ const all: Mutation[] = [
 	{ name: "duplicates merge into an archived idea", file: T, from: " and stage <> 'archived' for update", to: " for update" },
 	{ name: "a model record need not name the one it replaces", file: T, from: "\t\t\tif ((m.replaces ?? null) !== (latest?.id ?? null))", to: "\t\t\tif (false)" },
 	{ name: "a month may expect more than 700 sales", file: T, from: "/ m.simulation.cac_cents.low > MAX_MONTHLY_SALES)", to: "/ m.simulation.cac_cents.low > MAX_MONTHLY_SALES + 100)" },
+	{ name: "Simulate takes a record that simulates more spend than its test's ceiling", file: T, from: "m.simulation.monthly_spend_cents > m.test.spend_ceiling_cents)", to: "m.simulation.monthly_spend_cents > 2 * m.test.spend_ceiling_cents)" },
+	{ name: "Simulate takes a record that simulates past its test's window", file: T, from: "m.simulation.months * MONTH_DAYS > m.test.window_days)", to: "(m.simulation.months - 1) * MONTH_DAYS > m.test.window_days)" },
+	{ name: "a test that expects exactly 10,000 sales is refused", file: T, from: "expectedSales(testDesign(m.test)) > MAX_SALES)", to: "expectedSales(testDesign(m.test)) >= MAX_SALES)" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and
 // playbook files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
-	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor.
-	for (const p of ["core", "db", "control", "connectors", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", "executor", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
+	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor. A
+	// model record's check reads the simulation code's month.
+	for (const p of ["core", "db", "control", "connectors", "executor", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["db", "executor", "runner", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}

@@ -37,7 +37,7 @@
 					"monthly_churn_bps": { "low": 0, "base": 0, "high": 0, "source": "forecast" },
 					"first_month_refund_bps": { "low": 0, "base": 0, "high": 0, "source": "forecast" },
 					"monthly_spend_cents": 14000,
-					"months": 3,
+					"months": 2,
 					"refund_window_days": 30,
 					"dispute_fee_cents": 0
 				},

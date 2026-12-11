@@ -45,7 +45,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
 7. Set low, base and high for every assumption, from the spread in the evidence. A wide range you can defend beats a narrow one you cannot.
 8. Write the downside: the low case, the maximum loss and the wind-down cost.
 9. Vary the two assumptions most likely to change the decision, and say how the decision changes.
-10. Design the cheapest test that could disprove the thesis. Pick a good and a bad value of its metric far enough apart that the test's spend can tell them apart. Keep the spend ceiling, which is the loss cap, inside what the research and pilot envelopes hold, and simulate the spend the test makes: the monthly spend over the months, at most the spend ceiling.
+10. Design the cheapest test that could disprove the thesis. Pick a good and a bad value of its metric far enough apart that the test's spend can tell them apart. Keep the spend ceiling, which is the loss cap, inside what the research and pilot envelopes hold, and simulate the spend the test makes: the monthly spend over the months, at most the spend ceiling, and the months, at 30 days each, within the test's window. Simulating less only lowers the chance of reaching the signal.
 11. Record the business shape, and file the record with `report`.
 
 ## Decision rules
@@ -61,7 +61,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
 - A recurring charge is a commitment for its whole forecast horizon. See [recurring costs](../../docs/spec/05-treasury.md#recurring-costs).
 - The experiment's good and bad values come from the model stage, and registration needs every field of the test. See [registering an experiment](../../docs/spec/10-research-and-ventures.md#registering-an-experiment).
 - The research and pilot envelopes pay for tests, and the loss cap is a ceiling a new cash event never resets. See [registering an experiment](../../docs/spec/10-research-and-ventures.md#registering-an-experiment) and [ceilings](../../docs/spec/05-treasury.md#ceilings).
-- The simulation runner reads its inputs from your record by id, never retyped, and adds holdbacks from it. Simulate compares the expected loss with the loss cap of the test your record proposes, its spend ceiling. A shape other than a subscription needs new simulation code. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
+- The simulation runner reads its inputs from your record by id, never retyped, and adds holdbacks from it. Simulate compares the expected loss with the loss cap of the test your record proposes, its spend ceiling. Control refuses a record whose months times its monthly spend exceed the spend ceiling, or whose months of 30 days exceed the window. A shape other than a subscription needs new simulation code. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
 
 ## Escalate when
 
