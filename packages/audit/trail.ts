@@ -39,7 +39,7 @@ export function dbLog(c: pg.PoolClient, chain: Chain, start: Checkpoint, page = 
 	let chunk: { from: number; rows: Event[] } = { from: 0, rows: [] };
 	return {
 		async *pages() {
-			let after = 0;
+			let after = start.seq;
 			for (;;) {
 				const r = await c.query(`select ${COLUMNS} from event where chain = $1 and seq > $2 order by seq limit $3`, [chain, after, page]);
 				if (!r.rows.length) return;
@@ -144,7 +144,9 @@ export type Verdict = { chain: Chain; break: Break | null; head_seq: number; che
 
 // Verify each chain against its segments in one snapshot, from the anchored checkpoint, and record the verdict:
 // `audit.verified`, or `audit.chain_broken` with the model's reason and seq. A checkpoint the database stores that
-// differs from the anchored one is a break at that checkpoint.
+// differs from the anchored one is a break at that checkpoint, unless the purge is pending: the database is one purge
+// behind and still holds the anchored head, because the purge stopped after its blob or was refused (writes frozen, a
+// cited event). The retained chain then starts at the anchored checkpoint all the same, and the next purge finishes.
 export async function verifyAll(ctx: Ctx): Promise<Verdict[]> {
 	const out: Verdict[] = [];
 	for (const chain of CHAINS) {
@@ -155,7 +157,9 @@ export async function verifyAll(ctx: Ctx): Promise<Verdict[]> {
 			await c.query("begin isolation level repeatable read read only");
 			const stored = (await c.query("select seq, hash from chain_checkpoint where chain = $1 order by seq desc limit 1", [chain])).rows[0];
 			const head = Number((await c.query("select coalesce(max(seq), 0) as seq from event where chain = $1", [chain])).rows[0].seq);
-			const differs = (stored ? Number(stored.seq) : 0) !== start.seq || (stored?.hash ?? ORIGIN.hash) !== start.hash;
+			const storedSeq = stored ? Number(stored.seq) : 0;
+			const pending = storedSeq < start.seq && (await c.query("select from event where chain = $1 and seq = $2 and hash = $3", [chain, start.seq, start.hash])).rowCount === 1;
+			const differs = !pending && (storedSeq !== start.seq || (stored?.hash ?? ORIGIN.hash) !== start.hash);
 			const br: Break | null = differs ? { seq: Math.max(start.seq, Number(stored?.seq ?? 0)), reason: "checkpoint_mismatch" } : await verifyChain(dbLog(c, chain, start), storedSegments(ctx.store, chain), start);
 			await c.query("commit");
 			verdict = { chain, break: br, head_seq: head, checkpoint_seq: start.seq };

@@ -68,6 +68,23 @@ test("the function refuses a cut that is not a written segment's end, and cannot
 	assert.equal(Number((await s.audit.query("select count(*) as n from chain_checkpoint")).rows[0].n), 0, "the refused purges stored no checkpoint");
 });
 
+test("a purge that would delete an event a foreign key cites fails whole, and verification reads the pending purge as no break", async () => {
+	await s.admin.query("create table purge_fk_probe (event text references event)");
+	await s.admin.query("insert into purge_fk_probe select id from event where chain = 'general' and seq = 1");
+	try {
+		s.clock.now = new Date(Date.now() + 400 * 86_400_000);
+		const r = await refusal(purgeGeneral(s.ctx, 365, s.clock.now));
+		assert.equal(r.code, "23503", r.message);
+		assert.equal(Number((await s.audit.query("select count(*) as n from chain_checkpoint")).rows[0].n), 0, "the failed purge stored no checkpoint");
+		assert.ok((await anchoredCheckpoint(s.store)).seq > 0, "the checkpoint blob went first, as the purge writes it");
+		assert.equal(Number((await s.audit.query("select min(seq) as m from event where chain = 'general'")).rows[0].m), 1, "the cited event stays");
+		const verdicts = await verifyAll(s.ctx);
+		assert.deepEqual(verdicts.map((v) => [v.chain, v.break]), [["accounting", null], ["general", null]], "a purge the database has not finished is not a break");
+	} finally {
+		await s.admin.query("drop table purge_fk_probe");
+	}
+});
+
 test("a purge cuts at a segment boundary, then freeze and unfreeze pass and the job verifies from the checkpoint", async () => {
 	s.clock.now = new Date(Date.now() + 400 * 86_400_000);
 	const purged = await purgeGeneral(s.ctx, 365, s.clock.now);
