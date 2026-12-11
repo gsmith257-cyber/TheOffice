@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { type IdeaId, newId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
+import { tx as caseTx, reopenCase } from "../compliance/cases.ts";
 import { hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { latestModel, moveIdea, OPERABILITY, registerExperiment } from "./research.ts";
 import { caseOf, digestModel, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
@@ -143,6 +144,10 @@ test("G-66 Unit: an idea's author cannot advance it, a merged card's filer inclu
 	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, r, T1), refusal("own_idea", x.t.lead.role));
 	assert.equal(await count("experiment where idea = $1", [theirs.idea]), 0);
 	ok(await registerExperiment(s.control, x.t.lead2, operating, r, T1));
+	// With the idea in Test, the author still cannot register another experiment for it.
+	const second = registration(theirs.idea);
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, second, T1), refusal("own_idea", x.t.lead.role));
+	assert.equal(await count("experiment where idea = $1", [theirs.idea]), 1);
 	assert.deepEqual(ok(await gradeExperiment(s.control, x.t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 21_000, notes: "seven paid orders in the window" }, T1)), { passed: true });
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "pitch" }), refusal("own_idea", x.t.lead.role));
 	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: theirs.idea, to: "pitch" }));
@@ -214,6 +219,10 @@ test("G-40: a card idea leaves Screen with an evidence pack in no excluded categ
 	await review(s, x.t, pattern_card, null, T0);
 	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
 	await review(s, x.t, pattern_card, "block", T0);
+	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
+	const k = await review(s, x.t, pattern_card, "allow", T0);
+	// A case reopened after an allow, as at its review date, is under review again.
+	await caseTx(s.control, (c) => reopenCase(c, { ...x.t.compliance, tz: "UTC" }, k, "review_date", T0));
 	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
 	await review(s, x.t, pattern_card, "allow", T0);
 	ok(await out());
@@ -310,8 +319,8 @@ test("G-66 Simulate: a report that fails the rule never registers, and the lead 
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "model" }));
 	// The same record goes back into Simulate only with a new one that replaces it.
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }), refusal("model_already_simulated", first));
-	// An expected loss one cent over the cap fails too.
-	assert.equal(await simulated(s, x.t, idea, T0, { replaces: first, result: { ...PASSING, expected_loss: -280.01 } }), false);
+	// An expected loss a tenth of a cent over the cap fails too: the loss rounds up to the cent.
+	assert.equal(await simulated(s, x.t, idea, T0, { replaces: first, result: { ...PASSING, expected_loss: -280.001 } }), false);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "model" }));
 	const second = (await latestModel(s.admin, idea))!.id;
 	assert.equal(await simulated(s, x.t, idea, T0, { replaces: second, result: { ...PASSING, expected_loss: -280 } }), true);
