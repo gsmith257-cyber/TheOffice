@@ -943,6 +943,25 @@ test("PR-09b SF1 (G-16): the owner cannot release by hand a plan's reservation o
 	assert.deepEqual(await reservationsOf(plan), ["open"]);
 });
 
+test("PR-12h: a change the check at the call withdrew never went, so the owner may release the plan's flagged reservation by hand, as before any attempt", async () => {
+	const w = await world();
+	const { plan, request } = await delegated(w, once(3900));
+	const [id] = await heldBy(request);
+	assert.ok(id);
+	await flag(w);
+	const late: Applier = {
+		async apply(c, recheck) {
+			await w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller, at: hoursAfter(T1, 1) });
+			return fakeAzure().apply(c, recheck);
+		},
+	};
+	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: late, at: hoursAfter(T1, 1) })), "blocked");
+	const withdrawn = (await s.admin.query("select withdrawn_at is not null as w from change_attempt where plan = $1", [plan])).rows.map((x) => x.w);
+	assert.deepEqual(withdrawn, [true]);
+	assert.equal(reason(await w.a.releaseReservation({ reservation: id, owner: w.role.owner, at: hoursAfter(T1, 2) })), "ok");
+	assert.deepEqual(await reservationsOf(plan), ["released"]);
+});
+
 test("PR-09b SF2 (G-16): no second provider call goes while a change's first call may still land", async () => {
 	const w = await world();
 	await delegated(w);

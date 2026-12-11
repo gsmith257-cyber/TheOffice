@@ -20,7 +20,7 @@ The control layer for [infrastructure changes](../../../docs/spec/16-objectives-
 
 Migration `0021_infra_change_plans.sql` adds the plan's columns and the `change_vote`, `change_review`, `infra_grant`, `change_attempt` and `change_result` tables, in which each result names its attempt, lets a `reservation` or `subscription` name its entity in place of a business, and adds the `infra.change` kind, a `spend` kind (decision D3).
 
-An `infra.change` takes no capability: `authority.issue` refuses it with `no_capability`, and `treasury.recover()` leaves its reservations to the plan. Once its plan has a `change_attempt`, the owner's release by hand keeps its reservations with `change_attempted`, as it keeps one whose capability an executor claimed.
+An `infra.change` takes no capability: `authority.issue` refuses it with `no_capability`, and `treasury.recover()` leaves its reservations to the plan. Once its plan has a `change_attempt` that was not withdrawn, the owner's release by hand keeps its reservations with `change_attempted`, as it keeps one whose capability an executor claimed. An attempt the check at the call withdrew never went, so it keeps nothing.
 
 ## Tests
 
