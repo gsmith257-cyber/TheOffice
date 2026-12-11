@@ -45,7 +45,8 @@ const all: Mutation[] = [
 	m("control decides on stale readings", OBJ, "time(k.reading.as_of) < time(k.deadline) - maxAgeDays * 86_400_000 || ", "", "core", "delivery"),
 	m("the database takes another entity's business for a reading", MIG, "\tforeign key (business, entity) references business (id, entity),\n", "", "delivery"),
 	// PR-12f moved the at-risk rule to core accountability's judge(), which the board calls as detection does.
-	m("at risk ignores the policy's tolerance", JDG, "(elapsed - progress) * 10_000 > p.kr_pace_tolerance_bps", "(elapsed - progress) * 10_000 > 2000", "board"),
+	// The launch policy's tolerance is 2000, so a fixed figure must differ from it to be a plant at all.
+	m("at risk ignores the policy's tolerance", JDG, "(elapsed - progress) * 10_000 > p.kr_pace_tolerance_bps", "(elapsed - progress) * 10_000 > 5000", "board"),
 	m("at risk ignores the grace period", JDG, "share(kr.startAt, kr.objectiveDeadline, now) * 10_000 >= p.kr_grace_bps && ", "", "board"),
 	m("the grace counts on the key result's time", BRD, "objectiveDeadline: o.deadline, lastDataAt", "objectiveDeadline: k.deadline, lastDataAt", "board"),
 	// SOD-11 and G-54: tickets.
