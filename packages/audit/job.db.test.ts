@@ -10,6 +10,7 @@ import { newId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { type Scratch, scratch } from "./fixture.ts";
 import { type AuditPolicy, poolOptions, run, type Task } from "./job.ts";
+import { storedFeed } from "./reconcile.ts";
 import { type BlobStore, fileStore } from "./store.ts";
 import { blobTranscripts, transcriptName } from "./transcripts.ts";
 
@@ -87,6 +88,8 @@ test("reconcile reads the executor's last window up to its end, and reports a ga
 		assert.deepEqual(late.map((o) => o.type), ["audit.feed_gap"], "25 hours on, the executor has stopped reading");
 		assert.match(late[0]!.gap!, /has not read con_probe's effects feed since 2026-12-11T06:00:00.000Z/);
 		assert.equal(await count("effect.unexplained"), 1, "the stray is recorded once");
+		const early = await storedFeed(s.audit, "con_probe", 24).read(new Date(Date.parse(at(-73))), new Date(Date.parse(at(-1))));
+		assert.ok("gap" in early && /from 2026-12-08T05:00:00.000Z/.test(early.gap), "a window that starts before every read is a gap");
 	} finally {
 		await exec.end();
 	}
