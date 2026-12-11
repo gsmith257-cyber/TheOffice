@@ -199,8 +199,8 @@ const shown = (metric: string, n: number) => UNIT[metricNamed(metric)?.unit ?? "
 const label = (metric: string) => metricNamed(metric)?.label ?? metric;
 function metricsPanel(b: Board): Html {
 	return h`<section class="panel" aria-labelledby="metrics"><h2 id="metrics">Metrics <span class="sub">since launch, from the metric registry</span></h2>
-<div class="table-wrap"><table class="metrics"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Age</th><th scope="col">Source</th></tr></thead><tbody>
-${b.metrics.map((m) => h`<tr><th scope="row">${label(m.metric)} <span class="id">${m.metric}</span></th><td class="n"><data value="${String(m.value)}" data-metric="${m.metric}">${shown(m.metric, m.value)}</data></td><td>${m.as_of ? h`<time datetime="${m.as_of}">${span(Date.parse(b.at) - Date.parse(m.as_of))} ago</time>` : h`<span class="sub">no records yet</span>`}</td><td>${m.source}</td></tr>`)}</tbody></table></div></section>`;
+<div class="table-wrap"><table class="inflight metrics"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Age</th><th scope="col">Source</th></tr></thead><tbody>
+${b.metrics.map((m) => h`<tr><th scope="row">${label(m.metric)} <span class="id">${m.metric}</span></th><td class="n"><data value="${String(m.value)}" data-metric="${m.metric}">${shown(m.metric, m.value)}</data></td><td>${m.as_of ? h`<time datetime="${m.as_of}">${span(Date.parse(b.at) - Date.parse(m.as_of))} ago</time>` : h`<span class="sub">no records yet</span>`}</td><td><span class="label">from </span>${m.source}</td></tr>`)}</tbody></table></div></section>`;
 }
 function due(t: { dueAt: string | null }, at: string): Html {
 	if (!t.dueAt) return h`<span class="sub">next planned release</span>`;
