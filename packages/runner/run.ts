@@ -1,7 +1,8 @@
 // One agent run, start to finish (build plan PR-12, docs/spec/06-agents-and-models.md#runtime-contract). Every refusal
-// happens before the session starts and before any row is written: a skill the role may not run (G-67), a tier with no
-// binding or input beyond its data terms (G-37), a task type with no content hash or a key with no passing evaluation
-// (G-36), a command line that breaks the start check (launch.ts), or no account with room (usage.ts, G-56). A started
+// happens before the session starts and before any row is written: a skill the role may not run (G-67), a task type
+// outside a worker's hire, a tier with no binding or input beyond its data terms (G-37), a task type with no content
+// hash or a key with no passing evaluation (G-36), a command line that breaks the start check (launch.ts), or no account
+// with room (usage.ts, G-56), or for a worker none on its hire's route or no room left in its allowance. A started
 // run always finishes: its transcript streams through the redactor into the transcript store, and a run whose
 // transcript did not store fails (G-72).
 import { spawn } from "node:child_process";
@@ -12,7 +13,7 @@ import { createInterface } from "node:readline";
 import type { DataClass } from "../core/authority/kinds.ts";
 import { newId } from "../core/ids.ts";
 import { redact } from "../core/redact/redact.ts";
-import type { AccountConfig, Ledger } from "./ledger.ts";
+import { type AccountConfig, type Ledger, spent } from "./ledger.ts";
 import { builtinsLoaded, checkLaunch, type Launch, launchFor, MCP_SERVER, type Session } from "./launch.ts";
 import { type Binding, bindingFor, pstackModels, type Registry, type Tier } from "./registry.ts";
 import { loadSkill, loadThirdParty, mayRun, Refused, sha256, stage } from "./skills.ts";
@@ -113,12 +114,18 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 		if (e instanceof Refused) return { kind: "refused", reason: e.reason, message: e.message };
 		throw e;
 	}
+	// G-37: a hired worker runs only the task types of its hire, on its hire's route, and while its allowance there is
+	// spent this week its task waits in the queue, neither refused nor failed, until the week resets or the allowance grows.
+	const hire = await d.ledger.hire(req.role, d.now());
+	if (hire && !hire.task_types.includes(req.task_type)) return { kind: "refused", reason: "outside_hire", message: `${req.task_type} is not one of the task types ${req.role} was hired for` };
+	if (hire && spent(hire, req.estimate_bps)) return { kind: "queued", reason: "allowance_spent" };
 	const thirdParty = loadThirdParty(d.rolesDir);
 	// The tools this run could use: Claude Code first, and only Claude Code for a sandbox or a skill whose third-party
 	// skills load only there.
 	const tools = (["claude-code", "codex"] as const).filter((t) => (!req.sandbox || t === "claude-code") && skill.uses.every((u) => thirdParty.find((x) => x.name === u)?.routes.includes(t) ?? false) && bindingFor(d.registry, req.tier, t));
 	if (!tools.length) return { kind: "refused", reason: "no_binding", message: `no ${req.tier} binding on a tool that loads ${skill.name}` };
-	const accounts = await d.ledger.accounts(d.now());
+	const routed = (all: Account[]) => all.filter((a) => !hire || a.id === hire.route);
+	const accounts = routed(await d.ledger.accounts(d.now()));
 	const work = (tool: Tool) => ({ priority: req.priority, estimate_bps: req.estimate_bps, tool });
 	let placed: { tool: Tool; account: AccountId } | null = null;
 	let queued = "no_account";
@@ -177,7 +184,7 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 
 		const started = { run, task: req.task, role: req.role, entity: req.entity, business: req.business };
 		const holds = (now: Account[]) => {
-			const p = place(now, work(placed.tool), d.policy, d.now());
+			const p = place(routed(now), work(placed.tool), d.policy, d.now());
 			return p.kind === "run" && p.account === placed.account;
 		};
 		const began = await d.ledger.start(
