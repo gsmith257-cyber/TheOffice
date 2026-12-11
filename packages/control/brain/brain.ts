@@ -60,7 +60,8 @@ export type Refusal =
 	| "invalid_limit"
 	| "invalid_act"
 	| "conflict"
-	| "locked";
+	| "locked"
+	| "invalid_card";
 export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal; errors?: string[] };
 export type Mode = "current" | "historical";
 
@@ -114,6 +115,12 @@ const businessOf = (s: Scope) => (s.kind === "venture" ? s.business : null);
 // The root commit writes the layout and is the only commit with no trailers.
 const LAYOUT_MESSAGE = "brain: layout\n";
 const STALE_LOCK_MS = 60_000;
+// A library item's card (build plan PR-13a): `library/<kind>/<slug>/ITEM.md`, or under a venture for a business's
+// item. Its commit carries no event: control appends the item's own event with its database row and renders the card
+// from that row, so the replay passes over a card commit, which names nothing but its path.
+const CARD = new RegExp(`^(?:ventures/biz_[0-7][0-9A-HJKMNP-TV-Z]{25}/)?library/(?:legal|brand|design|code|infra|vendor|support)/[a-z0-9]+(?:-[a-z0-9]+)*/ITEM\\.md$`);
+const cardMessage = (path: string) => `library: card ${path}\n`;
+const isCardCommit = (message: string) => message.startsWith("library: card ") && message === cardMessage(message.slice(14, -1)) && CARD.test(message.slice(14, -1));
 
 export function messageOf(w: Write): string {
 	const lines = Object.entries(TRAILERS).map(([k, f]) => `${k}: ${w[f] ?? "none"}`);
@@ -390,7 +397,7 @@ export function brain(cfg: Config) {
 	async function replayIn(): Promise<{ events: string[]; malformed: string[] }> {
 		const log: { commit: string; r: ReturnType<typeof writeOf> }[] = [];
 		for (const [i, c] of (await git.log()).entries()) {
-			if (i === 0 && c.message === LAYOUT_MESSAGE) continue;
+			if ((i === 0 && c.message === LAYOUT_MESSAGE) || isCardCommit(c.message)) continue;
 			log.push({ commit: c.id, r: writeOf(c.message) });
 		}
 		// The commit each event id belongs to: the one its appended event names, else the first commit that names it.
@@ -440,6 +447,29 @@ export function brain(cfg: Config) {
 			}),
 		// Returns the event ids it appended and the malformed commits it raised an alert for.
 		replay: () => serial(replayIn),
+		// A library item's card, which control renders from the item's database rows (build plan PR-13a). The scan runs on
+		// the path and the text first. The same text again commits nothing, so control can write every card again.
+		card: (c: { path: string; text: string; at: Instant }) =>
+			serial(() =>
+				retried(async () => {
+					if (!CARD.test(c.path)) refuse("invalid_card");
+					const found = [["path", c.path], ["card", c.text]].flatMap(([p, t]) => scan(t ?? "").map((rule) => `${p}: ${rule}`));
+					if (found.length) refuse("scan", found);
+					const s = await snapshot();
+					const blob = s.files.get(c.path);
+					if (blob && (await git.blobs([blob])).get(blob) === c.text) return { path: c.path, commit: s.head, changed: false };
+					await cfg.beforeWrite?.();
+					const id = (await git.write(s.head, { [c.path]: c.text }, cardMessage(c.path), c.at)) ?? refuse(((await git.lockAge()) ?? 0) > STALE_LOCK_MS ? "locked" : "conflict");
+					await cfg.worker.sync(id).catch(() => undefined);
+					return { path: c.path, commit: id, changed: true };
+				}),
+			),
+		// A card's text at the head, or null.
+		cardText: async (path: string): Promise<string | null> => {
+			const s = await snapshot();
+			const blob = s.files.get(path);
+			return blob ? ((await git.blobs([blob])).get(blob) ?? null) : null;
+		},
 
 		// A directory's README.md, for a caller who may read its scope. It is rendered at read time, so it lists the claims
 		// current at `at` even before the daily expire job moves a stale one; the stored copy is for a reader of the repository.
