@@ -1,6 +1,7 @@
 // The console's browser code: the owner-minute clock on each batch item, and the owner's passkey, which signs a
 // document's digest inside the owner's authenticator. No key material passes through this page.
 import { b64url, enrollmentRecord } from "./passkey.js";
+import { board } from "./board.js";
 import { clocks } from "./timer.js";
 
 const fromB64url = (s) => Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
@@ -111,3 +112,4 @@ function enroll() {
 batch();
 signForms();
 enroll();
+board();

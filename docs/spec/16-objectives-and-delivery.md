@@ -26,7 +26,9 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 | `active` | at the deadline, the metric misses the target | `missed` |
 | `active` | dropped by a decision with a reason | `dropped` |
 
-`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand. An objective that falls behind its pace line before the deadline opens a follow-up, as [accountability](14-operating-loop.md#accountability) describes. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
+`control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand.
+
+A key result's target lies above or below its baseline, and that side is its direction: a target above the baseline is met at or above it. At the objective's deadline `control` reads each key result's latest reading at or before the key result's own deadline. The objective is `achieved` when every key result meets its target and `missed` when one does not. While a key result has no reading within `accountability.kr_data_max_age_days` of its deadline, `control` decides nothing, and [accountability](14-operating-loop.md#accountability)'s `objective_no_data` covers it. A database trigger recomputes the verdict from the readings and refuses any other change to `achieved` or `missed`, and any change before the deadline. The trigger checks the verdict but not the readings' age, because the age bound is in the operating policy and the database cannot read it: only `control` refuses a verdict on stale data. The bound moves into the database once signed storage for the operating policy, O-16 in the [charter](01-charter.md#owner-decisions), exists. Until PR-15b's metric registry lands, the registered metrics are the rows of the `metric` table that `control` fills, and PR-15b fills it from the data dictionary instead. An objective that falls behind its pace line before the deadline opens a follow-up, as [accountability](14-operating-loop.md#accountability) describes. The GM's daily report shows key-result progress. The weekly capital review grades the company and venture objectives, and the monthly scoring records how well targets were set: the share hit, and how far off the misses were.
 
 ## Development
 
@@ -90,7 +92,9 @@ A ticket (`tkt_`) records the venture, its kind (bug, feature or chore), its sev
 | S3 | a minor function is broken | 2 weeks | |
 | S4 | cosmetic | the next planned release | |
 
-The due times are the `tickets` section of `spec/policy/operating.launch.json`.
+The due times are the `tickets` section of `spec/policy/operating.launch.json`. They count from filing, and from reopening for a reopened ticket. Until triage, a ticket's owner is the venture's GM.
+
+An S1's P0 task is a task of the registered type `developer.fix_s1_ticket`, with its own evaluation set, so it runs under G-36 like any registered type. It is held by the ticket's owner and due when the ticket is. `control` opens it in the transaction that files the S1, or that triages or reopens a ticket as an S1 whose last P0 task has ended. A ticket names as its P0 task only a live `developer.fix_s1_ticket` task of its own venture whose input names the ticket, and the database refuses any other. It also refuses to reopen an S1 whose P0 task has ended unless the reopening names a new one. When triage changes the owner, the database moves that task to the new owner. The ticket's `ticket.transitioned` event names the new owner and the P0 task, and it is the record of the hand-off: no task event records it. The P0 task is P0 work while the ticket is an open S1, until QA closes it. When a move leaves S1 at triage, or ends the ticket as a duplicate, won't fix or closed, `control` cancels a live P0 task with `task.cancelled` in the same transaction, and the board marks P0 only an open S1's ticket and task. Checkout is held while an S1 that breaks checkout or customer data is `new`, `triaged`, `in_progress` or `in_review`. The database refuses the executor's `provider.called` record of a `checkout` call for that venture, so no checkout session opens. The hold ends when the fix ships, at `verifying`, and returns when the ticket is reopened.
 
 | From | Trigger | To |
 |---|---|---|
@@ -106,9 +110,12 @@ The due times are the `tickets` section of `spec/policy/operating.launch.json`.
 
 The ticket rules are gate G-54:
 
-- The QA worker verifies a fix. The developer who wrote the fix never does.
+- The QA worker verifies a fix. The developer who wrote the fix never does: every role that ever holds the ticket's claim is one of its fixers, and no fixer verifies it.
 - A bug closes only when the check or report that found it passes on the released code.
+- Each move changes only what its row of the table names. Only triage sets the severity, what an S1 breaks and the owner, who is a role of the ticket's venture. Only triage and reopening restart the due time. A claimant is a role of the ticket's venture or an entity-wide role.
 - The watchdog alerts the GM at a ticket's due time, and the CEO when an S1 passes its due time.
+
+Migration 0025's triggers apply these rules to every update, from any role. At insert they check two rules only for `office_control`'s rows: that the owner is a role of the ticket's venture, and that an S1 comes with its P0 task. Rows the owner role or a superuser inserts, as migrations and fixtures do, skip both. Every insert is still filed `new`, unclaimed and unverified, and a P0 task it names is the ticket's own.
 
 ## Infrastructure changes
 
@@ -136,4 +143,4 @@ The console shows one board per venture, so the owner can see what each venture 
 - open holds and owner exceptions
 - open follow-ups, who holds each one and how long until it escalates, and each objective at risk with its recovery plan
 
-A portfolio view lists every venture with its objectives' status and its open S1 and S2 count. The boards are read-only projections of the event log, like the office map. A table view and keyboard navigation give the same information.
+A portfolio view lists every venture with its objectives' status and its open S1 and S2 count. The boards are read-only projections of the event log, like the office map. A table view and keyboard navigation give the same information. A board marks an objective at risk by [accountability](14-operating-loop.md#accountability)'s `objective_at_risk` rule, with the grace and pace tolerance of the operating policy's `accountability` section. The grace is a share of the objective's time, and each key result's pace line runs from the objective's start to the key result's own deadline.

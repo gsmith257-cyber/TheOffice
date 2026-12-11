@@ -1,0 +1,40 @@
+# Objectives and tickets in control
+
+`@theoffice/control-delivery` is `control`'s side of [objectives and delivery](../../../docs/spec/16-objectives-and-delivery.md), build plan [PR-12d](../../../docs/spec/13-build-plan.md#pr-12d-objectives-and-tickets). It runs as `office_control`, and each change commits with its `objective.transitioned` or `ticket.transitioned` event in one transaction (G-70). The event names the objective or ticket in its payload. The rules are pure, in [`packages/core/objectives`](../../core/objectives/objectives.ts) and [`packages/core/tickets`](../../core/tickets/tickets.ts). Migration [`0025_delivery.sql`](../../db/migrations/0025_delivery.sql) refuses the same changes when a caller skips this package.
+
+| Rule | core | control | database |
+|---|---|---|---|
+| G-53: a key result names a registered metric, a numeric target other than its baseline and a deadline no later than its objective's, one to three per objective | `checkObjective` | `propose` | foreign key to `metric`, `not null`, `key_result_rules()` |
+| G-53: an objective's deadline is no later than its parent's | `checkObjective` | `propose` | `objective_rules()` |
+| G-53: nobody marks an objective `achieved` or `missed` by hand | the lifecycle's `meet` and `miss` rows name `control` only, and `verdict` | `decide` is the only way, and takes no outcome | `objective_rules()` recomputes `objective_verdict()` and refuses a disagreeing state or one before the deadline. It does not check the readings' age: only `decide` refuses stale data, until the operating policy has signed storage (O-16) |
+| SOD-11 and G-54: the developer who wrote the fix never verifies it | `may("verify")` refuses a fixer | `verify` | `fixers`, which only `ticket_rules()` writes, and the check `verified_by <> all (fixers)` |
+| G-54: a bug closes only when its check passes on the released code, by QA | `may("verify")` | `verify` | `ticket_rules()` needs a `qa` role and `verified_on = released_in` |
+| G-54: each move changes only its own columns, and a ticket's owner and claimant are roles of its venture | `may` and the lifecycle | each move sets only its own columns; `triage` refuses an owner of another venture, and `claim` takes only the owner | `ticket_rules()` lists the columns each move may change: only triage sets severity, what an S1 breaks and the owner, only triage and reopening the due time and the P0 task. A ticket `office_control` files is owned by a role of its venture. A claimant, on any move, is a role of the venture or an entity-wide role |
+| G-54: an S1 opens a P0 task and holds checkout | `needsP0`, `p0Work`, `holdsCheckout` | `file`, `triage` and `reopen` open the P0 task, a `developer.fix_s1_ticket` task, through PR-12a's `open` in the ticket's transaction. A move that leaves the ticket no longer an open S1 cancels a live P0 task with `task.cancelled` in its transaction | an S1 that `office_control` files, and any S1 from triage to review, needs `p0_task`. `ticket_rules()` accepts a new `p0_task`, from any writer, only when it names a live `developer.fix_s1_ticket` task of the ticket's venture whose input names the ticket, and reopens an S1 only when its `p0_task` names such a task. When triage changes the owner, `p0_task_follows_owner()` moves that task, and no other, to the new owner; the triage's `ticket.transitioned` event names both and is the record. `hold_checkout()` refuses a `provider.called` row for `checkout` while `checkout_held()` |
+
+## Decisions where the spec is silent
+
+- The metric registry is PR-15b's. Until it lands, `registerMetric` fills the `metric` table by name and `recordReading` appends `metric_reading` rows. A reading's business is one of its entity's, which a foreign key on `business (id, entity)` holds for every writer. PR-15b replaces both with its data dictionary and sources.
+- The verdict reads each key result's latest reading at or before its own deadline. A reading older than `accountability.kr_data_max_age_days` decides nothing (`no_data`).
+- A ticket's owner is the venture's GM until triage. Due times count from filing, and from reopening for a reopened ticket.
+- `fixers` holds every role that ever held the ticket's claim, whichever update set it. A reopened ticket keeps them.
+- The P0 task is a task of the registered type [`developer.fix_s1_ticket`](../../../task-types/developer/fix_s1_ticket.json), run as `worker` with the `developer` skill, whose input names the ticket and its business. Its result is accepted by the deterministic `ticket.fix` check, and its evaluation set sits beside it, as PR-12a's registry requires. It is held by the ticket's owner and due when the ticket is. A live P0 task is kept. A new one opens only when the last one ended. It stays live through `verifying`, so QA's reopening finds it, and ends, cancelled, when triage lowers the severity or the ticket ends as a duplicate, won't fix or closed. A task has no priority field on this base: PR-12b's scheduler takes a run's priority from its caller, so it requests this type at P0.
+- The checkout hold is derived from the tickets and has no `hold` row, because the `hold` table has no scope for one operation of one venture. The executor's checkout record is refused, so the executor sends nothing. The refusal is a database error: mapping it to the executor's `blocked` answer is left to PR-08's executor and PR-10's checkout path.
+- A support worker files tickets from support cases. Other workers do not file tickets.
+
+## Left to later pull requests
+
+- The watchdog's alerts at a ticket's due time and for an S1 past it (G-54): the watchdog has no ticket check yet. The GM's S1 alert is recorded in `ticket.transitioned` as `alert`.
+- Planned tasks citing the key result they serve (G-53's third rule): tasks carry no key result yet.
+- `control/infra` reads a ticket as closed from a `ticket.transitioned` event. It should read `ticket.state`, so that a reopened ticket counts as open again.
+- `packages/core/authority/sod.ts` still marks SOD-11 pending on PR-12d. The test named for it is in `delivery.db.test.ts`.
+- The fix loop of `developer.fix_s1_ticket` is PR-12e's. Its playbook tells the developer to claim the ticket and open its review, but no agent tool reaches `claim` or `openReview` yet, and an accepted `ticket.fix` result does not move the ticket.
+- Before triage the P0 task is held by the GM, so its run request names the GM's role with the `worker` identity and the `developer` skill. PR-12b's scheduler should not start a `developer.fix_s1_ticket` run before triage names a developer.
+
+## Run and test
+
+| Command | Does |
+|---|---|
+| `pnpm --filter @theoffice/control-delivery test` | `tsc` |
+| `DATABASE_URL=... pnpm --filter @theoffice/control-delivery test:db` | `delivery.db.test.ts`: G-53's key-result rules, an objective nobody marks achieved by hand, SOD-11, G-54's verification and lifecycle, and the S1's P0 task and checkout hold, each through control and directly against the database |
+| `DATABASE_URL=... node packages/control/delivery/mutations.ts` | breaks one PR-12d rule at a time in a temporary copy of the repository, in core, the migration, control, the board and its stylesheet, and fails unless the core, delivery or board tests catch each break. `--check` only checks that each target text appears once |

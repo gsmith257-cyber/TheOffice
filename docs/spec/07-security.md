@@ -31,7 +31,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
 | `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | nobody. A task type's level is per business, in `task_type_state`. |
-| `task` | `control` | `control`, only `state`, through the task lifecycle |
+| `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
@@ -76,9 +76,9 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `cycle_run` | `control` | nobody |
 | `improvement_item` | `control` | nobody |
 | `staffing_request` | `control` | nobody |
-| `objective` | `control` | nobody |
-| `key_result` | `control` | nobody. Its target is registered. |
-| `ticket` | `control` | nobody |
+| `objective` | `control` | `control`, only `state`, `approved_by`, `reason`, `started_at` and `decided_at`, through the objective lifecycle. A trigger refuses `achieved` or `missed` unless the metric at the deadline says so. |
+| `key_result` | `control`, while its objective is a draft | nobody. Its metric is registered. |
+| `ticket` | `control` | `control`, only `state`, `severity`, `breaks`, `owner_role`, `due_at`, `claimed_by`, `pull_request`, `released_in`, `verified_by`, `verified_on`, `duplicate_of`, `reason` and `p0_task`, through the ticket lifecycle. A trigger keeps `fixers`, so a fixer cannot verify the fix. |
 | `change_plan` | `control` | `control`, only `state`, as the board decides, treasury reserves, the plan is delegated and the executor's result comes back |
 | `change_vote` | `control` | nobody. A seat votes once per digest. |
 | `change_review` | `control` | nobody |
@@ -108,6 +108,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `staffing_allowance` | `control`, when the CEO sets a director pool, a venture's allowance or pool, or a department's allowance, a director sets a venture's inside its pool, or an approved staffing request raises one | `control`, only `pool`, `amount_bps`, `set_by` and `set_at`. A trigger refuses an amount below what the layer under it holds, or past its director's pool, a pool on a role not titled director, a change of a venture's pool not set by the CEO, and, when the transaction commits, a venture in two directors' pools on two routes. |
 | `worker` | `control`, when a hire is decided | `control`, only `state`, `allowance_bps`, `task_types`, `retired_at` and `retired_reason`, through the worker lifecycle. A trigger keeps `retired` terminal and the workers inside their holder's allowance. |
 | `staffing_input` | `control`, when the Controller answers a staffing consult with the numbers of the request's `StaffingFacts` snapshot, which a trigger compares | nobody |
+| `metric` | `control`, until PR-15b's metric registry fills it | nobody |
+| `metric_reading` | `control` | nobody. A correction is a later reading. |
 
 ## Untrusted input
 

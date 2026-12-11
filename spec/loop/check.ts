@@ -12,7 +12,7 @@ const task = (over: Partial<Task>): Task => ({
 	id: "task-1", scope: { business: "biz-1" }, priority: "P1", state: "open", createdAt: t(0), deadline: t(72), lastProgressAt: null, leaseMinutes: 60, ...over,
 });
 const kr = (over: Partial<KeyResult>): KeyResult => ({
-	id: "kr-1", owner: "gm-1", baseline: 0, target: 10, current: 5, startAt: t(0), deadline: t(400), lastDataAt: t(199), ...over,
+	id: "kr-1", owner: "gm-1", baseline: 0, target: 10, current: 5, startAt: t(0), deadline: t(400), objectiveDeadline: t(400), lastDataAt: t(199), ...over,
 });
 const none = { tasks: [] as Task[], tickets: [] as Ticket[], keyResults: [] as KeyResult[] };
 
@@ -51,6 +51,11 @@ expect("a key result behind pace past the grace period goes to its owner", kinds
 	"objective_at_risk:kr-1:gm-1",
 ]);
 expect("no at-risk call inside the grace period, even 24 points behind", kinds({ ...none, keyResults: [kr({ current: 0, lastDataAt: t(95) })] }, launch, t(96)), []);
+expect(
+	"the grace period is a share of the objective's time, so a key result due before its objective ends waits for it",
+	[t(150), t(250)].map((at) => kinds({ ...none, keyResults: [kr({ current: 0, deadline: t(200), objectiveDeadline: t(800), lastDataAt: at })] }, launch, at)),
+	[[], ["objective_at_risk:kr-1:gm-1"]],
+);
 expect("a key result whose target is below its baseline is judged the same way", pace(kr({ baseline: 20, target: 10, current: 15 }), t(200)), { progress: 0.5, elapsed: 0.5 });
 expect("a key result with stale data is flagged for data, not pace", kinds({ ...none, keyResults: [kr({ current: 0, lastDataAt: t(0) })] }, launch, t(200)), [
 	"objective_no_data:kr-1:gm-1",

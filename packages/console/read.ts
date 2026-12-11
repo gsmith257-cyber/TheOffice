@@ -11,6 +11,8 @@ import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 import { staffingView } from "./staffing.ts";
 import { taskTypeRows } from "./tasktypes.ts";
+import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
+import { boardOf, portfolioRows } from "./board/board.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -208,7 +210,23 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		};
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses, loop, taskTypes: () => taskTypeRows(pool, entity), staffing: (now: Instant) => staffingView(pool, entity, now) };
+	return {
+		policy,
+		state,
+		cash,
+		inbox,
+		batch,
+		stops,
+		standing,
+		decisions,
+		kept,
+		businesses,
+		loop,
+		taskTypes: () => taskTypeRows(pool, entity),
+		staffing: (now: Instant) => staffingView(pool, entity, now),
+		ventures: (at: Instant, policy: AtRiskPolicy) => portfolioRows(pool, entity, at, policy),
+		board: (business: string, at: Instant, policy: AtRiskPolicy) => boardOf(pool, entity, business, at, policy),
+	};
 }
 
 export type Reads = ReturnType<typeof reads>;

@@ -20,6 +20,7 @@ export type Scope = { task_type: string; entity: string; business: string | null
 export type Refusal = { ok: false; reason: string; message: string };
 const refuse = (reason: string, message: string): Refusal => ({ ok: false, reason, message });
 type Who = { entity: string; business: string | null; task?: string | null; role?: string | null };
+type Q = pg.Pool | pg.ClientBase;
 
 async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 	const c = await pool.connect();
@@ -41,7 +42,7 @@ const STATE = "task_type = (select id from task_type where name = $1) and entity
 
 // A caller's scope: the entity it names exists, and owns the business or the task the call acts on, or the call is
 // refused before it writes anything. A task's entity is the loader's TASK_ENTITY.
-async function scoped(q: pg.Pool, entity: string, on: { business: string | null } | { task: string }): Promise<Refusal | null> {
+async function scoped(q: Q, entity: string, on: { business: string | null } | { task: string }): Promise<Refusal | null> {
 	const [what, id, owner] =
 		"task" in on ? [`task ${on.task}`, on.task, `select ${ENTITY} from task t left join business b on b.id = t.business where t.id = $2`] : [`business ${on.business}`, on.business, "select entity from business where id = $2"];
 	const r = (await q.query(`select exists (select from entity where id = $1) as known, (${owner}) as owner`, [entity, id])).rows[0];
@@ -54,7 +55,7 @@ async function scoped(q: pg.Pool, entity: string, on: { business: string | null 
 // The roles a task names, its owner and its creator, exist and are of the task's entity. A role over a business is its
 // business's entity's, and owns or creates only that business's tasks. A role over no business has no entity of
 // record, so it passes: the briefing loader and the watchdog scope its work by the entity that opened each task.
-async function rolesIn(q: pg.Pool, x: { entity: string; business: string | null }, roles: readonly (string | null)[]): Promise<Refusal | null> {
+async function rolesIn(q: Q, x: { entity: string; business: string | null }, roles: readonly (string | null)[]): Promise<Refusal | null> {
 	const ids = roles.filter((r): r is string => r !== null);
 	const found = new Map((await q.query("select r.id, r.business, b.entity from role r left join business b on b.id = r.business where r.id = any($1)", [ids])).rows.map((r) => [r.id as string, r]));
 	for (const id of ids) {
@@ -68,7 +69,7 @@ async function rolesIn(q: pg.Pool, x: { entity: string; business: string | null 
 
 // A child task's parent is of its entity, and of its business unless the parent is outside every business, such as a
 // CEO's task: so a role fills only its own business's fan-out. A task's business never changes, so the check holds.
-async function under(q: pg.Pool, x: { entity: string; business: string | null }, parent: string): Promise<Refusal | null> {
+async function under(q: Q, x: { entity: string; business: string | null }, parent: string): Promise<Refusal | null> {
 	const wrong = await scoped(q, x.entity, { task: parent });
 	if (wrong) return wrong;
 	const p = (await q.query("select business from task where id = $1", [parent])).rows[0]!;
@@ -189,10 +190,10 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	const exempt = (x: { priority: Priority; creator: string | null }) => x.priority === "P0" || x.creator === null;
 
 	// G-33: a GM whose daily review of the business is recorded missed today creates no P1 to P3 task for it that day.
-	async function missedReview(x: { entity: string; business: string | null; creator: string | null; priority: Priority }): Promise<Refusal | null> {
+	async function missedReview(q: Q, x: { entity: string; business: string | null; creator: string | null; priority: Priority }): Promise<Refusal | null> {
 		if (x.priority === "P0" || !x.business || !x.creator) return null;
-		if (!(await pool.query("select from role where id = $1 and business = $2 and name = 'gm'", [x.creator, x.business])).rowCount) return null;
-		if (!(await reviewMissed(pool, { entity: x.entity, business: x.business, tz: cfg.tz, at: now() }))) return null;
+		if (!(await q.query("select from role where id = $1 and business = $2 and name = 'gm'", [x.creator, x.business])).rowCount) return null;
+		if (!(await reviewMissed(q, { entity: x.entity, business: x.business, tz: cfg.tz, at: now() }))) return null;
 		return refuse("daily_review_missed", `the GM's daily review of ${x.business} is missed today, so it creates no ${x.priority} task for it until tomorrow`);
 	}
 	const roleRefusal = (hits: readonly Hit[]): Refusal =>
@@ -200,8 +201,10 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 
 	// A task of a registered type, whose input its type's input schema accepts, in its type's priority class or a lower
 	// one the caller asks for. A child task names its parent, and the database refuses one past a fan-out cap. creator is
-	// the role that creates it, or null for work no role creates, such as control's own.
-	async function open(o: { type: string; entity: string; business: string | null; owner: string; creator: string | null; input: unknown; deadline: string; priority?: Priority; parent?: string }): Promise<{ ok: true; task: string } | Refusal> {
+	// the role that creates it, or null for work no role creates, such as control's own. `within` opens the task in the
+	// caller's transaction, reading and writing through it, so the change that needs the task commits with it: an S1
+	// ticket and its P0 task (packages/control/delivery).
+	async function open(o: { type: string; entity: string; business: string | null; owner: string; creator: string | null; input: unknown; deadline: string; priority?: Priority; parent?: string }, within?: pg.ClientBase): Promise<{ ok: true; task: string } | Refusal> {
 		const t = registry.types.get(o.type);
 		if (!t) return refuse("unknown_task_type", `${o.type} is not a registered task type`);
 		const cls = taskClass(t, o.priority);
@@ -209,22 +212,24 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const bad = validate(t.input, x.input);
 		if (bad.length) return refuse("bad_input", bad.join("; "));
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (x.parent ? await under(pool, x, x.parent) : null) ?? (await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
+		const q = within ?? pool;
+		const wrong = (await scoped(q, x.entity, { business: x.business })) ?? (x.parent ? await under(q, x, x.parent) : null) ?? (await rolesIn(q, x, [x.owner, x.creator])) ?? (await missedReview(q, x));
 		if (wrong) return wrong;
 		const task = newId("task");
+		const body = async (c: pg.ClientBase): Promise<Hit[]> => {
+			const at = await roleCaps(c, x);
+			if (at.length && !exempt(x)) {
+				await roleCapped(c, x, at, null);
+				return at;
+			}
+			await c.query("insert into task (id, business, task_type, owner_role, deadline, input, priority, parent) select $1, $2, id, $4, $5, $6, $7, $8 from task_type where name = $3", [task, x.business, x.type, x.owner, x.deadline, x.input, x.priority, x.parent ?? null]);
+			await event(c, "task.created", { entity: x.entity, business: x.business, task, role: x.owner }, { task, task_type: x.type, priority: x.priority, ...(x.creator ? { by: x.creator } : {}), ...(x.parent ? { parent: x.parent } : {}) });
+			await roleCapped(c, x, at, task);
+			return [];
+		};
 		let hits: Hit[];
 		try {
-			hits = await tx(pool, async (c) => {
-				const at = await roleCaps(c, x);
-				if (at.length && !exempt(x)) {
-					await roleCapped(c, x, at, null);
-					return at;
-				}
-				await c.query("insert into task (id, business, task_type, owner_role, deadline, input, priority, parent) select $1, $2, id, $4, $5, $6, $7, $8 from task_type where name = $3", [task, x.business, x.type, x.owner, x.deadline, x.input, x.priority, x.parent ?? null]);
-				await event(c, "task.created", { entity: x.entity, business: x.business, task, role: x.owner }, { task, task_type: x.type, priority: x.priority, ...(x.creator ? { by: x.creator } : {}), ...(x.parent ? { parent: x.parent } : {}) });
-				await roleCapped(c, x, at, task);
-				return [];
-			});
+			hits = await (within ? body(within) : tx(pool, body));
 		} catch (e) {
 			const m = (e as { message?: string }).message ?? "";
 			if (x.parent && (e as { code?: string }).code === "23514" && m.includes("fan_out_cap")) return capped({ ...x, parent: x.parent }, m);
@@ -247,7 +252,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const x = { ...o, priority: cls.priority };
 		const key = x.description.length <= 500 ? adhocKey(x.identity, x.skill, x.description) : null;
 		if (!key) return refuse("bad_input", "an adhoc task describes its work in words, in at most 500 characters");
-		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(x));
+		const wrong = (await scoped(pool, x.entity, { business: x.business })) ?? (await rolesIn(pool, x, [x.owner, x.creator])) ?? (await missedReview(pool, x));
 		if (wrong) return wrong;
 		const task = newId("task");
 		const at = { ...x, type: "adhoc" };

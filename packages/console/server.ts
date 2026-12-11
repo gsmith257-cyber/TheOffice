@@ -20,6 +20,8 @@ import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
 import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
+import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
+import { boardPage, portfolioPage } from "./board/board.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -37,9 +39,10 @@ export type ConsoleConfig = {
 	rpId: string;
 	// Secure cookies need HTTPS. Only the local test harness turns them off.
 	secureCookies: boolean;
-	// The operating policy, spec/policy/operating.launch.json (G-30). Its sections reach code through config: the policy in
-	// force (`policy_version`) holds treasury keys only. The Staffing page states its Workers share and limits.
-	operating: unknown;
+	// The operating policy, spec/policy/operating.launch.json (G-30). Its sections reach code through config, never from a
+	// policy_version document, which holds only treasury keys. The Staffing page states its Workers share and limits, and
+	// the board reads its accountability section.
+	operating: { accountability: AtRiskPolicy };
 	now?: () => Instant;
 };
 
@@ -54,6 +57,7 @@ const STATIC: Record<string, [string, string]> = {
 	"/static/console.js": ["text/javascript; charset=utf-8", "console.js"],
 	"/static/passkey.js": ["text/javascript; charset=utf-8", "passkey.js"],
 	"/static/timer.js": ["text/javascript; charset=utf-8", "timer.js"],
+	"/static/board.js": ["text/javascript; charset=utf-8", "board.js"],
 };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 const STOPPABLE = Object.keys(ACTION_KINDS).filter((k) => !ACTION_KINDS[k as ActionKind].stopRunbook) as ActionKind[];
@@ -188,7 +192,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
 				case "/staffing":
 					return show("Staffing", staffingPage(await cfg.reads.staffing(at), staffingPolicy));
+				case "/ventures":
+					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
 			}
+			// A venture's board, only for a business of the signed-in entity.
+			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
+			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability) : null;
+			if (board) return show(board.name, boardPage(board, url.searchParams.get("view") === "table" ? "table" : "board"));
 			return send(404, "text/plain", "not found");
 		}
 
