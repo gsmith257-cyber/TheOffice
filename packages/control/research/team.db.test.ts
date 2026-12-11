@@ -280,9 +280,12 @@ test("Model into Simulate: a model record with ordered ranges and simulation cod
 	// The reference sampler is exact to 700 sales a month: $140 a month at 20 cents is 700, at 19 cents 737.
 	assert.deepEqual(await file((m) => (m.simulation.cac_cents.low = 19)), refusal("design_out_of_range", "simulation.monthly_spend_cents"));
 	// The simulation runs the test the record proposes, so it spends at most the test's ceiling within its window: two
-	// months of $140.01 is past the $280 ceiling, and three 30-day months are past the 60-day window.
+	// months of $140.01 is past the $280 ceiling, and three 30-day months are past the 60-day window. So is the smallest
+	// step past each: two months of $140 against $279.99, and two 30-day months against 59 days.
 	assert.deepEqual(await file((m) => (m.simulation.monthly_spend_cents = 14_001)), refusal("design_out_of_range", "simulation.monthly_spend_cents"));
+	assert.deepEqual(await file((m) => (m.test.spend_ceiling_cents = 27_999)), refusal("design_out_of_range", "simulation.monthly_spend_cents"));
 	assert.deepEqual(await file((m) => Object.assign(m.simulation, { months: 3, monthly_spend_cents: 9_000 })), refusal("design_out_of_range", "simulation.months"));
+	assert.deepEqual(await file((m) => (m.test.window_days = 59)), refusal("design_out_of_range", "simulation.months"));
 	const other = ok(await file((m) => (m.shape = "other")));
 	assert.deepEqual(await into(), refusal("no_simulation_code", "other"));
 	assert.deepEqual(await file(() => {}), refusal("invalid_record", `$.replaces must name ${other}`));
