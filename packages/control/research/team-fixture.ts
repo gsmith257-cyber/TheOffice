@@ -83,7 +83,9 @@ export async function review(s: Scratch, t: Team, card: string, outcome: Outcome
 	return id;
 }
 
-// The digest example's model record (task-types/research/model_record.eval.json), for one idea.
+// The digest example's model record (task-types/research/model_record.eval.json), for one idea. It simulates the test
+// it proposes: two months of $140 is the $280 spend ceiling, which is the loss cap, and the signal is its pass rule of
+// six paid orders, at an acquisition cost centred on the test's good value of $30.
 export const digestModel = (idea: IdeaId, change: (m: any) => void = () => {}) => {
 	const m = {
 		idea,
@@ -91,16 +93,15 @@ export const digestModel = (idea: IdeaId, change: (m: any) => void = () => {}) =
 		simulation: {
 			price_cents: { low: 3900, base: 4900, high: 5900, source: "forecast" },
 			variable_cost_cents: { low: 700, base: 900, high: 1200, source: "forecast" },
-			cac_cents: { low: 3000, base: 6000, high: 12000, source: "forecast" },
+			cac_cents: { low: 2000, base: 3000, high: 6000, source: "forecast" },
 			monthly_churn_bps: { low: 1500, base: 2500, high: 4000, source: "forecast" },
 			first_month_refund_bps: { low: 500, base: 1000, high: 2000, source: "forecast" },
 			monthly_spend_cents: 14000,
-			months: 3,
-			signal_sales: 5,
+			months: 2,
 			refund_window_days: 30,
 			dispute_fee_cents: 1500,
 		},
-		test: { hypothesis: "buyers pay $49 a month for at most $30 of acquisition each", metric: "paid_acquisition", good_cac_cents: 3000, bad_cac_cents: 9000, pass_at_least: 6, spend_ceiling_cents: 28000, loss_cap_cents: 28000, window_days: 60, refund_policy: "full refund within 30 days" },
+		test: { hypothesis: "buyers pay $49 a month for at most $30 of acquisition each", metric: "paid_acquisition", good_cac_cents: 3000, bad_cac_cents: 9000, pass_at_least: 6, spend_ceiling_cents: 28000, window_days: 60, refund_policy: "full refund within 30 days" },
 		downside: { max_loss_cents: 28000, wind_down_cents: 2000, notes: "the low case loses the test spend" },
 		sensitive: ["cac_cents", "monthly_churn_bps"],
 	};
@@ -116,16 +117,15 @@ export async function finish(s: Scratch, run: SimulationRunId, result: object, c
 	await s.admin.query("update simulation_run set state = 'succeeded', code_version = $2, inputs = '{}', result = $3, cpu_ms = 5, finished_at = now() where id = $1", [run, code, result]);
 }
 
-// Take an idea in Model through Simulate: a model record whose test has the good and bad acquisition costs given, a base
-// run and its rerun with the result given, and the report. Returns whether the report passed.
-export async function simulated(s: Scratch, t: Team, idea: IdeaId, at: Instant, x: { good?: number; bad?: number; result?: object; replaces?: string; lead?: Ctx } = {}): Promise<boolean> {
+// Take an idea in Model through Simulate: a model record whose test has the fields given, a base run and its rerun with
+// the result given, and the report. Returns whether the report passed.
+export async function simulated(s: Scratch, t: Team, idea: IdeaId, at: Instant, x: { test?: object; result?: object; replaces?: string; lead?: Ctx } = {}): Promise<boolean> {
 	const model = ok(
 		await fileModelRecord(
 			s.control,
 			t.quant,
 			digestModel(idea, (m) => {
-				if (x.good) m.test.good_cac_cents = x.good;
-				if (x.bad) m.test.bad_cac_cents = x.bad;
+				Object.assign(m.test, x.test);
 				if (x.replaces) m.replaces = x.replaces;
 			}),
 			at,

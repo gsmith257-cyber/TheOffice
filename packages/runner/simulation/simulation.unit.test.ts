@@ -22,18 +22,21 @@ const FIXED = { ...EXAMPLE, cac: { low: 50, mode: 50, high: 50 }, monthly_churn:
 const plain = (x: ReferenceInputs): Inputs => ({ ...x, holdbacks: null });
 // The launch treasury policy's holdbacks, with the digest's 30-day refund window, $15 dispute fee and $49 price.
 const H: Holdbacks = { refund_window_days: 30, refund_window_share_bps: 10_000, dispute_share_bps: 1_000, dispute_days: 120, dispute_fee_cents: 1_500, price_cents: 4_900 };
-// The digest example's model record, as task-types/research/model_record.eval.json files it.
+// A digest model record whose simulation is the research document's example, with a pass rule of five paid orders,
+// which is the simulation's signal.
 const DIGEST = {
-	price_cents: { low: 3_900, base: 4_900, high: 5_900, source: "forecast" },
-	variable_cost_cents: { low: 700, base: 900, high: 1_200, source: "forecast" },
-	cac_cents: { low: 3_000, base: 6_000, high: 12_000, source: "forecast" },
-	monthly_churn_bps: { low: 1_500, base: 2_500, high: 4_000, source: "forecast" },
-	first_month_refund_bps: { low: 500, base: 1_000, high: 2_000, source: "forecast" },
-	monthly_spend_cents: 14_000,
-	months: 3,
-	signal_sales: 5,
-	refund_window_days: 30,
-	dispute_fee_cents: 1_500,
+	simulation: {
+		price_cents: { low: 3_900, base: 4_900, high: 5_900, source: "forecast" },
+		variable_cost_cents: { low: 700, base: 900, high: 1_200, source: "forecast" },
+		cac_cents: { low: 3_000, base: 6_000, high: 12_000, source: "forecast" },
+		monthly_churn_bps: { low: 1_500, base: 2_500, high: 4_000, source: "forecast" },
+		first_month_refund_bps: { low: 500, base: 1_000, high: 2_000, source: "forecast" },
+		monthly_spend_cents: 14_000,
+		months: 3,
+		refund_window_days: 30,
+		dispute_fee_cents: 1_500,
+	},
+	test: { pass_at_least: 5 },
 };
 const POLICY = { refund_window_share_bps: 10_000, dispute_share_bps: 1_000, dispute_days: 120 };
 

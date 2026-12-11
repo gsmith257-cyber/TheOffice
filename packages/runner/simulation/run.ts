@@ -9,10 +9,11 @@ import { newId, type SimulationRunId } from "../../core/ids.ts";
 import { codeVersion, type Outcome, runSandboxed } from "./sandbox.ts";
 import type { Inputs } from "./subscription.ts";
 
-// A model record's simulation inputs as the code reads them: cents to dollars and basis points to shares. The base run
-// draws the acquisition cost from the record's low, base and high; a sensitivity run holds one assumption at its low or
-// high, the acquisition cost included, and every other at its base.
-export function inputsOf(sim: ModelSimulation, variant: Variant, seed: number, runs: number, holdbacks: Holdbacks): Inputs {
+// A model record's simulation inputs as the code reads them: cents to dollars and basis points to shares, with the
+// test's pass rule as the signal. The base run draws the acquisition cost from the record's low, base and high; a
+// sensitivity run holds one assumption at its low or high, the acquisition cost included, and every other at its base.
+export function inputsOf(record: { simulation: ModelSimulation; test: { pass_at_least: number } }, variant: Variant, seed: number, runs: number, holdbacks: Holdbacks): Inputs {
+	const sim = record.simulation;
 	const pick = (a: Assumption) => (variant.kind === "sensitivity" && variant.assumption === a ? sim[a][variant.at] : sim[a].base);
 	const cac = variant.kind === "sensitivity" && variant.assumption === "cac_cents" ? { low: pick("cac_cents"), mode: pick("cac_cents"), high: pick("cac_cents") } : { low: sim.cac_cents.low, mode: sim.cac_cents.base, high: sim.cac_cents.high };
 	return {
@@ -23,7 +24,7 @@ export function inputsOf(sim: ModelSimulation, variant: Variant, seed: number, r
 		cac: { low: cac.low / 100, mode: cac.mode / 100, high: cac.high / 100 },
 		monthly_churn: pick("monthly_churn_bps") / 10_000,
 		first_month_refund: pick("first_month_refund_bps") / 10_000,
-		signal_sales: sim.signal_sales,
+		signal_sales: record.test.pass_at_least,
 		runs,
 		seed,
 		holdbacks: { refund_window_days: sim.refund_window_days, ...holdbacks, dispute_fee_cents: sim.dispute_fee_cents, price_cents: pick("price_cents") },
@@ -36,12 +37,12 @@ export type Finished = { run: SimulationRunId; outcome: Outcome; code_version: s
 export async function runSubmitted(pool: pg.Pool, id: SimulationRunId, sandbox = runSandboxed): Promise<Finished | null> {
 	const r = (
 		await pool.query(
-			"select r.entity, r.variant, r.seed, r.runs, r.cpu_seconds_max, r.holdbacks, r.submitted_by, r.state, m.record -> 'simulation' as simulation from simulation_run r join model_record m on m.id = r.model where r.id = $1",
+			"select r.entity, r.variant, r.seed, r.runs, r.cpu_seconds_max, r.holdbacks, r.submitted_by, r.state, m.record from simulation_run r join model_record m on m.id = r.model where r.id = $1",
 			[id],
 		)
 	).rows[0];
 	if (!r || r.state !== "submitted") return null;
-	const inputs = inputsOf(r.simulation, r.variant, Number(r.seed), r.runs, r.holdbacks);
+	const inputs = inputsOf(r.record, r.variant, Number(r.seed), r.runs, r.holdbacks);
 	const code_version = codeVersion();
 	const outcome = await sandbox(inputs, r.cpu_seconds_max);
 	const c = await pool.connect();

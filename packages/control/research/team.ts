@@ -14,7 +14,8 @@ import { parseSchema, type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { openCase } from "../compliance/cases.ts";
 import { OPERABILITY, text } from "./memo.ts";
-import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, Refusal, type ResearchPolicy, type Result, researchBusiness, tx } from "./research.ts";
+import { expectedSales, MAX_SALES, ratesBps } from "./power.ts";
+import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type ModelTest, Refusal, type ResearchPolicy, type Result, researchBusiness, testDesign, tx } from "./research.ts";
 
 const output = (name: string): Schema => parseSchema(JSON.parse(readFileSync(new URL(`../../../task-types/research/${name}.json`, import.meta.url), "utf8")).output.schema);
 const field = (s: Schema, key: string): Schema => (s.type === "object" ? s.properties[key]! : assert(`${key} is not in an object schema`));
@@ -170,15 +171,16 @@ export const fileEvidencePack = (pool: pg.Pool, ctx: Ctx, raw: unknown, at: Inst
 export const ASSUMPTIONS = ["price_cents", "variable_cost_cents", "cac_cents", "monthly_churn_bps", "first_month_refund_bps"] as const;
 export type Assumption = (typeof ASSUMPTIONS)[number];
 export type Range = { low: number; base: number; high: number; source: string };
-export type ModelSimulation = Record<Assumption, Range> & { monthly_spend_cents: number; months: number; signal_sales: number; refund_window_days: number; dispute_fee_cents: number };
-type Model = { idea: IdeaId; replaces?: ModelRecordId; shape: string; simulation: ModelSimulation; test: { good_cac_cents: number; bad_cac_cents: number } };
+export type ModelSimulation = Record<Assumption, Range> & { monthly_spend_cents: number; months: number; refund_window_days: number; dispute_fee_cents: number };
+type Model = { idea: IdeaId; replaces?: ModelRecordId; shape: string; simulation: ModelSimulation; test: ModelTest };
 // The reference model draws each month's sales from a Poisson sampler that starts from e to the minus the mean, which is
 // exact only while that is far above the smallest double. So a month may expect at most 700 sales at the lowest
 // acquisition cost.
 export const MAX_MONTHLY_SALES = 700;
 
 // A quant analyst's model record for an idea in Model. Each range is ordered, the good acquisition cost is below the
-// bad, and a record that follows another names it in `replaces`, since a record a report cites never changes.
+// bad, the test's design is one control computes error rates for, and a record that follows another names it in
+// `replaces`, since a record a report cites never changes.
 export const fileModelRecord = (pool: pg.Pool, ctx: Ctx, raw: unknown, at: Instant) =>
 	fileAbout<Model>(
 		pool,
@@ -192,6 +194,7 @@ export const fileModelRecord = (pool: pg.Pool, ctx: Ctx, raw: unknown, at: Insta
 				for (const a of ASSUMPTIONS) if (!(m.simulation[a].low <= m.simulation[a].base && m.simulation[a].base <= m.simulation[a].high)) throw new Refusal("invalid_record", `$.simulation.${a} is not low <= base <= high`);
 				if (m.test.good_cac_cents >= m.test.bad_cac_cents) throw new Refusal("invalid_record", "$.test.good_cac_cents is not below bad_cac_cents");
 				if (m.simulation.monthly_spend_cents / m.simulation.cac_cents.low > MAX_MONTHLY_SALES) throw new Refusal("design_out_of_range", "simulation.monthly_spend_cents");
+				if (expectedSales(testDesign(m.test)) > MAX_SALES) throw new Refusal("design_out_of_range", "test.spend_ceiling_cents");
 			},
 		},
 		async (c, m) => {
@@ -251,8 +254,9 @@ export async function submitSimulation(pool: pg.Pool, ctx: Ctx, policy: Research
 }
 
 // The Simulate rule (docs/spec/10-research-and-ventures.md#the-research-team, G-66), from the base run's result: its
-// expected loss, rounded up to the cent, within the loss cap of the test the model record proposes, and its chance of
-// reaching the signal, rounded down to the basis point, at least the policy's minimum.
+// expected loss, rounded up to the cent, within the loss cap of the test the model record proposes, which is its spend
+// ceiling, and its chance of reaching the signal, the test's pass rule, rounded down to the basis point, at least the
+// policy's minimum.
 export function simulateRule(result: { expected_loss: number; p_signal: number }, lossCapCents: number, minSignalBps: number) {
 	const expected_loss_cents = Math.max(0, Math.ceil(-result.expected_loss * 100 - 1e-9));
 	const signal_chance_bps = Math.floor(result.p_signal * 10_000 + 1e-9);
@@ -260,7 +264,7 @@ export function simulateRule(result: { expected_loss: number; p_signal: number }
 }
 
 type Report = { idea: IdeaId; model: ModelRecordId; base_run: SimulationRunId; rerun: SimulationRunId; sensitivity: SimulationRunId[] };
-export type Reported = { report: SimulationReportId } & ReturnType<typeof simulateRule>;
+export type Reported = { report: SimulationReportId } & ReturnType<typeof simulateRule> & ReturnType<typeof ratesBps>;
 function succeeded(r: RunRow): RunRow {
 	if (r.state !== "succeeded") throw new Refusal("run_not_succeeded", r.id);
 	return r;
@@ -268,7 +272,8 @@ function succeeded(r: RunRow): RunRow {
 
 // The simulation analyst's report on the idea's latest model record. Its base run and a rerun of it on the recorded seed
 // must have succeeded with the same code version, inputs and result (G-65), and each sensitivity run is on the base run's
-// seed. control computes the Simulate rule; the report holds no number the analyst typed.
+// seed. control computes the Simulate rule and the test's error rates with power.ts's sum; the report holds no number
+// the analyst typed.
 export async function fileSimulationReport(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Reported>> {
 	let r: Report;
 	try {
@@ -292,15 +297,17 @@ export async function fileSimulationReport(pool: pg.Pool, ctx: Ctx, policy: Rese
 			const s = succeeded(await runOf(c, ctx, id, model.id));
 			if (s.variant.kind !== "sensitivity" || s.seed !== base.seed) throw new Refusal("invalid_record", `$.sensitivity ${id} is not a sensitivity run on the base run's seed`);
 		}
-		const rule = simulateRule(base.result as { expected_loss: number; p_signal: number }, model.record.test.loss_cap_cents, policy.research_team.simulation.min_signal_chance_bps);
+		const { test } = model.record;
+		const rule = simulateRule(base.result as { expected_loss: number; p_signal: number }, test.spend_ceiling_cents, policy.research_team.simulation.min_signal_chance_bps);
+		const rates = ratesBps(testDesign(test));
 		const id = newId("simulation_report");
 		await c.query(
-			`insert into simulation_report (id, entity, idea, model, base_run, rerun, author, report, expected_loss_cents, loss_cap_cents, signal_chance_bps, min_signal_chance_bps, passes, filed_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-			[id, ctx.entity, idea.id, model.id, base.id, rerun.id, ctx.role, r, rule.expected_loss_cents, rule.loss_cap_cents, rule.signal_chance_bps, rule.min_signal_chance_bps, rule.passes, at],
+			`insert into simulation_report (id, entity, idea, model, base_run, rerun, author, report, expected_loss_cents, loss_cap_cents, signal_chance_bps, min_signal_chance_bps, passes, false_fail_bps, false_pass_bps, filed_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			[id, ctx.entity, idea.id, model.id, base.id, rerun.id, ctx.role, r, rule.expected_loss_cents, rule.loss_cap_cents, rule.signal_chance_bps, rule.min_signal_chance_bps, rule.passes, rates.false_fail_bps, rates.false_pass_bps, at],
 		);
-		await append(c, ctx, "simulation.reported", null, { report: id, idea: idea.id, model: model.id, ...rule });
-		return { report: id, ...rule };
+		await append(c, ctx, "simulation.reported", null, { report: id, idea: idea.id, model: model.id, ...rule, ...rates });
+		return { report: id, ...rule, ...rates };
 	});
 }
 

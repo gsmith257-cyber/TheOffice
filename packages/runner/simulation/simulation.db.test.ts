@@ -75,11 +75,12 @@ test("Result: two creatives and a pattern analyst file ideas, duplicates merge, 
 	const b = await runRow(base);
 	assert.equal(b.state, "succeeded");
 	const reported = ok(await fileSimulationReport(s.control, t.sims, operating, { idea, model, base_run: base, rerun, sensitivity, most_sensitive: "cac_cents", notes: "the acquisition cost moves the loss most" }, T0));
-	// The digest loses about $233 on the cash path, within its $280 cap, and reaches its signal about 71% of the time.
+	// The digest's test loses about $100 on the cash path, within its $280 spend ceiling, and reaches its six paid orders
+	// about 76% of the time. The report holds the test's error rates.
 	assert.equal(reported.passes, true, JSON.stringify(reported));
-	assert.deepEqual(reported, { report: reported.report, ...simulateRule(b.result, 28_000, 5_000) });
-	// Test and Pitch: the registration takes the record's $30 and $90, and the independent reviewer grades the raw orders.
-	const r = { experiment: newId("experiment"), idea, hypothesis: "Contractors buy the digest at an acquisition cost near $30, not $90.", metric: "paid_acquisition", pass_at_least: 6, spend_ceiling_cents: 28_000, window_days: 30, refund_policy: "a full refund on request within 14 days of the first charge" };
+	assert.deepEqual(reported, { report: reported.report, ...simulateRule(b.result, 28_000, 5_000), false_fail_bps: 969, false_pass_bps: 956 });
+	// Test and Pitch: the registration takes the record's test, and the independent reviewer grades the raw orders.
+	const r = { experiment: newId("experiment"), idea, hypothesis: "Contractors buy the digest at an acquisition cost near $30, not $90.", refund_policy: "a full refund on request within 14 days of the first charge" };
 	const reg = ok(await registerExperiment(s.control, t.lead, operating, r, T1));
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [969, 956]);
 	assert.deepEqual(ok(await gradeExperiment(s.control, t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 25_000, notes: "seven paid orders in the window" }, T1)), { passed: true });
@@ -102,12 +103,12 @@ test("Unit: a simulation rerun with its recorded seed reproduces its report, fro
 	const b = await runRow(base);
 	assert.equal(again.seed, b.seed);
 	assert.deepEqual([again.code_version, again.inputs, again.result], [b.code_version, b.inputs, b.result]);
-	const stored = (await s.admin.query("select expected_loss_cents, loss_cap_cents, signal_chance_bps, min_signal_chance_bps, passes from simulation_report where id = $1", [reported.report])).rows[0];
+	const stored = (await s.admin.query("select expected_loss_cents, loss_cap_cents, signal_chance_bps, min_signal_chance_bps, passes, false_fail_bps, false_pass_bps from simulation_report where id = $1", [reported.report])).rows[0];
 	const rule = simulateRule(again.result, 28_000, 5_000);
-	assert.deepEqual(stored, { ...rule, expected_loss_cents: String(rule.expected_loss_cents), loss_cap_cents: String(rule.loss_cap_cents) });
+	assert.deepEqual(stored, { ...rule, expected_loss_cents: String(rule.expected_loss_cents), loss_cap_cents: String(rule.loss_cap_cents), false_fail_bps: 969, false_pass_bps: 956 });
 	// The runner recorded the code version it ran and the inputs it built from the record by id.
 	assert.equal(b.code_version, codeVersion());
-	assert.deepEqual(b.inputs, inputsOf(model.record.simulation, { kind: "base" }, Number(b.seed), operating.research_team.simulation.runs, holdbacks));
+	assert.deepEqual(b.inputs, inputsOf(model.record, { kind: "base" }, Number(b.seed), operating.research_team.simulation.runs, holdbacks));
 	assert.deepEqual([b.runs, b.cpu_seconds_max], [operating.research_team.simulation.runs, operating.research_team.simulation.cpu_seconds_max]);
 	// The runner writes only the outcome, once.
 	await assert.rejects(runner.query("update simulation_run set seed = 1 where id = $1", [base]), { code: "42501" });

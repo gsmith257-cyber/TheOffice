@@ -8,4 +8,4 @@ Task type `research.simulation_report`, run by a simulation analyst for an idea 
 4. Submit each sensitivity run, an assumption at its low or its high, on the base run's seed.
 5. Call `report` once, with kind `research.simulation_report`: the idea and model from your task, the base run, the rerun, the sensitivity runs, the most sensitive assumption and your notes. Its schema is `output.schema` in [`simulation_report.json`](simulation_report.json).
 
-`control` computes the Simulate rule from the base run: the expected loss against the test's loss cap and the signal chance against `research_team.simulation.min_signal_chance_bps`. You never write the numbers.
+`control` computes the Simulate rule from the base run: the expected loss against the test's loss cap, its spend ceiling, and the chance of reaching its pass rule against `research_team.simulation.min_signal_chance_bps`. It also computes the test's false-fail and false-pass rates. You never write the numbers.

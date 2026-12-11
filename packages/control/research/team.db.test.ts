@@ -4,7 +4,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/team.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { type IdeaId, newId, type SimulationRunId } from "../../core/ids.ts";
+import { type IdeaId, type ModelRecordId, newId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { tx as caseTx, reopenCase } from "../compliance/cases.ts";
@@ -56,15 +56,13 @@ const pack = (idea: IdeaId, change: (p: any) => void = () => {}) => {
 	change(p);
 	return p;
 };
-const registration = (idea: IdeaId) => ({
+// A registration takes its metric, pass rule, spend ceiling and window from the latest model record's test.
+const registration = (idea: IdeaId, change: object = {}) => ({
 	experiment: newId("experiment"),
 	idea,
 	hypothesis: "Bookkeepers buy receipt chasing at an acquisition cost near $30, not $90.",
-	metric: "paid_acquisition",
-	pass_at_least: 6,
-	spend_ceiling_cents: 28_000,
-	window_days: 30,
 	refund_policy: "a full refund on request within 14 days of the first charge",
+	...change,
 });
 // A card idea moved through Screen into Model by `by`, with a pack that passes.
 async function modeling(x: Crew, by = x.t.lead): Promise<IdeaId> {
@@ -247,7 +245,7 @@ test("G-64: a pattern card that merges into an idea past Screen is reviewed befo
 		return filed.pattern_card;
 	};
 	const inModel = await late();
-	const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0));
+	const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0)) as ModelRecordId;
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }), refusal("pattern_card_unreviewed", inModel));
 	await review(s, x.t, inModel, "allow", T0);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }));
@@ -348,9 +346,10 @@ test("G-65: a run is submitted with a fresh seed and the policy's runs and cap, 
 	assert.deepEqual(await report({ base_run: base.run, rerun: same.run, sensitivity: [low.run] }), refusal("run_not_succeeded", low.run));
 	await finish(s, low.run, { ...PASSING, expected_loss: -40 });
 	assert.deepEqual(await report({ base_run: base.run, rerun: same.run, sensitivity: [same.run] }), refusal("invalid_record", `$.sensitivity ${same.run} is not a sensitivity run on the base run's seed`));
-	// control computes the rule from the base run: $97.50 expected against the $280 cap, and 72% against 50%.
+	// control computes the rule from the base run: $97.50 expected against the $280 cap, and 72% against 50%, and the
+	// test's error rates: six sales on $280 at $30 against $90, 9.7% and 9.6% in the research spec's table.
 	const filed = ok(await report({ base_run: base.run, rerun: same.run, sensitivity: [low.run] }));
-	assert.deepEqual({ ...filed, report: null }, { report: null, expected_loss_cents: 9_750, loss_cap_cents: 28_000, signal_chance_bps: 7_200, min_signal_chance_bps: 5_000, passes: true });
+	assert.deepEqual({ ...filed, report: null }, { report: null, expected_loss_cents: 9_750, loss_cap_cents: 28_000, signal_chance_bps: 7_200, min_signal_chance_bps: 5_000, passes: true, false_fail_bps: 969, false_pass_bps: 956 });
 	assert.deepEqual(await report({ base_run: base.run, rerun: same.run }), refusal("model_already_simulated", model));
 	// A finished run never changes, even for the table's owner.
 	await assert.rejects(s.admin.query("update simulation_run set result = '{}' where id = $1", [base.run]), { code: "55000" });
@@ -383,6 +382,40 @@ test("G-66 Simulate: a report that fails the rule never registers, and the lead 
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: other, to: "model" }), refusal("no_simulation_report", other));
 	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(other), T1), refusal("no_simulation_report", other));
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea: other, to: "archived", reason: "the sensitivity runs showed no margin" }));
+});
+
+test("Simulate: the model record's test is the one source for the rule, the report's error rates and the registration", async () => {
+	const x = await fresh();
+	const idea = await modeling(x);
+	// The simulation's signal is the test's pass rule and the loss cap its spend ceiling, so a record states neither twice.
+	assert.deepEqual(await fileModelRecord(s.control, x.t.quant, digestModel(idea, (m) => (m.simulation.signal_sales = 1)), T0), refusal("invalid_record", "$.simulation.signal_sales is not allowed"));
+	assert.deepEqual(await fileModelRecord(s.control, x.t.quant, digestModel(idea, (m) => (m.test.loss_cap_cents = 100_000_000)), T0), refusal("invalid_record", "$.test.loss_cap_cents is not allowed"));
+	// A test that expects more than 10,000 sales at its good acquisition cost has no rates control computes: $300,001 at $30.
+	assert.deepEqual(await fileModelRecord(s.control, x.t.quant, digestModel(idea, (m) => (m.test.spend_ceiling_cents = 30_000_100)), T0), refusal("design_out_of_range", "test.spend_ceiling_cents"));
+	// An expected loss of $5,000 is far past the $280 the test may spend, whatever the signal chance.
+	assert.equal(await simulated(s, x.t, idea, T0, { result: { ...PASSING, expected_loss: -5_000, p_signal: 1 } }), false);
+	const failed = (await s.admin.query("select expected_loss_cents, loss_cap_cents, false_fail_bps, false_pass_bps, passes from simulation_report where idea = $1", [idea])).rows;
+	assert.deepEqual(failed, [{ expected_loss_cents: "500000", loss_cap_cents: "28000", false_fail_bps: 969, false_pass_bps: 956, passes: false }]);
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "model" }));
+	// A new record with five sales to pass: the report holds its rates, 50.1% and 20.4% wide at $60 against $90.
+	const first = (await latestModel(s.admin, idea))!.id;
+	assert.equal(await simulated(s, x.t, idea, T0, { replaces: first, test: { pass_at_least: 5, good_cac_cents: 6_000 } }), true);
+	const passed = (await s.admin.query("select false_fail_bps, false_pass_bps from simulation_report where idea = $1 and passes", [idea])).rows;
+	assert.deepEqual(passed, [{ false_fail_bps: 5_008, false_pass_bps: 2_038 }]);
+	// The registration is the record's test: any of its four fields with another value is refused, before the rates.
+	for (const [k, v] of [["metric", "conversion_rate"], ["pass_at_least", 6], ["spend_ceiling_cents", 28_001], ["window_days", 30]] as const) {
+		const want = k === "metric" ? refusal("no_power_function", "metric") : refusal("test_changed", k);
+		assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(idea, { [k]: v }), T1), want);
+	}
+	// Given as the record has them, or left out, they register that test, whose rates the policy then refuses.
+	const same = registration(idea, { metric: "paid_acquisition", pass_at_least: 5, spend_ceiling_cents: 28_000, window_days: 60 });
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, same, T1), refusal("false_fail_above_limit", "5008"));
+	const loose = { ...operating, experiments: { max_false_fail_bps: 10_000, max_false_pass_bps: 10_000 } };
+	const r = registration(idea);
+	const reg = ok(await registerExperiment(s.control, x.t.lead, loose, r, T1));
+	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [5_008, 2_038]);
+	const stored = (await s.admin.query("select registration from experiment where id = $1", [r.experiment])).rows[0].registration;
+	assert.deepEqual(stored, { ...r, metric: "paid_acquisition", pass_at_least: 5, spend_ceiling_cents: 28_000, window_days: 60 });
 });
 
 test("G-40: the independent reviewer grades raw results once, the registered pass rule decides, and only a passing grade reaches Pitch", async () => {

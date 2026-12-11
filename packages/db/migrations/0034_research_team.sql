@@ -116,7 +116,8 @@ end $$;
 create trigger simulation_run_final before update on simulation_run for each row execute function simulation_run_is_final();
 
 -- The simulation analyst's report. control computes the Simulate rule from the base run and the model record's test,
--- and the check holds the stored numbers to it (G-66).
+-- whose spend ceiling is the loss cap, and the check holds the stored numbers to it (G-66). It also holds the test's
+-- error rates, which control computes with power.ts's sum.
 create table simulation_report (
 	id text primary key check (is_id(id, 'srp')),
 	entity text not null references entity,
@@ -131,6 +132,8 @@ create table simulation_report (
 	signal_chance_bps integer not null check (signal_chance_bps between 0 and 10000),
 	min_signal_chance_bps integer not null check (min_signal_chance_bps between 0 and 10000),
 	passes boolean not null,
+	false_fail_bps integer not null check (false_fail_bps between 0 and 10000),
+	false_pass_bps integer not null check (false_pass_bps between 0 and 10000),
 	filed_at timestamptz not null,
 	check (passes = (expected_loss_cents <= loss_cap_cents and signal_chance_bps >= min_signal_chance_bps))
 );

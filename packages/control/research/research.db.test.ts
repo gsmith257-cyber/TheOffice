@@ -14,7 +14,8 @@ import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";
 import { designOf, type Memo } from "./memo.ts";
 import { percent, POWER } from "./power.ts";
 import { type Ctx, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
-import { simulated, type Team, team } from "./team-fixture.ts";
+import { fileModelRecord } from "./team.ts";
+import { digestModel, simulated, type Team, team } from "./team-fixture.ts";
 
 const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 // The launch policy with other error-rate limits.
@@ -69,13 +70,18 @@ const stageOf = async (idea: IdeaId) => (await s.admin.query("select stage from 
 let n = 0;
 // Each entity's research workers, who file the model record and the simulation report a registration needs.
 const crews = new Map<string, Team>();
-// Import a memo under a new path and take it through Model into Simulate, with a model record whose test has the memo's
-// good and bad acquisition costs and a report that passed.
-async function modeled(markdown = DIGEST, by = lead): Promise<IdeaId> {
+// Import a memo under a new path and move it to Model.
+async function inModel(markdown = DIGEST, by = lead): Promise<IdeaId> {
 	const { idea } = ok(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }));
 	ok(await moveIdea(s.control, by, operating, { idea, to: "model" }));
+	return idea;
+}
+// Take a memo idea through Model into Simulate, with a model record whose test has the memo's good and bad acquisition
+// costs and any other test fields given, and a report that passed. The registration takes that test.
+async function modeled(markdown = DIGEST, by = lead, test: object = {}): Promise<IdeaId> {
+	const idea = await inModel(markdown, by);
 	const { model } = (await s.admin.query("select facts from idea where id = $1", [idea])).rows[0].facts;
-	assert.equal(await simulated(s, crews.get(by.entity)!, idea, T0, { good: model.good_cac_cents, bad: model.bad_cac_cents, lead: by }), true);
+	assert.equal(await simulated(s, crews.get(by.entity)!, idea, T0, { test: { good_cac_cents: model.good_cac_cents, bad_cac_cents: model.bad_cac_cents, ...test }, lead: by }), true);
 	return idea;
 }
 // A capital option for an idea needs it in Pitch. The fixture puts it there; team.db.test.ts takes an idea through the
@@ -134,10 +140,6 @@ const registration = (idea: IdeaId, change: Record<string, unknown> = {}) => ({
 	experiment: newId("experiment"),
 	idea,
 	hypothesis: "Shop owners from the newsletter buy the digest at an acquisition cost near $30, not $90.",
-	metric: "paid_acquisition",
-	pass_at_least: 6,
-	spend_ceiling_cents: 28_000,
-	window_days: 30,
 	refund_policy: "a full refund on request within 14 days of the first charge",
 	...change,
 });
@@ -391,39 +393,45 @@ test("V11: a rate exactly at the policy's limit registers, and one basis point o
 });
 
 test("Unit: an experiment with a false-pass or false-fail rate above 20% is refused, at the limit the policy sets", async () => {
-	const idea = await modeled();
-	const before = [await count("experiment"), await count("forecast"), await count("ceiling")];
 	// Five sales on $280 at $30 against $90: false pass 20.4%. Nine sales on $340: false fail 20.4%.
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 5 }), T1), { ok: false, reason: "false_pass_above_limit", field: "2038" });
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 9, spend_ceiling_cents: 34_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "2038" });
+	const five = await modeled(DIGEST, lead, { pass_at_least: 5 });
+	const nine = await modeled(DIGEST, lead, { pass_at_least: 9, spend_ceiling_cents: 34_000 });
+	const before = [await count("experiment"), await count("forecast"), await count("ceiling")];
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(five), T1), { ok: false, reason: "false_pass_above_limit", field: "2038" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(nine), T1), { ok: false, reason: "false_fail_above_limit", field: "2038" });
 	assert.deepEqual([await count("experiment"), await count("forecast"), await count("ceiling")], before);
-	assert.equal(await stageOf(idea), "simulate");
+	assert.equal(await stageOf(five), "simulate");
 	// The limits are the policy's: under 25% each, the same test registers.
 	const looser = limits(2_500, 2_500);
-	assert.equal((await registerExperiment(s.control, lead, looser, registration(idea, { pass_at_least: 5 }), T1)).ok, true);
+	assert.equal((await registerExperiment(s.control, lead, looser, registration(five), T1)).ok, true);
 });
 
 test("an agent-supplied rate is refused, and the computed rate decides", async () => {
-	const idea = await modeled();
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...registration(idea, { pass_at_least: 4 }), false_pass_bps: 0, false_fail_bps: 0 }, T1), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { pass_at_least: 4 }), T1), { ok: false, reason: "false_pass_above_limit", field: "3777" });
+	const idea = await modeled(DIGEST, lead, { pass_at_least: 4 });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...registration(idea), false_pass_bps: 0, false_fail_bps: 0 }, T1), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea), T1), { ok: false, reason: "false_pass_above_limit", field: "3777" });
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, registration(idea, { metric: "conversion_rate" }), T1), { ok: false, reason: "no_power_function", field: "metric" });
 });
 
 test("a large mean is computed in log space, never as a 0% false-fail rate, and a design past 10,000 sales is refused", async () => {
 	const { lead: l } = await company();
-	const idea = await modeled(remodeled({ good_cac_cents: 100, bad_cac_cents: 300 }), l);
+	const memo = remodeled({ good_cac_cents: 100, bad_cac_cents: 300 });
 	// 1,000 sales expected of a good offer that must make 2,000: exp(-1000) is 0 in a double, which read as a 0% false-fail
 	// rate. The exact rate is 100%.
-	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(idea, { spend_ceiling_cents: 100_000, pass_at_least: 2_000 }), T1), { ok: false, reason: "false_fail_above_limit", field: "10000" });
+	const big = await modeled(memo, l, { spend_ceiling_cents: 100_000, pass_at_least: 2_000 });
+	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(big), T1), { ok: false, reason: "false_fail_above_limit", field: "10000" });
 	// 746 expected, 800 needed: 97.39% exactly, so 9,740 basis points rounded up, as the unit test's exact sum gives.
 	const any = limits(10_000, 10_000);
-	const r = registration(idea, { spend_ceiling_cents: 74_600, pass_at_least: 800 });
+	const r = registration(await modeled(memo, l, { spend_ceiling_cents: 74_600, pass_at_least: 800 }));
 	const reg = ok(await registerExperiment(s.control, l, any, r, T1));
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [9_740, 0]);
 	assert.equal((await s.admin.query("select false_fail_bps from experiment where id = $1", [r.experiment])).rows[0].false_fail_bps, 9_740);
-	// Past the largest design: more than 10,000 sales expected at the good acquisition cost, or needed to pass.
-	assert.deepEqual(await registerExperiment(s.control, l, any, registration(idea, { spend_ceiling_cents: 1_000_100 }), T1), { ok: false, reason: "design_out_of_range", field: "spend_ceiling_cents" });
+	// Past the largest design: a model record whose test expects more than 10,000 sales at the good acquisition cost, or
+	// needs more than 10,000 to pass, and a registration that names such a pass rule.
+	const idea = await inModel(memo, l);
+	const file = (test: object) => fileModelRecord(s.control, crews.get(l.entity)!.quant, digestModel(idea, (m) => Object.assign(m.test, { good_cac_cents: 100, bad_cac_cents: 300 }, test)), T0);
+	assert.deepEqual(await file({ spend_ceiling_cents: 1_000_100 }), { ok: false, reason: "design_out_of_range", field: "test.spend_ceiling_cents" });
+	assert.deepEqual(await file({ pass_at_least: 10_001 }), { ok: false, reason: "invalid_record", field: "$.test.pass_at_least is above 10000" });
 	assert.deepEqual(await registerExperiment(s.control, l, any, registration(idea, { pass_at_least: 10_001 }), T1), { ok: false, reason: "design_out_of_range", field: "pass_at_least" });
 });
 
@@ -477,9 +485,10 @@ test("Unit: research cannot edit an archived forecast", async () => {
 	}
 	await assert.rejects(s.admin.query("update forecast set prediction = '{}' where id = $1", [reg.forecast]), { code: "55000" });
 	await assert.rejects(s.admin.query("delete from forecast where id = $1", [memo.forecast]), { code: "55000" });
-	// control has no path that rewrites one: the same registration with a looser test, and a changed memo at the
-	// imported path, are both refused. The same registration and the same memo change nothing.
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...r, pass_at_least: 5 }, T1), { ok: false, reason: "already_registered", field: r.experiment });
+	// control has no path that rewrites one: the same registration with a looser test or another hypothesis, and a
+	// changed memo at the imported path, are all refused. The same registration and the same memo change nothing.
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...r, pass_at_least: 5 }, T1), { ok: false, reason: "test_changed", field: "pass_at_least" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...r, hypothesis: "Shop owners buy the digest at any cost." }, T1), { ok: false, reason: "already_registered", field: r.experiment });
 	assert.deepEqual(ok(await registerExperiment(s.control, lead, operating, r, T1)), { ...reg, created: false });
 	const revised = variant((m) => (m.model.price_cents = 3_900));
 	assert.deepEqual(await importMemo(s.control, lead, operating, { source, markdown: revised, at: T1 }), { ok: false, reason: "memo_changed", field: source });

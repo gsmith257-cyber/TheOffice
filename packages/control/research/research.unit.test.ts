@@ -340,6 +340,9 @@ const registration = { experiment: "exp_01JF0000000000000000000000", idea: "idea
 
 test("a registration that types a rate or names a business is refused, and so is one with a field missing or a metric with no power function", () => {
 	assert.equal(parseRegistration(registration).ok, true);
+	// The metric, pass rule, spend ceiling and window come from the model record's test, so a registration may leave them out.
+	const { metric: _m, pass_at_least: _p, spend_ceiling_cents: _s, window_days: _w, ...bare } = registration;
+	assert.deepEqual(parseRegistration(bare), { ok: true, value: bare });
 	assert.deepEqual(parseRegistration({ ...registration, false_pass_bps: 0 }), { ok: false, reason: "rate_supplied", field: "false_pass_bps" });
 	assert.deepEqual(parseRegistration({ ...registration, rates: {} }), { ok: false, reason: "rate_supplied", field: "rates" });
 	assert.deepEqual(parseRegistration({ ...registration, good_cac_cents: 1 }), { ok: false, reason: "unknown_field", field: "good_cac_cents" });

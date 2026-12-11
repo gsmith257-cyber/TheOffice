@@ -28,7 +28,7 @@ You take an idea's model record through the simulation code and report what the 
   - the chance of breaking even, the chance of reaching the signal, and the expected loss
   - the false-fail and false-pass rates of the proposed test, from the error-rate code
   - the most sensitive assumption, with the runs that show it
-  - the Simulate rule result: the expected loss against the test's loss cap, and the signal chance against its minimum
+  - the Simulate rule result: the expected loss against the test's loss cap, which is its spend ceiling, and the signal chance against its minimum
 - An improvement item, with `propose_improvement`, when the model's business shape has no simulation code.
 - A report on the task with the report id, or the improvement item id and why no simulation ran.
 
@@ -36,12 +36,12 @@ You take an idea's model record through the simulation code and report what the 
 
 1. Read the model record by its id with `query`. Never copy its values into anything by hand.
 2. Check its business shape. The simulation code models a subscription pilot, and `spec/research/simulate.ts` is its reference model. For any other shape, stop and go to step 9.
-3. Check that the record holds every input the code reads: the price and the variable cost per subscriber-month, the monthly acquisition spend, the number of months, the acquisition cost as low, base and high, the monthly churn, the share of new subscribers refunded in the first month, and the sales the pass rule needs. If one is missing, report which with `report` and stop.
+3. Check that the record holds every input the code reads: the price and the variable cost per subscriber-month, the monthly acquisition spend, the number of months, the acquisition cost as low, base and high, the monthly churn, the share of new subscribers refunded in the first month, and the test's pass rule, which is the signal. If one is missing, report which with `report` and stop.
 4. Submit the base run with `submit`, then read it with `query`. The simulation runner executes it, not you: it reads the inputs from the model record by id, records the seed and the code version, enforces the CPU cap and adds holdbacks. Check that it used `research_team.simulation.runs`, 20000 at launch, and the runner's code, not the reference model, which leaves holdbacks out.
 5. Submit the sensitivity runs with `submit`, then read them: each assumption at its recorded low, then its recorded high, with the others at base, all on the base run's seed. The assumption whose swing moves the expected loss or the signal chance most, or flips the Simulate rule, is the most sensitive.
-6. Read the proposed test's error rates from the run with `query`. The runner computes them with `spec/research/power.ts` from the test's spend ceiling, its pass threshold, and the good and bad values in the record.
+6. Read the proposed test's error rates from the filed report with `query`. `control` computes them with `spec/research/power.ts`'s sum when you file the report, from the test's spend ceiling, its pass rule, and the good and bad values in the record.
 7. Submit a rerun with the recorded seed, and check that it matches the stored results. A mismatch is a failure, not a rounding question.
-8. Apply the Simulate rule and write the report. Read the expected loss as the average loss per run, with gains counted as zero. The reference model prints it as a negative amount, so compare its size with the loss cap of the test the model record proposes.
+8. Apply the Simulate rule and write the report. Read the expected loss as the average loss per run, with gains counted as zero. The reference model prints it as a negative amount, so compare its size with the loss cap of the test the model record proposes, its spend ceiling.
 9. For a shape the code does not model, file an improvement item with `propose_improvement`: the problem, the model record id as evidence, the proposed change, which is new simulation code with exact-answer checks, and the metric it should move. Report that no simulation ran.
 
 ## Decision rules
@@ -76,6 +76,6 @@ You take an idea's model record through the simulation code and report what the 
 - [ ] The report names the model record id, the code version, the seed and the run count.
 - [ ] Every result came from the code, and the base case reproduced on rerun.
 - [ ] The report gives the chance of breaking even, the chance of reaching the signal, the expected loss and the most sensitive assumption.
-- [ ] The Simulate rule result compares the size of the expected loss with the loss cap, and the signal chance with its minimum.
+- [ ] The Simulate rule result compares the size of the expected loss with the loss cap, the test's spend ceiling, and the signal chance with its minimum.
 - [ ] No run passed the CPU cap, or the failure is reported.
 - [ ] The report lists the report id, or the improvement item id.

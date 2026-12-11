@@ -36,11 +36,10 @@
 						"first_month_refund_bps": { "type": "object", "properties": { "low": { "type": "integer", "minimum": 0, "maximum": 10000, "x-data-class": "business_internal", "x-money": false }, "base": { "type": "integer", "minimum": 0, "maximum": 10000, "x-data-class": "business_internal", "x-money": false }, "high": { "type": "integer", "minimum": 0, "maximum": 10000, "x-data-class": "business_internal", "x-money": false }, "source": { "type": "string", "pattern": "^(clm_[0-9A-HJKMNP-TV-Z]{26}|forecast)$", "x-data-class": "business_internal", "x-money": false } }, "required": ["low", "base", "high", "source"], "additionalProperties": false },
 						"monthly_spend_cents": { "type": "integer", "minimum": 0, "maximum": 100000000, "description": "the monthly acquisition spend", "x-data-class": "business_internal", "x-money": true },
 						"months": { "type": "integer", "minimum": 1, "maximum": 36, "x-data-class": "business_internal", "x-money": false },
-						"signal_sales": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "the sales the test's pass rule needs", "x-data-class": "business_internal", "x-money": false },
 						"refund_window_days": { "type": "integer", "minimum": 0, "maximum": 365, "description": "the offer's refund window", "x-data-class": "business_internal", "x-money": false },
 						"dispute_fee_cents": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "the processor's dispute fee, held with each dispute holdback", "x-data-class": "business_internal", "x-money": true }
 					},
-					"required": ["price_cents", "variable_cost_cents", "cac_cents", "monthly_churn_bps", "first_month_refund_bps", "monthly_spend_cents", "months", "signal_sales", "refund_window_days", "dispute_fee_cents"],
+					"required": ["price_cents", "variable_cost_cents", "cac_cents", "monthly_churn_bps", "first_month_refund_bps", "monthly_spend_cents", "months", "refund_window_days", "dispute_fee_cents"],
 					"additionalProperties": false
 				},
 				"test": {
@@ -51,13 +50,12 @@
 						"metric": { "type": "string", "enum": ["paid_acquisition"], "x-data-class": "business_internal", "x-money": false },
 						"good_cac_cents": { "type": "integer", "minimum": 1, "maximum": 10000000, "x-data-class": "business_internal", "x-money": true },
 						"bad_cac_cents": { "type": "integer", "minimum": 1, "maximum": 10000000, "x-data-class": "business_internal", "x-money": true },
-						"pass_at_least": { "type": "integer", "minimum": 1, "maximum": 10000, "x-data-class": "business_internal", "x-money": false },
-						"spend_ceiling_cents": { "type": "integer", "minimum": 1, "maximum": 100000000, "x-data-class": "business_internal", "x-money": true },
-						"loss_cap_cents": { "type": "integer", "minimum": 1, "maximum": 100000000, "x-data-class": "business_internal", "x-money": true },
+						"pass_at_least": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "the paid orders the pass rule needs, which is also the simulation's signal", "x-data-class": "business_internal", "x-money": false },
+						"spend_ceiling_cents": { "type": "integer", "minimum": 1, "maximum": 100000000, "description": "the most the test may spend, which is also its loss cap", "x-data-class": "business_internal", "x-money": true },
 						"window_days": { "type": "integer", "minimum": 1, "maximum": 365, "x-data-class": "business_internal", "x-money": false },
 						"refund_policy": { "type": "string", "maxLength": 2000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false }
 					},
-					"required": ["hypothesis", "metric", "good_cac_cents", "bad_cac_cents", "pass_at_least", "spend_ceiling_cents", "loss_cap_cents", "window_days", "refund_policy"],
+					"required": ["hypothesis", "metric", "good_cac_cents", "bad_cac_cents", "pass_at_least", "spend_ceiling_cents", "window_days", "refund_policy"],
 					"additionalProperties": false
 				},
 				"downside": {

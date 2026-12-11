@@ -9,7 +9,7 @@ import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type 
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
 import { archiveReason, cut, designOf, digestOf, type Line, type Memo, type MemoReason, OPERABILITY, parseMemo, text } from "./memo.ts";
-import { expectedSales, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
+import { type Design, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
 export type Db = pg.PoolClient;
 export type Ctx = { entity: LegalEntityId; policyVersion: PolicyVersionId; role: RoleId };
@@ -58,7 +58,8 @@ export type Reason =
 	| "run_not_succeeded"
 	| "rerun_mismatch"
 	| "unknown_experiment"
-	| "already_graded";
+	| "already_graded"
+	| "test_changed";
 export type Result<T, R extends string = Reason> = { ok: true; value: T } | { ok: false; reason: R; field: string | null };
 
 export class Refusal<R extends string = Reason> extends Error {
@@ -168,9 +169,15 @@ async function patternCardsReviewed(c: Db, idea: IdeaId): Promise<void> {
 	if (unreviewed.rows[0]) throw new Refusal("pattern_card_unreviewed", unreviewed.rows[0].id);
 }
 
+// The test a model record proposes (task-types/research/model_record.json). It is the one source for the test: the
+// Simulate rule reads its spend ceiling as the loss cap and its pass rule as the signal, the report holds its error
+// rates, and a registration takes its metric, pass rule, spend ceiling and window.
+export type ModelTest = { hypothesis: string; metric: Metric; good_cac_cents: number; bad_cac_cents: number; pass_at_least: number; spend_ceiling_cents: number; window_days: number; refund_policy: string };
+export const testDesign = (t: ModelTest): Design => ({ metric: t.metric, spend_cents: t.spend_ceiling_cents, pass_at_least: t.pass_at_least, good_cac_cents: t.good_cac_cents, bad_cac_cents: t.bad_cac_cents });
+
 // An idea's latest model record, the one no record replaces, and whether a simulation report on it passed the Simulate
 // rule (null: no report yet).
-export async function latestModel(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: ModelRecordId; record: { shape: string; test: { good_cac_cents: number; bad_cac_cents: number; loss_cap_cents: number } }; passes: boolean | null } | null> {
+export async function latestModel(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: ModelRecordId; record: { shape: string; test: ModelTest }; passes: boolean | null } | null> {
 	const r = await c.query("select m.id, m.record, s.passes from model_record m left join simulation_report s on s.model = m.id where m.idea = $1 and not exists (select from model_record n where n.replaces = m.id)", [idea]);
 	return r.rows[0] ?? null;
 }
@@ -305,9 +312,11 @@ export async function researchBusiness(c: Db, ctx: Ctx): Promise<BusinessId> {
 	return id;
 }
 
-// What the Research lead submits to register an experiment (docs/spec/10-research-and-ventures.md#registering-an-experiment).
-// The metric's good and bad values come from the idea's model stage, and control computes both error rates, so
-// neither is a field here. Nor is the business: control picks the research business.
+// An experiment's registration (docs/spec/10-research-and-ventures.md#registering-an-experiment). The metric, the pass
+// rule, the spend ceiling and the window are the latest model record's test, which Simulate evaluated: the Research
+// lead may leave them out, and one given with another value is refused (`test_changed`). The metric's good and bad
+// values come from that test too, and control computes both error rates, so neither is a field. Nor is the business:
+// control picks the research business.
 export type Registration = {
 	experiment: ExperimentId;
 	idea: IdeaId;
@@ -318,6 +327,8 @@ export type Registration = {
 	window_days: number;
 	refund_policy: string;
 };
+const FROM_TEST = ["metric", "pass_at_least", "spend_ceiling_cents", "window_days"] as const;
+type Submitted = Omit<Registration, (typeof FROM_TEST)[number]> & Partial<Pick<Registration, (typeof FROM_TEST)[number]>>;
 const positive = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0;
 const REGISTRATION: { readonly [K in keyof Registration]: (v: unknown) => boolean } = {
 	experiment: (v) => parseId("experiment", v).ok,
@@ -331,7 +342,7 @@ const REGISTRATION: { readonly [K in keyof Registration]: (v: unknown) => boolea
 };
 const RATE = /rate|false_fail|false_pass/;
 
-export function parseRegistration(raw: unknown): Result<Registration> {
+export function parseRegistration(raw: unknown): Result<Submitted> {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, reason: "invalid_field", field: null };
 	for (const k of Object.keys(raw)) {
 		if (RATE.test(k)) return { ok: false, reason: "rate_supplied", field: k };
@@ -339,32 +350,39 @@ export function parseRegistration(raw: unknown): Result<Registration> {
 	}
 	const r = raw as Record<string, unknown>;
 	for (const [k, valid] of Object.entries(REGISTRATION)) {
-		if (r[k] === undefined || r[k] === null) return { ok: false, reason: "missing_field", field: k };
+		if (r[k] === undefined || r[k] === null) {
+			if ((FROM_TEST as readonly string[]).includes(k)) continue;
+			return { ok: false, reason: "missing_field", field: k };
+		}
 		if (!valid(r[k])) return { ok: false, reason: k === "metric" ? "no_power_function" : "invalid_field", field: k };
 	}
 	if ((r.pass_at_least as number) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "pass_at_least" };
-	return { ok: true, value: r as Registration };
+	return { ok: true, value: r as Submitted };
 }
 
 export type Registered = { experiment: ExperimentId; business: BusinessId; forecast: ForecastId; ceiling: string; false_fail_bps: number; false_pass_bps: number; created: boolean };
 
-// G-41 and G-12: register an experiment for an idea in Simulate with a report that passed, or in Test. control computes
-// the rates from the latest model record's test before it takes the chain heads. Then, in one transaction, it refuses a
-// registrar who filed a card for the idea (G-66), a registration whose idea's facts or latest model record changed since,
-// with either rate above its policy limit, or with Test full. It moves the idea into Test, inserts the experiment under
-// the research business, archives its forecast and sets its loss cap, a treasury ceiling of the spend ceiling. The same
-// registration again returns the same records; a different one under the same experiment id is refused.
+// G-41 and G-12: register an experiment for an idea in Simulate with a report that passed, or in Test. The test is the
+// latest model record's, and control computes its rates before it takes the chain heads. Then, in one transaction, it
+// refuses a registrar who filed a card for the idea (G-66), a registration whose idea's facts or latest model record
+// changed since, with either rate above its policy limit, or with Test full. It moves the idea into Test, inserts the
+// experiment under the research business, archives its forecast and sets its loss cap, a treasury ceiling of the spend
+// ceiling. The same registration again returns the same records; a different one under the same experiment id is refused.
 export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Registered>> {
 	const parsed = parseRegistration(raw);
 	if (!parsed.ok) return parsed;
-	const g = parsed.value;
-	const facts: Memo | undefined = (await pool.query("select facts from idea where id = $1 and entity = $2", [g.idea, ctx.entity])).rows[0]?.facts;
-	if (!facts) return { ok: false, reason: "unknown_idea", field: g.idea };
-	// The metric's good and bad values are the latest model record's: the Model stage's output, which Simulate read.
-	const model = await latestModel(pool, g.idea);
-	if (!model) return { ok: false, reason: "no_model_record", field: g.idea };
-	const design = { metric: g.metric, spend_cents: g.spend_ceiling_cents, pass_at_least: g.pass_at_least, good_cac_cents: model.record.test.good_cac_cents, bad_cac_cents: model.record.test.bad_cac_cents };
-	if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "spend_ceiling_cents" };
+	const given = parsed.value;
+	const facts: Memo | undefined = (await pool.query("select facts from idea where id = $1 and entity = $2", [given.idea, ctx.entity])).rows[0]?.facts;
+	if (!facts) return { ok: false, reason: "unknown_idea", field: given.idea };
+	// The test is the latest model record's: the Model stage's output, which Simulate evaluated. fileModelRecord keeps
+	// its design within the largest one control computes rates for.
+	const model = await latestModel(pool, given.idea);
+	if (!model) return { ok: false, reason: "no_model_record", field: given.idea };
+	const { test } = model.record;
+	const changed = FROM_TEST.find((k) => given[k] !== undefined && given[k] !== test[k]);
+	if (changed) return { ok: false, reason: "test_changed", field: changed };
+	const g: Registration = { ...given, metric: test.metric, pass_at_least: test.pass_at_least, spend_ceiling_cents: test.spend_ceiling_cents, window_days: test.window_days };
+	const design = testDesign(test);
 	const rates = ratesBps(design);
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["research_lead"]);
