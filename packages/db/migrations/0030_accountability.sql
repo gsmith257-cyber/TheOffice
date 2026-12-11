@@ -2,8 +2,11 @@ set role office_owner;
 
 -- Build plan PR-12f: follow-ups (docs/spec/14-operating-loop.md#accountability, gates G-61 to G-63).
 -- packages/control/accountability writes every row here as office_control, in the watchdog pass's transaction or with
--- the action it records, each change with its followup.* event. The rules are in packages/core/accountability; the
--- triggers below refuse the changes a caller that skips control could make.
+-- the action it records, each change with its followup.* event. The rules are in packages/core/accountability. To a
+-- caller that skips control, the triggers below refuse a follow-up opened closed, acted on or above level 1; a close
+-- or a hold-off with no answering action; a reopening; a climb of more than one level, or with a close; an acting role
+-- that changes without its turn; a turn written by any role; and an action on a closed follow-up. They make assign's
+-- and extend's moves on the task.
 
 -- A follow-up (fup_): one item not getting done, its kind, the record the item is (`source`), and the role that must act
 -- now (`acting_role`) at its `level` of the chain. `task` repeats the item when it is a task, so the task's row holds it.
@@ -54,8 +57,20 @@ begin
 end $$;
 create trigger followup_opens after insert on followup referencing new table as new_rows for each statement execute function followup_opens();
 
+-- A follow-up opens open and unanswered, at level 0, or 1 for a repeat (core's open).
+create function followup_starts() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	if new.closed_at is not null or new.acted_until is not null or new.level not in (0, 1) then
+		raise exception 'follow-up % opens open, unanswered, at level 0 or 1', new.id using errcode = '23514', constraint = 'followup_starts';
+	end if;
+	return new;
+end $$;
+create trigger followup_starts before insert on followup for each row execute function followup_starts();
+
 -- control changes only acting_role, level, held_since, due_at, acted_until and closed_at (grants.sql). A closed
--- follow-up stays closed, and the role that must act changes only one level up at a time, with the turn it starts.
+-- follow-up stays closed, and the role that must act changes only one level up at a time, with the turn it starts. G-62:
+-- it closes only once an answering action (any but a recovery plan, core's `answered`) is recorded, never in the climb
+-- itself, and its escalation is held off no later than an action at its level holds it.
 create function followup_moves() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
 	if old.closed_at is not null then
@@ -66,6 +81,12 @@ begin
 	end if;
 	if (new.acting_role is distinct from old.acting_role) <> (new.level = old.level + 1) or (new.held_since is distinct from old.held_since) <> (new.level = old.level + 1) then
 		raise exception 'follow-up %: a new acting role and turn are the next level, and the next level a new acting role and turn', old.id using errcode = '23514', constraint = 'followup_moves';
+	end if;
+	if new.closed_at is not null and (new.level <> old.level or not exists (select from public.followup_action a where a.followup = old.id and a.action <> 'recovery_plan')) then
+		raise exception 'follow-up % closes only after an answering action, and not as it climbs', old.id using errcode = '23514', constraint = 'followup_moves';
+	end if;
+	if new.acted_until is not null and new.acted_until is distinct from old.acted_until and not exists (select from public.followup_action a where a.followup = old.id and a.level = new.level and a.until >= new.acted_until) then
+		raise exception 'follow-up % is held off only as long as an action at its level holds it', old.id using errcode = '23514', constraint = 'followup_moves';
 	end if;
 	return new;
 end $$;

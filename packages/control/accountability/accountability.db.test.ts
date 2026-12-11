@@ -315,9 +315,44 @@ test("Unit: the database keeps one open follow-up per item, a closed one closed,
 	await assert.rejects(s.control.query("update followup set level = level + 2 where id = $1", [f.id]), moves);
 	await assert.rejects(s.control.query("update followup set acting_role = $2 where id = $1", [f.id, w.role.ceo]), moves);
 	await assert.rejects(s.control.query("update followup set item = 'x' where id = $1", [f.id]), /permission denied/);
+	assert.ok((await act(w, f.id, w.role.gm, { action: "unblock", input: f.item, note: "the input is attached" }, t0 + 5.5 * H)).ok);
 	await s.control.query("update followup set closed_at = now() where id = $1", [f.id]);
 	await assert.rejects(s.control.query("update followup set closed_at = null where id = $1", [f.id]), (e: { code?: string }) => e.code === "55000");
 	assert.equal(((await act(w, f.id, w.role.gm, { action: "escalate", reason: "not mine" }, t0 + 6 * H)) as { reason: string }).reason, "closed");
+});
+
+test("Unit: the database opens a follow-up only open and unanswered at level 0 or 1, and closes or holds it off only through an answering action", async () => {
+	const w = await world();
+	const t0 = Date.now();
+	const insert = async (o: { level?: number; role?: RoleId; closed?: boolean; acted?: boolean }) => {
+		const task = await w.task({ owner: w.role.gm, priority: "P1", deadline: t0 + 30 * 24 * H });
+		const id = newId("follow_up");
+		await s.control.query(
+			`insert into followup (id, task, acting_role, entity, business, kind, source, item, priority, level, opened_at, held_since, due_at, acted_until, closed_at)
+			values ($1, $2, $3, $4, $5, 'unassigned', 'task', $2, 'P1', $6, now(), now(), now() + interval '1 day', case when $8 then now() + interval '400 days' end, case when $7 then now() end)`,
+			[id, task, o.role ?? w.role.gm, w.entity, w.biz, o.level ?? 0, o.closed ?? false, o.acted ?? false],
+		);
+		return { id, task };
+	};
+	const starts = (e: { constraint?: string }) => e.constraint === "followup_starts";
+	await assert.rejects(insert({ closed: true }), starts);
+	await assert.rejects(insert({ level: 2, role: w.role.owner }), starts);
+	await assert.rejects(insert({ acted: true }), starts);
+	await insert({ level: 1, role: w.role.ceo });
+	const f = await insert({});
+	const turns = async () => (await s.admin.query("select level, role, outcome from followup_turn where followup = $1 order by level", [f.id])).rows.map((t) => [t.level, t.role, t.outcome]);
+	const moves = (e: { constraint?: string }) => e.constraint === "followup_moves";
+	const close = () => s.control.query("update followup set closed_at = now() where id = $1", [f.id]);
+	await assert.rejects(close(), moves, "no action answers it");
+	await assert.rejects(s.control.query("update followup set acted_until = now() + interval '400 days' where id = $1", [f.id]), moves, "no action holds it off");
+	await s.control.query("insert into followup_action (followup, n, action, by_role, level, body, until, at) values ($1, 1, 'recovery_plan', $2, 0, '{}', null, now())", [f.id, w.role.gm]);
+	await assert.rejects(close(), moves, "a recovery plan alone answers nothing");
+	assert.ok((await act(w, f.id, w.role.gm, { action: "unblock", input: f.task, note: "the input is attached" }, t0)).ok);
+	await assert.rejects(s.control.query("update followup set acted_until = acted_until + interval '1 day' where id = $1", [f.id]), moves, "no later than its action's own deadline");
+	await assert.rejects(s.control.query("update followup set level = 1, acting_role = $2, held_since = now() + interval '1 hour', closed_at = now() + interval '1 hour' where id = $1", [f.id, w.role.ceo]), moves, "a climb and a close at once");
+	assert.deepEqual(await turns(), [[0, w.role.gm, null]]);
+	await close();
+	assert.deepEqual(await turns(), [[0, w.role.gm, "closed"]]);
 });
 
 // The 15th of next month at noon, where the control plane is: a month every lapse of a test falls in.
