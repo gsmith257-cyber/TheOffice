@@ -96,50 +96,46 @@ async function createOnce(store: BlobStore, c: Container, name: string, body: Bu
 	}
 }
 
-// Anchor every event after the chain's last segment, up to the head, as one segment. The last segment comes from the
-// job's own `audit.segment_written` events; a blob a stopped run wrote and did not record is found by its first seq.
+// The chain's next segment, read in one snapshot: every event after its last segment, up to the head. The last segment
+// comes from the job's own `audit.segment_written` events; a blob a stopped run wrote and did not record is found by its
+// first seq. The connection goes back before the caller writes anything, since the entry's pool has two and run()
+// holds the other.
+async function nextSegment(ctx: Ctx, chain: Chain): Promise<{ name: string; body: Buffer; events: Event[] } | null> {
+	const c = await ctx.db.connect();
+	try {
+		await c.query("begin isolation level repeatable read read only");
+		const recorded = await c.query(
+			"select (payload ->> 'to_seq')::bigint as to_seq from event where chain = 'general' and type = 'audit.segment_written' and payload ->> 'chain' = $1 order by seq desc limit 1",
+			[chain],
+		);
+		const floor = chain === "general" ? (await anchoredCheckpoint(ctx.store)).seq : 0;
+		const from = Math.max(Number(recorded.rows[0]?.to_seq ?? 0), floor) + 1;
+		const unrecorded = (await ctx.store.list(containerOf(chain), `segments/${chain}/${pad(from)}-`))[0];
+		if (unrecorded) {
+			const body = (await ctx.store.get(containerOf(chain), unrecorded.name))!;
+			return { name: unrecorded.name, body, events: (JSON.parse(body.toString("utf8")) as Segment).events };
+		}
+		const events = (await c.query(`select ${COLUMNS} from event where chain = $1 and seq >= $2 order by seq`, [chain, from])).rows.map(eventOf);
+		const head = events[events.length - 1];
+		if (!head) return null;
+		return { name: segmentName(chain, events[0]!.seq, head.seq), body: Buffer.from(canonical({ from_seq: events[0]!.seq, to_seq: head.seq, head_hash: head.hash, events })), events };
+	} finally {
+		// The snapshot is read only, so ending it either way is the same.
+		await c.query("rollback").catch(() => {});
+		c.release();
+	}
+}
+
+// Anchor each chain's next segment and record it.
 export async function writeSegments(ctx: Ctx): Promise<{ chain: Chain; from_seq: number; to_seq: number }[]> {
 	const out = [];
 	for (const chain of CHAINS) {
-		const c = await ctx.db.connect();
-		try {
-			await c.query("begin isolation level repeatable read read only");
-			const recorded = await c.query(
-				"select (payload ->> 'to_seq')::bigint as to_seq from event where chain = 'general' and type = 'audit.segment_written' and payload ->> 'chain' = $1 order by seq desc limit 1",
-				[chain],
-			);
-			const floor = chain === "general" ? (await anchoredCheckpoint(ctx.store)).seq : 0;
-			let from = Math.max(Number(recorded.rows[0]?.to_seq ?? 0), floor) + 1;
-			const unrecorded = (await ctx.store.list(containerOf(chain), `segments/${chain}/${pad(from)}-`))[0];
-			let events: Event[];
-			let name: string;
-			let body: Buffer;
-			if (unrecorded) {
-				name = unrecorded.name;
-				body = (await ctx.store.get(containerOf(chain), name))!;
-				events = (JSON.parse(body.toString("utf8")) as Segment).events;
-			} else {
-				events = (await c.query(`select ${COLUMNS} from event where chain = $1 and seq >= $2 order by seq`, [chain, from])).rows.map(eventOf);
-				if (!events.length) {
-					await c.query("commit");
-					continue;
-				}
-				from = events[0]!.seq;
-				const to = events[events.length - 1]!;
-				name = segmentName(chain, from, to.seq);
-				body = Buffer.from(canonical({ from_seq: from, to_seq: to.seq, head_hash: to.hash, events }));
-			}
-			await c.query("commit");
-			await createOnce(ctx.store, containerOf(chain), name, body);
-			const head = events[events.length - 1]!;
-			await append(ctx.db, ctx.entity, "audit.segment_written", { chain, from_seq: events[0]!.seq, to_seq: head.seq, head_hash: head.hash, blob: name, sha256: sha256(body) });
-			out.push({ chain, from_seq: events[0]!.seq, to_seq: head.seq });
-		} catch (e) {
-			await c.query("rollback").catch(() => {});
-			throw e;
-		} finally {
-			c.release();
-		}
+		const seg = await nextSegment(ctx, chain);
+		if (!seg) continue;
+		await createOnce(ctx.store, containerOf(chain), seg.name, seg.body);
+		const head = seg.events[seg.events.length - 1]!;
+		await append(ctx.db, ctx.entity, "audit.segment_written", { chain, from_seq: seg.events[0]!.seq, to_seq: head.seq, head_hash: head.hash, blob: seg.name, sha256: sha256(seg.body) });
+		out.push({ chain, from_seq: seg.events[0]!.seq, to_seq: head.seq });
 	}
 	return out;
 }

@@ -44,6 +44,8 @@ export async function scratch(tag: string, retention: Retention = { accounting: 
 		entity,
 		role,
 		ctx: { db: pools.audit, store, entity },
+		// The scratch database's URL for `user`, for a pool a test builds itself.
+		url: (user: string) => urlFor(name, user),
 		// Append `n` events of `type` through control, each with a distinct payload.
 		async events(n: number, type = "task.created"): Promise<void> {
 			for (let i = 0; i < n; i++) await pools.control.query("select append_event($1, $2, $3, null, (select id from policy_version where entity = $3), $4)", [newId("event"), type, entity, JSON.stringify({ amount_cents: 1000 + i, digest: `d${i}` })]);

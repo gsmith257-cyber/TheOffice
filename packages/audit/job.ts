@@ -28,6 +28,9 @@ export type AuditPolicy = {
 	transcript_retention_days: number;
 };
 
+// The pool the entry builds: run() holds one connection for its lock, and a task holds at most one more at a time.
+export const poolOptions = (connectionString: string | undefined): pg.PoolConfig => ({ connectionString, max: 2 });
+
 // One run of one task. Two runs of the job never overlap: each takes the same advisory lock, and a run that finds it
 // taken does nothing.
 export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; entity: string; policy: AuditPolicy; now: Date }): Promise<unknown[]> {
@@ -78,7 +81,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const task = process.argv[2] as Task;
 	if (!TASKS.includes(task)) throw new Error(`usage: node packages/audit/job.ts ${TASKS.join("|")}`);
 	const policy: AuditPolicy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).audit;
-	const db = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+	const db = new pg.Pool(poolOptions(process.env.DATABASE_URL));
 	const store = azureStore(
 		(url, init) => fetch(url, init),
 		{ audit: process.env.AUDIT_ACCOUNT_URL ?? "", transcripts: process.env.TRANSCRIPTS_ACCOUNT_URL ?? "" },
