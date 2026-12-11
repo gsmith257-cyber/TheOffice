@@ -30,7 +30,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
-| `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | nobody. A task type's level is per business, in `task_type_state`. |
+| `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | `control`, only `reusable_kind`, as it loads the registry. A task type's level is per business, in `task_type_state`. |
 | `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. A follow-up's `assign` or `extend` action moves its own task's owner or deadline through a trigger on `followup_action`. |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
@@ -131,6 +131,9 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `model_record` | `control`, when a quant analyst files one | nobody. A new record names the one it replaces. |
 | `simulation_run` | `control`, when a simulation analyst submits a run | `runner`, only `state`, `code_version`, `inputs`, `result`, `cpu_ms`, `failure` and `finished_at`, once, when the run ends. A trigger refuses any change to a finished run. |
 | `simulation_report` | `control`, when a simulation analyst files the report, with the Simulate rule's result and the test's error rates that `control` computes | nobody |
+| `library_version` | `control`, when a role submits a version of a [library item](19-company-library.md#item-cards), as a draft | `control`, only `status`, `reviewer`, `counsel`, `approved_at` and `withdrawn_reason`, through the item lifecycle. A trigger allows only its moves and keeps the content and the approval fixed. |
+| `library_instance` | `control`, when a venture takes an approved version | nobody. A move to another version is a new instance. |
+| `library_update` | `control`, with the update task a new or withdrawn version opens | nobody |
 
 ## Untrusted input
 
