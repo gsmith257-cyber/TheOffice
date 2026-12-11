@@ -2,7 +2,8 @@
 // network, no file writes and no other process in reach, stopped by the kernel at the CPU cap.
 //
 // - `prlimit --cpu=N:N+1` sets RLIMIT_CPU: at N CPU seconds the kernel sends SIGXCPU, which ends a Node process, and at
-//   N+1 SIGKILL. CPU time, not wall time, so a busy machine does not fail a run that is within its cap.
+//   N+1 SIGKILL. CPU time, not wall time, so a busy machine does not fail a run that is within its cap. `--data`
+//   limits its memory, and `--max-old-space-size` Node's heap.
 // - `unshare --user --map-root-user --net --mount --pid --fork --kill-child` runs it as the runner's own uid, mapped to
 //   root inside a new user namespace, in new network, mount and process-id namespaces. The network namespace has no
 //   interface but a loopback that is down. No process outside the process-id namespace can be seen or signalled from
@@ -88,6 +89,7 @@ const SHELL = [
 // prlimit's arguments that run `command` under the CPU cap in the namespaces above.
 const wrap = (cpuSecondsMax: number, tools: Tools, command: string[]): string[] => [
 	`--cpu=${cpuSecondsMax}:${cpuSecondsMax + 1}`,
+	`--data=${DATA_MB * 2 ** 20}`,
 	"--",
 	tools.unshare,
 	...["--user", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child"],
@@ -98,9 +100,17 @@ const wrap = (cpuSecondsMax: number, tools: Tools, command: string[]): string[] 
 	DIR,
 	...command,
 ];
-// A process the CPU cap stopped: Node ends at SIGXCPU, and SIGKILL follows one CPU second later. The shell exits with
-// 128 plus the signal's number.
-const CPU_STOPS = [constants.signals.SIGXCPU, constants.signals.SIGKILL].map((s) => 128 + s);
+// Whether the CPU cap stopped a process that exited `code` after `wallMs`: Node ends at SIGXCPU, at the cap, and SIGKILL
+// follows one CPU second later, for a process that ignores SIGXCPU. The shell exits with 128 plus the signal's number.
+// A SIGKILL before the cap plus one second of wall time was the process's own doing, a crash. Node's helper threads
+// count toward the cap too, so SIGXCPU can come before as much wall time: 2,500,000 runs reached a 1-second cap in
+// under a second here.
+const cpuStopped = (code: number | null, cpuSecondsMax: number, wallMs: number) => code === 128 + constants.signals.SIGXCPU || (code === 128 + constants.signals.SIGKILL && wallMs >= (cpuSecondsMax + 1) * 1000);
+// The heap limit of the sandboxed Node, and the data limit of the process, in MiB. 20,000 runs of 36 months use about
+// 10 MiB of heap and 64 of memory, and a million runs about 70 and 150. The data limit also bounds memory outside the
+// heap, such as buffers, so a runaway allocation ends the run as a crash, not by the host's memory pressure.
+const HEAP_MB = 256;
+const DATA_MB = 512;
 
 // The start of a process's stderr, and how it exited with it, for a failure's detail.
 function stderrOf(p: ChildProcess): (code: number | null, signal: NodeJS.Signals | null) => string {
@@ -129,7 +139,8 @@ export async function sandboxed(entry: string, args: string[], stdin: string, cp
 	const refused = await unavailable(tools);
 	if (refused !== null) return { ok: false, failure: "sandbox_unavailable", detail: refused };
 	const wallMs = (2 * cpuSecondsMax + 10) * 1000;
-	const node = [process.execPath, "--permission", `--allow-fs-read=${INSIDE}`, "--no-experimental-sqlite", join(INSIDE, entry), ...args];
+	const node = [process.execPath, "--permission", `--allow-fs-read=${INSIDE}`, "--no-experimental-sqlite", `--max-old-space-size=${HEAP_MB}`, join(INSIDE, entry), ...args];
+	const started = performance.now();
 	const child = spawn("prlimit", wrap(cpuSecondsMax, tools, node), { env: ENV, stdio: ["pipe", "pipe", "pipe"] });
 	const exited = stderrOf(child);
 	let out = "";
@@ -154,7 +165,7 @@ export async function sandboxed(entry: string, args: string[], stdin: string, cp
 			clearTimeout(timer);
 			if (stop === "wall") return resolve({ ok: false, failure: "wall_cap", detail: `stopped after ${wallMs} ms of wall time` });
 			if (stop === "output") return resolve({ ok: false, failure: "bad_output", detail: `the output is over ${OUTPUT_MAX} bytes` });
-			if (code !== null && CPU_STOPS.includes(code)) return resolve({ ok: false, failure: "cpu_cap", detail: `stopped at ${cpuSecondsMax} CPU seconds (exit ${code})` });
+			if (cpuStopped(code, cpuSecondsMax, performance.now() - started)) return resolve({ ok: false, failure: "cpu_cap", detail: `stopped at ${cpuSecondsMax} CPU seconds (exit ${code})` });
 			if (code !== 0 || signal) return resolve({ ok: false, failure: "crashed", detail: exited(code, signal) });
 			resolve({ ok: true, output: out });
 		});

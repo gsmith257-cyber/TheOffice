@@ -139,6 +139,11 @@ test("Unit: a run past its CPU cap is stopped by the kernel and reported cpu_cap
 	assert.ok(Date.now() - started < 12_000, `${Date.now() - started} ms`);
 });
 
+test("a process that kills itself, or holds 1 GiB, is a crash: SIGKILL reads cpu_cap only after the cap plus a second of wall time", async () => {
+	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["kill"], "", 1)), { ok: false, failure: "crashed" });
+	assert.deepEqual(failureOf(await sandboxed("probe.ts", ["alloc"], "", 5)), { ok: false, failure: "crashed" });
+});
+
 test("the CPU cap is the run's own: about 2 CPU seconds of work stops at a cap of 1 and finishes at a cap of 3", async () => {
 	// 2,500,000 runs of the example take about 1.8 CPU seconds here, whatever the machine's load.
 	const x: Inputs = { ...EXAMPLE, runs: 2_500_000, holdbacks: null };

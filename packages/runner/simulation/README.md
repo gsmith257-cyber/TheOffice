@@ -45,9 +45,9 @@ A run fails with one of these:
 | Failure | When |
 |---|---|
 | `sandbox_unavailable` | the host refused the sandbox's namespaces, checked before each run. The run never starts unsandboxed. |
-| `cpu_cap` | the process reached the run's CPU cap, and the kernel stopped it: the shell exits 128 plus SIGXCPU or SIGKILL |
+| `cpu_cap` | the process reached the run's CPU cap, and the kernel stopped it: the shell exits 128 plus SIGXCPU, or 128 plus SIGKILL after at least the cap plus one second of wall time |
 | `wall_cap` | the process ran past twice its CPU cap plus 10 seconds of wall time |
-| `crashed` | the process exited with an error |
+| `crashed` | the process exited with an error, killed itself, or ran out of its 256 MiB heap or 512 MiB data limit |
 | `bad_output` | the output is over 1 MiB, or is not JSON holding a result, with every field a finite number, and its CPU time |
 
 ## The sandbox
@@ -56,7 +56,8 @@ Each run is a separate process:
 
 - `prlimit --cpu=N:N+1` sets the CPU limit, `research_team.simulation.cpu_seconds_max`. At N CPU seconds the kernel
   sends SIGXCPU, and at N+1 SIGKILL. The limit counts CPU time, not wall time, so a busy machine does not fail a run that
-  is within its cap.
+  is within its cap. `--data` limits the process's memory to 512 MiB, buffers included, and Node's heap is limited to
+  256 MiB. 20,000 runs use about 64 MiB.
 - `unshare --user --map-root-user --net --mount --pid --fork --kill-child` runs the process as the runner's own uid,
   mapped to root inside its own user namespace, in new network, mount and process-id namespaces. The network namespace
   has no interface but a loopback that is down. No process outside the process-id namespace is visible or can be
