@@ -213,8 +213,9 @@ test("a closed period's ledger export is archived once in the accounting contain
 	}
 	const [archived, ...more] = await closeArchives(s.ctx);
 	assert.deepEqual(more, [], "only the closed period is archived");
-	assert.equal(archived?.blob, "close/2026-11.json");
-	const body = JSON.parse((await s.store.get("accounting", "close/2026-11.json"))!.toString("utf8"));
+	// One accounting container holds every entity's books, so the name carries the entity.
+	assert.equal(archived?.blob, `close/${s.entity}/2026-11.json`);
+	const body = JSON.parse((await s.store.get("accounting", `close/${s.entity}/2026-11.json`))!.toString("utf8"));
 	assert.equal(body.period, "2026-11");
 	assert.equal(body.closed_by, (await s.admin.query("select event from closed_period where entity = $1", [s.entity])).rows[0].event);
 	assert.deepEqual(
