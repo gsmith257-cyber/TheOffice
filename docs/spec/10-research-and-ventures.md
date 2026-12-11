@@ -95,6 +95,8 @@ The launch rule: registration fails when either rate is above `experiments.max_f
 
 The research envelope and the pilot envelope pay for tests. The experiment's loss cap is a ceiling in [treasury](05-treasury.md), so a new cash event never resets it.
 
+A `watch` venture's recovery experiment is exempt from this registration and its error rates. It tests an operating venture's exit thresholds, its contribution and its refund rate, over a dated window, and the power designs in `node spec/research/power.ts` cover acquisition only. The venture's director authorizes it with a hypothesis, a deadline, a spend ceiling and the exit thresholds. `control` archives its forecast in the same transaction, with the exit thresholds as its pass rule, so every experiment still has its forecast (G-41). Its loss cap is a treasury ceiling, as above.
+
 ## Example: a $49 a month data digest
 
 This example corrects the source plan's version. The figures are illustrative.

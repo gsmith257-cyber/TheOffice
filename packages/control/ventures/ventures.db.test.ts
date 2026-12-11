@@ -359,6 +359,14 @@ test("Recovery: a watch venture's director authorizes a dated experiment with a 
 	assert.equal(r.ok, true);
 	const experiment = (r as { experiment: string }).experiment;
 	assert.equal(await state(biz), "turnaround");
+	// G-41: its forecast is archived with it, and the pass rule is the exit thresholds.
+	const forecasts = (await s.admin.query("select made_by, prediction from forecast where subject = $1 and kind = 'experiment'", [experiment])).rows;
+	assert.deepEqual(forecasts, [
+		{
+			made_by: dir,
+			prediction: { hypothesis: "a clearer refund page halves refunds", pass_rule: "contribution at least 0 cents and refund rate at most 500 bps from authorization to the deadline", deadline: ago(-20), spend_ceiling_cents: 20_000 },
+		},
+	]);
 	const ceiling = (await s.admin.query("select kind, limit_cents from ceiling where experiment = $1", [experiment])).rows[0];
 	assert.deepEqual([ceiling?.kind, Number(ceiling?.limit_cents)], ["experiment_loss", 20_000]);
 	for (let i = 0; i < 10; i++) await sale(con, biz, ago(9 - i / 2), i < 2);
@@ -367,6 +375,26 @@ test("Recovery: a watch venture's director authorizes a dated experiment with a 
 	// The thresholds now hold, but not after the deadline.
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "exit_met", by: dir, at: ago(-21) }), { ok: false, reason: "exit_not_met" });
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "exit_met", by: dir, at: ago(0) }), { ok: true, from: "turnaround", to: "operating" });
+});
+
+test("G-41: the database refuses a recovery experiment without its archived forecast", async () => {
+	const biz = await venture("watch");
+	const dir = await director(biz);
+	const experiment = newId("experiment");
+	const c = await s.control.connect();
+	try {
+		await c.query("begin");
+		await c.query("insert into experiment (id, business, hypothesis) values ($1, $2, 'a forged recovery')", [experiment, biz]);
+		await c.query(
+			"insert into venture_recovery (experiment, business, authorized_by, authorized_at, deadline, spend_ceiling_cents, exit_contribution_cents, exit_refund_rate_bps) values ($1, $2, $3, now(), now() + interval '20 days', 20000, 0, 500)",
+			[experiment, biz, dir],
+		);
+		await assert.rejects(c.query("commit"), { code: "23514", message: /no archived forecast \(G-41\)/ });
+	} finally {
+		await c.query("rollback").catch(() => {});
+		c.release();
+	}
+	assert.equal((await s.admin.query("select from venture_recovery where experiment = $1", [experiment])).rowCount, 0);
 });
 
 test("G-18: a proposal at 59 days is refused, and at 60 days that condition holds", async () => {

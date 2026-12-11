@@ -39,6 +39,19 @@ create table venture_recovery (
 	exit_refund_rate_bps integer not null check (exit_refund_rate_bps between 0 and 10000)
 );
 
+-- G-41: a recovery experiment is exempt from research's error-rate registration, but not from its forecast. Checked at
+-- commit, so control inserts both in one transaction, as 0026 checks a registered experiment.
+create function recovery_has_forecast() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	if not exists (select from forecast where subject = new.experiment and kind = 'experiment') then
+		raise exception 'venture recovery %: no archived forecast (G-41)', new.experiment using errcode = '23514';
+	end if;
+	return null;
+end $$;
+
+create constraint trigger recovery_forecast after insert on venture_recovery
+deferrable initially deferred for each row execute function recovery_has_forecast();
+
 -- Every move of a venture, write-once. A move into winding_down names the CEO's approved venture.wind_down request;
 -- launched and commercially_closed name the GM and the director who verified, and financially_closed both the Controller
 -- and Compliance. control inserts every column but `id` and `tx`

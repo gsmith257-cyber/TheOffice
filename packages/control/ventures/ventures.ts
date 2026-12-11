@@ -3,13 +3,14 @@
 // venture_transition row and its venture.transitioned event in one transaction (G-70), and migration 0033's trigger
 // refuses a state change without them.
 import type pg from "pg";
-import { type CeilingKey, type EventKey } from "../../core/treasury/keys.ts";
+import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";
 import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import { METRICS, readMetric, readMetrics, type Reading, type Scope } from "../../core/metrics/registry.ts";
 import { type CapitalFacts, type CapitalRefusal, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
 import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
 import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
 import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
+import { archive } from "../research/research.ts";
 import { within } from "../treasury/treasury.ts";
 
 export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" };
@@ -227,7 +228,8 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	}
 
 	// A watch venture's recovery experiment, authorized by its director: the experiment, its loss cap as a treasury
-	// ceiling, the recovery record, and the move to turnaround, in one transaction.
+	// ceiling, its forecast with the exit thresholds as the pass rule (G-41), the recovery record, and the move to
+	// turnaround, in one transaction. It has no error rates: research's power designs cover acquisition only.
 	function authorizeRecovery(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; hypothesis: string; deadline: string; spend_ceiling_cents: number; exit_contribution_cents: number; exit_refund_rate_bps: number; at: string }) {
 		return tx(async (c) => {
 			const actors = { by: await titles(c, x.entity, x.business, x.by) };
@@ -249,6 +251,20 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 				links: { business: x.business, kind: "experiment_loss", experiment },
 			});
 			if (set.outcome.kind !== "applied") throw new Refused("ceiling_refused");
+			const policyVersion = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [x.entity])).rows[0]?.id;
+			await archive(
+				c,
+				{ entity: x.entity, policyVersion, role: x.by },
+				experiment,
+				"experiment",
+				{
+					hypothesis: x.hypothesis,
+					pass_rule: `contribution at least ${x.exit_contribution_cents} cents and refund rate at most ${x.exit_refund_rate_bps} bps from authorization to the deadline`,
+					deadline: x.deadline,
+					spend_ceiling_cents: x.spend_ceiling_cents,
+				},
+				x.at as Instant,
+			);
 			await decideAndRecord(c, { ...x, event: "recovery_authorized", actors, given: { recovery: null }, recovery: experiment });
 			return { ok: true as const, experiment };
 		});
