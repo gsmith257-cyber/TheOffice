@@ -13,7 +13,7 @@ Four rules hold throughout:
 
 ## Cycles
 
-All times are in the entity's local time. `control` schedules each cycle as a job and records each run once, as a `cycle_run` row (`cyc_`) with its planned time, deadline, start, and either its parsed output or the reason it was missed. Nothing updates the row. A run whose planned time is already recorded completed does nothing, so a second run of a period calls nothing. The registry in `packages/control/loop/cycles.ts` declares every cycle below that code runs, and the cron entries are generated from it (G-33).
+All times are in the entity's local time. A daily cycle's deadline is a local time, the first after the run's planned time, so it keeps its wall time on a DST day: 08:00 stays 08:00 on the spring-forward and fall-back days. A local time that a DST change skips moves forward by the gap, so a run planned at a skipped 00:00 runs at the first instant of that day, and its day is that day. `control` schedules each cycle as a job and records each run once, as a `cycle_run` row (`cyc_`) with its planned time, deadline, start, and either its parsed output or the reason it was missed. Nothing updates the row. A run whose planned time is already recorded completed does nothing, so a second run of a period calls nothing. The registry in `packages/control/loop/cycles.ts` declares every cycle below that code runs, and the cron entries are generated from it (G-33).
 
 | Cycle | Trigger | Reads | Produces | Deadline | Owner |
 |---|---|---|---|---|---|

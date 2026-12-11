@@ -8,7 +8,7 @@ Build plan PR-14: cases, playbooks with tests, and the launch gate from [legal a
 | `checks.ts` | the launch-gate checks, each a pure function that names every reason it fails |
 | `library.ts` | the cited sources, the legal templates and their rendering, and counsel's confirmation status |
 | `playbook.ts` | the playbooks, their tests and the playbook lint |
-| `cases.ts` | cases on Postgres: open with a hold, decide, refer, reopen (G-48) |
+| `cases.ts` | cases on Postgres: open with a hold, decide, refer, reopen (G-48). A review date is a local day: `dayAfter` counts from the run's day in `ctx.tz`, the loop's time zone, as `reopenDue` reads it |
 | `gate.ts` | gate runs, launch blockers and the checkout behind them (G-49) |
 | `country.ts` | the refund for a sale billed outside the checkout countries (G-51) |
 

@@ -210,6 +210,47 @@ test("G-33: the case review and plan expiry run daily at 00:00 local, are due at
 	}
 });
 
+const utc = (t: number) => new Date(t).toISOString();
+
+test("G-33: a skipped local midnight is the first instant of its day, so a daily 00:00 cycle runs on the DST day itself", () => {
+	// Santiago skips 5 September 2027 00:00 to 01:00 (UTC-4 to UTC-3); Havana skips 14 March 2027 00:00 to 01:00
+	// (UTC-5 to UTC-4). New York skips 02:00 to 03:00 on 14 March 2027, so 02:30 is 03:30.
+	assert.equal(utc(zoned("2027-09-05", "00:00", "America/Santiago")), "2027-09-05T04:00:00.000Z");
+	assert.equal(utc(zoned("2027-03-14", "00:00", "America/Havana")), "2027-03-14T05:00:00.000Z");
+	assert.equal(utc(zoned("2027-03-14", "02:30", "America/New_York")), "2027-03-14T07:30:00.000Z");
+	const review = cycleNamed("compliance.case_review");
+	assert.ok(review);
+	for (const [tz, from, planned, deadline] of [
+		["America/Santiago", "2027-09-04T12:00:00.000Z", "2027-09-05T04:00:00.000Z", "2027-09-05T11:00:00.000Z"],
+		["America/Havana", "2027-03-13T12:00:00.000Z", "2027-03-14T05:00:00.000Z", "2027-03-14T12:00:00.000Z"],
+	] as const)
+		assert.deepEqual(
+			plan(review, tz, Date.parse(from), Date.parse(from) + DAY).map((r) => [utc(r.planned), utc(r.deadline)]),
+			[[planned, deadline]],
+			tz,
+		);
+});
+
+test("G-33: a daily cycle is due at its local time on DST days: 08:00 in New York and London on the spring-forward and fall-back days", () => {
+	const review = cycleNamed("compliance.case_review");
+	assert.ok(review);
+	for (const [tz, planned, deadline] of [
+		["America/New_York", "2027-03-14T05:00:00.000Z", "2027-03-14T12:00:00.000Z"],
+		["America/New_York", "2027-11-07T04:00:00.000Z", "2027-11-07T13:00:00.000Z"],
+		["Europe/London", "2027-03-28T00:00:00.000Z", "2027-03-28T07:00:00.000Z"],
+		["Europe/London", "2027-10-30T23:00:00.000Z", "2027-10-31T08:00:00.000Z"],
+	] as const)
+		assert.deepEqual(
+			plan(review, tz, Date.parse(planned), Date.parse(planned) + 1).map((r) => [utc(r.planned), utc(r.deadline)]),
+			[[planned, deadline]],
+			`${tz} ${planned}`,
+		);
+	// Every daily cycle keeps its ordinary day's local deadline on New York's two DST days.
+	const hm = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "America/New_York", hourCycle: "h23", hour: "2-digit", minute: "2-digit" }).format(t);
+	const deadlines = (c: (typeof CYCLES)[number], day: string) => plan(c, "America/New_York", zoned(day, "00:00", "America/New_York"), zoned(day, "23:59", "America/New_York") + 1).map((r) => hm(r.deadline));
+	for (const c of CYCLES.filter((x) => x.period.every === "day")) for (const day of ["2027-03-14", "2027-11-07"]) assert.deepEqual(deadlines(c, day), deadlines(c, "2027-03-16"), `${c.name} on ${day}`);
+});
+
 test("G-33: an output parses only with every field of its schema, and a daily report that does not parse is refused", () => {
 	const c = cycleNamed("venture.daily_review");
 	assert.ok(c);

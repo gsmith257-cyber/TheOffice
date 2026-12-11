@@ -47,7 +47,7 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 	const digest = offerDigest(LIB, v.offer);
 	const { applied, failures } = evaluate(v, LIB, IN_FORCE);
 	const cites = [...new Set(applied.flatMap((a) => IN_FORCE.launch.find((p) => p.id === a.playbook)?.cites ?? []))].sort();
-	const review_on = dayAfter(at, LAUNCH_REVIEW_DAYS);
+	const review_on = dayAfter(at, LAUNCH_REVIEW_DAYS, ctx.tz);
 	return tx(pool, async (c) => {
 		// openCase refuses a business of another entity and caseState a case of one, so another entity's run neither
 		// opens, reopens nor decides this offer's case.

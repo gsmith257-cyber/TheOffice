@@ -13,11 +13,13 @@ import type pg from "pg";
 import type { ActionKind } from "../../core/authority/kinds.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { addDays, dayOf } from "../loop/cycles.ts";
 import { decides, IN_FORCE, LAUNCH } from "./playbook.ts";
 
 export type Db = pg.PoolClient;
 // Who acts: policy's automatic case work runs as the compliance role, which may place and release compliance holds.
-export type Ctx = { entity: LegalEntityId; policyVersion: string; role: RoleId };
+// `tz` is the loop's IANA time zone, the one whoever composes control passes to the loop: a review date is a day there.
+export type Ctx = { entity: LegalEntityId; policyVersion: string; role: RoleId; tz: string };
 export type CaseState = "open" | "referred" | "decided";
 export type Outcome = "allow" | "allow_with_conditions" | "block";
 // What a case records (docs/spec/11-legal-compliance.md#one-role-several-playbooks). `reason` is its trigger, which a
@@ -31,8 +33,8 @@ export type HumanDecision = { by: Referee; name: string; decided_on: string };
 // An open case's decision names the reviewed playbooks it applied, as `id@version`; a referred case's, the human one.
 export type Decision = { outcome: Outcome; conditions: readonly string[]; review_on: string } & ({ playbooks: readonly string[] } | { human: HumanDecision }) & Record<string, unknown>;
 
-// The UTC day `days` after `at`: a review date.
-export const dayAfter = (at: Instant, days: number): string => new Date(Date.parse(at) + days * 86_400_000).toISOString().slice(0, 10);
+// A review date: the local day `days` after the day of `at` in the time zone `tz`, as reopenDue reads it.
+export const dayAfter = (at: Instant, days: number, tz: string): string => addDays(dayOf(Date.parse(at), tz), days);
 
 export class CaseRefused extends Error {
 	readonly reason: "unknown_case" | "unknown_business" | "wrong_state" | "launch_case" | "wrong_referral" | "no_matching_playbook" | "no_human_decision";
@@ -50,8 +52,8 @@ const dayAt = (t: number, hours: number): string | null => {
 
 // A human decision on a case referred to `referral.to` at `referral.at`, recorded at `at`: by that person, whom
 // referCase took only from REFEREES, with a name, on a real calendar day from the day of the referral to the day of the
-// record, each as days anywhere on Earth (UTC-12 and UTC+14), since an entity has no time zone yet. A referral with no
-// instant, or a record at none, bounds no day, so it takes no decision.
+// record, each as days anywhere on Earth (UTC-12 and UTC+14), since the person deciding need not be in the loop's time
+// zone. A referral with no instant, or a record at none, bounds no day, so it takes no decision.
 const isHuman = (h: unknown, referral: { to: unknown; at: unknown } | undefined, at: Instant): h is HumanDecision => {
 	const x = h as Record<keyof HumanDecision, unknown> | null | undefined;
 	const on = x?.decided_on;

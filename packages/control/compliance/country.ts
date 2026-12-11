@@ -33,7 +33,7 @@ export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, 
 		where e.entity = $1 and c.state = 'open' and e.payload ->> 'reason' = $2 order by c.id collate "C"`,
 		[ctx.entity, pb.trigger],
 	);
-	const review_on = dayAfter(o.at, pb.review_days);
+	const review_on = dayAfter(o.at, pb.review_days, ctx.tz);
 	const left = (k: { business: BusinessId; charge: string }) => refundLeft(pool, ctx.entity, k.business, k.charge);
 	for (const k of open.rows) {
 		let refund: { request: ActionRequestId; amount_cents: number } | null = null;
