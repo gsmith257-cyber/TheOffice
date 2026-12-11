@@ -39,7 +39,7 @@ The CEO's weekly batch carries the packets, and a launch's packets reach the own
 
 - **Model.** The quant analyst's model record includes the venture's bill of materials, naming each [company library](19-company-library.md#reuse-before-you-create) item it reuses. That is every account, resource, tool, license and subscription the offer needs, each with its setup cost, monthly cost, minimum term, path and owner minutes. The model's fixed costs come from this list. A stack the offer cannot carry then fails in Simulate, not after launch.
 - **Screen.** The agent-operability test gains a line: the stack has a path. Every item on the bill has one of the three paths above, and the owner minutes fit the cap.
-- **Pitch.** The pitch sets `stack_budget_cents`: the share of the first tranche that covers set-up and the stack's commitments at the forecast horizon. It also states the owner minutes the launch needs.
+- **Pitch.** The pitch sets `stack_budget_cents`: the share of the first tranche that covers set-up and the stack's commitments at the forecast horizon. It also states the owner minutes the launch needs. No pitch record carries the figure yet, so until one does, `control` checks a plan against the `stack_budget_cents` the plan itself declares.
 - **Incubate.** The GM turns the bill into a provisioning plan (`prv_`), a list of steps with their dependencies. `control` refuses the plan unless every rule below holds. Then the steps run in dependency order, each through its own path. A failed step stops only the steps that need it.
 
 The rules `control` checks, which `checkPlan` implements:
