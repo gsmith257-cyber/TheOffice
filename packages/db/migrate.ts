@@ -21,8 +21,10 @@ const dir = join(dirname(fileURLToPath(import.meta.url)), "migrations");
 
 export type Result = { status: number; stdout: string; stderr: string };
 
+// maxBuffer: the grant matrix test reads every cell of every table as JSON, which passed spawnSync's 1 MiB default once
+// the batch's lanes together held 99 tables.
 export function psql(url: string, sql: string): Result {
-	const r = spawnSync("psql", ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", url], { input: sql, encoding: "utf8" });
+	const r = spawnSync("psql", ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", url], { input: sql, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 	if (r.error) throw r.error;
 	return { status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
 }
