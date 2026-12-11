@@ -1,0 +1,154 @@
+// Build plan PR-12e's CI and runner items against the fake GitLab and the fake Azure: a dependency under a license
+// outside provisioning.open_source_allowed fails CI until a decided compliance case allows it (G-78); CI is green only
+// on the installed template with every job passed; a runner job refuses a public repository, runs one CI job per
+// execution, and its definition holds no production secret and grants no one but the executor a start (G-77).
+//   node --test packages/executor/deploy/ci.unit.test.ts
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { calls, check, projectPath } from "../../connectors/gitlab/gitlab.ts";
+import type { BusinessId } from "../../core/ids.ts";
+import { Disallowed, type Request } from "../connector.ts";
+import { GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
+import { ciCalls, ciStatus, exceptionsOf, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
+import { ciImage, type Ran } from "./fake.ts";
+import { allowedLicense, checkLicenses } from "./license.ts";
+import { checkRunnerJob, type Template } from "./runner-job.ts";
+
+const ALLOWED: readonly string[] = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning.open_source_allowed;
+const listed = (deps: Record<string, string>) => {
+	const out: Record<string, { name: string; versions: string[] }[]> = {};
+	for (const [dep, license] of Object.entries(deps)) (out[license] ??= []).push({ name: dep.split("@")[0]!, versions: [dep.split("@")[1]!] });
+	return JSON.stringify(out);
+};
+
+test("the license check passes allowed licenses and SPDX expressions, and refuses others unless excepted", () => {
+	assert.ok(allowedLicense("MIT", ALLOWED));
+	assert.ok(allowedLicense("(MIT OR GPL-3.0-only)", ALLOWED));
+	assert.ok(!allowedLicense("MIT AND GPL-3.0-only", ALLOWED));
+	assert.ok(!allowedLicense("UNKNOWN", ALLOWED));
+	const deps = JSON.parse(listed({ "left-pad@1.3.0": "MIT", "readline-gpl@2.0.0": "GPL-3.0-only", "odd@0.1.0": "SEE LICENSE IN LICENSE" }));
+	assert.deepEqual(checkLicenses(deps, ALLOWED, []), [{ dependency: "odd@0.1.0", license: "SEE LICENSE IN LICENSE" }, { dependency: "readline-gpl@2.0.0", license: "GPL-3.0-only" }]);
+	assert.deepEqual(checkLicenses(deps, ALLOWED, ["readline-gpl@2.0.0", "odd@0.1.0"]), []);
+	assert.deepEqual(checkLicenses(deps, ALLOWED, ["readline-gpl@2.0.1"]).length, 2, "an exception names the exact version");
+});
+
+test("only an allowing decision on a license_exception case of the business makes an exception, and a reopening ends it", () => {
+	const ev = (type: string, business: string | null, payload: Record<string, unknown>) => ({ type, business, payload });
+	const events = [
+		ev("case.opened", "biz_a", { case: "c1", reason: "license_exception", dependency: "readline-gpl@2.0.0" }),
+		ev("case.opened", "biz_a", { case: "c2", reason: "license_exception", dependency: "blocked@1.0.0" }),
+		ev("case.opened", "biz_b", { case: "c3", reason: "license_exception", dependency: "other@1.0.0" }),
+		ev("case.opened", "biz_a", { case: "c4", reason: "terms_review", dependency: "terms@1.0.0" }),
+		ev("case.opened", "biz_a", { case: "c5", reason: "license_exception", dependency: "reopened@1.0.0" }),
+		ev("case.decided", "biz_a", { case: "c1", outcome: "allow_with_conditions" }),
+		ev("case.decided", "biz_a", { case: "c2", outcome: "block" }),
+		ev("case.decided", "biz_b", { case: "c3", outcome: "allow" }),
+		ev("case.decided", "biz_a", { case: "c4", outcome: "allow" }),
+		ev("case.decided", "biz_a", { case: "c5", outcome: "allow" }),
+		ev("case.reopened", "biz_a", { case: "c5" }),
+	];
+	assert.deepEqual(exceptionsOf(events, "biz_a"), ["readline-gpl@2.0.0"]);
+});
+
+// A venture with its project, the installed template and its runner, in a world whose GitLab VM runs.
+async function venture() {
+	const w = world({ vm: "running" });
+	w.clock.advance(GITLAB_BOOT_MS);
+	const business = w.newVenture() as BusinessId;
+	const tokens = new Map<string, string>();
+	const ran: Ran[] = [];
+	await w.tool.use("setup-a", async () => {
+		await w.glSend(calls.createProject(business, w.gl.group.id));
+		await installCi(w.glSend, business, ALLOWED, []);
+		const r = await w.ci.register(business, `runner-${business.toLowerCase()}`);
+		tokens.set(`job-${business.toLowerCase()}`, r.token);
+		w.ventures.push({ business, project: r.project, job: jobOf(`job-${business.toLowerCase()}`) });
+	});
+	w.azure.onExecution = ciImage(w.gl, tokens, ran);
+	const path = projectPath(business);
+	const token = ((await w.glSend(calls.sandboxToken(business, "sandbox-dev-a", "2026-12-15"))) as { token: string }).token;
+	// A developer's change: a branch from main with these files, and its merge request's pipeline, run to its end by
+	// the runner jobs the executor's poll starts, one CI job per execution.
+	let n = 0;
+	const change = async (files: Record<string, string>) => {
+		const branch = `change-${++n}`;
+		w.gl.push(token, path, branch, { ...w.gl.clone(token, path).get("main"), ...files });
+		await w.gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: branch, target_branch: "main", title: `Change ${n}` });
+		for (let i = 0; i < 10 && w.gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) {
+			await w.tool.use("ci-a", () => w.ci.dispatch());
+			await new Promise((r) => setImmediate(r));
+		}
+		return w.gl.pipelines.at(-1)!.sha!;
+	};
+	return { w, business, path, ran, change };
+}
+
+test("a GPL dependency fails CI until a decided compliance case allows it, and CI is green only on the template with every job passed", async () => {
+	const v = await venture();
+	assert.equal(v.w.gl.clone(((await v.w.glSend(calls.sandboxToken(v.business, "sandbox-qa-a", "2026-12-15"))) as { token: string }).token, v.path).get("main")![".gitlab-ci.yml"], TEMPLATE);
+	const files = { "licenses.json": listed({ "left-pad@1.3.0": "MIT", "readline-gpl@2.0.0": "GPL-3.0-only" }), "index.html": "<h1>Hi</h1>" };
+	const red = await v.change(files);
+	const s = await ciStatus(v.w.glSend, v.business, red);
+	assert.equal(s.green, false);
+	assert.equal(s.status, "failed");
+	assert.deepEqual(s.jobs.map((j) => [j.name, j.status]).sort(), [["office:detect", "success"], ["office:license", "failed"], ["office:test", "success"]]);
+	assert.equal(v.ran.length, 3, "three CI jobs, three executions");
+	assert.ok(v.w.azure.executions.length >= 3);
+
+	// The compliance case is decided: the executor sets the exception, and the same commit's next pipeline passes.
+	await v.w.tool.use("ci-a", () => setExceptions(v.w.glSend, v.business, ["readline-gpl@2.0.0"]));
+	const green = await v.change(files);
+	assert.equal(green, red, "the same tree is the same commit");
+	assert.deepEqual(await ciStatus(v.w.glSend, v.business, green), { ...(await ciStatus(v.w.glSend, v.business, green)), green: true, template: true, status: "success" });
+
+	// A change that drops the license job runs a pipeline that succeeds, and is still not green.
+	const dropped = await v.change({ ...files, "licenses.json": listed({ "readline-gpl@3.0.0": "GPL-3.0-only" }), ".gitlab-ci.yml": TEMPLATE.replace(/\noffice:license:[\s\S]*?\n\n/, "\n") });
+	const d = await ciStatus(v.w.glSend, v.business, dropped);
+	assert.equal(d.status, "success");
+	assert.deepEqual([d.template, d.green], [false, false]);
+	assert.deepEqual(JOBS.filter((j) => !d.jobs.some((x) => x.name === j)), ["office:license"]);
+});
+
+test("a runner job refuses a public repository before any call to Azure (G-77)", async () => {
+	const v = await venture();
+	await v.change({ "index.html": "<h1>Hi</h1>" });
+	const project = [...v.w.gl.projects.values()].find((p) => `${v.w.gl.group.path}/${p.path}` === v.path)!;
+	await v.change({ "index.html": "<h1>Hello</h1>" }).catch(() => null);
+	project.visibility = "public";
+	const pending = { id: 1, status: "pending", pipeline: { id: 1, project_id: project.id } };
+	const before = v.w.azure.received.length;
+	const r = await v.w.tool.use("ci-a", () => v.w.ci.startRunner(v.w.ventures[0]!, pending));
+	assert.deepEqual(r, { ok: false, business: v.business, ci_job: 1, reason: "public_repository" });
+	assert.equal(v.w.azure.received.length, before);
+});
+
+test("the executor commits only the CI template and sets only the license variables", () => {
+	const v = "biz_01jt0000000000000000000000" as BusinessId;
+	const req = (method: Request["method"], path: string, body: Record<string, unknown>): Request => ({ method, host: "gitlab.office.internal", path, query: {}, body, key: null, credential: "x" });
+	const p = `/api/v4/projects/${encodeURIComponent(projectPath(v))}`;
+	assert.doesNotThrow(() => check(req("POST", `${p}/repository/commits`, ciCalls.install(v, "create").body!), null));
+	assert.throws(() => check(req("POST", `${p}/repository/commits`, { branch: "main", commit_message: "x", actions: [{ action: "create", file_path: "deploy.sh", content: "x" }] }), null), Disallowed);
+	assert.throws(() => check(req("POST", `${p}/repository/commits`, { branch: "feature", commit_message: "x", actions: [{ action: "update", file_path: ".gitlab-ci.yml", content: "x" }] }), null), Disallowed);
+	assert.doesNotThrow(() => check(req("POST", `${p}/variables`, { key: "OFFICE_LICENSE_EXCEPTIONS", value: "[]" }), null));
+	assert.throws(() => check(req("POST", `${p}/variables`, { key: "STRIPE_SECRET_KEY", value: "sk" }), null), Disallowed);
+	assert.throws(() => check(req("DELETE", `${p}/variables/AZURE_CLIENT_SECRET`, {}), null), Disallowed);
+});
+
+test("the runner job definition runs one CI job, holds only its runner token, and grants no start right (G-77)", () => {
+	const t = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as Template;
+	assert.deepEqual(checkRunnerJob(t), []);
+	const bad = (f: (job: Record<string, any>, t: Template) => void) => {
+		const c = structuredClone(t);
+		f(c.resources.find((r) => r.type === "Microsoft.App/jobs")!, c);
+		return checkRunnerJob(c).join("\n");
+	};
+	assert.match(bad((j) => j.properties.configuration.secrets.push({ name: "stripe-key", value: "x" })), /only secret/);
+	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "PROD_DB", secretRef: "db" })), /reads the secret db/);
+	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "STRIPE_SECRET_KEY", value: "sk_live" })), /credential in plain text/);
+	assert.match(bad((j) => void j.properties.template.containers[0].args.splice(j.properties.template.containers[0].args.indexOf("--max-builds"), 2)), /one CI job/);
+	assert.match(bad((j) => void (j.properties.configuration.triggerType = "Event")), /Manual/);
+	assert.match(bad((j) => void (j.properties.configuration.manualTriggerConfig.parallelism = 3)), /one replica/);
+	assert.match(bad((j) => void (j.identity = { type: "SystemAssigned" })), /no identity/);
+	assert.match(bad((_, c) => void c.resources.push({ type: "Microsoft.Authorization/roleAssignments", name: "dev-start", properties: { scope: "[resourceId('Microsoft.App/jobs', 'job-x')]" } })), /grants a role/);
+});

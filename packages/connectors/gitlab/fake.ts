@@ -3,17 +3,25 @@
 // project, and a public project is readable by any token; a project runner gets only the jobs of the projects it is
 // assigned to. It keeps projects, tokens, runners, branches, merge requests, pipelines and jobs. `reachable` says
 // whether the VM answers at all: while it says no, every request is lost (NoResponse), as from a deallocated VM.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport } from "../../executor/connector.ts";
 import { GitLabError } from "./gitlab.ts";
 
 export { GitLabError };
 
 type Token = { id: number; name: string; value: string; group: number | null; project: number | null; scopes: string[]; access_level: number; expires_at: string | null; revoked: boolean };
-type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>> };
+// PR-12e: each project also keeps its commits by sha (a digest of the tree, here) and its CI variables, a pipeline
+// names its commit, and a pipeline has one job per top-level job of its .gitlab-ci.yml, each handed the commit's files
+// and the project's variables when a runner takes it.
+type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; variables?: Map<string, string> };
 type Runner = { id: number; token: string; projects: number[]; locked: boolean; description: string };
-type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string };
-type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[] };
+type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string; name?: string };
+type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[]; sha?: string };
+// A tree's commit id: the same files give the same sha, as a fast-forward merge keeps the source branch's commit.
+export const shaOf = (files: Readonly<Record<string, string>>): string => createHash("sha1").update(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)))).digest("hex");
+const RESERVED = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache"]);
+// The top-level job names of a .gitlab-ci.yml; a file with none is one job.
+const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
 type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null };
 
 export class FakeGitLab implements Transport {
@@ -78,6 +86,8 @@ export class FakeGitLab implements Transport {
 			if (t.group !== Number(b.namespace_id) || t.access_level < 40) throw new GitLabError(403, "forbidden");
 			if ([...this.projects.values()].some((p) => p.path === b.path)) throw new GitLabError(400, "path has already been taken");
 			const p: Project = { id: this.next++, path: String(b.path), namespace: t.group, visibility: b.visibility ?? "private", archived: false, branches: new Map([["main", { "README.md": "# project\n" }]]) };
+			p.commits = new Map([[shaOf(p.branches.get("main")!), p.branches.get("main")!]]);
+			p.variables = new Map();
 			this.projects.set(p.id, p);
 			return this.json(p);
 		}
@@ -152,11 +162,69 @@ export class FakeGitLab implements Transport {
 			const mr: MergeRequest = { iid: this.mergeRequests.filter((x) => x.project === p.id).length + 1, project: p.id, source_branch: String(b.source_branch), target_branch: String(b.target_branch), title: String(b.title), state: "opened", pipeline: null };
 			// A merge request pipeline runs the source branch's .gitlab-ci.yml, one job per file here.
 			const ci = files[".gitlab-ci.yml"];
-			if (ci !== undefined) mr.pipeline = this.pipeline(p.id, mr.source_branch, ci);
+			if (ci !== undefined) mr.pipeline = this.pipeline(p.id, mr.source_branch, ci, shaOf(files));
 			this.mergeRequests.push(mr);
 			return { iid: mr.iid, project_id: p.id, state: mr.state, pipeline: mr.pipeline === null ? null : { id: mr.pipeline } };
 		}
+		return this.delivery(t, method, ref, rest, query, b);
+	}
+
+	// PR-12e's routes: commits, a file at a commit, a pipeline's jobs, CI variables (Maintainer and above, as GitLab
+	// documents for project variables) and a fast-forward merge.
+	private delivery(t: Token, method: string, ref: string, rest: string, query: Readonly<Record<string, string>>, b: Record<string, any>): unknown {
+		if (method === "POST" && rest === "/repository/commits") {
+			const p = this.visible(t, ref, "api", 30);
+			const files = { ...(p.branches.get(String(b.branch)) ?? {}) };
+			for (const a of b.actions ?? []) files[String(a.file_path)] = String(a.content);
+			this.commit(p, String(b.branch), files);
+			return { id: shaOf(files) };
+		}
+		const commit = /^\/repository\/commits\/([0-9a-f]{40})$/.exec(rest);
+		if (method === "GET" && commit) {
+			const p = this.visible(t, ref, "read_api", 20);
+			if (!p.commits?.has(commit[1]!)) throw new GitLabError(404, "404 Commit Not Found");
+			const last = this.pipelines.filter((x) => x.project === p.id && x.sha === commit[1]).at(-1);
+			return { id: commit[1], last_pipeline: last ? { id: last.id, sha: last.sha, ref: last.ref, status: last.status } : null };
+		}
+		const file = /^\/repository\/files\/([^/]+)\/raw$/.exec(rest);
+		if (method === "GET" && file) {
+			const p = this.visible(t, ref, "read_api", 20);
+			const body = p.commits?.get(String(query.ref))?.[decodeURIComponent(file[1]!)];
+			if (body === undefined) throw new GitLabError(404, "404 File Not Found");
+			return body;
+		}
+		const jobs = /^\/pipelines\/(\d+)\/jobs$/.exec(rest);
+		if (method === "GET" && jobs) {
+			const p = this.visible(t, ref, "read_api", 20);
+			return this.jobs.filter((j) => j.project === p.id && j.pipeline === Number(jobs[1])).map((j) => ({ id: j.id, name: j.name, status: j.status }));
+		}
+		const variable = /^\/variables(?:\/([^/]+))?$/.exec(rest);
+		if (variable && (method === "POST" || method === "DELETE")) {
+			const p = this.visible(t, ref, "api", 40);
+			const key = method === "POST" ? String(b.key) : decodeURIComponent(variable[1]!);
+			if (method === "DELETE") {
+				if (!p.variables?.delete(key)) throw new GitLabError(404, "404 Variable Not Found");
+				return {};
+			}
+			if (p.variables?.has(key)) throw new GitLabError(400, `(${key}) has already been taken`);
+			p.variables?.set(key, String(b.value));
+			return { key, value: String(b.value) };
+		}
+		const merge = /^\/merge_requests\/(\d+)\/merge$/.exec(rest);
+		if (method === "PUT" && merge) {
+			const p = this.visible(t, ref, "api", 30);
+			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(merge[1]) && x.state === "opened");
+			if (!mr) throw new GitLabError(405, "405 Method Not Allowed");
+			this.commit(p, mr.target_branch, { ...p.branches.get(mr.source_branch)! });
+			mr.state = "merged";
+			return { iid: mr.iid, state: mr.state, merge_commit_sha: shaOf(p.branches.get(mr.target_branch)!) };
+		}
 		throw new GitLabError(404, "404 Not Found");
+	}
+
+	private commit(p: Project, branch: string, files: Record<string, string>): void {
+		p.branches.set(branch, files);
+		(p.commits ??= new Map()).set(shaOf(files), { ...files });
 	}
 
 	private mint(b: Record<string, any>, group: number | null, project: number | null) {
@@ -165,11 +233,14 @@ export class FakeGitLab implements Transport {
 		return { id: x.id, name: x.name, token: x.value, scopes: x.scopes, access_level: x.access_level, expires_at: x.expires_at };
 	}
 
-	private pipeline(project: number, ref: string, script: string): number {
-		const p: Pipeline = { id: this.next++, project, ref, status: "pending", jobs: [] };
-		const j: Job = { id: this.next++, project, pipeline: p.id, status: "pending", runner: null, script };
-		p.jobs.push(j.id);
-		this.jobs.push(j);
+	private pipeline(project: number, ref: string, script: string, sha?: string): number {
+		const p: Pipeline = { id: this.next++, project, ref, status: "pending", jobs: [], ...(sha ? { sha } : {}) };
+		const names = jobNames(script);
+		for (const name of names.length ? names : [undefined]) {
+			const j: Job = { id: this.next++, project, pipeline: p.id, status: "pending", runner: null, script, ...(name ? { name } : {}) };
+			p.jobs.push(j.id);
+			this.jobs.push(j);
+		}
 		this.pipelines.push(p);
 		return p.id;
 	}
@@ -182,8 +253,11 @@ export class FakeGitLab implements Transport {
 		if (!j) return null;
 		j.status = "running";
 		j.runner = r.id;
-		this.pipelineOf(j).status = "running";
-		return { id: j.id, token: `job-${j.id}`, project_id: j.project, script: j.script };
+		const pipe = this.pipelineOf(j);
+		pipe.status = "running";
+		const p = this.projects.get(j.project)!;
+		const files = pipe.sha ? p.commits?.get(pipe.sha) : undefined;
+		return { id: j.id, token: `job-${j.id}`, project_id: j.project, script: j.script, name: j.name ?? null, files: files ?? {}, variables: Object.fromEntries(p.variables ?? []) };
 	}
 	private finishJob(id: number, runnerToken: string, state: string) {
 		const j = this.jobs.find((x) => x.id === id);
@@ -191,7 +265,9 @@ export class FakeGitLab implements Transport {
 		if (!j || !r || j.runner !== r.id) throw new GitLabError(403, "forbidden");
 		j.status = state === "success" ? "success" : "failed";
 		const p = this.pipelineOf(j);
-		p.status = p.jobs.every((k) => this.jobs.find((x) => x.id === k)?.status === "success") ? "success" : j.status === "failed" ? "failed" : "running";
+		// A pipeline runs until its last job ends, and fails if any job failed.
+		const states = p.jobs.map((k) => this.jobs.find((x) => x.id === k)?.status);
+		p.status = states.some((s) => s === "pending" || s === "running") ? "running" : states.every((s) => s === "success") ? "success" : "failed";
 		return {};
 	}
 	private pipelineOf(j: Job): Pipeline {
@@ -208,6 +284,6 @@ export class FakeGitLab implements Transport {
 	push(credential: string, path: string, branch: string, files: Record<string, string>): void {
 		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
 		const p = this.visible(this.token(credential), path, "write_repository", 30);
-		p.branches.set(branch, { ...files });
+		this.commit(p, branch, { ...files });
 	}
 }

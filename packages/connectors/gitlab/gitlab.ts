@@ -133,7 +133,25 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		only(r.body, ["runner_type", "project_id", "description", "locked", "run_untagged", "tag_list"], "a runner");
 		if (b.runner_type !== "project_type" || !Number.isSafeInteger(b.project_id) || b.locked !== true) throw new Disallowed(`${PROVIDER}: a runner is a project runner locked to its one project`);
 	}
+	// PR-12e: the executor's only commit installs the CI template on the default branch, and its only variables are the
+	// license check's inputs, which a Developer token cannot read or change.
+	if (r.method === "POST" && /^\/api\/v4\/projects\/[^/]+\/repository\/commits$/.test(r.path)) {
+		only(r.body, ["branch", "commit_message", "actions"], "a commit");
+		const acts = b.actions as { action?: unknown; file_path?: unknown; content?: unknown }[] | undefined;
+		const ok = b.branch === "main" && Array.isArray(acts) && acts.length === 1 && ["create", "update"].includes(String(acts[0]!.action)) && acts[0]!.file_path === CI_FILE && typeof acts[0]!.content === "string";
+		if (!ok) throw new Disallowed(`${PROVIDER}: the executor commits only ${CI_FILE} to main`);
+	}
+	const variable = /^\/api\/v4\/projects\/[^/]+\/variables(?:\/([^/]+))?$/.exec(r.path);
+	if (variable && (r.method === "POST" || r.method === "DELETE")) {
+		if (r.method === "POST") only(r.body, ["key", "value", "protected", "masked"], "a CI variable");
+		const key = r.method === "POST" ? b.key : decodeURIComponent(variable[1] ?? "");
+		if (!(CI_VARIABLES as readonly unknown[]).includes(key) || (r.method === "POST" && typeof b.value !== "string")) throw new Disallowed(`${PROVIDER}: the executor sets only ${CI_VARIABLES.join(" and ")}`);
+	}
 }
+
+// The CI template's file and the license check's inputs (packages/executor/deploy/ci.ts).
+export const CI_FILE = ".gitlab-ci.yml";
+export const CI_VARIABLES = ["OFFICE_LICENSES_ALLOWED", "OFFICE_LICENSE_EXCEPTIONS"] as const;
 
 // The adapter the executor loads. No action kind maps to a GitLab write yet: build plan PR-12e adds the repository and
 // sandbox actions, and until then the executor's write path refuses every action, and its `call` refuses every GitLab
