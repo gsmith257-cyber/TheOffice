@@ -190,6 +190,23 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	const why = async (x: Record<string, unknown>) => (await s.control.query("select release_refusal($1::jsonb) as why", [{ kind: "deploy.release", business, commit: fix, revision: fixRev, rollback: base, fixes: [ticket], ...x }])).rows[0].why;
 	assert.deepEqual([await why({}), await why({ commit: red }), await why({ fixes: [] }), await why({ rollback: null }), await why({ commit: "f".repeat(40) })], [null, "ci_not_green", "open_ticket", "no_rollback", "ci_not_green"]);
 
+	// decision_release_gate: an approval written straight into decision, past control, is refused for each reason. Each
+	// request is a copy of a submitted release with one field changed; a green commit with no QA pass is a ci_result row.
+	const good = ok(await v.a.submit({ requester: role.dev, task: v.task, draft: v.draft({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), at: v.now() })).request;
+	const unchecked = "a".repeat(40);
+	await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 1, 'success', true, '{}', now())", [business, unchecked]);
+	const direct = async (patch: Record<string, unknown>) => {
+		const copy = newId("action_request");
+		await s.admin.query("insert into action_request (id, task, requester, digest, action) select $1, task, requester, digest, action || $2::jsonb from action_request where id = $3", [copy, patch, good]);
+		return s.control
+			.query("insert into decision (id, action_request, requester, digest, approver, outcome, expires_at, policy_version) select $1, q.id, q.requester, q.digest, $2, 'approved', now() + interval '1 day', (select id from policy_version where entity = $3) from action_request q where q.id = $4", [newId("decision"), role.gm, entity, copy])
+			.then(() => "approved", (e: { code: string; message: string }) => `${e.code} ${/release refused, (\w+)/.exec(e.message)?.[1]}`);
+	};
+	assert.deepEqual(
+		[await direct({}), await direct({ commit: red }), await direct({ commit: unchecked }), await direct({ fixes: [] }), await direct({ rollback: null }), await direct({ rollback: fixRev })],
+		["approved", "23514 ci_not_green", "23514 no_preview_pass", "23514 open_ticket", "23514 no_rollback", "23514 no_rollback"],
+	);
+
 	// The GM approves, control issues the capability, and the executor moves all traffic to the fix.
 	const r = await v.approve({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] });
 	assert.deepEqual([r.action.revision, r.action.rollback], [fixRev, base]);
