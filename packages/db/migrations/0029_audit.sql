@@ -123,4 +123,20 @@ begin
 	return new;
 end $$;
 
+-- G-73: which records cite an agent run, and so who besides the owner reads its transcript. control writes a row when a
+-- compliance case or a challenge cites a run; readTranscript reads only through this table. `reader` is the role whose
+-- record it is: a challenge's row must name its challenger, and a case's is the Compliance role that cites it. The
+-- independent reviewer's audit has no record yet, so it cannot cite (docs/spec/17-audit-and-transcripts.md#agent-transcripts).
+create table transcript_citation (
+	run text not null references agent_run,
+	record_type text not null check (record_type in ('compliance_case', 'challenge')),
+	record_id text not null,
+	reader text not null references role,
+	cited_at timestamptz(3) not null default now(),
+	primary key (run, record_type, record_id, reader),
+	compliance_case text generated always as (case when record_type = 'compliance_case' then record_id end) stored references compliance_case,
+	challenge text generated always as (case when record_type = 'challenge' then record_id end) stored,
+	foreign key (challenge, reader) references challenge (action_request, challenger)
+);
+
 reset role;

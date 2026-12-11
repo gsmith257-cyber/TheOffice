@@ -111,7 +111,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		secureCookies: false,
 		operating,
 		now,
-		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, title: "owner", session: by }, run, reason) },
+		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));
 

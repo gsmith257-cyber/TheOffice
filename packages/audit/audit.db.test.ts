@@ -13,7 +13,7 @@ import { auditOpen } from "../control/loop/store.ts";
 import type { LegalEntityId } from "../core/ids.ts";
 import { type FeedSource, reconcile } from "./reconcile.ts";
 import { breakName, dbLog, segmentName, verifyAll, writeSegments } from "./trail.ts";
-import { blobTranscripts, purgeTranscripts, readTranscript, recordHold, recordRelease, transcriptName } from "./transcripts.ts";
+import { blobTranscripts, CitationRefused, purgeTranscripts, readTranscript, recordCitation, recordHold, recordRelease, transcriptName } from "./transcripts.ts";
 
 let s: Scratch;
 before(async () => {
@@ -133,18 +133,66 @@ test("a transcript under 30 days cannot be deleted, a held one survives its rete
 	await assert.rejects(s.store.remove("runs", transcriptName(runs[1]!)), (e) => e instanceof Refused && e.code === "held");
 
 	const viewed = async () => Number((await s.admin.query("select count(*) as n from event where type = 'transcript.viewed'")).rows[0].n);
-	assert.deepEqual(await readTranscript(s.control, s.store, s.entity, { role: s.role, title: "gm" }, runs[1]!, "curious"), { ok: false, reason: "not_permitted" });
-	assert.deepEqual(await readTranscript(s.control, s.store, s.entity, { role: s.role, title: "compliance" }, runs[1]!, "not cited"), { ok: false, reason: "not_permitted" });
+	const gm = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'gm')", [gm]);
+	assert.deepEqual(await readTranscript(s.control, s.store, s.entity, { role: gm }, runs[1]!, "curious"), { ok: false, reason: "not_permitted" });
 	assert.equal(await viewed(), 0, "a refused read records nothing and shows nothing");
-	const r = await readTranscript(s.control, s.store, s.entity, { role: s.role, title: "owner" }, runs[1]!, "case review");
+	const r = await readTranscript(s.control, s.store, s.entity, { role: s.role }, runs[1]!, "case review");
 	assert.ok(r.ok && r.text.includes(runs[1]!));
-	const cited = await readTranscript(s.control, s.store, s.entity, { role: s.role, title: "independent_reviewer" }, runs[1]!, "audit cites it", true);
-	assert.ok(cited.ok);
-	assert.equal(await viewed(), 2);
+	assert.equal(await viewed(), 1);
 	const last = (await s.admin.query("select actor, payload from event where type = 'transcript.viewed' order by seq desc limit 1")).rows[0];
-	assert.deepEqual(last.payload, { run: runs[1], reader: s.role, title: "independent_reviewer", reason: "audit cites it" });
+	assert.deepEqual(last.payload, { run: runs[1], reader: s.role, title: "owner", reason: "case review" });
 	assert.equal(last.actor, `${s.role}@office_control`);
 	assert.equal((await refusal(s.audit.query("select append_event($1, 'transcript.viewed', $2, null, (select id from policy_version where entity = $2), '{}')", [newId("event"), s.entity]))).code, "42501", "only control records a read");
+});
+
+test("G-73: besides the owner, a role reads only a run its own case or challenge cites, its title is its role's, and an audit cannot cite yet", async () => {
+	const role = async (title: string) => {
+		const id = newId("role");
+		await s.admin.query("insert into role values ($1, null, $2)", [id, title]);
+		return id;
+	};
+	const [compliance, other, reviewer, gm] = [await role("compliance"), await role("compliance"), await role("independent_reviewer"), await role("gm")];
+	const [byCase, byChallenge] = [newId("agent_run"), newId("agent_run")];
+	for (const run of [byCase, byChallenge]) {
+		await s.admin.query("insert into agent_run (id, role, entity) values ($1, $2, $3)", [run, gm, s.entity]);
+		const w = await blobTranscripts(s.store).open(run);
+		await w.write(`{"type":"result","run":"${run}"}\n`);
+		await w.finish();
+	}
+	const kase = newId("compliance_case");
+	await s.admin.query("insert into compliance_case (id) values ($1)", [kase]);
+	// A challenge of the reviewer's on an action request; the request itself is not what this test reads.
+	const request = newId("action_request");
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query("insert into challenge values ($1, $2, now() - interval '1 hour', now(), 'route-b', 'route-a', 2, false)", [request, reviewer]);
+		await c.query("commit");
+	} finally {
+		c.release();
+	}
+	await recordCitation(s.control, byCase, { type: "compliance_case", id: kase }, compliance);
+	await recordCitation(s.control, byChallenge, { type: "challenge", id: request }, reviewer);
+
+	const read = (reader: string, run: string) => readTranscript(s.control, s.store, s.entity, { role: reader }, run, "cited");
+	const denied = { ok: false, reason: "not_permitted" };
+	const before = Number((await s.admin.query("select count(*) as n from event where type = 'transcript.viewed'")).rows[0].n);
+	assert.ok((await read(compliance, byCase)).ok, "Compliance reads the run its case cites");
+	assert.deepEqual(await read(compliance, byChallenge), denied, "not a run only a challenge cites");
+	assert.deepEqual(await read(other, byCase), denied, "another Compliance role's case is not this one's");
+	assert.ok((await read(reviewer, byChallenge)).ok, "the independent reviewer reads the run its challenge cites");
+	assert.deepEqual(await read(reviewer, byCase), denied, "not a run only a case cites");
+	assert.deepEqual(await read(gm, byCase), denied, "no other title reads, cited or not");
+	assert.deepEqual(await read(newId("role"), byCase), denied, "an unknown role reads nothing");
+	const rows = (await s.admin.query("select payload from event where type = 'transcript.viewed' order by seq")).rows.slice(before).map((x) => [x.payload.run, x.payload.title]);
+	assert.deepEqual(rows, [[byCase, "compliance"], [byChallenge, "independent_reviewer"]], "each permitted read is recorded with the role's own title, and no refused one");
+
+	await assert.rejects(recordCitation(s.control, byCase, { type: "audit", id: "audit_a" }, reviewer), (e) => e instanceof CitationRefused && e.record_type === "audit" && /independent reviewer's audit/.test(e.message), "an audit cannot cite: its record does not exist yet");
+	assert.equal((await refusal(recordCitation(s.control, byCase, { type: "challenge", id: request }, compliance))).code, "23503", "a challenge's citation names its challenger");
+	assert.equal((await refusal(recordCitation(s.control, byCase, { type: "compliance_case", id: newId("compliance_case") }, compliance))).code, "23503", "a case that does not exist cites nothing");
+	assert.equal(Number((await s.admin.query("select count(*) as n from transcript_citation")).rows[0].n), 2);
 });
 
 test("control's watchdog and the console read a break as open until the chain verifies again, and an unexplained effect as open until a treasury hold placed after it is released", async () => {

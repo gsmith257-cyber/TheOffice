@@ -90,7 +90,8 @@
 		"metric_reading": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"idea": {"office_control": ["SELECT", "INSERT", "UPDATE (stage, archived_reason)"], "office_console": ["SELECT"]},
 		"forecast": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
-		"chain_checkpoint": {"office_audit": ["SELECT"], "office_console": ["SELECT"]}
+		"chain_checkpoint": {"office_audit": ["SELECT"], "office_console": ["SELECT"]},
+		"transcript_citation": {"office_control": ["SELECT", "INSERT"], "office_audit": ["SELECT"]}
 	},
 	"functions": {"restore_events": ["office_audit"], "lock_chain_heads": ["office_control", "office_executor"], "append_events": ["office_control"], "objective_verdict": ["office_control"], "checkout_held": ["office_control", "office_console"], "purge_general_events": ["office_audit"]},
 	"action_request_types": ["action.requested", "approval.requested", "approval.decided", "action.transitioned", "capability.issued", "action.executed", "action.ambiguous"],

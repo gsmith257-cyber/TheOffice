@@ -33,7 +33,8 @@
 | A purge that would delete an event a foreign key cites fails whole, and the event stays | the database's foreign keys; `purge.db.test.ts` |
 | No blob is overwritten, none is deleted before its retention or under a legal hold | Azure's locked policies; `fileStore` in tests |
 | A transcript is purged on day `audit.transcript_retention_days` unless a hold is open | `purgeTranscripts`, with the model's `transcriptAction` |
-| Every transcript read records `transcript.viewed` before the text is returned, and only the owner, or a cited reviewer or Compliance, reads | `readTranscript` (G-73) |
+| Every transcript read records `transcript.viewed` before the text is returned, and only the owner, or a cited reviewer or Compliance, reads | `readTranscript` (G-73), which takes the reader's title from its role and its permission from `transcript_citation` |
+| A citation names a record that exists: a compliance case, or a challenge whose challenger is the citing role. An audit's citation is refused by name, since the reviewer's audit has no record yet. | the database's foreign keys on `transcript_citation` (0029); `recordCitation` |
 
 ## Reconciliation
 
@@ -43,6 +44,6 @@
 
 - `control`'s side of a verdict: the watchdog's `audit` check alerts the owner on an open break, and alerts the Controller and the owner and places a treasury hold on an open `effect.unexplained` (`packages/control/loop/`). Still missing: the `audit` hold on `audit.chain_broken` and the Controller's P0 task ([domain model](../../docs/spec/03-domain-model.md)).
 - The window read of each launch connector's effects feed, in the executor, which holds the provider keys.
-- The cited-reader check: no table records which transcripts a case, an audit or a challenge cites, so `readTranscript` takes the caller's answer.
+- Citations: `recordCitation` is control's write, and no role tool calls it yet. A case or challenge that cites a run should call it in the transaction that records the citation, and place the transcript's legal hold there too. The independent reviewer's audit needs a record before it can cite.
 - The runner still uses its local store, and the console's `transcripts` port reads a file store in its test harness; the deploy wires `blobTranscripts(azureStore(...))` and `readTranscript` over it in their place. The console's Audit page ([`packages/console/audit/`](../console/audit/audit.ts)) shows each chain's head, last segment and last verdict, and every open `effect.unexplained`.
 - The archive of each monthly close package to the accounting container.

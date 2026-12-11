@@ -94,14 +94,34 @@ export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Dat
 	return purged;
 }
 
-// Who may read a transcript (G-73): the owner any, the independent reviewer and Compliance only one their own audit,
-// challenge or case cites. No other reader.
-// session: the owner's console session, which an owner command's event names (docs/spec/17-audit-and-transcripts.md).
-export type Reader = { role: string; title: "owner" | "independent_reviewer" | "compliance" | string; session?: object };
-export const mayRead = (reader: Reader, cited: boolean) => reader.title === "owner" || ((reader.title === "independent_reviewer" || reader.title === "compliance") && cited);
+// Who reads a transcript besides the owner, who reads any (G-73): each title with the records whose citation of a run lets
+// its role read that run's transcript, from transcript_citation. The independent reviewer's audits cite too, by the
+// spec, but no audit record exists yet, so a citation by one is refused by name.
+export const CITING = { compliance: ["compliance_case"], independent_reviewer: ["challenge"] } as const;
+export const UNBUILT_CITING: Readonly<Record<string, string>> = { audit: "the independent reviewer's audit has no record yet, so it cannot cite a run" };
 
-// Read a transcript for `reader`, as control does. It records `transcript.viewed` with the reader and the reason, and
-// returns the text only once that record has committed.
+export class CitationRefused extends Error {
+	readonly record_type: string;
+	constructor(record_type: string) {
+		super(`${record_type}: ${UNBUILT_CITING[record_type] ?? "no such citing record"}`);
+		this.record_type = record_type;
+	}
+}
+
+// Control's record that `record` cites `run`, written in the transaction that makes the citation. `reader` is the role
+// whose record it is: the challenger for a challenge, the citing Compliance role for a case. The database refuses a
+// record that does not exist, and a challenge row whose reader is not its challenger.
+export async function recordCitation(control: pg.Pool | pg.ClientBase, run: string, record: { type: string; id: string }, reader: string): Promise<void> {
+	if (!Object.values(CITING).some((types) => (types as readonly string[]).includes(record.type))) throw new CitationRefused(record.type);
+	await control.query("insert into transcript_citation (run, record_type, record_id, reader) values ($1, $2, $3, $4) on conflict do nothing", [run, record.type, record.id, reader]);
+}
+
+// session: the owner's console session, which an owner command's event names (docs/spec/17-audit-and-transcripts.md).
+export type Reader = { role: string; session?: object };
+
+// Read a transcript for `reader`, as control does. The reader's title is its role's, and a reader other than the owner
+// reads only a run that one of its own records of its title's citing types cites. It records `transcript.viewed` with
+// the reader and the reason, and returns the text only once that record has committed.
 export async function readTranscript(
 	control: pg.Pool,
 	store: BlobStore,
@@ -109,17 +129,23 @@ export async function readTranscript(
 	reader: Reader,
 	run: string,
 	reason: string,
-	cited = false,
 ): Promise<{ ok: true; text: string } | { ok: false; reason: "not_permitted" | "no_reason" | "not_stored" }> {
-	if (!mayRead(reader, cited)) return { ok: false, reason: "not_permitted" };
 	if (!RUN.test(run)) return { ok: false, reason: "not_stored" };
+	const who = (
+		await control.query<{ title: string; cited_by: string[] }>(
+			"select r.name as title, array(select t.record_type from transcript_citation t where t.run = $2 and t.reader = r.id) as cited_by from role r where r.id = $1",
+			[reader.role, run],
+		)
+	).rows[0];
+	const types: readonly string[] = who ? (CITING[who.title as keyof typeof CITING] ?? []) : [];
+	if (!who || (who.title !== "owner" && !types.some((t) => who.cited_by.includes(t)))) return { ok: false, reason: "not_permitted" };
 	if (!reason.trim()) return { ok: false, reason: "no_reason" };
 	const body = await store.get("runs", transcriptName(run));
 	if (!body) return { ok: false, reason: "not_stored" };
 	await control.query("select append_event($1, 'transcript.viewed', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, $4)", [
 		newId("event"),
 		entity,
-		JSON.stringify({ run, reader: reader.role, title: reader.title, reason: reason.trim(), ...(reader.session ? { session: reader.session } : {}) }),
+		JSON.stringify({ run, reader: reader.role, title: who.title, reason: reason.trim(), ...(reader.session ? { session: reader.session } : {}) }),
 		reader.role,
 	]);
 	return { ok: true, text: body.toString("utf8") };
