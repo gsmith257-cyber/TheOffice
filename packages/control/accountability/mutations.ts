@@ -79,7 +79,7 @@ const all: Mutation[] = [
 	// decide on a fup_ id is the follow-up's act (fixer f1, item 3).
 	{ name: "decide sends a follow-up to authority", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("fup_")) {', to: "if (false) {" },
 	// The board and detection judge a key result with one rule (fixer f1, item 5).
-	{ name: "the board ignores a key result's data age", file: "console/board/board.ts", from: "lastDataAt: x.as_of ? iso(x.as_of) : o.start }", to: "lastDataAt: at }", suite: "board" },
+	{ name: "the board ignores a key result's data age", file: "console/board/board.ts", from: "lastDataAt: asOf ?? o.start }", to: "lastDataAt: at }", suite: "board" },
 	{ name: "the board rounds the grace share", file: "console/board/board.ts", from: "const judged = o.state === \"active\" ? judge(", to: "const judged = o.state === \"active\" && Math.round(paceBps(o.start, o.deadline, at)) >= policy.kr_grace_bps && paceBps(o.start, k.deadline, at) - progressBps(k, value) > policy.kr_pace_tolerance_bps ? \"objective_at_risk\" : o.state === \"active\" ? judge(", suite: "board" },
 	{ name: "a check.ts case diverges: a span that ended before it began has no time gone", file: RULES, from: "(hours(from, to) <= 0 ? 1 :", to: "(false ? 1 :", core: true },
 	// A venture objective's approver is its GM's supervisor by C-1 (fixer f1, item 6).

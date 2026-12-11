@@ -2,15 +2,15 @@
 // Read-only projections, as office_console, of what control records for objectives, tickets and tasks: the board
 // offers no command. Every venture and record is the signed-in entity's; another entity's business is not found.
 import type pg from "pg";
-import { judge, type Policy } from "../../core/accountability/followups.ts";
+import { judge } from "../../core/accountability/followups.ts";
 import { paceBps, progressBps } from "../../core/objectives/objectives.ts";
 import { holdsCheckout, type Severity, type TicketState } from "../../core/tickets/tickets.ts";
-import { monthOf } from "../../control/accountability/accountability.ts";
+import { type AccountabilityPolicy, monthOf } from "../../control/accountability/accountability.ts";
 import { type Html, h, role } from "../page.ts";
 
 // The operating policy's accountability section, which the console's config carries: the board judges each key result
 // with detection's own rule (core accountability's judge), and counts each manager's month as G-63 does.
-export type BoardPolicy = Policy & { manager_review_lapses_per_month: number };
+export type BoardPolicy = AccountabilityPolicy;
 // A recovery plan filed on a key result's follow-up, and whether the role above accepted it (G-62).
 export type RecoveryPlan = { followup: string; cause: string; forecast: string; steps: { what: string; owner: string; by: string }[]; accepted: boolean };
 // atRisk and stale are detection's objective_at_risk and objective_no_data for the key result now.
@@ -63,9 +63,10 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 		const o = out.get(x.id) ?? out.set(x.id, { id: x.id, business: x.business, level: x.level, statement: x.statement, state: x.state, deadline: iso(x.deadline), start: iso(x.start), krs: [] }).get(x.id)!;
 		const k = { baseline: Number(x.baseline), target: Number(x.target), deadline: iso(x.kr_deadline) };
 		const value = x.value === null ? null : Number(x.value);
-		const judged = o.state === "active" ? judge({ id: x.kr, owner: "", ...k, current: value ?? k.baseline, startAt: o.start, objectiveDeadline: o.deadline, lastDataAt: x.as_of ? iso(x.as_of) : o.start }, policy, at) : null;
+		const asOf = x.as_of ? iso(x.as_of) : null;
+		const judged = o.state === "active" ? judge({ id: x.kr, owner: "", ...k, current: value ?? k.baseline, startAt: o.start, objectiveDeadline: o.deadline, lastDataAt: asOf ?? o.start }, policy, at) : null;
 		const plan = x.plan ? { followup: x.followup, cause: x.plan.cause, forecast: x.plan.forecast, steps: x.plan.steps, accepted: x.accepted } : null;
-		o.krs.push({ id: x.kr, metric: x.metric, ...k, value, asOf: x.as_of ? iso(x.as_of) : null, progress: progressBps(k, value), pace: paceBps(o.start, k.deadline, at), atRisk: judged === "objective_at_risk", stale: judged === "objective_no_data", plan });
+		o.krs.push({ id: x.kr, metric: x.metric, ...k, value, asOf, progress: progressBps(k, value), pace: paceBps(o.start, k.deadline, at), atRisk: judged === "objective_at_risk", stale: judged === "objective_no_data", plan });
 	}
 	return [...out.values()];
 }
@@ -76,7 +77,7 @@ async function followups(pool: pg.Pool, entity: string, business: string): Promi
 		await pool.query(
 			`select f.id, f.kind, f.item, r.name as holder, f.level, f.priority, greatest(f.due_at, f.acted_until) as climbs, f.acted_until is not null as acted
 			from followup f join role r on r.id = f.acting_role where f.entity = $1 and f.business = $2 and f.closed_at is null
-			order by r.name = 'owner', greatest(f.due_at, f.acted_until), f.id collate "C"`,
+			order by r.name = 'owner', climbs, f.id collate "C"`,
 			[entity, business],
 		)
 	).rows;
