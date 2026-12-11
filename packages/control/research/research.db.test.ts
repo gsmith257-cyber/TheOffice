@@ -136,13 +136,9 @@ async function waiting(n: number): Promise<void> {
 	}
 	assert.fail(`fewer than ${n} control sessions waited on a lock`);
 }
-const registration = (idea: IdeaId, change: Record<string, unknown> = {}) => ({
-	experiment: newId("experiment"),
-	idea,
-	hypothesis: "Shop owners from the newsletter buy the digest at an acquisition cost near $30, not $90.",
-	refund_policy: "a full refund on request within 14 days of the first charge",
-	...change,
-});
+// A registration takes its hypothesis, metric, pass rule, spend ceiling, window and refund policy from the latest model
+// record's test.
+const registration = (idea: IdeaId, change: Record<string, unknown> = {}) => ({ experiment: newId("experiment"), idea, ...change });
 const pitch = (subject: string, commitment: number, low: number, base: number, high: number) => ({
 	subject,
 	commitment_cents: commitment,
@@ -485,10 +481,12 @@ test("Unit: research cannot edit an archived forecast", async () => {
 	}
 	await assert.rejects(s.admin.query("update forecast set prediction = '{}' where id = $1", [reg.forecast]), { code: "55000" });
 	await assert.rejects(s.admin.query("delete from forecast where id = $1", [memo.forecast]), { code: "55000" });
-	// control has no path that rewrites one: the same registration with a looser test or another hypothesis, and a
-	// changed memo at the imported path, are all refused. The same registration and the same memo change nothing.
+	// control has no path that rewrites one: the registration with a looser test or another hypothesis, its experiment id
+	// for another idea, and a changed memo at the imported path, are all refused. The same registration and the same memo
+	// change nothing.
 	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...r, pass_at_least: 5 }, T1), { ok: false, reason: "test_changed", field: "pass_at_least" });
-	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...r, hypothesis: "Shop owners buy the digest at any cost." }, T1), { ok: false, reason: "already_registered", field: r.experiment });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...r, hypothesis: "Shop owners buy the digest at any cost." }, T1), { ok: false, reason: "test_changed", field: "hypothesis" });
+	assert.deepEqual(await registerExperiment(s.control, lead, operating, { ...r, idea: await modeled() }, T1), { ok: false, reason: "already_registered", field: r.experiment });
 	assert.deepEqual(ok(await registerExperiment(s.control, lead, operating, r, T1)), { ...reg, created: false });
 	const revised = variant((m) => (m.model.price_cents = 3_900));
 	assert.deepEqual(await importMemo(s.control, lead, operating, { source, markdown: revised, at: T1 }), { ok: false, reason: "memo_changed", field: source });

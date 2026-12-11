@@ -80,7 +80,7 @@ test("Result: two creatives and a pattern analyst file ideas, duplicates merge, 
 	assert.equal(reported.passes, true, JSON.stringify(reported));
 	assert.deepEqual(reported, { report: reported.report, ...simulateRule(b.result, 28_000, 5_000), false_fail_bps: 969, false_pass_bps: 956 });
 	// Test and Pitch: the registration takes the record's test, and the independent reviewer grades the raw orders.
-	const r = { experiment: newId("experiment"), idea, hypothesis: "Contractors buy the digest at an acquisition cost near $30, not $90.", refund_policy: "a full refund on request within 14 days of the first charge" };
+	const r = { experiment: newId("experiment"), idea };
 	const reg = ok(await registerExperiment(s.control, t.lead, operating, r, T1));
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [969, 956]);
 	assert.deepEqual(ok(await gradeExperiment(s.control, t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 25_000, notes: "seven paid orders in the window" }, T1)), { passed: true });

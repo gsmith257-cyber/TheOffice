@@ -294,6 +294,13 @@ const all: Mutation[] = [
 	{ name: "Simulate takes a record that simulates more spend than its test's ceiling", file: T, from: "m.simulation.monthly_spend_cents > m.test.spend_ceiling_cents)", to: "m.simulation.monthly_spend_cents > 2 * m.test.spend_ceiling_cents)" },
 	{ name: "Simulate takes a record that simulates past its test's window", file: T, from: "m.simulation.months * MONTH_DAYS > m.test.window_days)", to: "(m.simulation.months - 1) * MONTH_DAYS > m.test.window_days)" },
 	{ name: "a test that expects exactly 10,000 sales is refused", file: T, from: "expectedSales(testDesign(m.test)) > MAX_SALES)", to: "expectedSales(testDesign(m.test)) >= MAX_SALES)" },
+	{
+		name: "a registration's own hypothesis and refund policy replace the test's",
+		file: R,
+		from: "const changed = FROM_TEST.find((k) => given[k] !== undefined && given[k] !== test[k]);",
+		to: 'const changed = FROM_TEST.find((k) => k !== "hypothesis" && k !== "refund_policy" && given[k] !== undefined && given[k] !== test[k]);',
+		also: { from: "\t\trefund_policy: test.refund_policy,\n\t};", to: "\t\trefund_policy: test.refund_policy,\n\t\t...given,\n\t};" },
+	},
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and

@@ -180,7 +180,7 @@ async function patternCardsReviewed(c: Db, idea: IdeaId): Promise<string[]> {
 
 // The test a model record proposes (task-types/research/model_record.json). It is the one source for the test: the
 // Simulate rule reads its spend ceiling as the loss cap and its pass rule as the signal, the report holds its error
-// rates, and a registration takes its metric, pass rule, spend ceiling and window.
+// rates, and a registration takes its hypothesis, metric, pass rule, spend ceiling, window and refund policy.
 export type ModelTest = { hypothesis: string; metric: Metric; good_cac_cents: number; bad_cac_cents: number; pass_at_least: number; spend_ceiling_cents: number; window_days: number; refund_policy: string };
 export const testDesign = (t: ModelTest): Design => ({ metric: t.metric, spend_cents: t.spend_ceiling_cents, pass_at_least: t.pass_at_least, good_cac_cents: t.good_cac_cents, bad_cac_cents: t.bad_cac_cents });
 
@@ -321,11 +321,11 @@ export async function researchBusiness(c: Db, ctx: Ctx): Promise<BusinessId> {
 	return id;
 }
 
-// An experiment's registration (docs/spec/10-research-and-ventures.md#registering-an-experiment). The metric, the pass
-// rule, the spend ceiling and the window are the latest model record's test, which Simulate evaluated: the Research
-// lead may leave them out, and one given with another value is refused (`test_changed`). The metric's good and bad
-// values come from that test too, and control computes both error rates, so neither is a field. Nor is the business:
-// control picks the research business.
+// An experiment's registration (docs/spec/10-research-and-ventures.md#registering-an-experiment). The hypothesis, the
+// metric, the pass rule, the spend ceiling, the window and the refund policy are the latest model record's test, which
+// Simulate evaluated: the Research lead may leave them out, and one given with another value is refused
+// (`test_changed`). The metric's good and bad values come from that test too, and control computes both error rates, so
+// neither is a field. Nor is the business: control picks the research business.
 export type Registration = {
 	experiment: ExperimentId;
 	idea: IdeaId;
@@ -336,7 +336,7 @@ export type Registration = {
 	window_days: number;
 	refund_policy: string;
 };
-const FROM_TEST = ["metric", "pass_at_least", "spend_ceiling_cents", "window_days"] as const;
+const FROM_TEST = ["hypothesis", "metric", "pass_at_least", "spend_ceiling_cents", "window_days", "refund_policy"] as const;
 type Submitted = Omit<Registration, (typeof FROM_TEST)[number]> & Partial<Pick<Registration, (typeof FROM_TEST)[number]>>;
 const positive = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0;
 const REGISTRATION: { readonly [K in keyof Registration]: (v: unknown) => boolean } = {
@@ -390,7 +390,15 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 	const { test } = model.record;
 	const changed = FROM_TEST.find((k) => given[k] !== undefined && given[k] !== test[k]);
 	if (changed) return { ok: false, reason: "test_changed", field: changed };
-	const g: Registration = { ...given, metric: test.metric, pass_at_least: test.pass_at_least, spend_ceiling_cents: test.spend_ceiling_cents, window_days: test.window_days };
+	const g: Registration = {
+		...given,
+		hypothesis: test.hypothesis,
+		metric: test.metric,
+		pass_at_least: test.pass_at_least,
+		spend_ceiling_cents: test.spend_ceiling_cents,
+		window_days: test.window_days,
+		refund_policy: test.refund_policy,
+	};
 	const design = testDesign(test);
 	const rates = ratesBps(design);
 	return tx(pool, async (c) => {

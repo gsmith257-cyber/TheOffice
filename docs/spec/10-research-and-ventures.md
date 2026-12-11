@@ -96,7 +96,7 @@ Compliance reviews the plan with counsel, and the Controller reviews it with the
 - the spend ceiling, the time window and the refund policy
 - the false-fail rate (a good offer fails the test) and the false-pass rate (a bad offer passes it), computed with `node spec/research/power.ts`. `control` computes both when the registration is submitted, so no agent types them.
 
-The metric, the good and bad values, the pass rule, the spend ceiling and the window are the test of the idea's latest model record, the one Simulate evaluated. `control` takes them from that record. A registration may leave them out, and one that gives any of them with another value is refused as `test_changed`.
+The hypothesis, the metric, the good and bad values, the pass rule, the spend ceiling, the window and the refund policy are the test of the idea's latest model record, the one Simulate evaluated. The refund policy belongs to the test because it shapes the cash path that Simulate ran. `control` takes them from that record. A registration may leave them out, and one that gives any of them with another value is refused as `test_changed`.
 
 The launch rule: registration fails when either rate is above `experiments.max_false_fail_bps` or `experiments.max_false_pass_bps`, 20% each at launch. A test that cannot tell good from bad at its spend ceiling is not worth its spend. Change the ceiling, the threshold, the channel or the offer first.
 

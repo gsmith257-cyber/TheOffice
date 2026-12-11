@@ -56,14 +56,9 @@ const pack = (idea: IdeaId, change: (p: any) => void = () => {}) => {
 	change(p);
 	return p;
 };
-// A registration takes its metric, pass rule, spend ceiling and window from the latest model record's test.
-const registration = (idea: IdeaId, change: object = {}) => ({
-	experiment: newId("experiment"),
-	idea,
-	hypothesis: "Bookkeepers buy receipt chasing at an acquisition cost near $30, not $90.",
-	refund_policy: "a full refund on request within 14 days of the first charge",
-	...change,
-});
+// A registration takes its hypothesis, metric, pass rule, spend ceiling, window and refund policy from the latest model
+// record's test.
+const registration = (idea: IdeaId, change: object = {}) => ({ experiment: newId("experiment"), idea, ...change });
 // A card idea moved through Screen into Model by `by`, with a pack that passes.
 async function modeling(x: Crew, by = x.t.lead): Promise<IdeaId> {
 	const { idea } = ok(await fileIdeaCard(s.control, x.t.creative, card(), T0));
@@ -438,20 +433,23 @@ test("Simulate: the model record's test is the one source for the rule, the repo
 	assert.equal(await simulated(s, x.t, idea, T0, { replaces: first, test: { pass_at_least: 5, good_cac_cents: 6_000 } }), true);
 	const passed = (await s.admin.query("select false_fail_bps, false_pass_bps from simulation_report where idea = $1 and passes", [idea])).rows;
 	assert.deepEqual(passed, [{ false_fail_bps: 5_008, false_pass_bps: 2_038 }]);
-	// The registration is the record's test: any of its four fields with another value is refused, before the rates.
-	for (const [k, v] of [["metric", "conversion_rate"], ["pass_at_least", 6], ["spend_ceiling_cents", 28_001], ["window_days", 30]] as const) {
+	// The registration is the record's test: any of its six fields with another value is refused, before the rates. The
+	// refund policy shapes the cash path Simulate ran, so it is the test's too.
+	const fields = [["hypothesis", "Bookkeepers buy at any cost."], ["metric", "conversion_rate"], ["pass_at_least", 6], ["spend_ceiling_cents", 28_001], ["window_days", 30], ["refund_policy", "no refunds"]] as const;
+	for (const [k, v] of fields) {
 		const want = k === "metric" ? refusal("no_power_function", "metric") : refusal("test_changed", k);
 		assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(idea, { [k]: v }), T1), want);
 	}
 	// Given as the record has them, or left out, they register that test, whose rates the policy then refuses.
-	const same = registration(idea, { metric: "paid_acquisition", pass_at_least: 5, spend_ceiling_cents: 28_000, window_days: 60 });
+	const theTest = { hypothesis: "buyers pay $49 a month for at most $30 of acquisition each", metric: "paid_acquisition", pass_at_least: 5, spend_ceiling_cents: 28_000, window_days: 60, refund_policy: "full refund within 30 days" };
+	const same = registration(idea, theTest);
 	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, same, T1), refusal("false_fail_above_limit", "5008"));
 	const loose = { ...operating, experiments: { max_false_fail_bps: 10_000, max_false_pass_bps: 10_000 } };
 	const r = registration(idea);
 	const reg = ok(await registerExperiment(s.control, x.t.lead, loose, r, T1));
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [5_008, 2_038]);
 	const stored = (await s.admin.query("select registration from experiment where id = $1", [r.experiment])).rows[0].registration;
-	assert.deepEqual(stored, { ...r, metric: "paid_acquisition", pass_at_least: 5, spend_ceiling_cents: 28_000, window_days: 60 });
+	assert.deepEqual(stored, { ...r, ...theTest });
 });
 
 test("G-40: the independent reviewer grades raw results once, the registered pass rule decides, and only a passing grade reaches Pitch", async () => {
