@@ -750,6 +750,57 @@ test("append_events appends many events as append_event does each, after and bef
 	assert.equal(json<number>(sql("select count(*) from event;")), rows.length, "a refused call appends nothing");
 });
 
+// 0036 builds every row before it inserts any, and inserts them in one statement. One psql session appends a list with
+// append_events, rolls back to a savepoint, and appends the same list with append_event one call at a time, so both
+// start from the same chain heads. Each reads the clock for an event's at, to the second: when a second ends between
+// the two, their at and hashes differ, and the test tries again.
+test("append_events writes the events and chain heads append_event writes one at a time for the same list, on both chains, and both refuse while writes are frozen", () => {
+	seed();
+	const control = [...inserterOf].filter(([t, role]) => role === "office_control" && !matrix.action_request_types.includes(t)).map(([t]) => t);
+	const money = control.find((t) => accountingTypes.includes(t));
+	assert.ok(money);
+	const list = [money, "task.created", "watchdog.alert", money, money, "task.done", "watchdog.alert", money].map((type, i) => ({
+		id: evt(),
+		type,
+		business: i % 3 ? B : null,
+		payload: JSON.stringify({ n: i, b: [i, "x", null, true, { z: 1, a: "é\n\"" }], a: {} }),
+	}));
+	const text = (xs: readonly (string | null)[]) => `array[${xs.map((x) => (x === null ? "null" : `'${x}'`)).join(", ")}]::text[]`;
+	const batch = `select coalesce(json_agg(event_json(e)), '[]') from append_events('${E}', '${P}', ${text(list.map((e) => e.id))}, ${text(list.map((e) => e.type))}, ${text(list.map((e) => e.business))}, array[${list.map((e) => `'${e.payload}'`).join(", ")}]::jsonb[]) e;`;
+	const single = (e: (typeof list)[number]) => `select event_json(append_event('${e.id}', '${e.type}', '${E}', ${e.business ? `'${e.business}'` : "null"}, '${P}', '${e.payload}'));`;
+	// Only the table's owner and the append functions read chain_head.
+	const heads = "reset session authorization; select json_agg(json_build_object('chain', chain, 'seq', seq, 'hash', hash) order by chain) from chain_head; set session authorization office_control;";
+	const stored = json<number>(sql("select count(*) from event;"));
+	let compared = false;
+	for (let attempt = 0; attempt < 5 && !compared; attempt++) {
+		const r = sql(`begin; savepoint s; ${batch} ${heads} rollback to savepoint s; ${list.map(single).join(" ")} ${heads} rollback;`, as("office_control"));
+		ok(r);
+		const lines = r.stdout.trim().split("\n");
+		assert.equal(lines.length, list.length + 3, r.stdout);
+		const batched = JSON.parse(lines[0] ?? "") as Event[];
+		const each = lines.slice(2, 2 + list.length).map((l) => JSON.parse(l) as Event);
+		if (batched.some((e, i) => e.at !== each[i]?.at)) continue;
+		compared = true;
+		assert.deepEqual(batched, each, "the same events, field for field, in the given order");
+		assert.deepEqual(JSON.parse(lines[1] ?? ""), JSON.parse(lines.at(-1) ?? ""), "the same chain heads");
+		for (const chain of ["accounting", "general"]) {
+			const log = batched.filter((e) => e.chain === chain);
+			assert.ok(log.length >= 3, `${chain} gets several of the list's events`);
+			for (let i = 1; i < log.length; i++) assert.equal(log[i]?.prev_hash, log[i - 1]?.hash, `${chain} ${log[i]?.seq} links to the list's event before`);
+		}
+	}
+	assert.ok(compared, "no attempt ran both within one second");
+	const freeze = (on: boolean) => ok(sql(`update write_freeze set frozen = ${on};`, as("office_audit")));
+	freeze(true);
+	try {
+		refused(sql(batch, as("office_control")), "55000", /append_events: writes are frozen/);
+		refused(sql(single(list[0]!), as("office_control")), "55000", /append_event: writes are frozen/);
+	} finally {
+		freeze(false);
+	}
+	assert.equal(json<number>(sql("select count(*) from event;")), stored, "every append rolled back or was refused");
+});
+
 test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business, as does a provider.called that uses a capability", () => {
 	seed();
 	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
@@ -835,6 +886,44 @@ test("the database sorts keys by code point as chain.ts does, so a key outside t
 		select canonical_json(payload) || ' ' || event_hash(row(fx.*)::event) from fx;`);
 	ok(r);
 	assert.equal(r.stdout.trim(), `{"nested":{"！":null,"😀":[3]},"！":2,"😀":1} ${e?.hash}`);
+});
+
+// 0036 renders an object's or array's scalar members in place instead of calling canonical_json for each. 0001's body,
+// read from its migration, is the oracle: the same text for every code point in a key and in a string, for numbers and
+// for nested values, and the same refusal, with the same message, for each number that is not a safe integer.
+test("canonical_json gives the text 0001's canonical_json gives, for every code point and nested values, and refuses the same numbers", () => {
+	const body = readFileSync(new URL("migrations/0001_schema.sql", import.meta.url), "utf8").match(/^create function canonical_json\(v jsonb\)[\s\S]*?^end \$\$;$/m)?.[0];
+	assert.ok(body);
+	const oracle = body.replace("create function canonical_json(", "create function pg_temp.canonical_0001(").replaceAll("public.canonical_json(", "pg_temp.canonical_0001(");
+	assert.equal(oracle.match(/pg_temp\.canonical_0001\(/g)?.length, 3, "the oracle calls itself, not canonical_json");
+	const nested = Array.from({ length: 300 }, (_, i) => ({ [`k${i}`]: [i, -i, `s${i}\t"\\`, { b: i % 2 === 0, a: null, [`é${i}`]: [[], {}, [{ x: [i] }]] }], "": i, "😀": "！" }));
+	const bad = ["1.5", "-0.5", "9007199254740992", "-9007199254740992", "1e300", '{"a": 1, "b": [2, 2.5]}', '[1, {"z": 1.25, "a": 3.5}]', '{"b": 1.5, "a": 2.5}'];
+	const corpus = sql(`${oracle}
+		create function pg_temp.refusal(f text, v jsonb) returns text language plpgsql as $f$
+		begin
+			execute format('select %s($1)', f) using v;
+			return 'none';
+		exception when others then
+			return sqlstate || ' ' || sqlerrm;
+		end $f$;
+		create temp table v as
+		select jsonb_build_object(s, s, 'k', jsonb_build_array(s, c, -c, c * 1.0, true, false, null, '{}'::jsonb, '[]'::jsonb)) as v
+		from (select p / 128 as c, string_agg(chr(p), '' order by p) as s from generate_series(1, 1114111) p where p not between 55296 and 57343 group by p / 128) x
+		union all select v from jsonb_array_elements('${JSON.stringify(nested)}') v
+		union all select v::jsonb from unnest(array['0', '-0', '1.0', '1e2', '-7', '9007199254740991', '-9007199254740991', '"x"', 'true', 'null', '[]', '{}']) v;
+		select json_build_object('n', count(*), 'differ', count(*) filter (where canonical_json(v) is distinct from pg_temp.canonical_0001(v))) from v;
+		select json_agg(json_build_array(pg_temp.refusal('canonical_json', v::jsonb), pg_temp.refusal('pg_temp.canonical_0001', v::jsonb)) order by i) from unnest(array[${bad.map((b) => `'${b}'`).join(", ")}]) with ordinality b(v, i);`);
+	ok(corpus);
+	const [counts, refusals] = corpus.stdout.trim().split("\n");
+	const runs = new Set<number>();
+	for (let p = 1; p <= 0x10ffff; p++) if (p < 0xd800 || p > 0xdfff) runs.add(p >> 7);
+	assert.deepEqual(JSON.parse(counts ?? ""), { n: runs.size + nested.length + 12, differ: 0 });
+	const pairs = JSON.parse(refusals ?? "") as [string, string][];
+	assert.equal(pairs.length, bad.length);
+	for (const [now, then] of pairs) {
+		assert.match(now, /^22023 canonical_json: \S+ is not a safe integer$/);
+		assert.equal(now, then);
+	}
 });
 
 test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privilege and by trigger", () => {
