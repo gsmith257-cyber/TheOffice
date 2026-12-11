@@ -208,8 +208,7 @@
 						"dataActions": [
 							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
 							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete",
-							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action",
-							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action"
+							"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action"
 						],
 						"notDataActions": []
 					}

@@ -40,7 +40,9 @@ test("the job and the runner can only create blobs, and the keeper cannot write 
 		{ actions: [], notActions: [], dataActions: ["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read", "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action"], notDataActions: [] },
 	]);
 	const keeper = roleNamed("TheOffice audit transcript keeper")[0]!;
-	for (const forbidden of ["blobs/write", "blobs/add/action", "immutabilityPolicies"]) assert.ok(![...keeper.actions, ...keeper.dataActions].some((a) => a.includes(forbidden)), forbidden);
+	// runAsSuperUser sets and deletes a blob's immutability policy, which the job never does; a legal hold needs only
+	// containers/write ("Authorize with Microsoft Entra ID", read on Microsoft Learn 11 December 2026).
+	for (const forbidden of ["blobs/write", "blobs/add/action", "immutabilityPolicies", "runAsSuperUser"]) assert.ok(![...keeper.actions, ...keeper.dataActions].some((a) => a.includes(forbidden)), forbidden);
 	const writeScopes = of("Microsoft.Authorization/roleAssignments").map((r) => r.properties.roleDefinitionId as string);
 	assert.ok(!writeScopes.some((id) => /ba92f5b4|b7e6dc6d|17d1049b/.test(id)), "no built-in contributor or owner data role is assigned");
 });
