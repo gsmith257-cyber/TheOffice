@@ -7,6 +7,7 @@
 // before any call to Azure.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
+import type { Power } from "./power.ts";
 import { armParams, type Send } from "./send.ts";
 
 // A venture's runner: its project on the internal GitLab, by GitLab's id, and its Container Apps job's resource id.
@@ -65,3 +66,7 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 }
 
 export type Runners = ReturnType<typeof runners>;
+
+// The runners.dispatch cycle's port (packages/control/loop/store.ts dispatchRunners): a dispatch while GitLab answers.
+// A tool that is off or still starting has no CI job to start, and the poll never starts it.
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">) => async (): Promise<Started[]> => (tool.state() === "running" || tool.state() === "backing_up" ? ci.dispatch() : []);

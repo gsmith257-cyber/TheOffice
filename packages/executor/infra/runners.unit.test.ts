@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
+import { dispatchPort } from "./runners.ts";
 import { jobOf, runnerImage, world } from "./world.ts";
 
 type W = ReturnType<typeof world>;
@@ -79,6 +80,27 @@ test("the poll starts each venture's own runner job once per pending CI job, and
 		[`job-${a.business.toLowerCase()}`],
 	);
 	assert.ok(!w.azure.executions.some((e) => e.job === `job-${b.business.toLowerCase()}`));
+});
+
+test("the runners.dispatch cycle's port calls nothing while the tool is off, so it never starts it, and dispatches once the tool runs", async () => {
+	const w = world({ idleMinutes: 30 });
+	const a = (await ventures(w, 1)).list[0]!;
+	w.azure.onExecution = () => new Promise(() => undefined);
+	await sandbox(w, a.business, "build");
+	const port = dispatchPort(w.ci, w.tool);
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.equal(w.tool.state(), "deallocated");
+	const before = w.azure.received.length;
+	assert.deepEqual(await port(), [], "a deallocated GitLab has no CI job to start");
+	assert.equal(w.azure.received.length, before, "no call reached Azure");
+	assert.equal(w.azure.power("vm-gitlab"), "deallocated");
+	await w.tool.use("sandbox-b", async () => undefined);
+	assert.deepEqual(
+		(await port()).map((s) => [s.business, s.ok]),
+		[[a.business, true]],
+		"the merge request's job, pending since before the stop",
+	);
 });
 
 test("Result: a fixture venture's sandbox clones its project, opens a merge request, and its pipeline runs on its own runner", async (t) => {

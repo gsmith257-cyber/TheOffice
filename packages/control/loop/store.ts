@@ -42,6 +42,11 @@ export type Recorded = { ok: true; run: CycleRunId; state: "completed" | "missed
 // because each backfill reads Stripe through the executor's `call`. It returns each backfill it ran.
 export type ProcessorBackfill = () => Promise<readonly object[]>;
 
+// The internal GitLab's cycle ports, which run in the executor's process (PR-12h): the self_hosted.version_check
+// cycle's upgrades due (packages/executor/infra/version.ts versionCheck), and the runners.dispatch cycle's runner
+// executions started (packages/executor/infra/runners.ts dispatchPort).
+export type GitLabPort = () => Promise<readonly object[]>;
+
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
 const CLOSED = ["commercially_closed", "financially_closed"];
@@ -206,6 +211,9 @@ export function loop(cfg: LoopConfig) {
 	// PR-12's processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
 	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
+	// PR-12h's daily version check and runner dispatch, each run as its cycle through its executor port, the same way.
+	const checkVersions = (planned: Instant, at: Instant, check: GitLabPort) => run("self_hosted.version_check", null, planned, async () => ({ upgrades: await check() }), () => at);
+	const dispatchRunners = (planned: Instant, at: Instant, dispatch: GitLabPort) => run("runners.dispatch", null, planned, async () => ({ started: await dispatch() }), () => at);
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
@@ -359,7 +367,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, checkVersions, dispatchRunners, cardLimit, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;

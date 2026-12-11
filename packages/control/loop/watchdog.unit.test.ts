@@ -210,6 +210,26 @@ test("G-33: the case review and plan expiry run daily at 00:00 local, are due at
 	}
 });
 
+test("G-33: the internal GitLab's runner dispatch runs every minute, due 5 minutes after, and its version check daily at 00:00 local, due at 10:00, both owned by control, as 14's cycle table says (PR-12h)", () => {
+	const dispatch = cycleNamed("runners.dispatch");
+	const version = cycleNamed("self_hosted.version_check");
+	assert.ok(dispatch && version);
+	assert.deepEqual([dispatch.scope, dispatch.owner, version.scope, version.owner], ["entity", "control", "entity", "control"]);
+	const from = Date.parse("2026-12-07T09:00:00.000Z");
+	assert.deepEqual(
+		plan(dispatch, TZ, from, from + 3 * 60_000).map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
+		[["2026-12-07T09:00:00.000Z", "2026-12-07T09:05:00.000Z"], ["2026-12-07T09:01:00.000Z", "2026-12-07T09:06:00.000Z"], ["2026-12-07T09:02:00.000Z", "2026-12-07T09:07:00.000Z"]],
+	);
+	// Denver is UTC-7 in December: 00:00 there is 07:00 UTC, and 10:00 is 17:00 UTC.
+	assert.deepEqual(
+		plan(version, TZ, Date.parse("2026-12-07T07:00:00.000Z"), Date.parse("2026-12-09T07:00:00.000Z")).map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
+		[["2026-12-07T07:00:00.000Z", "2026-12-07T17:00:00.000Z"], ["2026-12-08T07:00:00.000Z", "2026-12-08T17:00:00.000Z"]],
+	);
+	assert.ok(cron(CYCLES, TZ).includes("*/1 * * * * runners.dispatch"));
+	assert.ok(cron(CYCLES, TZ).includes("0 0 * * * self_hosted.version_check"));
+	assert.equal(CYCLES.at(-1), dispatch, "added after every earlier cycle");
+});
+
 const utc = (t: number) => new Date(t).toISOString();
 
 test("G-33: a skipped local midnight is the first instant of its day, so a daily 00:00 cycle runs on the DST day itself", () => {

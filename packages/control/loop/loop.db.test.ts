@@ -894,4 +894,62 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 	}
 });
 
+// PR-12h's cycles on the internal GitLab, each through its executor port, as processor.backfill runs: here with ports
+// that return what the executor's would (packages/executor/infra/runners.ts dispatchPort, version.ts versionCheck).
+const runsOf = async (entity: LegalEntityId, cycle: string) => (await s.admin.query("select planned_at, state, output from cycle_run where entity = $1 and loop = $2 order by planned_at", [entity, cycle])).rows.map((r) => [at(r.planned_at.getTime()), r.state, r.output]);
+
+test("PR-12h: the runner dispatch runs each minute through its port and records what it started once; a minute whose port threw is recorded missed 5 minutes on, to the Platform lead", async () => {
+	const first = zoned("2026-12-10", "09:00", TZ);
+	const w = await world({ "runners.dispatch": at(first) });
+	const started = [{ ok: true, business: w.biz, ci_job: 7, execution: "job-a-exec-a" }];
+	let calls = 0;
+	const dispatch = async () => {
+		calls++;
+		return started;
+	};
+	const r = await w.l.dispatchRunners(at(first), at(first + 20_000), dispatch);
+	assert.equal(r.ok && r.state, "completed");
+	assert.deepEqual(await w.l.dispatchRunners(at(first), at(first + 40_000), dispatch), { ok: false, reason: "already_recorded" });
+	assert.equal(calls, 1, "a second call for a recorded minute runs no dispatch");
+	await assert.rejects(
+		w.l.dispatchRunners(at(first + 60_000), at(first + 80_000), async () => Promise.reject(new Error("gitlab unreachable"))),
+		/gitlab unreachable/,
+	);
+	assert.deepEqual((await w.l.watch(at(first + 5 * 60_000))).raised.filter((a) => a.check === "cycles"), [], "the 09:01 run is not due until 09:06");
+	const raised = (await w.l.watch(at(first + 6 * 60_000))).raised.filter((a) => a.check === "cycles");
+	assert.deepEqual(
+		raised.map((a) => [a.key, a.to]),
+		[[`cycles/runners.dispatch/-/${at(first + 60_000)}`, [{ title: "platform_lead", business: null }]]],
+	);
+	assert.deepEqual(await runsOf(w.entity, "runners.dispatch"), [
+		[at(first), "completed", { started }],
+		[at(first + 60_000), "missed", null],
+	]);
+});
+
+test("PR-12h: the version check runs daily through its port and records the upgrades due once; a day whose port threw is recorded missed at 10:00, to the Platform lead", async () => {
+	const tue = zoned("2026-12-08", "00:00", TZ);
+	const wed = zoned("2026-12-09", "00:00", TZ);
+	const w = await world({ "self_hosted.version_check": at(tue) });
+	const upgrades = [{ tool: "gitlab", current: "17.3.1", latest: "17.5.2", behind: 2, security: null }];
+	let calls = 0;
+	const check = async () => {
+		calls++;
+		return upgrades;
+	};
+	assert.equal(await w.l.checkVersions(at(tue), at(tue + 5 * 60_000), check).then((r) => r.ok && r.state), "completed");
+	assert.deepEqual(await w.l.checkVersions(at(tue), at(tue + H), check), { ok: false, reason: "already_recorded" });
+	assert.equal(calls, 1);
+	await assert.rejects(w.l.checkVersions(at(wed), at(wed + 5 * 60_000), async () => Promise.reject(new Error("releases unreachable"))), /releases unreachable/);
+	const raised = (await w.l.watch(at(zoned("2026-12-09", "10:00", TZ)))).raised.filter((a) => a.check === "cycles");
+	assert.deepEqual(
+		raised.map((a) => [a.key, a.to, a.subject]),
+		[[`cycles/self_hosted.version_check/-/${at(wed)}`, [{ title: "platform_lead", business: null }], `self_hosted.version_check missed its deadline at ${minute(zoned("2026-12-09", "10:00", TZ))}`]],
+	);
+	assert.deepEqual(await runsOf(w.entity, "self_hosted.version_check"), [
+		[at(tue), "completed", { upgrades }],
+		[at(wed), "missed", null],
+	]);
+});
+
 void vectors;
