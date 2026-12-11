@@ -8,7 +8,7 @@ import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type 
 import { METRICS, readMetric, readMetrics, type Reading, type Scope } from "../../core/metrics/registry.ts";
 import { type CapitalFacts, type CapitalRefusal, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
 import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
-import { decide, type Guard, type MoveRefusal, rowOf, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
+import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
 import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
 import { within } from "../treasury/treasury.ts";
 
@@ -174,21 +174,23 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 		}
 	}
 
-	async function decideAndRecord(c: pg.ClientBase, x: { entity: LegalEntityId; business: BusinessId; event: VentureEvent; by: RoleId | null; verifiedBy?: RoleId; actors: Title[]; given?: Partial<Record<Guard, null>>; request?: ActionRequestId; evaluatedAt?: string; recovery?: string; at: string }) {
+	async function decideAndRecord(c: pg.ClientBase, x: { entity: LegalEntityId; business: BusinessId; event: VentureEvent; by: RoleId | null; verifiedBy?: RoleId; actors: Signed; given?: Partial<Record<Guard, null>>; request?: ActionRequestId; evaluatedAt?: string; recovery?: string; at: string }) {
 		const from = await venture(c, x.entity, x.business);
 		const row = rowOf(from, x.event);
 		const guards: Partial<Record<Guard, MoveRefusal | null>> = { ...x.given };
 		for (const g of row?.guards ?? []) if (!(g in guards)) guards[g] = await guard(c, g, x);
-		const d = decide(from, x.event, { actors: x.actors, held: await held(c, x.entity, x.business), guards });
+		const d = decide(from, x.event, { ...x.actors, held: await held(c, x.entity, x.business), guards });
 		if (!d.ok) throw new Refused(d.reason);
 		await record(c, { ...x, from, to: d.to });
 		return { ok: true as const, from, to: d.to };
 	}
 
-	// A role's move. `by` decides; financially_closed also takes `verifiedBy`, the other of the Controller and Compliance.
+	// A role's move. `by` decides, and `verifiedBy` verifies where the row names a verifier: the venture's director for
+	// the GM's launched and commercially_closed, and the other of the Controller and Compliance for financially_closed.
 	function move(x: { entity: LegalEntityId; business: BusinessId; event: VentureEvent; by: RoleId; verifiedBy?: RoleId; request?: ActionRequestId; at: string }) {
 		return tx(async (c) => {
-			const actors = [...(await titles(c, x.entity, x.business, x.by)), ...(x.verifiedBy ? await titles(c, x.entity, x.business, x.verifiedBy) : [])];
+			const by = await titles(c, x.entity, x.business, x.by);
+			const actors: Signed = x.verifiedBy ? { by, verifiedBy: await titles(c, x.entity, x.business, x.verifiedBy) } : { by };
 			return decideAndRecord(c, { ...x, actors });
 		});
 	}
@@ -215,7 +217,7 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 			// A refused move, such as under a hold, keeps the venture where it is and the verdict recorded.
 			await c.query("savepoint watch");
 			try {
-				await decideAndRecord(c, { ...x, event: "watch_triggered", by: null, actors: ["control"], given: { watch_evaluation: null }, evaluatedAt: x.at });
+				await decideAndRecord(c, { ...x, event: "watch_triggered", by: null, actors: { by: ["control"] }, given: { watch_evaluation: null }, evaluatedAt: x.at });
 				return { ok: true as const, verdict, moved: true };
 			} catch (e) {
 				if (!(e instanceof Refused)) throw e;
@@ -229,9 +231,9 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	// ceiling, the recovery record, and the move to turnaround, in one transaction.
 	function authorizeRecovery(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; hypothesis: string; deadline: string; spend_ceiling_cents: number; exit_contribution_cents: number; exit_refund_rate_bps: number; at: string }) {
 		return tx(async (c) => {
-			const actors = await titles(c, x.entity, x.business, x.by);
+			const actors = { by: await titles(c, x.entity, x.business, x.by) };
 			const state = await venture(c, x.entity, x.business);
-			const pre = decide(state, "recovery_authorized", { actors, held: await held(c, x.entity, x.business), guards: { recovery: null } });
+			const pre = decide(state, "recovery_authorized", { ...actors, held: await held(c, x.entity, x.business), guards: { recovery: null } });
 			if (!pre.ok) throw new Refused(pre.reason);
 			const experiment = newId("experiment");
 			await c.query("insert into experiment (id, business, hypothesis) values ($1, $2, $3)", [experiment, x.business, x.hypothesis]);

@@ -26,19 +26,32 @@ test("G-42, G-43: the venture lifecycle passes its checks and is the domain mode
 
 test("G-42: operating moves to watch only from control's watch evaluation, never by a role's hand", () => {
 	const guards = { watch_evaluation: null };
-	assert.deepEqual(decide("operating", "watch_triggered", { actors: ["control"], held: false, guards }), { ok: true, to: "watch" });
-	assert.deepEqual(decide("operating", "watch_triggered", { actors: ["ceo", "director"], held: false, guards }), { ok: false, reason: "not_decider" });
-	assert.deepEqual(decide("operating", "watch_triggered", { actors: ["control"], held: false, guards: { watch_evaluation: "no_watch_evaluation" } }), { ok: false, reason: "no_watch_evaluation" });
-	assert.deepEqual(decide("operating", "watch_triggered", { actors: ["control"], held: false, guards: {} }), { ok: false, reason: "guard_unchecked" });
-	assert.deepEqual(decide("incubating", "watch_triggered", { actors: ["control"], held: false, guards }), { ok: false, reason: "no_transition" });
-	assert.deepEqual(decide("financially_closed", "thesis_falsified", { actors: ["ceo"], held: false, guards: { wind_down_approved: null } }), { ok: false, reason: "no_transition" });
+	assert.deepEqual(decide("operating", "watch_triggered", { by: ["control"], held: false, guards }), { ok: true, to: "watch" });
+	assert.deepEqual(decide("operating", "watch_triggered", { by: ["ceo", "director"], held: false, guards }), { ok: false, reason: "not_decider" });
+	assert.deepEqual(decide("operating", "watch_triggered", { by: ["control"], held: false, guards: { watch_evaluation: "no_watch_evaluation" } }), { ok: false, reason: "no_watch_evaluation" });
+	assert.deepEqual(decide("operating", "watch_triggered", { by: ["control"], held: false, guards: {} }), { ok: false, reason: "guard_unchecked" });
+	assert.deepEqual(decide("incubating", "watch_triggered", { by: ["control"], held: false, guards }), { ok: false, reason: "no_transition" });
+	assert.deepEqual(decide("financially_closed", "thesis_falsified", { by: ["ceo"], held: false, guards: { wind_down_approved: null } }), { ok: false, reason: "no_transition" });
 });
 
 test("03: a hold stops every move except winding down; financially_closed needs both accounting and compliance", () => {
-	assert.deepEqual(decide("watch", "recovered", { actors: ["director"], held: true, guards: { in_band: null } }), { ok: false, reason: "held" });
-	assert.deepEqual(decide("watch", "no_testable_cause", { actors: ["ceo"], held: true, guards: { wind_down_approved: null } }), { ok: true, to: "winding_down" });
-	assert.deepEqual(decide("commercially_closed", "financially_closed", { actors: ["controller"], held: false, guards: { closed_financially: null } }), { ok: false, reason: "not_decider" });
-	assert.deepEqual(decide("commercially_closed", "financially_closed", { actors: ["controller", "compliance"], held: false, guards: { closed_financially: null } }), { ok: true, to: "financially_closed" });
+	assert.deepEqual(decide("watch", "recovered", { by: ["director"], held: true, guards: { in_band: null } }), { ok: false, reason: "held" });
+	assert.deepEqual(decide("watch", "no_testable_cause", { by: ["ceo"], held: true, guards: { wind_down_approved: null } }), { ok: true, to: "winding_down" });
+	assert.deepEqual(decide("commercially_closed", "financially_closed", { by: ["controller"], held: false, guards: { closed_financially: null } }), { ok: false, reason: "not_decider" });
+	assert.deepEqual(decide("commercially_closed", "financially_closed", { by: ["controller"], verifiedBy: ["compliance"], held: false, guards: { closed_financially: null } }), { ok: true, to: "financially_closed" });
+	assert.deepEqual(decide("commercially_closed", "financially_closed", { by: ["compliance"], verifiedBy: ["controller"], held: false, guards: { closed_financially: null } }), { ok: true, to: "financially_closed" });
+});
+
+test("03: the GM decides launched and commercially_closed, and the director verifies", () => {
+	for (const [from, event, guards] of [
+		["incubating", "launched", { first_paid_order: null, launch_tested: null }],
+		["winding_down", "commercially_closed", { closed_commercially: null }],
+	] as const) {
+		assert.deepEqual(decide(from, event, { by: ["gm"], verifiedBy: ["director"], held: false, guards }), { ok: true, to: event === "launched" ? "operating" : "commercially_closed" });
+		assert.deepEqual(decide(from, event, { by: ["gm"], held: false, guards }), { ok: false, reason: "not_decider" });
+		assert.deepEqual(decide(from, event, { by: ["director"], verifiedBy: ["gm"], held: false, guards }), { ok: false, reason: "not_decider" });
+		assert.deepEqual(decide(from, event, { by: ["ceo", "director"], held: false, guards }), { ok: false, reason: "not_decider" });
+	}
 });
 
 const clean: CloseRecords = { live_checkouts: 0, live_campaigns: 0, live_subscriptions: 0, customers_without_notice: 0, last_sale_at: daysBefore(200), dispute_days: 120, open_refunds: 0, open_suspense: 0, live_connectors: 0 };
