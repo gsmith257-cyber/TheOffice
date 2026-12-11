@@ -1,0 +1,84 @@
+# The simulation runner
+
+Build plan PR-15c, gate G-65 ([simulations are reproducible code](../../../docs/spec/10-research-and-ventures.md#the-research-team)).
+The simulation analyst submits a run through `control` (`submitSimulation` in
+[`packages/control/research`](../../control/research/README.md#the-research-team)). This runner, as `office_runner`,
+reads the run and its model record by id, runs the simulation in a sandbox, and records the outcome once. It never
+starts an agent CLI.
+
+| File | Holds |
+|---|---|
+| `subscription.ts` | the subscription simulation: `spec/research/simulate.ts`, the reference model, with holdbacks added to the cash path. Plain seeded code with no I/O. |
+| `child.ts` | the sandboxed process: inputs as JSON on stdin, the result and its CPU time as JSON on stdout |
+| `sandbox.ts` | starts `child.ts` in the sandbox, checks that the host can make it, and reads the outcome |
+| `run.ts` | `runSubmitted`: builds the inputs from the model record, runs them, and records the run |
+| `probe.ts` | a process the sandbox test runs in place of `child.ts`, which tries each way out |
+
+```sh
+node --test packages/runner/simulation/simulation.unit.test.ts   # the code against the reference, holdbacks, the sandbox, Perf
+DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/runner/simulation/simulation.db.test.ts
+```
+
+## A run
+
+- **Inputs from the record.** `inputsOf` reads the model record's `simulation` block: cents become dollars and basis
+  points become shares. A base run draws the acquisition cost from the record's low, base and high. A sensitivity run
+  holds one assumption at its low or high, and every other at its base. The run's seed, run count and CPU cap come from
+  the run row, which `control` filled from policy or copied from the run it repeats.
+- **Holdbacks.** The share of each payment held until the refund window closes, and the dispute share until
+  `dispute_days`, come from the treasury's holdback policy in force, which `control` stores on the run. The refund window
+  and the dispute fee per payment come from the model record, since the treasury policy names no fee. Each holdback
+  rounds up to the cent, as the treasury's does. The expected loss is measured on this cash path, so the Simulate rule
+  sees the cash the test really ties up. With no holdbacks the code returns exactly what the reference returns, which
+  `simulation.unit.test.ts` checks to the bit over 25 input sets, and it passes the reference's `--check` cases.
+- **Code version.** The SHA-256 of `child.ts` and `subscription.ts`, the files the sandboxed process loads. A rerun
+  reproduces its run only under the same code version.
+- **The record.** One update from `submitted` to `succeeded`, with the code version, the inputs as run, the CPU time
+  and the result, or to `failed`, with the failure. A trigger refuses any later change, so a second runner that reaches
+  the same run records nothing. The run's `simulation.finished` event names the submitter's role as its actor, so the
+  event reads `<submitter role>@office_runner`.
+
+A run fails with one of these:
+
+| Failure | When |
+|---|---|
+| `sandbox_unavailable` | the host refused the sandbox's namespaces, checked before each run. The run never starts unsandboxed. |
+| `cpu_cap` | the process reached the run's CPU cap, and the kernel stopped it |
+| `wall_cap` | the process ran past twice its CPU cap plus 10 seconds of wall time |
+| `crashed` | the process exited with an error |
+| `bad_output` | the output is not JSON holding a result, with every field a finite number, and its CPU time |
+
+## The sandbox
+
+Each run is a separate process:
+
+- `prlimit --cpu=N:N+1` sets the CPU limit, `research_team.simulation.cpu_seconds_max`. At N CPU seconds the kernel
+  sends SIGXCPU, and at N+1 SIGKILL. The limit counts CPU time, not wall time, so a busy machine does not fail a run that
+  is within its cap.
+- `unshare --user --map-root-user --net` puts the process in new user and network namespaces, as an unprivileged user,
+  with no interface but a loopback that is down.
+- `node --permission --allow-fs-read=<this folder>`: Node's permission model refuses every file write, every read
+  outside this folder, child processes and workers.
+- The environment holds only `PATH`.
+
+Before each run, `sandbox.ts` starts the same `prlimit` and `unshare` wrapper around `true`. If that fails, the run is
+recorded failed as `sandbox_unavailable`. A kernel setting or an AppArmor rule can turn unprivileged user namespaces off
+at any time, so the runner checks every run rather than once.
+
+### What the host needs (an operator step for production)
+
+The runner's production host must provide all of these, or every simulation fails `sandbox_unavailable`:
+
+- Linux with util-linux's `prlimit` and `unshare` in `/usr/bin` or `/bin`.
+- Unprivileged user namespaces, with a network namespace inside one. Some distributions restrict them. Ubuntu 24.04,
+  for example, does so through AppArmor unless a profile or the `kernel.apparmor_restrict_unprivileged_userns` setting
+  allows them. A container host may also refuse them through its seccomp profile.
+- Node.js 22.18 or later, whose permission model the sandbox uses.
+
+Before the first live research cycle, the operator runs `simulation.unit.test.ts` on the runner's host. Its sandbox,
+CPU cap and Perf tests pass only where the host makes the sandbox.
+
+## Perf
+
+20,000 runs of the digest example finish in the sandbox in under 5 seconds (`simulation.unit.test.ts`, "Perf"). The
+test prints the wall time, the CPU time in the sandbox and the load average.

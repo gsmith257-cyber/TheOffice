@@ -33,22 +33,27 @@ The launch team is two creatives with different lenses and one of each other spe
 
 Ideas move through the team in pipeline order:
 
-1. **Source.** Creatives and pattern analysts file idea cards. Code merges duplicates by buyer and problem, and the work-in-progress limits apply.
+1. **Source.** Creatives and pattern analysts file idea cards. Code merges duplicates by buyer and problem, and the work-in-progress limits apply. Two cards are duplicates when their buyers and their problems match after Unicode normalization (NFKC) and lower-casing, with each run of characters other than letters and digits read as one space. A card merges only into an idea that is not archived. Any other card files a new idea in Source, and the Research lead moves it into Screen when Screen has room.
 2. **Screen.** A market researcher builds the evidence pack, and the agent-operability test runs.
 3. **Model.** A quant analyst builds the model record.
 4. **Simulate.** A simulation analyst submits a simulation run, and the simulation runner runs it, with `spec/research/power.ts` on the test the model record proposes. An idea whose expected loss exceeds the loss cap of the test its model record proposes, or whose chance of reaching its signal is below `research_team.simulation.min_signal_chance_bps`, 50% at launch, goes back to the quant analyst with the report, or is archived. The Research lead decides which. Simulate has no work-in-progress limit, because the simulation is code and costs no plan usage.
+   - The expected loss is measured on the cash path with the treasury's [holdbacks](05-treasury.md#receipts-and-holdbacks) taken out, rounded up to the cent. The signal chance is rounded down to the basis point.
+   - A model record may expect at most 700 sales a month at its lowest acquisition cost, because the reference model's sampler is exact only up to there.
+   - An idea from an R-01 memo passes Simulate too. Its registration takes the good and bad acquisition costs from its latest model record.
 5. **Test and pitch** run as the stage table above describes.
 
 `node spec/research/simulate.ts --example` runs the $49 digest example: $140 a month of acquisition for three months, an acquisition cost between $30 and $120 with $60 most likely, 25% monthly churn and 10% first-month refunds. It prints a mean result of -$24, a 40% chance of breaking even within the three months, a 72% chance of reaching five sales, and an expected loss of $97. Twenty thousand runs take a fraction of a second, so the team can simulate every idea at no usage cost. `simulate.ts` is the reference model: it reads a JSON file of inputs and leaves holdbacks out of the cash path. The simulation runner in build plan PR-15c reads the model record by id, records the code version, enforces the CPU cap and adds holdbacks, each with exact checks.
 
 Four rules hold. They are gates G-64 to G-66 in the [gate register](15-gates.md):
 
-- **Copy the model, never the expression.** A pattern analyst copies how a business makes money: its offer shape, pricing structure, channel and fulfillment. It never copies names, trademarks, logos, copyrighted text or images, site designs or proprietary data. Each pattern card lists what is not copied, and Compliance reviews the card in a compliance case before its idea leaves Screen.
+- **Copy the model, never the expression.** A pattern analyst copies how a business makes money: its offer shape, pricing structure, channel and fulfillment. It never copies names, trademarks, logos, copyrighted text or images, site designs or proprietary data. Each pattern card lists what is not copied, and Compliance reviews the card in a compliance case before its idea leaves Screen. Filing the card opens the case, on the entity's [research business](../../packages/control/research/README.md#the-research-business), since an idea has no business before Incubate.
 - **Simulations are reproducible code.** A simulation reads its inputs from the quant model record by id, never retyped. It uses a recorded seed, stays under the CPU cap per run, and reproduces exactly when rerun.
 - **New simulation shapes ship with exact checks.** A simulation for a business shape other than a subscription is new code. It comes through the improvement loop with exact-answer cases, as `simulate.ts --check` has.
-- **Nobody grades their own idea.** The author of an idea card can never move it to the next stage. The evidence, the model and the simulation decide.
+- **Nobody grades their own idea.** The author of an idea card can never move it to the next stage. The evidence, the model and the simulation decide. Anyone who filed a card for the idea, a merged duplicate included, is refused any forward move and the experiment's registration. Archiving the idea or sending it back to Model is not advancing it, so the author may do either.
 
 Until the `runner` exists, the owner can run each specialty as its own session, with the same output templates in `research/`.
+
+Build plan PR-15c builds the team. The five specialties' task types and output schemas are in [`task-types/research/`](../../task-types/research/), and `control` files each record against its schema in [`packages/control/research/`](../../packages/control/research/README.md). The simulation runner is [`packages/runner/simulation/`](../../packages/runner/simulation/README.md). It runs each simulation in a sandbox with no network and no file writes, and fails a run closed when the host cannot make that sandbox.
 
 ## The agent-operability test
 
