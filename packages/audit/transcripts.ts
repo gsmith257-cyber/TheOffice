@@ -39,10 +39,10 @@ export function blobTranscripts(store: BlobStore): TranscriptStore {
 // Control's records of a hold and its release (`control` inserts both). A transcript is held while any hold placed on it
 // has no release.
 export async function recordHold(control: pg.Pool, entity: string, run: string, hold: string, reason: string): Promise<void> {
-	await control.query("select append_event($1, 'transcript.held', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), entity, JSON.stringify({ run, hold, reason })]);
+	await append(control, entity, "transcript.held", { run, hold, reason });
 }
 export async function recordRelease(control: pg.Pool, entity: string, run: string, hold: string): Promise<void> {
-	await control.query("select append_event($1, 'transcript.released', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), entity, JSON.stringify({ run, hold })]);
+	await append(control, entity, "transcript.released", { run, hold });
 }
 
 export async function openHolds(db: pg.Pool | pg.PoolClient): Promise<Set<string>> {
@@ -97,7 +97,7 @@ export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Dat
 // Who reads a transcript besides the owner, who reads any (G-73): each title with the records whose citation of a run lets
 // its role read that run's transcript, from transcript_citation. The independent reviewer's audits cite too, by the
 // spec, but no audit record exists yet, so a citation by one is refused by name.
-export const CITING = { compliance: ["compliance_case"], independent_reviewer: ["challenge"] } as const;
+export const CITING: Readonly<Record<string, readonly string[]>> = { compliance: ["compliance_case"], independent_reviewer: ["challenge"] };
 export const UNBUILT_CITING: Readonly<Record<string, string>> = { audit: "the independent reviewer's audit has no record yet, so it cannot cite a run" };
 
 export class CitationRefused extends Error {
@@ -112,7 +112,7 @@ export class CitationRefused extends Error {
 // whose record it is: the challenger for a challenge, the citing Compliance role for a case. The database refuses a
 // record that does not exist, and a challenge row whose reader is not its challenger.
 export async function recordCitation(control: pg.Pool | pg.ClientBase, run: string, record: { type: string; id: string }, reader: string): Promise<void> {
-	if (!Object.values(CITING).some((types) => (types as readonly string[]).includes(record.type))) throw new CitationRefused(record.type);
+	if (!Object.values(CITING).some((types) => types.includes(record.type))) throw new CitationRefused(record.type);
 	await control.query("insert into transcript_citation (run, record_type, record_id, reader) values ($1, $2, $3, $4) on conflict do nothing", [run, record.type, record.id, reader]);
 }
 
@@ -137,7 +137,7 @@ export async function readTranscript(
 			[reader.role, run],
 		)
 	).rows[0];
-	const types: readonly string[] = who ? (CITING[who.title as keyof typeof CITING] ?? []) : [];
+	const types = (who && CITING[who.title]) ?? [];
 	if (!who || (who.title !== "owner" && !types.some((t) => who.cited_by.includes(t)))) return { ok: false, reason: "not_permitted" };
 	if (!reason.trim()) return { ok: false, reason: "no_reason" };
 	const body = await store.get("runs", transcriptName(run));
