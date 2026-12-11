@@ -4,12 +4,14 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { loadavg } from "node:os";
 import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
 import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
 import { backupRecord, latestBackup } from "../../executor/infra/record.ts";
+import { accountability } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
@@ -866,6 +868,75 @@ test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks,
 	const t1 = performance.now();
 	await w.l.watch(at(NOW + 60_000));
 	console.log(`watchdog pass, nothing new: ${(performance.now() - t1).toFixed(0)} ms`);
+});
+
+// The pass with every part production wires into it: PR-12f's detection hook, PR-15a's filing of each raised alert and
+// its weekly review's cycle, PR-12h's backups check and coalescing dispatch cycle, and PR-09c's open audit findings. The
+// first pass raises the test above's 10,000 alerts and opens accountability's 10,000 follow-ups at once, and a later one
+// escalates them all. Detection runs inside the pass, so the pass keeps PR-09a's bound: under 10 seconds with 10,000
+// open tasks. Each test gets 30 s, so the seeding and the timed passes are tests of their own on one world.
+let full: { entity: LegalEntityId; ceo: RoleId; t0: number; timed: (t: number) => Promise<{ ms: number; raised: { check: string }[] }> };
+const load = () => loadavg().map((x) => x.toFixed(2)).join(" ");
+test("Perf: every hook set: 10,000 open tasks of one venture, each with its task.created event, and a failed GitLab backup", async () => {
+	const t0 = Date.now();
+	const live = Object.fromEntries(["reconcile.daily", "venture.daily_review", "audit.segment", "money.invariants", "improvement.weekly_review", "self_hosted.version_check", "runners.dispatch"].map((c) => [c, at(t0 - 7 * 24 * H)]));
+	const w = await world(live);
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
+	const { tasks } = await upgradeTasks(w);
+	const acc = accountability({ pool: s.control, entity: w.entity, roles: { ceo: w.role.ceo!, owner: w.role.owner!, leads: {} }, tz: TZ, policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks });
+	const l = loop({
+		pool: s.control,
+		entity: w.entity,
+		tz: TZ,
+		live,
+		limits: LIMITS,
+		treasuryHold: async (t, c) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller as RoleId, at: t }, c),
+		beat: async () => {},
+		accountability: acc.pass,
+	});
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		await backupRecord({ pool: executor, entity: w.entity, tool: "gitlab", vm: "vm-gitlab" })({ at: t0 - H, ok: false, command: "office-backup-a", trigger: "forced" });
+	} finally {
+		await close(executor);
+	}
+	// Due a day after they open, so the first pass, a day and an hour on, finds each one past its deadline and unclaimed.
+	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
+	const ids = Array.from({ length: 10_000 }, () => newId("task"));
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, priority) select unnest($1::text[]), $2, $3, $4, $5, 'P2'", [ids, w.biz, tty, gm, at(t0 + 24 * H)]);
+	await s.control.query("select count(*) from append_events($1, $2, $3, $4, $5, $6::jsonb[])", [w.entity, w.policyId, ids.map(() => newId("event")), ids.map(() => "task.created"), ids.map(() => w.biz), ids.map((task) => JSON.stringify({ task }))]);
+	const timed = async (t: number) => {
+		const start = performance.now();
+		const r = await l.watch(at(t));
+		return { ms: Math.round(performance.now() - start), raised: r.raised };
+	};
+	full = { entity: w.entity, ceo: w.role.ceo!, t0, timed };
+});
+
+test("Perf: every hook set: a watchdog pass finishes in under 10 seconds raising 10,000 task alerts and opening 10,000 follow-ups at once", async () => {
+	const { entity, t0, timed } = full;
+	const first = await timed(t0 + 25 * H);
+	const quiet = await timed(t0 + 26 * H);
+	console.log(`every hook: first pass ${first.ms} ms, ${first.raised.length} alerts raised; quiet pass ${quiet.ms} ms; load average ${load()}`);
+	const count = async (sql: string) => (await s.admin.query(sql, [entity])).rows[0].n;
+	// Each part did its work in the timed pass.
+	assert.equal(first.raised.filter((a) => a.check === "tasks").length, 10_000, "every task's deadline passed");
+	assert.equal(first.raised.filter((a) => a.check === "backups").length, 1, "the failed backup's alert");
+	assert.equal(await count("select count(*)::int as n from followup where entity = $1 and closed_at is null"), 10_001, "a follow-up for each unclaimed task, and the capacity one");
+	assert.ok((await count("select count(*)::int as n from improvement_signal where entity = $1")) >= 10_000, "each raised alert filed");
+	assert.ok((await count("select count(*)::int as n from cycle_run where entity = $1 and loop = 'improvement.weekly_review' and state = 'missed'")) > 0, "the weekly review's cycle is watched");
+	for (const ms of [first.ms, quiet.ms]) assert.ok(ms < 10_000, `${ms} ms`);
+});
+
+test("Perf: every hook set: a watchdog pass finishes in under 10 seconds escalating 10,000 follow-ups at once", async () => {
+	const { entity, ceo, t0, timed } = full;
+	const climbing = await timed(t0 + 74 * H);
+	console.log(`every hook: escalating pass ${climbing.ms} ms; load average ${load()}`);
+	assert.equal((await s.admin.query("select count(*)::int as n from followup where entity = $1 and closed_at is null and acting_role = $2", [entity, ceo])).rows[0].n, 10_001);
+	assert.ok(climbing.ms < 10_000, `${climbing.ms} ms`);
 });
 
 test("G-79: a failed GitLab backup the executor records raises the Platform lead's backups alert, and the next good backup clears it (PR-12h)", async () => {
