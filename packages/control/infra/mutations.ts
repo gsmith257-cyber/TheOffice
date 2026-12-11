@@ -51,6 +51,7 @@ const all: Mutation[] = [
 	{ name: "a hold placed after apply's check does not stop the call", file: "infra/infra.ts", from: 'if (again.value.length) return { reason: "blocked", blockers: again.value };', to: "" },
 	{ name: "treasury's recheck at the call is skipped", file: "infra/infra.ts", from: 'return still.value === "ok" ? null : { reason: "recheck_failed", recheck: still.value };', to: "return null;" },
 	{ name: "a change the call's check stopped stays in flight", file: "infra/infra.ts", from: "update change_attempt a set withdrawn_at = $3 where", to: "update change_attempt a set started_at = $3 where" },
+	{ name: "the check at the call reads its plan without the row lock", file: "infra/infra.ts", from: "const p = await load(c, grant.plan, true);\n\t\t\t\treturn p.state", to: "const p = await load(c, grant.plan, false);\n\t\t\t\treturn p.state" },
 	{ name: "a change starts on a plan that is no longer delegated", file: "infra/infra.ts", from: 'if (p.state !== "delegated") return refuse("no_delegation");', to: "" },
 	{ name: "apply's check judges no spend approval", file: "authority/authority.ts", from: "approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })) };", to: "approvals: [] };" },
 	{ name: "apply's check skips the issuer's infra delegation", file: "authority/authority.ts", from: 'return issuer?.revoked === false ? out : [...out, { blocker: "delegation_revoked" as const, role: x.issuer }];', to: "return out;" },

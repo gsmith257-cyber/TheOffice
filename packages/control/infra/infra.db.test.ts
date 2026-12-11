@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
 import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
@@ -1011,6 +1012,49 @@ test("PR-12h: a plan another resource's failure took out of delegated after appl
 	const r = await w.x.apply({ worker: w.platformWorker, target: start, applier: late, at: hoursAfter(T1, 1) });
 	const withdrawn = (await s.admin.query("select withdrawn_at is not null as w from change_attempt where plan = $1 and resource = $2", [plan, server])).rows.map((x) => x.w);
 	assert.deepEqual([reason(r), azure.calls.length, await w.stateOf(plan), withdrawn], ["no_delegation", 0, "failed", [true]]);
+});
+
+// The same race with both transactions open at once. control's own writers take the chain heads before the plan's row,
+// so the check already waits for them there; this mover holds only the plan's row, so the row lock alone must stop it.
+test("PR-12h: the check at the provider call waits for a transaction that holds the plan's row and takes it out of delegated, then refuses, and nothing is sent", async () => {
+	const w = await world();
+	const { plan } = await delegated(w);
+	const azure = fakeAzure();
+	// The check's connection waits at most 5 s for a lock, so a broken lock fails the test instead of hanging it.
+	const timed = new pg.Pool({ connectionString: (s.control as unknown as { options: { connectionString: string } }).options.connectionString, max: 2, options: "-c lock_timeout=5000" });
+	const mover = await s.control.connect();
+	let waited = false;
+	try {
+		const y = infra({ pool: timed, entity: w.entity, authority: w.a, board, tz: "UTC" });
+		const racing: Applier = {
+			async apply(c, recheck) {
+				await mover.query("begin");
+				await mover.query("update change_plan set state = 'failed' where id = $1 and state = 'delegated'", [plan]);
+				const pid = (await mover.query("select pg_backend_pid() as pid")).rows[0].pid;
+				let answered = false;
+				const checked = recheck().finally(() => {
+					answered = true;
+				});
+				// The mover commits once the check is seen waiting for it, or once the check has answered without waiting.
+				const until = Date.now() + 10_000;
+				while (!answered && Date.now() < until) {
+					waited = (await s.admin.query("select count(*)::int as n from pg_stat_activity where $1 = any (pg_blocking_pids(pid))", [pid])).rows[0].n > 0;
+					if (waited) break;
+					await new Promise((r) => setTimeout(r, 20));
+				}
+				await mover.query("commit");
+				const refused = await checked;
+				return refused ? { outcome: "refused", refused } : azure.apply(c, async () => null);
+			},
+		};
+		const r = await y.apply({ worker: w.platformWorker, target: start, applier: racing, at: hoursAfter(T1, 1) });
+		const withdrawn = (await s.admin.query("select withdrawn_at is not null as w from change_attempt where plan = $1", [plan])).rows.map((x) => x.w);
+		assert.deepEqual([waited, reason(r), azure.calls.length, await w.stateOf(plan), withdrawn], [true, "no_delegation", 0, "failed", [true]]);
+	} finally {
+		await mover.query("rollback").catch(() => {});
+		mover.release();
+		await timed.end();
+	}
 });
 
 test("PR-09b SF2 (G-16): a resource whose change succeeded is not called again while its plan waits for its other resources", async () => {
