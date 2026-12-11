@@ -2,7 +2,7 @@
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
 // covers the Action. The executor uses only the Action's fields.
 import { type Cents, parseCents } from "../cents.ts";
-import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, parseId, type StaffingRequestId } from "../ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, parseId, type ProvisioningPlanId, type StaffingRequestId } from "../ids.ts";
 import type { StaffingTerms } from "../staffing/staffing.ts";
 import type { Parsed } from "../parse.ts";
 import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey, type VendorKey } from "../treasury/keys.ts";
@@ -29,8 +29,12 @@ type EntityWide<K extends ActionKind> = Base<K> & { business: null };
 
 export type LedgerDraftLeg = { account: LedgerAccount; business: BusinessId | null; amount: Cents };
 
+// The provisioning plan step a purchase buys for (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses).
+// Only that step registers its subscription; a purchase without one is bought outside a plan.
+export type ProvisioningRef = { plan: ProvisioningPlanId; step: string };
+
 export type Drafts = {
-	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms };
+	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms; provisioning?: ProvisioningRef };
 	refund: InBusiness<"refund"> & { charge: string; amount_cents: Cents };
 	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[] };
 	"connector.grant_scope": InBusiness<"connector.grant_scope"> & { connector: ConnectorId; scopes: readonly string[] };
@@ -132,6 +136,7 @@ const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
 const fail = (path: string, what: string): Parsed<never> => ({ ok: false, errors: [`${path} must be ${what}`] });
 const id = <K extends Parameters<typeof parseId>[0]>(k: K): Parser<unknown> => (raw, path) => parseId(k, raw, path);
 const nullable = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === null ? ok(null) : p(raw, path));
+const optional = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === undefined ? ok(undefined) : p(raw, path));
 const text: Parser<unknown> = (raw, path) => parseKey(raw, path);
 const bool: Parser<unknown> = (raw, path) => (typeof raw === "boolean" ? ok(raw) : fail(path, "true or false"));
 export const nat: Parser<unknown> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw) : fail(path, "a nonnegative integer"));
@@ -149,8 +154,10 @@ export const object = (spec: Spec): Parser<unknown> => (raw, path) => {
 	const out: Record<string, unknown> = {};
 	for (const [k, p] of Object.entries(spec)) {
 		const v = p(r[k], `${path}.${k}`);
-		if (v.ok) out[k] = v.value;
-		else errors.push(...v.errors);
+		// An optional field left out stays out, so the action's canonical JSON and digest are as before.
+		if (v.ok) {
+			if (v.value !== undefined) out[k] = v.value;
+		} else errors.push(...v.errors);
 	}
 	return errors.length ? { ok: false, errors } : ok(out);
 };
@@ -166,7 +173,7 @@ const COMMON: Spec = { kind: text, entity: id("legal_entity"), expires_at: parse
 const business = { business: id("business") };
 const entityWide = { business: (raw: unknown, path: string) => (raw === null ? ok(null) : fail(path, "null for an entity-wide action")) };
 const DRAFT_SPECS: Record<ActionKind, Spec> = {
-	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms },
+	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms, provisioning: optional(object({ plan: id("provisioning_plan"), step: text })) },
 	refund: { ...business, charge: text, amount_cents: cents },
 	"mail.send": { ...business, to: either(object({ customer: text }), object({ lead: text })), body_sha256: sha256, data: dataClasses },
 	"connector.grant_scope": { ...business, connector: id("connector"), scopes: listOf(text) },

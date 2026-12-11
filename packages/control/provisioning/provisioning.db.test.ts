@@ -166,6 +166,21 @@ async function applyIt(w: W, plan: ChangePlanId, at: Instant) {
 	ok(await w.x.apply({ worker: w.worker, target: { resource: target.id, change: target.change, size: target.size }, applier: fakeAzure(), at }));
 }
 
+// Procurement's purchase of the data plan at its quote, naming the plan step it buys for, if any.
+const dataDraft = (w: Pick<W, "entity" | "business">, provisioning?: { plan: ProvisioningPlanId; step: string }, minTerm = 1) => ({
+	kind: "purchase",
+	entity: w.entity,
+	business: w.business,
+	vendor: "data-api",
+	account: "5400",
+	category: "pilot",
+	ceilings: [],
+	experiment: null,
+	terms: { period: "month", unit_cents: 2900, min_term_months: minTerm, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 },
+	expires_at: WEEK,
+	...(provisioning ? { provisioning } : {}),
+});
+
 // The example plan run in dev up to its register: the GM accepts it, the owner's two accounts open in one batch, the
 // configure steps report, the change plans go to the board (the domain all the way to applied, so DNS can start), and
 // the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is the data plan's
@@ -189,9 +204,7 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	// The owner does the batch: both accounts in one sitting.
 	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
 	ok(await w.p.advance({ plan, at: T1 }));
-	const terms = { period: "month", unit_cents: 2900, min_term_months: minTerm, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
-	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
-	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, { plan, step: "data_plan" }, minTerm), at: T1 }));
 	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
 	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
 	ok(await w.a.reserve({ request: req.request, at: T1 }));
@@ -601,9 +614,7 @@ test("Unit: a step starts only by its accountable role, and only a subscription'
 	// The data plan is the GM's purchase, once the owner's accounts are done.
 	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
 	ok(await w.p.advance({ plan, at: T1 }));
-	const terms = { period: "month", unit_cents: 2900, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
-	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
-	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, { plan, step: "data_plan" }), at: T1 }));
 	assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.qa, request: req.request, at: T1 })), "not_accountable");
 	const st = await w.stateOf(plan);
 	assert.deepEqual([st.app, st.runner, st.data_plan], ["pending", "pending", "pending"]);
@@ -697,9 +708,7 @@ test("Teardown: an open owner exception is withdrawn, and a purchase whose reque
 	// The owner made the data provider's account, not the mailbox. The GM starts the data plan, and nobody decides it yet.
 	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1 and p.step = 'data_account'", [plan, hoursAfter(T1, 1)]);
 	ok(await w.p.advance({ plan, at: T1 }));
-	const terms = { period: "month", unit_cents: 2900, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
-	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
-	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, { plan, step: "data_plan" }), at: T1 }));
 	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
 	const mailbox = (await s.admin.query("select owner_exception from provisioning_step where plan = $1 and step = 'mailbox'", [plan])).rows[0].owner_exception;
 	// The owner's batch, without the company plans' exceptions other fixtures left, which have no entity.
@@ -797,9 +806,33 @@ test("Unit: a purchase step refuses another business's request, and a plan namin
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
 	const task = newId("task") as TaskId;
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, task_type, $3, deadline from task where id = $4", [task, other, w.role.ceo, w.task]);
-	const terms = { period: "month", unit_cents: 2900, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
-	const draft = { kind: "purchase", entity: w.entity, business: other, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
-	const req = ok(await w.a.submit({ requester: w.role.ceo, task, draft, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.role.ceo, task, draft: dataDraft({ entity: w.entity, business: other }, { plan, step: "data_plan" }), at: T1 }));
 	assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 })), "step_mismatch");
+});
+
+test("Unit: a purchase reserved before its plan step starts, with a daily review between, is registered from its step", async () => {
+	const w = await world();
+	Object.assign(step(w.plan, "data_plan"), { notice_days: 10, cancellation: "owner" });
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	// Procurement's request names the step it buys for, and treasury reserves it before the GM starts the step.
+	const buy = async (provisioning?: { plan: ProvisioningPlanId; step: string }) => ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, provisioning), at: T1 }));
+	const req = await buy({ plan, step: "data_plan" });
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	const sub = (await s.admin.query("select subscription from reservation where action_request = $1 and month = 1", [req.request])).rows[0].subscription as SubscriptionId;
+	// The daily review leaves it to its step, which is still pending.
+	assert.deepEqual((await runReview(w, "2026-08-04")).registered, []);
+	// Only a request that names this plan and step starts it.
+	const at = hoursAfter(dayAt("2026-08-04"), 2);
+	for (const other of [undefined, { plan, step: "checks" }, { plan: newId("provisioning_plan") as ProvisioningPlanId, step: "data_plan" }])
+		assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: (await buy(other)).request, at })), "step_mismatch");
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at }));
+	ok(await w.p.advance({ plan, at }));
+	const row = (await s.admin.query("select notice_days, cancellation, plan_name, provisioning_plan, step, item_kind, terms_case, owner_role from subscription where id = $1", [sub])).rows[0];
+	assert.deepEqual(row, { notice_days: 10, cancellation: "owner", plan_name: step(w.plan, "data_plan").title, provisioning_plan: plan, step: "data_plan", item_kind: "license", terms_case: "case_data_terms", owner_role: w.role.gm });
+	assert.equal((await w.stateOf(plan)).data_plan, "done");
+	assert.deepEqual((await runReview(w, "2026-08-05")).registered, []);
 });
 

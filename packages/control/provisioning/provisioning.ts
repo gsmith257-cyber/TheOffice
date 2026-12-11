@@ -258,14 +258,16 @@ export function provisioning(cfg: Config) {
 	}
 
 	// A purchase step runs through the purchase path: the request procurement submitted through authority, for the
-	// step's terms. Treasury's reservation makes its subscription record (G-75), which advance registers.
+	// step's terms, naming this plan and step. Treasury's reservation makes its subscription record (G-75), which advance
+	// registers, and the daily review leaves it to the step even when treasury reserved it first.
 	async function startPurchase(r: { plan: ProvisioningPlanId; step: string; by: RoleId; request: ActionRequestId; at: Instant }): Promise<Outcome<null>> {
 		const got = await readyStep(r.plan, r.step, "purchase", r.by);
 		if (!got.ok) return got;
 		const { p, s, def } = got.value;
 		const q = (await pool.query("select action from action_request where id = $1 and action ->> 'kind' = 'purchase' and action ->> 'entity' = $2", [r.request, entity])).rows[0];
 		if (!q) return refuse("unknown_request");
-		if (!sameCost(def, q.action.terms) || (q.action.business ?? null) !== p.business) return refuse("step_mismatch");
+		const named = q.action.provisioning;
+		if (!sameCost(def, q.action.terms) || (q.action.business ?? null) !== p.business || named?.plan !== p.id || named?.step !== s.step) return refuse("step_mismatch");
 		return started(p, s, "action_request", r.request);
 	}
 
@@ -382,16 +384,23 @@ export function provisioning(cfg: Config) {
 		return { ok: true, value: null };
 	}
 
-	// G-76: a subscription bought outside a plan, whose request no step started, is registered once with defaults for
-	// what its request does not carry (18, Subscriptions and licenses): its request id as its plan, one seat, no notice
-	// and no data classes but a change plan's own. A change plan buys hosting or a domain, cancelled through the API, and
-	// renews when nobody decides; a purchase is a tool, cancelled on the billing page, and is cancelled. Its terms run
-	// from its first month's day, and it is idle from the day it registers.
+	// A subscription its plan step registers: its request started a step, or names a purchase step of its business's
+	// running plan that is still pending, which advance registers once the step starts with it.
+	const FOR_A_STEP = `exists (select from reservation r join action_request q on q.id = r.action_request where r.subscription = s.id and (
+		exists (select from provisioning_step p where p.action_request = q.id or p.change_plan = q.action ->> 'plan')
+		or exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where pp.id = q.action -> 'provisioning' ->> 'plan' and p.step = q.action -> 'provisioning' ->> 'step'
+			and p.kind = 'purchase' and p.state = 'pending' and pp.state = 'running' and pp.business is not distinct from s.business)))`;
+
+	// G-76: a subscription bought outside a plan, which no step registers, is registered once with defaults for what its
+	// request does not carry (18, Subscriptions and licenses): its request id as its plan, one seat, no notice and no
+	// data classes but a change plan's own. A change plan buys hosting or a domain, cancelled through the API, and renews
+	// when nobody decides; a purchase is a tool, cancelled on the billing page, and is cancelled. Its terms run from its
+	// first month's day, and it is idle from the day it registers. The step check runs again under the lock, since a
+	// step may start with its request in between.
 	async function registerOffPlan(at: Instant, today: string): Promise<string[]> {
 		const found = await pool.query(
 			`select s.id from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.registered_at is null and s.state = 'active'
-			and not exists (select from reservation r join action_request q on q.id = r.action_request join provisioning_step p on p.action_request = q.id or p.change_plan = q.action ->> 'plan' where r.subscription = s.id)
-			order by s.id`,
+			and not ${FOR_A_STEP} order by s.id`,
 			[entity],
 		);
 		const registered: string[] = [];
@@ -404,7 +413,7 @@ export function provisioning(cfg: Config) {
 						exists (select from jsonb_array_elements(x.body -> 'resources') e where e ->> 'id' ilike '%/providers/Microsoft.DomainRegistration/domains/%') as domain
 						from subscription s join reservation r on r.subscription = s.id and r.month = 1 join action_request q on q.id = r.action_request
 						left join change_plan x on q.action ->> 'kind' = 'infra.change' and x.id = q.action ->> 'plan'
-						where s.id = $1 and s.registered_at is null for update of s`,
+						where s.id = $1 and s.registered_at is null and not ${FOR_A_STEP} for update of s`,
 						[id],
 					)
 				).rows[0];
