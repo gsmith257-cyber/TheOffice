@@ -5,7 +5,7 @@
 | File | Holds |
 |---|---|
 | `load.ts` | `loadTaskTypes`: reads `task-types/` with the role skills of `roles/` and the agent tools, and throws `BadRegistry` with every error |
-| `tasks.ts` | `taskControl`: opens tasks and adhoc tasks, builds the runner's request from a task's type, judges each finished run, and moves task types on the ladder |
+| `tasks.ts` | `taskControl`: opens tasks and adhoc tasks, builds the runner's request from a task's type, judges each finished run, and moves task types on the ladder; and `supervisorOf`, the role a role answers to, which accountability's chain reads too |
 
 ## The rules
 

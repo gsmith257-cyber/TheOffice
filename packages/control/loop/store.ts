@@ -31,6 +31,9 @@ export type LoopConfig = {
 	treasuryHold: (at: Instant, db: pg.PoolClient) => Promise<unknown>;
 	// Writes a dead-man's switch heartbeat: heartbeat.ts's heartbeats() in production.
 	beat: (beat: Heartbeat, at: Instant) => Promise<void>;
+	// PR-12f's detection pass (packages/control/accountability pass), run at the end of each watchdog pass in its
+	// transaction (db), which holds the entity's watchdog lock and the chain heads, so the follow-ups commit with the pass.
+	accountability?: (db: pg.PoolClient, at: Instant) => Promise<unknown>;
 	registry?: readonly Cycle[];
 };
 
@@ -332,6 +335,7 @@ export function loop(cfg: LoopConfig) {
 				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
 			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
 			await appendAll(c, events);
+			if (cfg.accountability) await cfg.accountability(c, at);
 			return { raised, cleared };
 		});
 		await cfg.beat("watchdog", at);

@@ -1,0 +1,35 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a GM let four follow-ups lapse while its only worker was retired",
+			"input": {
+				"manager": "role_01JF6Q3M8V0000000000000000",
+				"month": "2026-12",
+				"lapses": 4
+			},
+			"output": {
+				"manager": "role_01JF6Q3M8V0000000000000000",
+				"cause": "Four stalled tasks sat with no worker after the idle worker retired; the GM filed no hire and no escalation.",
+				"decision": "change_playbook",
+				"improvement": "imp_01JF6Q3M8V0000000000000000"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a review that names no cause",
+			"input": {
+				"manager": "role_01JF6Q3M8V0000000000000000",
+				"month": "2026-12",
+				"lapses": 4
+			},
+			"output": {
+				"manager": "role_01JF6Q3M8V0000000000000000",
+				"cause": "unknown",
+				"decision": "no_change",
+				"improvement": "none"
+			},
+			"accepted": false
+		}
+	]
+}

@@ -92,6 +92,16 @@ function recorded(x: { via: string; accepted: boolean; reason: string | null; re
 	return x.via === "schema" ? { via: "schema", accepted: false, reason: x.reason ?? "" } : { via: "check", accepted: x.accepted, reason: x.reason };
 }
 
+// Where work goes up from a role: the supervisor of the role (cycles.ts supervisor()), in the business the work is for.
+// A venture's director is the role whose staffing pool holds it: the pool its venture rows name, at most one
+// (docs/spec/06-agents-and-models.md#staffing-allowances, C-1). A venture in the CEO pool has none. Work at a cap goes
+// here, and packages/control/accountability reads each GM's director from it.
+export async function supervisorOf(c: pg.ClientBase | pg.Pool, role: string, business: string | null) {
+	const r = (await c.query("select name, (select a.pool from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool is not null limit 1) as director from role where id = $1", [role, business])).rows[0];
+	const title = supervisor(r.name as Owner, r.director !== null);
+	return { title, business, ...(title === "director" ? { role: r.director as string } : {}) };
+}
+
 // The per-role caps, from the operating policy's loop.fan_out.tasks_per_role_per_day and loop.wip.open_tasks_per_role.
 export type RoleCaps = { tasks_per_role_per_day: number; open_tasks_per_role: number };
 type Hit = { cap: keyof RoleCaps; role: string; day: string };
@@ -157,15 +167,6 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		const to = await supervisorOf(pool, p.owner_role, p.business);
 		await tx(pool, (c) => event(c, "task.capped", { entity: x.entity, business: p.business, task: x.parent, role: x.owner }, { parent: x.parent, cap, role: p.owner_role, task_type: x.type, owner: x.owner, to }));
 		return refuse("fan_out_cap", `${message.slice(message.indexOf("fan_out_cap"))}; the work goes to the ${to.title}`);
-	}
-
-	// Where work at a cap goes: the supervisor of the role at it (cycles.ts supervisor()), in the business the work is for.
-	// A venture's director is the role whose staffing pool holds it: the pool its venture rows name, at most one
-	// (docs/spec/06-agents-and-models.md#staffing-allowances). A venture in the CEO pool has none.
-	async function supervisorOf(c: pg.ClientBase | pg.Pool, role: string, business: string | null) {
-		const r = (await c.query("select name, (select a.pool from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool is not null limit 1) as director from role where id = $1", [role, business])).rows[0];
-		const title = supervisor(r.name as Owner, r.director !== null);
-		return { title, business, ...(title === "director" ? { role: r.director as string } : {}) };
 	}
 
 	// The per-role caps (docs/spec/14-operating-loop.md#scheduling-and-usage): a role creates at most

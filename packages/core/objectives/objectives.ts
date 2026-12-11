@@ -81,9 +81,8 @@ export function verdict(krs: readonly (KeyResult & { reading: Reading | null })[
 }
 
 // Progress toward a target in basis points of the way from the baseline, clamped to 0..10000, and the pace line: the
-// share of the time from start to deadline that has passed. Accountability's objective_at_risk (14-operating-loop.md):
-// once the grace share of the objective's time has passed (`elapsed`), a key result behind its own pace line by more
-// than the tolerance is at risk. Both numbers are the operating policy's `accountability` section.
+// share of the time from start to deadline that has passed, as the venture board draws them. Whether a key result is at
+// risk is accountability's rule alone (packages/core/accountability judge), which the board and detection both call.
 export function progressBps(k: KeyResult, value: number | null): number {
 	if (value === null) return 0;
 	return Math.max(0, Math.min(10_000, Math.round(((value - k.baseline) * 10_000) / (k.target - k.baseline))));
@@ -92,5 +91,3 @@ export function paceBps(start: string, deadline: string, at: string): number {
 	const span = time(deadline) - time(start);
 	return span <= 0 ? 10_000 : Math.max(0, Math.min(10_000, Math.round(((time(at) - time(start)) * 10_000) / span)));
 }
-export type AtRiskPolicy = { kr_grace_bps: number; kr_pace_tolerance_bps: number };
-export const atRisk = (k: { progress: number; pace: number; elapsed: number }, p: AtRiskPolicy) => k.elapsed >= p.kr_grace_bps && k.pace - k.progress > p.kr_pace_tolerance_bps;

@@ -10,7 +10,7 @@ import { REPO } from "../../control/tasks/load.ts";
 import { newId } from "../../core/ids.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { client, type Harness, harness } from "../harness.ts";
-import { boardOf, portfolioRows } from "./board.ts";
+import { boardOf, boardPage, portfolioRows } from "./board.ts";
 import { type Seeded, seed } from "./fixture.ts";
 
 const { accountability } = JSON.parse(readFileSync(`${REPO}/spec/policy/operating.launch.json`, "utf8"));
@@ -44,7 +44,7 @@ test("PR-12d Result: the owner opens a venture's board and sees its objectives w
 	// Objectives: the active one with each key result's progress against its pace line, one behind it, and the draft.
 	assert.match(html, /Grow to 40 paying customers while refunds fall<\/h3><span class="pill">active<\/span>/);
 	assert.match(html, /paying customers<\/span><span class="kr-figures">23 as of <time datetime="[^"]+">[\d-]+<\/time> <span class="sub">from 12 to 40 by/);
-	assert.match(html, /39% of the way, pace 33%<\/p>/);
+	assert.match(html, /<span class="done" style="--w:39(\.\d+)?%"><\/span>[\s\S]*?39% of the way, pace 33%<\/p>/, "the bar's width and its figure both follow the reading");
 	assert.match(html, /<li class="kr at-risk">[\s\S]*?refund rate bps[\s\S]*?6% of the way, pace 33% · <strong class="late">behind its pace line<\/strong>/);
 	assert.match(html, /Launch the annual plan<\/h3><span class="pill">draft<\/span>[\s\S]*?0% of the way, pace starts when approved<\/p>/);
 	// Tickets as columns by status, each with its severity.
@@ -153,6 +153,9 @@ test("Board: a ticket and its task are marked P0 only while the ticket is an ope
 });
 
 test("Board: a draft's key result is never at risk, and the same key result is once its objective is active (rv1's R10)", async () => {
+	// Yesterday's readings, at each baseline: a key result with no reading in its data window has no data, not a pace.
+	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "paying_customers", value: 0, as_of: daysAgo(1) })).ok);
+	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "refund_rate_bps", value: 300, as_of: daysAgo(1) })).ok);
 	// Fifteen of twenty days gone and no progress: far behind its pace line once it starts.
 	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Reach 100 playlist subscribers", deadline: daysAgo(-5), at: daysAgo(15), key_results: [{ metric: "paying_customers", baseline: 0, target: 100, deadline: daysAgo(-5) }] });
 	assert.ok(o.ok);
@@ -184,15 +187,15 @@ test("Board: none of the board's or the portfolio's reads, nor any function they
 	const reads: { text: string; values: unknown[] | undefined }[] = [];
 	const spy = { query: (text: string, values?: unknown[]) => (reads.push({ text, values }), w.s.admin.query(text, values)) } as unknown as pg.Pool;
 	const at = new Date().toISOString();
-	assert.ok(await boardOf(spy, w.entity, f.biz, at, accountability));
+	assert.ok(await boardOf(spy, w.entity, f.biz, at, accountability, "America/Denver"));
 	await portfolioRows(spy, w.entity, at, accountability);
 	const relations = new Set<string>();
 	for (const r of reads) {
 		const plan = (await w.s.admin.query(`explain (format json) ${r.text}`, r.values)).rows[0]["QUERY PLAN"];
 		for (const m of JSON.stringify(plan).matchAll(/"Relation Name":"(\w+)"/g)) relations.add(m[1]!);
 	}
-	assert.equal(reads.length, 8);
-	assert.ok(relations.has("ticket") && relations.has("task"), [...relations].join(", "));
+	assert.equal(reads.length, 10);
+	assert.ok(["ticket", "task", "followup", "followup_action", "followup_turn"].every((r) => relations.has(r)), [...relations].join(", "));
 	assert.ok(!relations.has("event"), [...relations].join(", "));
 	// EXPLAIN cannot see into a function with a SET clause, such as checkout_held(): Postgres does not inline it, so its
 	// body never shows in a plan. So neither the functions the reads call nor the functions those call name `event`.
@@ -205,6 +208,49 @@ test("Board: none of the board's or the portfolio's reads, nor any function they
 	}
 	assert.ok(bodies.has("checkout_held"), [...bodies.keys()].join(", "));
 	for (const [name, body] of bodies) assert.doesNotMatch(body, /\bevent\b/, name);
+});
+
+test("Board: a key result is judged by detection's own rule: the grace share is not rounded, and data older than its window is no data, not behind pace (PR-12f)", async () => {
+	// Approved 30 days ago with 100 days to run, flat at its baseline: 24.996% of its time gone at `early`, 40% at `late`.
+	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Reach 100 playlist customers by summer", deadline: daysAgo(-70), at: daysAgo(30), key_results: [{ metric: "paying_customers", baseline: 0, target: 100, deadline: daysAgo(-70) }] });
+	assert.ok(o.ok);
+	assert.ok((await f.d.approve({ entity: w.entity, objective: o.objective, by: w.role.ceo, at: daysAgo(30) })).ok);
+	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "paying_customers", value: 0, as_of: daysAgo(6.004) })).ok);
+	const kr = async (at: string) => (await boardOf(w.consolePool, w.entity, f.other, at, accountability, "America/Denver"))!.objectives.find((x) => x.id === o.objective)!.krs[0]!;
+	const early = await kr(daysAgo(5.004));
+	assert.deepEqual([early.atRisk, early.stale], [false, false], "inside the quarter's grace by 0.004 points, which rounding to basis points would erase");
+	const late = await kr(daysAgo(-10));
+	assert.deepEqual([late.atRisk, late.stale], [false, true], "11 days without a reading: no data, as detection opens objective_no_data and not objective_at_risk");
+	assert.match(boardPage((await boardOf(w.consolePool, w.entity, f.other, daysAgo(-10), accountability, "America/Denver"))!, "board").html.split("Reach 100 playlist customers by summer")[1]!, /^<\/h3>[\s\S]*?<li class="kr">[\s\S]*?no reading in its data window/);
+	// A reading dated after the board's instant is not yet known at it.
+	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "paying_customers", value: 90, as_of: daysAgo(-10.5) })).ok);
+	assert.deepEqual([(await kr(daysAgo(-10))).stale, (await kr(daysAgo(-11))).stale], [true, false]);
+	// A reading below the baseline moved the key result away from its target: the board says how far, with judge()'s
+	// unclamped share, where a clamped figure would read "0% of the way" beside "behind its pace line".
+	assert.ok((await f.d.recordReading({ entity: w.entity, business: f.other, metric: "paying_customers", value: -15, as_of: daysAgo(-11.5) })).ok);
+	const away = await kr(daysAgo(-11.6));
+	assert.deepEqual([away.share, away.atRisk], [-0.15, true]);
+	const page = boardPage((await boardOf(w.consolePool, w.entity, f.other, daysAgo(-11.6), accountability, "America/Denver"))!, "board").html;
+	assert.match(page.split("Reach 100 playlist customers by summer")[1]!, /^<\/h3>[\s\S]*?<p class="sub">moved away from its target by 15% of the planned change, pace 41%/);
+});
+
+test("Board: an at-risk key result shows its latest recovery plan, awaiting the role above until it accepts", async () => {
+	const kr = (await w.s.admin.query("select k.id from key_result k join objective o on o.id = k.objective where o.business = $1 and o.state = 'active' and k.metric = 'refund_rate_bps'", [f.biz])).rows[0].id as string;
+	const fup = newId("follow_up");
+	await w.s.admin.query(
+		`insert into followup (id, acting_role, entity, business, kind, source, item, priority, level, opened_at, held_since, due_at)
+		values ($1, $2, $3, $4, 'objective_at_risk', 'key_result', $5, 'P2', 0, now(), now(), now() + interval '48 hours')`,
+		[fup, w.role.gm, w.entity, f.biz, kr],
+	);
+	const plan = { action: "recovery_plan", cause: "a <b>billing</b> bug double-charged annual plans", steps: [{ what: "refund the double charges", owner: "worker", by: daysAgo(-3) }], forecast: daysAgo(-20) };
+	await w.s.admin.query("insert into followup_action (followup, n, action, by_role, level, body, until, at) values ($1, 1, 'recovery_plan', $2, 0, $3, null, now())", [fup, w.role.gm, plan]);
+	const refunds = async () => (await c.get(`/ventures/${f.biz}`)).html.split("refund rate bps")[1]!.split("</li>\n")[0]!;
+	assert.match(await refunds(), /<strong>Recovery plan<\/strong> <span class="pill warn">awaiting the role above<\/span>[\s\S]*a &lt;b&gt;billing&lt;\/b&gt; bug double-charged annual plans[\s\S]*<li>refund the double charges <span class="sub">worker, by/);
+	await w.s.admin.query("insert into followup_action (followup, n, action, by_role, level, body, until, at) values ($1, 2, 'accept', $2, 0, $3, now() + interval '30 days', now())", [fup, w.role.ceo, { action: "accept", plan: 1 }]);
+	assert.match(await refunds(), /<strong>Recovery plan<\/strong> <span class="pill ok">accepted<\/span>/);
+	const panel = (await c.get(`/ventures/${f.biz}`)).html.split('id="followups"')[1]!.split("</section>")[0]!;
+	assert.match(panel, new RegExp(`Key result behind pace <span class="id">${kr}</span></th><td><span class="label">must act </span>GM <span class="sub">first holder</span>`));
+	await w.s.admin.query("update followup set closed_at = now() where id = $1", [fup]);
 });
 
 // Changes the seeded venture, so it runs last.

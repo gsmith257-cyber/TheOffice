@@ -88,7 +88,7 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 | `waiting` | the owner exception it waits on passes its deadline | `failed`, with the reason recorded | `control` |
 | any non-terminal | the owner stop, a hold on its scope, or its supervisor cancels | `cancelled` | `control` |
 
-`done`, `failed` and `cancelled` are terminal. A follow-up is a new task linked to the old one.
+`done`, `failed` and `cancelled` are terminal. A follow-up (`fup_`) is no task and leaves the task's state alone: it is a record on the task, naming the role that must act on it, and it closes only once a typed action is recorded on it and its condition has cleared. See [accountability](14-operating-loop.md#accountability).
 
 ## Action request lifecycle
 

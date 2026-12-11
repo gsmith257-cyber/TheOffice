@@ -11,6 +11,7 @@ import http from "node:http";
 import type pg from "pg";
 import { type ActionRequestId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
 import { type Answer, isTool, type ToolName } from "./tools.ts";
 
@@ -27,7 +28,9 @@ const digest = (v: unknown) => sha256(JSON.stringify(v ?? null));
 const refuse = (refused: string, message: string): Answer => ({ ok: false, refused, message });
 const MAX_BODY = 100_000;
 
-export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; now: () => Instant }) {
+// accountability: the entity's follow-ups (packages/control/accountability), whose typed actions roles record with
+// `decide` on a fup_ id, as their skills say.
+export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; now: () => Instant; accountability?: Pick<Accountability, "act"> | null }) {
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -129,7 +132,17 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the request: ${r.reason}`);
 				};
 			}
-			case "decide":
+			case "decide": {
+				// A follow-up takes a typed action, which accountability parses and checks as its own act does: a comment is
+				// refused as not_an_action and records nothing.
+				const followups = cfg.accountability;
+				if (typeof i.request === "string" && i.request.startsWith("fup_")) {
+					if (!followups) return refuse("unavailable", "control serves no follow-ups here");
+					return async (db) => {
+						const r = await followups.act({ followup: i.request as string, by: run.role, action: i.decision, at }, db);
+						return r.ok ? { ok: true, result: { followup: i.request, n: r.n, until: r.until } } : refuse(r.reason, `control refused the action: ${r.message}`);
+					};
+				}
 				if (!authority) return refuse("unavailable", "control serves no decisions here");
 				return async (db) => {
 					// authority answers wrong_state for an id it cannot load, which would tell the agent the request exists.
@@ -137,6 +150,7 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					const r = await authority.decide({ request: i.request as ActionRequestId, approver: run.role, outcome: i.decision as never, at }, db);
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the decision: ${r.reason}`);
 				};
+			}
 			// Their records come with later build plan entries: tasks and other submits with PR-12a, consults with PR-12c,
 			// claims with PR-13, the improvement backlog with PR-15a.
 			case "submit":
