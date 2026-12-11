@@ -549,6 +549,7 @@ test("G-48: a decided case reopens at its review date and when a source it cites
 	await decideByCounsel(w, citing.case, "allow", [], "2027-06-01");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-06T23:59:59.000Z" as Instant, "2027-01-06", []), []);
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", []), [dated.case]);
+	assert.deepEqual((await events(w, "case.reopened", dated.case)).map((e) => e.reason), ["review_date"], "reopened on its review date");
 	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
 	assert.deepEqual((await activeHolds(dated.case)).map((h) => h.kind), ["mail.send"], "the reopened case holds its action again");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", ["cfr-16-316.2p"]), [], "a source it does not cite");
