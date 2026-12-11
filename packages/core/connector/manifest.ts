@@ -18,7 +18,9 @@ export type Method = (typeof METHODS)[number];
 // One allowed call. `host` is one of the manifest's endpoints, and `path` may hold `{name}` placeholders. `query` holds
 // the query keys the operation allows: a string is a fixed value that every request carries and no call sets (Azure
 // Resource Manager's `api-version`), and null a value the adapter sets per call (`$top`, `$skiptoken`).
-export type Operation = { effect: "read" | "write"; method: Method; host: string; path: string; query: Readonly<Record<string, string | null>> };
+// `checkout`: the operation opens a hosted checkout, so an S1 that holds the business's checkout holds it
+// (docs/spec/16-objectives-and-delivery.md#qa-and-tickets). A manifest may leave it out, which means false.
+export type Operation = { effect: "read" | "write"; method: Method; host: string; path: string; query: Readonly<Record<string, string | null>>; checkout?: boolean };
 
 // A feed operation, or the reason the provider has none.
 export type Feed = { operation: string } | { none: string };
@@ -197,7 +199,7 @@ const MANIFEST = object<Manifest>({
 	endpoints: listOf(host),
 	sdk_version: text,
 	environment: oneOf(ENVIRONMENTS),
-	operations: record(object<Operation>({ effect: oneOf(["read", "write"] as const), method: oneOf(METHODS), host, path: (raw, path) => (typeof raw === "string" && OPERATION_PATH.test(raw) ? ok(raw) : fail(path, "a path of plain segments and {placeholders}, with no ?, # or %")), query })),
+	operations: record(object<Operation>({ effect: oneOf(["read", "write"] as const), method: oneOf(METHODS), host, path: (raw, path) => (typeof raw === "string" && OPERATION_PATH.test(raw) ? ok(raw) : fail(path, "a path of plain segments and {placeholders}, with no ?, # or %")), query, checkout: (raw, path) => (raw === undefined ? ok(false) : bool(raw, path)) })),
 	data_classes: listOf(oneOf(DATA_CLASSES)),
 	auth: object({ method: text, secrets: listOf(text), scopes: listOf(text) }),
 	automated_access: object({ allowed: bool, clause: text, checked_on: text }),

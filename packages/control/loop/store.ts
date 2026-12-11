@@ -209,7 +209,8 @@ export function loop(cfg: LoopConfig) {
 				.filter((p) => p.deadline <= now)
 				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
 		});
-		const directors = new Set((await db.query("select r.business from role r join business b on b.id = r.business where b.entity = $1 and r.name = 'director'", [entity])).rows.map((r) => String(r.business)));
+		// The ventures a director supervises: those whose staffing rows name a director's pool (06's staffing allowances).
+		const directors = new Set((await db.query("select distinct business from staffing_allowance where entity = $1 and holder = 'venture' and pool is not null", [entity])).rows.map((r) => String(r.business)));
 		// A task's priority class is the one it opened with (PR-12b); a task opened before it has none. A task was created when
 		// its task.created event was written, and a task outside any business is the entity's whose event opened it.
 		const tasks = (

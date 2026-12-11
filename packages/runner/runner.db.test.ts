@@ -382,6 +382,53 @@ test("input data beyond the binding's data terms is refused before the session s
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "data_terms"]);
 });
 
+// Batch 2 combine (PR-12c's part of G-37, docs/spec/06-agents-and-models.md#limits-and-retirement): a hired worker runs
+// only the task types of its hire, on its hire's route, and when its allowance there is spent this week its task waits:
+// queued, with nothing written, until the route's week resets or its GM raises the allowance.
+test("G-37: a worker's task type outside its hire is refused before any row, it runs only on its hire's route, and a spent allowance makes its task wait until the week resets or the allowance grows", async () => {
+	await resetAccounts();
+	const route = accounts[1]!.id;
+	const [worker, stf, task] = [newId("role"), newId("staffing_request"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, world.business]);
+	await s.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [stf, world.business, world.gm]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 100, $4, now())", [world.entity, route, world.business, world.gm]);
+	await s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{dev.fix}', 'strong', $4, 50, 'active', $5, $6, now())",
+		[worker, world.entity, world.business, route, world.gm, stf],
+	);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, $2, deadline from task where id = $3", [task, worker, world.devTask]);
+	const run = (o: Partial<RunRequest> = {}) => runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20, ...o }), deps());
+	const outcome = async (o: Partial<RunRequest> = {}) => run(o).then((r) => [r.kind, "reason" in r ? r.reason : null]);
+	const rows = () => count("select count(*)::int as n from agent_run where role = $1", [worker]);
+	assert.deepEqual(await outcome({ task_type: "gm.daily_review" }), ["refused", "outside_hire"]);
+	assert.equal(await rows(), 0, "refused before any row");
+	// Inside its hire it runs on its hire's route, though the first account has room.
+	assert.equal(finished(await run()).account, route);
+	finished(await run());
+	// 40 of 50 used: a run of 20 would pass the allowance, so the task waits, and nothing is written.
+	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
+	assert.equal(await rows(), 2);
+	// The GM raises the allowance: the task runs.
+	await s.admin.query("update worker set allowance_bps = 60 where role = $1", [worker]);
+	finished(await run());
+	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
+	// The route's week resets: the runs reserved before it no longer count. A finished run's usage is final, so the
+	// fixture lifts the trigger to date the runs an hour back.
+	await s.admin.query("alter table plan_usage disable trigger user");
+	await s.admin.query("update plan_usage set reserved_at = now() - interval '1 hour' where run in (select id from agent_run where role = $1)", [worker]);
+	await s.admin.query("alter table plan_usage enable trigger user");
+	await s.admin.query("update plan_account set used_bps = 0, week_resets_at = now() + interval '7 days' - interval '1 minute', reported_at = now() where id = $1", [route]);
+	finished(await run());
+	// A reset more than seven days ahead names no week, so the last seven days count: 80 used, and the task waits.
+	await s.admin.query("update plan_account set week_resets_at = now() + interval '30 days' where id = $1", [route]);
+	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
+	// The start checks the allowance again under its lock, so a run placed before another spent the room never starts.
+	const late = { run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), sandbox: true, tools: [], account: route as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	assert.equal(await ledger.start(late, Date.now(), () => true), false);
+	assert.equal(await rows(), 4);
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+});
+
 test("the mail.send tool writes the drafted body into the mail_body store, keyed by its SHA-256, and the request names that hash", async () => {
 	await resetAccounts();
 	mailDrafts = [];

@@ -37,6 +37,15 @@ test("G-24: the manifest schema refuses a missing field, an unknown field and an
 	assert.deepEqual(errors(off), ["manifest.operations.purchase: api.elsewhere.example is not one of the endpoints"]);
 });
 
+test("Unit: an operation may flag a hosted checkout, which defaults to false, and the schema refuses any other spelling", () => {
+	const purchase = (extra: object) => vendorManifest({ operations: { ...(vendorManifest().operations as object), purchase: { effect: "write", method: "POST", host: VENDOR_HOST, path: "/v1/purchases", ...extra } } });
+	assert.equal(parsed(purchase({})).operations.purchase?.checkout, false, "a manifest may leave the flag out");
+	assert.equal(parsed(purchase({ checkout: true })).operations.purchase?.checkout, true);
+	assert.equal(parsed(purchase({ checkout: false })).operations.purchase?.checkout, false);
+	for (const checkout of ["true", 1, null, {}]) assert.deepEqual(errors(purchase({ checkout })), ["manifest.operations.purchase.checkout must be true or false"], JSON.stringify(checkout));
+	assert.deepEqual(errors(purchase({ hosted_checkout: true })), ["manifest.operations.purchase.hosted_checkout is not a field"]);
+});
+
 test("G-16: a connector that writes needs a lookup by idempotency key, and a key that outlives the landing bound", () => {
 	assert.ok(errors(vendorManifest({ retry: { idempotency: true, lookup: null, max_landing_seconds: 120, key_lifetime_seconds: 86_400 } }))[0]?.startsWith("manifest.retry: a connector that writes"));
 	assert.ok(errors(vendorManifest({ retry: { idempotency: true, lookup: "lookup", max_landing_seconds: 120, key_lifetime_seconds: 60 } }))[0]?.startsWith("manifest.retry: the idempotency key must outlive"));

@@ -10,7 +10,7 @@
 		"refund": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/refunds" },
 		"refunds": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/refunds", "query": { "limit": "100" } },
 		"refund_of": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/refunds/{refund}" },
-		"checkout": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/checkout/sessions" },
+		"checkout": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/checkout/sessions", "checkout": true },
 		"pause": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/subscriptions/{subscription}" },
 		"subscriptions": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/subscriptions", "query": { "limit": "100", "starting_after": null } },
 		"void_invoice": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/invoices/{invoice}/void" },

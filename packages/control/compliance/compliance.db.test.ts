@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, before } from "node:test";
 import pg from "pg";
 import { FakeStripe } from "../../connectors/processor/fake.ts";
+import { checkoutCall } from "../../connectors/processor/stripe.ts";
 import { processorWorld } from "../../connectors/processor/world.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { newId, type TaskId } from "../../core/ids.ts";
@@ -126,6 +127,33 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	assert.ok(third.passed && third.digest !== onceRun.digest && third.case !== onceRun.case);
 	assert.equal((await openCheckout(s.control, w.receiver, shorter.offer, order("ord_8"))).ok, true);
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_9"))).ok, true, "the earlier offer keeps its own pass");
+});
+
+test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a typed answer, from the gate's read and from the executor's (G-20)", async () => {
+	const w = await world();
+	const once = onceOf(w);
+	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_h", T1)).passed);
+	const s1 = newId("ticket");
+	const file = () => s.admin.query("insert into ticket (id, business, owner_role, severity, breaks) select $1, $2, (select id from role where business = $2 order by id limit 1), 'S1', '{checkout}'", [s1, w.business]);
+	const rows = async () => Number((await s.admin.query("select count(*)::int as n from event where business = $1 and type = 'provider.called' and payload -> 'checkout' = 'true'::jsonb", [w.business])).rows[0].n);
+	// An S1 filed after the gate read the hold: the trigger refuses the executor's row, nothing leaves, and the gate
+	// maps the executor's blocked answer.
+	const late = { ...w.receiver, call: async (c: Parameters<typeof w.receiver.call>[0]) => (await file(), w.receiver.call(c)) };
+	assert.deepEqual(await openCheckout(s.control, late, once.offer, order("ord_h1")), { ok: false, reason: "checkout_held" });
+	assert.equal(checkouts(w), 0);
+	assert.equal(await rows(), 0);
+	// The gate's own read refuses before any call.
+	assert.deepEqual(await openCheckout(s.control, w.receiver, once.offer, order("ord_h2")), { ok: false, reason: "checkout_held" });
+	// The executor's answer, for a caller that did not read the hold, names the blocker.
+	const call = checkoutCall({ order: "ord_h3", name: once.offer.name, amount_cents: once.offer.price_cents, success_url: "https://example.com/thanks", cancel_url: "https://example.com/cart" }, "checkout/ord_h3");
+	assert.deepEqual(await w.receiver.call(call), { ok: false, reason: "blocked", blockers: [{ blocker: "checkout_held", business: w.business }] });
+	assert.equal(checkouts(w), 0);
+	assert.equal(await rows(), 0);
+	// The fix ships: the ticket reaches verifying, and checkout opens with its row flagged from the manifest.
+	await s.admin.query(`begin; set local session_replication_role = replica; update ticket set state = 'verifying', due_at = now(), claimed_by = owner_role, pull_request = 'PR 1', released_in = 'rel_1' where id = '${s1}'; commit`);
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_h4"))).ok, true);
+	assert.equal(checkouts(w), 1);
+	assert.equal(await rows(), 1);
 });
 
 test("Result in production: checkout also needs counsel's confirmation of every source and template, and the environment is the processor connector's own", async () => {

@@ -281,8 +281,9 @@ when (new.p0_task is not null and old.owner_role is distinct from new.owner_role
 -- An S1 that breaks checkout or customer data holds checkout for its venture until its fix ships: from filing until the
 -- ticket reaches verifying, and again when it is reopened. The hold is read from the tickets, so it has no row of its
 -- own; checkout_held() is what the board and control read. The executor's hosted-checkout call commits its
--- provider.called row before it leaves (G-70), so refusing that row holds the call. A restore under the write freeze
--- replays history and is not held.
+-- provider.called row before it leaves (G-70), so refusing that row holds the call. The row says it is a checkout
+-- with `checkout: true`, which the executor copies from the connector manifest's flag on the operation, so the hold
+-- never rests on an operation's name. A restore under the write freeze replays history and is not held.
 create function checkout_held(p_business text) returns boolean language sql stable set search_path = public, pg_temp as $$
 	select exists (
 		select from ticket
@@ -292,7 +293,7 @@ $$;
 
 create function hold_checkout() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
-	if lower(new.payload ->> 'operation') = 'checkout' and public.checkout_held(new.business)
+	if new.payload -> 'checkout' = 'true'::jsonb and public.checkout_held(new.business)
 		and not (select w.frozen from public.write_freeze w) then
 		raise exception 'checkout is held for business % until its S1 fix ships (docs/spec/16-objectives-and-delivery.md#qa-and-tickets)', new.business using errcode = '23514';
 	end if;

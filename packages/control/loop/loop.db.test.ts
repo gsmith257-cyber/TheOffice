@@ -565,6 +565,32 @@ test("cycle_run: a completed run holds its output and no reason, and a missed ru
 	await run("missed", null, "late");
 });
 
+// Batch 2 combine (C-1): the watchdog finds a venture's director through staffing's pool, as control's open() does: a
+// director is a role over no business (docs/spec/06-agents-and-models.md#staffing-allowances).
+test("C-1: a GM's late task alerts the director whose staffing pool holds the venture, and the CEO while no pool holds it", async () => {
+	const w = await world();
+	const [gm, director] = [newId("role"), newId("role")];
+	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, null, 'director')", [gm, w.biz, director]);
+	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
+	const late = async (t: number) => {
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [newId("task"), w.biz, tty, gm, at(t - H)]);
+		return (await w.l.watch(at(t))).raised.filter((a) => a.check === "tasks").map((a) => a.to);
+	};
+	assert.deepEqual(await late(NOW), [[{ title: "ceo", business: w.biz }]]);
+	const route = `pool-${director.slice(-8).toLowerCase()}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+	try {
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 0, $4, now())", [w.entity, route, director, w.role.ceo]);
+		assert.deepEqual([...(await w.l.snapshot(at(NOW))).directors], [], "a director with no venture in its pool supervises nothing");
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 0, $5, now())", [w.entity, route, w.biz, director, w.role.ceo]);
+		assert.deepEqual(await late(NOW + 60_000), [[{ title: "director", business: w.biz }]]);
+	} finally {
+		// Plan accounts serve every entity, so the route leaves with the test: the routes check counts every account.
+		await s.admin.query("delete from staffing_allowance where route = $1", [route]);
+		await s.admin.query("delete from plan_account where id = $1", [route]);
+	}
+});
+
 test("Unit: the snapshot dates each task from its task.created event and names its task type", async () => {
 	const w = await world();
 	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;

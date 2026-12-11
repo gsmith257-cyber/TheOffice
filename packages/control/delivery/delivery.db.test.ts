@@ -74,8 +74,9 @@ const venture = (x: Record<string, unknown> = {}) => ({
 	deadline: "2026-02-01T00:00:00.000Z", key_results: [kr()], at: "2026-01-01T00:00:00.000Z", ...x,
 });
 // A checkout call's record, as the executor commits it before the call leaves (G-70).
-const checkout = (business: string, connector: string, operation = "checkout") =>
-	sql(executor, "select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2), $4)", [newId("event"), w.entity, business, { connector, operation, request_sha256: "0".repeat(64) }]);
+// The row says it is a checkout with the flag the executor copies from the manifest, not with the operation's name.
+const checkout = (business: string, connector: string, operation = "checkout", flagged = true) =>
+	sql(executor, "select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2), $4)", [newId("event"), w.entity, business, { connector, operation, request_sha256: "0".repeat(64), ...(flagged ? { checkout: true } : {}) }]);
 // The same record written back by a restore under the write freeze, in a transaction rolled back afterwards.
 async function restored(business: string, connector: string): Promise<string> {
 	const c = await s.admin.connect();
@@ -84,7 +85,7 @@ async function restored(business: string, connector: string): Promise<string> {
 		await c.query("update write_freeze set frozen = true");
 		await c.query(
 			"insert into event (id, chain, seq, type, at, entity, business, actor, policy_version, payload, prev_hash, hash) values ($1, 'general', 1000000, 'provider.called', now(), $2, $3, 'office_executor', (select id from policy_version where entity = $2), $4, repeat('0', 64), repeat('f', 64))",
-			[newId("event"), w.entity, business, { connector, operation: "checkout", request_sha256: "0".repeat(64) }],
+			[newId("event"), w.entity, business, { connector, operation: "checkout", request_sha256: "0".repeat(64), checkout: true }],
 		);
 		return "ok";
 	} catch (e) {
@@ -313,8 +314,11 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	// Held: the checkout call's record is refused, so the executor sends nothing. Other ventures and other calls go on.
 	assert.equal(await d.checkoutHeld(w.a), true);
 	assert.equal(await checkout(w.a, w.con), "23514");
-	assert.equal(await checkout(w.a, w.con, "Checkout"), "23514");
-	assert.equal(await checkout(w.a, w.con, "retrieve_session"), "ok");
+	// SF6: the hold reads the row's flag, not the operation's name: any flagged operation is held, and an unflagged
+	// one is not, whatever it is called.
+	assert.equal(await checkout(w.a, w.con, "open_session"), "23514");
+	assert.equal(await checkout(w.a, w.con, "checkout", false), "ok");
+	assert.equal(await checkout(w.a, w.con, "retrieve_session", false), "ok");
 	assert.equal(await checkout(w.b, w.conB), "ok");
 	// A restore under the write freeze replays history, so the hold lets the checkout record it brings back through.
 	assert.equal(await restored(w.a, w.con), "ok");

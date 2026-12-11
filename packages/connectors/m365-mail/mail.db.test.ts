@@ -133,8 +133,9 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	const tasks = await openTasks(s.control, w.entity);
 	assert.equal(tasks.length, 1);
 	assert.deepEqual(await openTasks(s.control, w.entity), [], "one task per message");
-	const t = (await s.admin.query("select t.business, r.name, ty.name as type from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
-	assert.deepEqual(t, { business: w.business, name: "gm", type: "mail.inbound" });
+	// The connector opens its tasks without control's open(), so migration 0027's default gives customer mail P0 (14).
+	const t = (await s.admin.query("select t.business, r.name, ty.name as type, t.priority from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
+	assert.deepEqual(t, { business: w.business, name: "gm", type: "mail.inbound", priority: "P0" });
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0].n, 1);
 
 	const { request, cap } = await w.approved();
@@ -408,8 +409,8 @@ test("a draft whose id the executor never learned is left alone, and a task tell
 		const tasks = await openTasks(s.control, w.entity);
 		assert.equal(tasks.length, 1, `${label}: one task`);
 		assert.deepEqual(await openTasks(s.control, w.entity), [], `${label}: once`);
-		const t = (await s.admin.query("select r.name, ty.name as type from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
-		assert.deepEqual(t, { name: "gm", type: "mail.draft_left" }, label);
+		const t = (await s.admin.query("select r.name, ty.name as type, t.priority from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
+		assert.deepEqual(t, { name: "gm", type: "mail.draft_left", priority: "P1" }, label);
 		const ev = (await s.admin.query("select payload from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0]?.payload;
 		assert.equal(ev?.receipt, final[0]?.id, `${label}: the task names the receipt`);
 	}
