@@ -369,7 +369,7 @@ export function provisioning(cfg: Config) {
 				// that day has passed.
 				const notice = noticeDeadline(s.renews_on, s.notice_days);
 				const deadline = notice > today ? notice : addDays(today, 7);
-				const open =(reason: "renewal" | "idle", on: string) =>
+				const open = (reason: "renewal" | "idle", on: string) =>
 					cfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: s.owner_role, creator: null, input: { subscription: s.id, reason, deadline: on }, deadline: new Date(zoned(on, "00:00", tz)).toISOString() }, c);
 				if (due.act === "open_review" && s.state === "active") {
 					const t = await open("renewal", due.deadline);

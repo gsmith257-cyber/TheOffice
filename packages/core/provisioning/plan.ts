@@ -5,8 +5,8 @@
 import type { Parsed } from "../parse.ts";
 import { checkPlan, type Limits, type Plan, type Problem, runOrder, type Step } from "../../../spec/provisioning/plan.ts";
 
-export { checkPlan, commitmentCents, runOrder, totals } from "../../../spec/provisioning/plan.ts";
-export type { Limits, Problem } from "../../../spec/provisioning/plan.ts";
+export { totals } from "../../../spec/provisioning/plan.ts";
+export type { Limits } from "../../../spec/provisioning/plan.ts";
 
 // What happens at a renewal's notice deadline when nobody decided. Only hosting, domains and mailboxes may renew.
 export const ON_NO_DECISION = ["renew", "cancel"] as const;

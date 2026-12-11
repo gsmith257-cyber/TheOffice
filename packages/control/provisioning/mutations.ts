@@ -23,7 +23,8 @@ const all: Mutation[] = [
 	{ name: "a refusal names a code of its own", file: CONTROL, from: "return refuse(problems[0]!.code, { problems });", to: 'return refuse("invalid_plan", { problems });' },
 	{ name: "a tool may renew with nobody deciding", file: PLAN, from: 'problems.push({ step: s.id, code: "renew_not_allowed" });', to: 'problems.push({ step: s.id, code: "invalid_amount" });' },
 	// Result: change plans at the board, two owner exceptions in one batch, subscriptions in the register.
-	{ name: "a change step starts at another price than its plan's", file: CONTROL, from: 'if (!sameCost(def, r.body.cost.terms) || r.body.business !== p.business) return refuse("step_mismatch");', to: "" },	{ name: "owner exceptions open one at a time", file: CONTROL, from: "for (const id of next.exceptions) await openException(", to: "for (const id of next.exceptions.slice(0, 1)) await openException(" },
+	{ name: "a change step starts at another price than its plan's", file: CONTROL, from: 'if (!sameCost(def, r.body.cost.terms) || r.body.business !== p.business) return refuse("step_mismatch");', to: "" },
+	{ name: "owner exceptions open one at a time", file: CONTROL, from: "for (const id of next.exceptions) await openException(", to: "for (const id of next.exceptions.slice(0, 1)) await openException(" },
 	{ name: "an owner exception opens before the others are ready", file: PLAN, from: "const batch = owner.every((s) => ready.includes(s)) ? owner.map((s) => s.id) : [];", to: "const batch = owner.filter((s) => ready.includes(s)).map((s) => s.id);" },
 	{ name: "a reserved change plan registers no subscription", file: CONTROL, from: "if (sub && !s.subscription) await register(c, p, s, sub, r.at);\n\t\t\t\t\tif (plan === \"applied\")", to: "if (plan === \"applied\")" },
 	{ name: "the register records no item kind's renewal rule", file: CONTROL, from: "itemKind(step), step.on_no_decision ?? \"cancel\", p.id,", to: "itemKind(step), \"cancel\", p.id," },
