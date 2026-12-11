@@ -429,6 +429,43 @@ test("G-37: a worker's task type outside its hire is refused before any row, it 
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
 });
 
+// Batch 2 combine stage C (03's worker lifecycle, 06's limits and retirement): a paused worker keeps its place and
+// resumes without a new decision, so its task waits, queued with nothing written, until control makes it active again.
+// A retired worker is terminal and runs nothing, so its run is refused. The start reads the state again under its lock.
+test("G-37: a paused worker's task waits and a retired worker's run is refused, before any row, and the start checks the state again under its lock", async () => {
+	await resetAccounts();
+	const route = accounts[1]!.id;
+	const [worker, stf, task] = [newId("role"), newId("staffing_request"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, world.business]);
+	await s.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [stf, world.business, world.gm]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 100, $4, now()) on conflict do nothing", [world.entity, route, world.business, world.gm]);
+	// A hire starts active (0024), so the fixture hires it and then pauses it, as control does.
+	await s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{dev.fix}', 'strong', $4, 30, 'active', $5, $6, now())",
+		[worker, world.entity, world.business, route, world.gm, stf],
+	);
+	await s.admin.query("update worker set state = 'paused' where role = $1", [worker]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, $2, deadline from task where id = $3", [task, worker, world.devTask]);
+	const run = () => runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20 }), deps());
+	const outcome = async () => run().then((r) => [r.kind, "reason" in r ? r.reason : null]);
+	const rows = () => count("select count(*)::int as n from agent_run where role = $1", [worker]);
+	const late = () => ledger.start({ run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), sandbox: true, tools: [], account: route as never, priority: "P1", estimate_bps: 20, payload: {} }, Date.now(), () => true);
+	// Paused: the task waits, nothing is written, and a start placed before the pause never starts.
+	assert.deepEqual(await outcome(), ["queued", "worker_paused"]);
+	assert.equal(await late(), false);
+	assert.equal(await rows(), 0);
+	// control makes it active again: the same task runs.
+	await s.admin.query("update worker set state = 'active' where role = $1", [worker]);
+	assert.equal(finished(await run()).account, route);
+	assert.equal(await rows(), 1);
+	// Retired by its manager: refused before any row, and a start placed before the retirement never starts.
+	await s.admin.query("update worker set state = 'retired', retired_at = now(), retired_reason = 'manager' where role = $1", [worker]);
+	assert.deepEqual(await outcome(), ["refused", "worker_retired"]);
+	assert.equal(await late(), false);
+	assert.equal(await rows(), 1);
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+});
+
 test("the mail.send tool writes the drafted body into the mail_body store, keyed by its SHA-256, and the request names that hash", async () => {
 	await resetAccounts();
 	mailDrafts = [];

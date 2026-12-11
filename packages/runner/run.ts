@@ -116,7 +116,10 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	}
 	// G-37: a hired worker runs only the task types of its hire, on its hire's route, and while its allowance there is
 	// spent this week its task waits in the queue, neither refused nor failed, until the week resets or the allowance grows.
+	// A retired worker runs nothing, and a paused one's task waits until control makes it active (03's worker lifecycle).
 	const hire = await d.ledger.hire(req.role, d.now());
+	if (hire?.state === "retired") return { kind: "refused", reason: "worker_retired", message: `${req.role} is retired` };
+	if (hire?.state === "paused") return { kind: "queued", reason: "worker_paused" };
 	if (hire && !hire.task_types.includes(req.task_type)) return { kind: "refused", reason: "outside_hire", message: `${req.task_type} is not one of the task types ${req.role} was hired for` };
 	if (hire && spent(hire, req.estimate_bps)) return { kind: "queued", reason: "allowance_spent" };
 	const thirdParty = loadThirdParty(d.rolesDir);

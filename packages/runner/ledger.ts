@@ -79,17 +79,19 @@ export const ACCOUNTS = `select a.*, coalesce(u.agent_bps, 0) as agent_bps, coal
 
 // A hired worker's terms for its runs (G-37, docs/spec/06-agents-and-models.md#staffing-allowances): the task types it
 // runs, the route it runs on, its weekly allowance, and what its runs on that route used in the route's week, counted
-// as ACCOUNTS counts the week. A role with no worker row is no hire.
-export type Hire = { task_types: readonly string[]; route: AccountId; allowance_bps: number; used_bps: number };
-const HIRE = `select w.task_types, w.route, w.allowance_bps, coalesce((select sum(coalesce(p.used_bps, p.estimate_bps)) from plan_usage p join agent_run r on r.id = p.run
+// as ACCOUNTS counts the week, and its lifecycle state (03's worker lifecycle). A role with no worker row is no hire.
+export type Hire = { task_types: readonly string[]; route: AccountId; allowance_bps: number; used_bps: number; state: "active" | "paused" | "retired" };
+const HIRE = `select w.task_types, w.route, w.allowance_bps, w.state, coalesce((select sum(coalesce(p.used_bps, p.estimate_bps)) from plan_usage p join agent_run r on r.id = p.run
 	where r.role = w.role and p.account = a.id and p.reserved_at > ${WEEK_FROM}), 0)::integer as used_bps
 	from worker w join plan_account a on a.id = w.route where w.role = $1`;
 export async function readHire(db: pg.Pool | pg.ClientBase, role: string, now: number): Promise<Hire | null> {
 	const r = (await db.query(HIRE, [role, new Date(now)])).rows[0];
-	return r ? { task_types: r.task_types, route: r.route, allowance_bps: r.allowance_bps, used_bps: r.used_bps } : null;
+	return r ? { task_types: r.task_types, route: r.route, allowance_bps: r.allowance_bps, used_bps: r.used_bps, state: r.state } : null;
 }
 // The run would pass its worker's allowance on the hire's route this week: its tasks wait (06's limits and retirement).
 export const spent = (h: Hire, estimate_bps: number) => h.used_bps + estimate_bps > h.allowance_bps;
+// Only an active worker starts a run: a paused one waits for control to make it active, and a retired one runs nothing.
+export const mayStart = (h: Hire | null, estimate_bps: number) => !h || (h.state === "active" && !spent(h, estimate_bps));
 
 // The accounts named, or every plan account with null, as usage.ts counts them. The loop's watchdog reads them all, as
 // office_control, so its routes check counts each account as the runner places on it.
@@ -126,8 +128,7 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 				// Starts take every account in one order, so each sees the reservations of the ones before it.
 				await c.query("select from plan_account where id = any($1) order by id for update", [ids]);
 				if (!holds(await readAccounts(c, now, ids))) return false;
-				const h = await readHire(c, s.role, now);
-				if (h && spent(h, s.estimate_bps)) return false;
+				if (!mayStart(await readHire(c, s.role, now), s.estimate_bps)) return false;
 				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, $6, $7)", [s.run, s.task, s.role, s.entity, s.keySha256, s.sandbox, s.tools]);
 				await c.query("insert into plan_usage (run, account, priority, estimate_bps) values ($1, $2, $3, $4)", [s.run, s.account, s.priority, s.estimate_bps]);
 				await event(c, "agent_run.started", s, s.payload);
