@@ -76,7 +76,10 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 // X-IDENTITY-HEADER of IDENTITY_HEADER and api-version 2019-08-01 ("Managed identities in Azure Container Apps", read on
 // Microsoft Learn 11 December 2026).
 async function storageToken(): Promise<string> {
-	const r = await fetch(`${process.env.IDENTITY_ENDPOINT}?resource=${encodeURIComponent("https://storage.azure.com/")}&api-version=2019-08-01`, { headers: { "x-identity-header": process.env.IDENTITY_HEADER ?? "" } });
+	const r = await fetch(`${process.env.IDENTITY_ENDPOINT}?resource=${encodeURIComponent("https://storage.azure.com/")}&api-version=2019-08-01`, {
+		headers: { "x-identity-header": process.env.IDENTITY_HEADER ?? "" },
+		signal: AbortSignal.timeout(30_000),
+	});
 	if (!r.ok) throw new Error(`managed identity token: ${r.status}`);
 	return ((await r.json()) as { access_token: string }).access_token;
 }

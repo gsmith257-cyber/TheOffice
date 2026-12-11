@@ -68,3 +68,49 @@ test("a transcript delete the store refuses is printed, one line each, and recor
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+const purgedOf = async (run: string) => (await s.admin.query("select payload from event where type = 'transcript.purged' and payload ->> 'run' = $1", [run])).rows.map((r) => r.payload);
+
+test("the transcript purge deletes before it records, so an append made while the store deletes does not wait", async () => {
+	const run1 = newId("agent_run");
+	s.clock.now = new Date();
+	await (await blobTranscripts(s.store).open(run1)).finish();
+	s.clock.now = new Date(Date.now() + 31 * 86_400_000);
+	const during: string[] = [];
+	const spy: BlobStore = {
+		...s.store,
+		async remove(c, name) {
+			const w = await s.control.connect();
+			try {
+				await w.query("set lock_timeout = '2s'");
+				await w.query("select append_event($1, 'task.created', $2, null, (select id from policy_version where entity = $2), '{}')", [newId("event"), s.entity]);
+				during.push("appended");
+			} catch (e) {
+				during.push((e as { code: string }).code);
+			} finally {
+				w.release();
+			}
+			await s.store.remove(c, name);
+		},
+	};
+	const out = (await within("purge", s.clock.now, spy)) as { type: string; run?: string }[];
+	assert.deepEqual(during, ["appended"], "control's append went through while the blob was being deleted");
+	assert.ok(out.some((o) => o.type === "transcript.purged" && o.run === run1), JSON.stringify(out));
+	assert.equal(await s.store.get("runs", transcriptName(run1)), null);
+	assert.deepEqual((await purgedOf(run1)).map((p) => p.age_days), [31]);
+});
+
+test("a finished run whose transcript was deleted without its record is recorded by the next purge, once", async () => {
+	const run2 = newId("agent_run");
+	s.clock.now = new Date();
+	await (await blobTranscripts(s.store).open(run2)).finish();
+	await s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, $2, $3, now(), $4)", [run2, s.role, s.entity, "a".repeat(64)]);
+	s.clock.now = new Date(Date.now() + 31 * 86_400_000);
+	// A purge that stopped after this delete and before its record.
+	await s.store.remove("runs", transcriptName(run2));
+	const out = (await within("purge", s.clock.now)) as { type: string; run?: string }[];
+	assert.ok(out.some((o) => o.type === "transcript.purged" && o.run === run2), JSON.stringify(out));
+	assert.deepEqual(await purgedOf(run2), [{ run: run2, blob: transcriptName(run2), age_days: 31, found_gone: true }]);
+	await within("purge", s.clock.now);
+	assert.equal((await purgedOf(run2)).length, 1, "a second purge records nothing more");
+});

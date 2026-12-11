@@ -70,31 +70,41 @@ export async function applyHolds(ctx: Ctx): Promise<{ held: string[]; released: 
 // A delete the store refused, which the job prints: a hold or a retention longer than the policy's keeps the blob.
 export type PurgeRefusal = { run: string; code: Refused["code"]; message: string };
 
-// The daily purge: each transcript on day `retentionDays` or later with no hold open is deleted, and `transcript.purged`
-// records it. The record commits only if the delete succeeded, so a refused delete records nothing and is returned.
+// The daily purge. Each transcript on day `retentionDays` or later with no hold open is deleted, then `transcript.purged`
+// records it, so no transaction waits on the store and a refused delete records nothing and is returned. A run that
+// stopped between a delete and its record left a finished run whose transcript is gone with no record: the next purge
+// records it, marked `found_gone`. A run's transcript exists once the runner stores its sha256, and only a purge removes
+// it after retention.
 export async function purgeTranscripts(ctx: Ctx, retentionDays: number, now: Date): Promise<{ purged: string[]; refused: PurgeRefusal[] }> {
 	await applyHolds(ctx);
 	const open = await openHolds(ctx.db);
+	const blobs = await ctx.store.list("runs", "transcripts/");
 	const purged: string[] = [];
 	const refused: PurgeRefusal[] = [];
-	for (const b of await ctx.store.list("runs", "transcripts/")) {
+	const gone = await ctx.db.query(
+		`select r.id, floor(extract(epoch from $1::timestamptz - r.finished_at) / 86400)::int as age from agent_run r
+		where r.transcript_sha256 is not null and r.finished_at <= $1::timestamptz - make_interval(days => $2) and r.id <> all($3::text[])
+			and not exists (select from event p where p.type = 'transcript.purged' and p.payload ->> 'run' = r.id)
+		order by r.id`,
+		[now.toISOString(), retentionDays, blobs.map((b) => runOf(b.name)).filter((r) => r !== null)],
+	);
+	for (const r of gone.rows) {
+		await append(ctx.db, ctx.entity, "transcript.purged", { run: r.id, blob: transcriptName(r.id), age_days: r.age, found_gone: true });
+		purged.push(r.id);
+	}
+	for (const b of blobs) {
 		const run = runOf(b.name);
 		const age = Math.floor((now.getTime() - Date.parse(b.created_at)) / 86_400_000);
 		if (!run || transcriptAction(age, open.has(run) || b.legal_hold, retentionDays) === "keep") continue;
-		const c = await ctx.db.connect();
 		try {
-			await c.query("begin");
-			await append(c, ctx.entity, "transcript.purged", { run, blob: b.name, age_days: age });
 			await ctx.store.remove("runs", b.name);
-			await c.query("commit");
-			purged.push(run);
 		} catch (e) {
-			await c.query("rollback").catch(() => {});
 			if (!(e instanceof Refused)) throw e;
 			refused.push({ run, code: e.code, message: e.message });
-		} finally {
-			c.release();
+			continue;
 		}
+		await append(ctx.db, ctx.entity, "transcript.purged", { run, blob: b.name, age_days: age });
+		purged.push(run);
 	}
 	return { purged, refused };
 }

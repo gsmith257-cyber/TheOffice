@@ -135,13 +135,17 @@ export const sha256 = (b: Buffer | string) => createHash("sha256").update(b).dig
 // Blobs", Remarks), so every list asks for it. A delete refused by a legal hold or a retention policy is 409
 // BlobImmutableDueToLegalHold or BlobImmutableDueToPolicy ("Azure Blob Storage error codes"); a 403 is a missing role or
 // network rule ("Troubleshoot 403 errors in Azure Blob Storage"), which no retention explains, so it is an error.
-export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: Buffer }) => Promise<{ status: number; headers: { get(name: string): string | null }; arrayBuffer(): Promise<ArrayBuffer> }>;
+export type Fetch = (
+	url: string,
+	init: { method: string; headers: Record<string, string>; body?: Buffer; signal: AbortSignal },
+) => Promise<{ status: number; headers: { get(name: string): string | null }; arrayBuffer(): Promise<ArrayBuffer> }>;
 export const STORAGE_VERSION = "2025-01-05";
 
-export function azureStore(f: Fetch, accounts: { audit: string; transcripts: string }, token: () => Promise<string>): BlobStore {
+// Each call, its body included, ends after `timeoutMs`, so a stalled request fails the run instead of holding it.
+export function azureStore(f: Fetch, accounts: { audit: string; transcripts: string }, token: () => Promise<string>, timeoutMs = 30_000): BlobStore {
 	const base = (c: Container) => `${c === "runs" ? accounts.transcripts : accounts.audit}/${c}`;
 	const call = async (method: string, url: string, extra: Record<string, string> = {}, body?: Buffer) => {
-		const r = await f(url, { method, headers: { authorization: `Bearer ${await token()}`, "x-ms-version": STORAGE_VERSION, ...extra }, ...(body ? { body } : {}) });
+		const r = await f(url, { method, headers: { authorization: `Bearer ${await token()}`, "x-ms-version": STORAGE_VERSION, ...extra }, ...(body ? { body } : {}), signal: AbortSignal.timeout(timeoutMs) });
 		return { status: r.status, text: async () => Buffer.from(await r.arrayBuffer()).toString("utf8"), bytes: async () => Buffer.from(await r.arrayBuffer()) };
 	};
 	const refusal = (status: number, what: string): Error =>

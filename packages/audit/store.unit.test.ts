@@ -92,6 +92,23 @@ test("azureStore lists each blob's legal hold, so a hold the job set is seen and
 	assert.ok(lists.every((q) => new URLSearchParams(q).get("include")?.split(",").includes("legalhold")), lists.join(" "));
 });
 
+test("an azureStore call that the service never answers ends at its timeout", async () => {
+	// A request in flight holds the event loop open, as its socket would; AbortSignal.timeout's own timer does not.
+	const stalled: Fetch = (_url, init) =>
+		new Promise((_, reject) => {
+			init.signal.addEventListener("abort", () => {
+				clearInterval(socket);
+				reject(init.signal.reason);
+			});
+			const socket = setInterval(() => {}, 1_000);
+		});
+	const store = azureStore(stalled, { audit: "https://audit.example", transcripts: "https://transcripts.example" }, async () => "token", 50);
+	const t0 = Date.now();
+	await assert.rejects(store.list("runs", "transcripts/"), (e) => (e as Error).name === "TimeoutError");
+	await assert.rejects(store.remove("runs", "transcripts/run_A.jsonl"), (e) => (e as Error).name === "TimeoutError");
+	assert.ok(Date.now() - t0 < 5_000);
+});
+
 test("azureStore reads a 403 as an error, not as a retention, and a policy's 409 as one", async () => {
 	const forbidden = fakeBlobService([403, "AuthorizationPermissionMismatch"]).store;
 	await forbidden.create("runs", "transcripts/run_A.jsonl", Buffer.from("t"));
