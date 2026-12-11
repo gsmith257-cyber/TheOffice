@@ -894,7 +894,11 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 		const again = await w.l.watch(at(NOW + H / 4));
 		assert.deepEqual([again.raised.filter((a) => a.check === "backups"), again.cleared], [[], []]);
 		await record({ at: NOW + H, ok: true, command: "office-backup-c", trigger: "stop" });
-		assert.deepEqual((await w.l.watch(at(NOW + 2 * H))).cleared, [`backups/gitlab/${at(NOW - H)}`]);
+		const good = await w.l.watch(at(NOW + 2 * H));
+		assert.deepEqual([good.raised.filter((a) => a.check === "backups"), good.cleared], [[], [`backups/gitlab/${at(NOW - H)}`]], "the good backup clears the alert and raises none");
+		// A failure after that good backup starts a new run of failures, keyed by itself.
+		await record({ at: NOW + 3 * H, ok: false, command: "office-backup-d", trigger: "stop" });
+		assert.deepEqual((await w.l.watch(at(NOW + 4 * H))).raised.filter((a) => a.check === "backups").map((a) => a.key), [`backups/gitlab/${at(NOW + 3 * H)}`]);
 	} finally {
 		await close(executor);
 	}

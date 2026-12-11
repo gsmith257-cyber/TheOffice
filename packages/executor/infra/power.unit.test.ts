@@ -237,7 +237,7 @@ test("a restarted executor that finds the VM off counts the day from its start a
 	const failed = world({ idleMinutes: 30, lastBackup: { at: restart - 23 * H, ok: false } });
 	const up = await twoHoursOfWork(failed);
 	assert.deepEqual(triggers(failed), ["idle:ok"]);
-	assert.ok(failed.recorded[0]!.at <= up + H, "the failed backup left the data unsaved, so the day counts from it");
+	assert.ok(failed.recorded[0]!.at <= up + 20 * 60_000, "the failed backup left the data unsaved and its hour's retry is past, so the first quiet moment backs up");
 });
 
 test("a restarted executor that finds the VM running with no work reads its power state at the first tick: the dispatch port sees it, and it backs up and deallocates after the idle minutes", async () => {
