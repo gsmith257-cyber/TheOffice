@@ -50,6 +50,7 @@ export type Refusal =
 	| "unknown_request"
 	| "unknown_subscription"
 	| "not_accountable"
+	| "label_taken"
 	| "not_winding_down"
 	| (string & {});
 export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal; problems?: readonly { step: string | null; code: string }[]; errors?: readonly string[] };
@@ -92,8 +93,9 @@ export function provisioning(cfg: Config) {
 	const stepOf = (p: Loaded, id: string): ProvisioningStep | undefined => p.body.steps.find((s) => s.id === id);
 	const states = (p: Loaded) => new Map([...p.steps].map(([k, v]) => [k, v.state]));
 
-	// G-74: a plan is stored only when it parses, every check passes, and every step's role exists for the plan's
-	// business. Its owner exceptions then open at once if nothing holds them.
+	// G-74: a plan is stored only when it parses, every check passes, its business's GM sends it (the Platform lead for a
+	// company plan), and every step's role exists for the plan's business. Its owner exceptions then open at once if
+	// nothing holds them. A plan is unique by its business and label: a retry of the same plan returns the stored one.
 	async function accept(r: { by: RoleId; plan: unknown; at: Instant }): Promise<Outcome<{ plan: ProvisioningPlanId; committed_cents: number; owner_minutes: number }>> {
 		const parsed = parsePlan(r.plan);
 		if (!parsed.ok) return refuse("invalid_plan", { errors: parsed.errors });
@@ -102,6 +104,9 @@ export function provisioning(cfg: Config) {
 		if (problems.length) return refuse(problems[0]!.code, { problems });
 		const business = body.business === "company" ? null : (body.business as BusinessId);
 		if (business && !(await pool.query("select from business where id = $1 and entity = $2", [business, entity])).rowCount) return refuse("unknown_business");
+		// Company roles name no entity, so the caller's own title decides, never a role looked up by title.
+		const accountable = await pool.query("select from role where id = $1 and name = $2 and business is not distinct from $3", [r.by, business ? "gm" : "platform_lead", business]);
+		if (!accountable.rowCount) return refuse("not_accountable");
 		const roles = new Map<string, RoleId>();
 		for (const title of new Set(body.steps.map((s) => s.owner_role.replaceAll("-", "_")))) {
 			if (!ROLE_TITLES.includes(title as RoleTitle)) return refuse("unknown_role");
@@ -109,13 +114,18 @@ export function provisioning(cfg: Config) {
 			if (!role) return refuse("unknown_role");
 			roles.set(title, role);
 		}
-		const id = newId("provisioning_plan") as ProvisioningPlanId;
 		const t = totals(body, cfg.limits);
-		await tx(async (c) => {
+		const id = await tx(async (c): Promise<ProvisioningPlanId | null> => {
+			const stored = (await c.query("select id, body = $4::jsonb as same from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3", [entity, business, body.id, JSON.stringify(body)])).rows[0];
+			if (stored) return stored.same ? stored.id : null;
+			const id = newId("provisioning_plan") as ProvisioningPlanId;
 			await c.query("insert into provisioning_plan (id, business, entity, label, body, accepted_at) values ($1, $2, $3, $4, $5, $6)", [id, business, entity, body.id, JSON.stringify(body), r.at]);
 			for (const s of body.steps) await c.query("insert into provisioning_step (plan, step, kind, owner_role) values ($1, $2, $3, $4)", [id, s.id, s.kind, roles.get(s.owner_role.replaceAll("-", "_"))]);
 			await append(c, "provisioning.planned", business, { plan: id, label: body.id, by: r.by, committed_cents: t.committed_cents, monthly_cents: t.monthly_cents, owner_minutes: t.owner_minutes, owner_exceptions: t.owner_exceptions });
+			return id;
 		});
+		if (!id) return refuse("label_taken");
+		// On a retry this opens only what a crash before it left unopened.
 		await advance({ plan: id, at: r.at });
 		return { ok: true, value: { plan: id, committed_cents: t.committed_cents, owner_minutes: t.owner_minutes } };
 	}
@@ -202,8 +212,8 @@ export function provisioning(cfg: Config) {
 		await append(c, "provisioning.step_started", p.business, { plan: p.id, step: s.step, owner_exception: ox });
 	}
 
-	// A pending step whose needs are all done, of the kind the call runs.
-	async function readyStep(plan: ProvisioningPlanId, step: string, kind: ProvisioningStep["kind"]): Promise<Outcome<{ p: Loaded; s: StepRow; def: ProvisioningStep }>> {
+	// A pending step whose needs are all done, of the kind the call runs, which only its accountable role starts.
+	async function readyStep(plan: ProvisioningPlanId, step: string, kind: ProvisioningStep["kind"], by: RoleId): Promise<Outcome<{ p: Loaded; s: StepRow; def: ProvisioningStep }>> {
 		const p = await load(pool, plan);
 		if (!p) return refuse("unknown_plan");
 		const s = p.steps.get(step);
@@ -212,6 +222,7 @@ export function provisioning(cfg: Config) {
 		if (s.kind !== kind) return refuse("wrong_kind");
 		if (s.state !== "pending" || p.state !== "running") return refuse("wrong_state");
 		if (!def.needs.every((n) => p.steps.get(n)?.state === "done")) return refuse("not_ready");
+		if (by !== s.owner_role) return refuse("not_accountable");
 		return { ok: true, value: { p, s, def } };
 	}
 
@@ -229,8 +240,8 @@ export function provisioning(cfg: Config) {
 
 	// A change plan step goes to the review board through infra (PR-09b), with the plan its role drafted. The plan must
 	// cost what the step committed. A retry after a crash finds the plan it submitted by its digest and links it.
-	async function startChange(r: { plan: ProvisioningPlanId; step: string; body: ChangePlanBody; task: TaskId; category: Category; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
-		const got = await readyStep(r.plan, r.step, "change_plan");
+	async function startChange(r: { plan: ProvisioningPlanId; step: string; by: RoleId; body: ChangePlanBody; task: TaskId; category: Category; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
+		const got = await readyStep(r.plan, r.step, "change_plan", r.by);
 		if (!got.ok) return got;
 		const { p, s, def } = got.value;
 		if (!sameCost(def, r.body.cost.terms) || r.body.business !== p.business) return refuse("step_mismatch");
@@ -238,7 +249,7 @@ export function provisioning(cfg: Config) {
 		let id = (await pool.query("select id from change_plan c where entity = $1 and digest = $2 and not exists (select from provisioning_step s where s.change_plan = c.id)", [entity, digest])).rows[0]?.id as ChangePlanId | undefined;
 		let approvers: readonly string[] = [];
 		if (!id) {
-			const sub = await cfg.infra.submit({ requester: s.owner_role, task: r.task, plan: r.body, category: r.category, at: r.at });
+			const sub = await cfg.infra.submit({ requester: r.by, task: r.task, plan: r.body, category: r.category, at: r.at });
 			if (!sub.ok) return refuse(sub.reason);
 			({ plan: id, approvers } = sub.value);
 		}
@@ -248,8 +259,8 @@ export function provisioning(cfg: Config) {
 
 	// A purchase step runs through the purchase path: the request procurement submitted through authority, for the
 	// step's terms. Treasury's reservation makes its subscription record (G-75), which advance registers.
-	async function startPurchase(r: { plan: ProvisioningPlanId; step: string; request: ActionRequestId; at: Instant }): Promise<Outcome<null>> {
-		const got = await readyStep(r.plan, r.step, "purchase");
+	async function startPurchase(r: { plan: ProvisioningPlanId; step: string; by: RoleId; request: ActionRequestId; at: Instant }): Promise<Outcome<null>> {
+		const got = await readyStep(r.plan, r.step, "purchase", r.by);
 		if (!got.ok) return got;
 		const { p, s, def } = got.value;
 		const q = (await pool.query("select action from action_request where id = $1 and action ->> 'kind' = 'purchase' and action ->> 'entity' = $2", [r.request, entity])).rows[0];
@@ -260,10 +271,9 @@ export function provisioning(cfg: Config) {
 
 	// A configure step is done when its accountable role says so.
 	async function configured(r: { plan: ProvisioningPlanId; step: string; by: RoleId; at: Instant }): Promise<Outcome<null>> {
-		const got = await readyStep(r.plan, r.step, "configure");
+		const got = await readyStep(r.plan, r.step, "configure", r.by);
 		if (!got.ok) return got;
 		const { p, s } = got.value;
-		if (r.by !== s.owner_role) return refuse("not_accountable");
 		await tx(async (c) => finish(c, p, s, "done", null));
 		return { ok: true, value: null };
 	}
@@ -362,9 +372,14 @@ export function provisioning(cfg: Config) {
 		return out;
 	}
 
-	// Usage from the vendor's API or the connector's calls: the last-used day only moves forward.
-	async function used(r: { subscription: SubscriptionId; on: string }): Promise<void> {
+	// Usage from the vendor's API or the connector's calls, as the subscription's accountable role reports it: the
+	// last-used day only moves forward.
+	async function used(r: { subscription: SubscriptionId; by: RoleId; on: string }): Promise<Outcome<null>> {
+		const s = (await pool.query(`${SUB} and s.id = $2`, [entity, r.subscription])).rows[0] as Sub | undefined;
+		if (!s) return refuse("unknown_subscription");
+		if (r.by !== s.owner_role) return refuse("not_accountable");
 		await pool.query("update subscription set last_used_on = greatest(coalesce(last_used_on, $2::date), $2::date) where id = $1", [r.subscription, r.on]);
+		return { ok: true, value: null };
 	}
 
 	// The daily subscription review, the loop's subscription.daily_review cycle (G-76). On the run's local day: review

@@ -57,6 +57,12 @@ const all: Mutation[] = [
 	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },
 	{ name: "teardown ignores the dispute window", file: CONTROL, from: "if (!nothing && def.after_dispute_window && waiting) {", to: "if (false) {" },
 	{ name: "teardown starts while the venture runs", file: CONTROL, from: ')).rows[0]?.state !== "winding_down") return refuse("not_winding_down");', to: ')).rows[0]?.state === "never") return refuse("not_winding_down");' },
+	// Who acts: the GM accepts, a step's or a subscription's accountable role starts it or reports its use.
+	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!accountable.rowCount) return refuse("not_accountable");', to: "" },
+	{ name: "a retried accept stores a second plan", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored && !stored.same) return null;" },
+	{ name: "another plan under a taken label replaces nothing and is accepted", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored) return stored.id;" },
+	{ name: "any role starts a step", file: CONTROL, from: 'if (by !== s.owner_role) return refuse("not_accountable");\n\t\treturn { ok: true, value: { p, s, def } };', to: "return { ok: true, value: { p, s, def } };" },
+	{ name: "any role reports a subscription's use", file: CONTROL, from: 'if (r.by !== s.owner_role) return refuse("not_accountable");\n\t\tawait pool.query("update subscription set last_used_on', to: 'await pool.query("update subscription set last_used_on' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read.

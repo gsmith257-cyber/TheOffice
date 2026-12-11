@@ -13,6 +13,8 @@ alter table provisioning_plan add column label text not null;
 alter table provisioning_plan add column body jsonb not null;
 alter table provisioning_plan add column state text not null default 'running' check (state in ('running', 'tearing_down'));
 alter table provisioning_plan add column accepted_at timestamptz(3) not null;
+-- One plan per business and label, and one per label for the company: a retried accept finds the plan it stored.
+alter table provisioning_plan add unique nulls not distinct (entity, business, label);
 
 -- One row per step of a plan. A step runs through its own path, and the row names that path's record: the change plan
 -- the board reviews, the owner exception that carries its packet, or the purchase request. `subscription` is the

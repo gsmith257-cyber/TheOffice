@@ -4,10 +4,10 @@ Build plan entry PR-12g, gates G-74 to G-76, as [venture infrastructure](../../.
 
 | Call | Does |
 |---|---|
-| `accept` | parses and checks a plan, refuses it with the first problem's code, stores it and its steps, and opens its owner exceptions in one transaction |
+| `accept` | parses and checks a plan, refuses it with the first problem's code, refuses `not_accountable` unless the venture's GM sends it (the Platform lead for a company plan), stores it and its steps, and opens its owner exceptions in one transaction. A retry of the same plan returns the stored one, and another plan under its label is refused `label_taken` |
 | `advance` | moves each started step from what its path reports: change plans, purchase requests and verified owner accounts. It registers a subscription once treasury reserved its cost |
 | `startChange`, `startPurchase`, `configured` | start a ready step through its own path, at its step's price, by its accountable role |
-| `decide`, `cancel`, `used` | the role's renewal decision and its cancellation, each closing the review or cancel task it answers, and the last-used day |
+| `decide`, `cancel`, `used` | the role's renewal decision and its cancellation, each closing the review or cancel task it answers, and the last-used day, each by the subscription's accountable role |
 | `review` | the `subscription.daily_review` cycle's body, which the loop runs: review tasks, `on_no_decision` at the deadline, ends, idle cancel tasks, and releases past a term's end |
 | `teardown`, `tornDown` | the wind-down in reverse dependency order, and a role's report of its own teardown act |
 

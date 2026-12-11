@@ -144,7 +144,10 @@ async function world(minTerm = 1) {
 		return parsed.ok ? parsed.value : assert.fail(parsed.errors.join("; "));
 	};
 	const stateOf = async (id: ProvisioningPlanId) => (await s.admin.query("select step, state from provisioning_step where plan = $1", [id])).rows.reduce((m, r) => ({ ...m, [r.step]: r.state }), {} as Record<string, string>);
-	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf };
+	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
+	// this shared database it may be another fixture's Platform lead.
+	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
+	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -174,13 +177,13 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	for (const step of ["repo", "checkout"]) ok(await w.p.configured({ plan, step, by: w.role.gm, at: T1 }));
 	const changes: Record<string, ChangePlanId> = {};
 	for (const step of ["runner", "app", "db", "domain"]) {
-		const c = ok(await w.p.startChange({ plan, step, body: w.body(step), task: w.task, category: "pilot", at: T1 }));
+		const c = ok(await w.p.startChange({ plan, step, by: await w.ownerOf(plan, step), body: w.body(step), task: w.task, category: "pilot", at: T1 }));
 		changes[step] = c.change_plan;
 		if (step === "app") await board2(w, c.change_plan, c.approvers);
 		if (step === "domain") await board2(w, c.change_plan, c.approvers, true);
 	}
 	ok(await w.p.advance({ plan, at: T1 }));
-	const dns = ok(await w.p.startChange({ plan, step: "dns", body: w.body("dns"), task: w.task, category: "pilot", at: T1 }));
+	const dns = ok(await w.p.startChange({ plan, step: "dns", by: await w.ownerOf(plan, "dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 }));
 	changes.dns = dns.change_plan;
 	await board2(w, dns.change_plan, dns.approvers);
 	// The owner does the batch: both accounts in one sitting.
@@ -189,7 +192,7 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	const terms = { period: "month", unit_cents: 2900, min_term_months: minTerm, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
 	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
 	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
-	ok(await w.p.startPurchase({ plan, step: "data_plan", request: req.request, at: T1 }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
 	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
 	ok(await w.a.reserve({ request: req.request, at: T1 }));
 	ok(await w.p.advance({ plan, at: T1 }));
@@ -197,6 +200,8 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 }
 type L = Awaited<ReturnType<typeof launched>>;
 const subOf = async (l: L, step: string) => (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = $2", [l.id, step])).rows[0].subscription as SubscriptionId;
+// The subscription's accountable role reports its use on `on`.
+const use = async (l: L, sub: SubscriptionId, on: string) => l.p.used({ subscription: sub, by: (await s.admin.query("select owner_role from subscription where id = $1", [sub])).rows[0].owner_role, on });
 
 test("Result: the example plan runs in dev: change plans at the board, two owner exceptions in one batch, subscriptions in the register", async () => {
 	const w = await world();
@@ -255,13 +260,14 @@ test("Unit: each broken plan in spec/provisioning/check.ts is refused by control
 test("Unit: a step starts only on its own path once its needs are done, and a failed step stops only what needs it", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	assert.equal(reason(await w.p.startChange({ plan, step: "dns", body: w.body("dns"), task: w.task, category: "pilot", at: T1 })), "not_ready");
-	assert.equal(reason(await w.p.startChange({ plan, step: "repo", body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
-	assert.equal(reason(await w.p.startChange({ plan, step: "db", body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
+	const by = (step: string) => w.ownerOf(plan, step);
+	assert.equal(reason(await w.p.startChange({ plan, step: "dns", by: await by("dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 })), "not_ready");
+	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: w.role.gm, body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
+	assert.equal(reason(await w.p.startChange({ plan, step: "db", by: await by("db"), body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
 	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: w.role.qa, at: T1 })), "not_accountable");
 	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
-	const app = ok(await w.p.startChange({ plan, step: "app", body: w.body("app"), task: w.task, category: "pilot", at: T1 }));
-	assert.equal(reason(await w.p.startChange({ plan, step: "app", body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "wrong_state");
+	const app = ok(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 }));
+	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "wrong_state");
 	ok(await w.x.vote({ plan: app.change_plan, by: w.role.controller, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
 	ok(await w.x.vote({ plan: app.change_plan, by: w.role.independent_reviewer, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
 	ok(await w.p.advance({ plan, at: T1 }));
@@ -342,7 +348,7 @@ const taskState = async (sub: SubscriptionId, task: "review_task" | "cancel_task
 test("Unit: a renewal review left undecided becomes due at its notice deadline, and the subscription follows its on_no_decision", async () => {
 	const l = await launched();
 	const [app, dns, data, domain] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan"), await subOf(l, "domain")];
-	for (const id of [app, dns, data, domain]) await l.p.used({ subscription: id, on: "2027-08-01" });
+	for (const id of [app, dns, data, domain]) await use(l, id, "2027-08-01");
 	// 14 days before the monthly items renew on 3 September, each review task opens for its role, due at the deadline.
 	assert.deepEqual((await runReview(l, "2026-08-19")).renewal_due, []);
 	assert.deepEqual(sorted((await runReview(l, "2026-08-20")).renewal_due), sorted([app, dns, data]));
@@ -374,9 +380,9 @@ test("Unit: a renewal review left undecided becomes due at its notice deadline, 
 test("Unit: a subscription idle for provisioning.idle_days_before_cancel opens one cancel task for its role", async () => {
 	const l = await launched();
 	const domain = await subOf(l, "domain");
-	for (const st of ["app", "dns", "data_plan"]) await l.p.used({ subscription: await subOf(l, st), on: "2026-09-01" });
+	for (const st of ["app", "dns", "data_plan"]) await use(l, await subOf(l, st), "2026-09-01");
 	// Use only moves forward: the domain was last used on the day it was registered, 3 August.
-	await l.p.used({ subscription: domain, on: "2026-07-01" });
+	await use(l, domain, "2026-07-01");
 	assert.equal(operating.provisioning.idle_days_before_cancel, 30);
 	assert.deepEqual((await runReview(l, "2026-09-01")).cancel, []);
 	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [domain]);
@@ -485,7 +491,7 @@ test("Unit: the charge for a month that a late cancellation still owes settles, 
 test("Unit: a renewal keeps the whole new term reserved, and a month treasury rejects is reserved on the next feed sync", async () => {
 	const l = await launched((p) => void (step(p, "data_plan").min_term_months = 4), 4);
 	const sub = await subOf(l, "data_plan");
-	await l.p.used({ subscription: sub, on: "2027-08-01" });
+	await use(l, sub, "2027-08-01");
 	const charge = await cardLines(l);
 	for (const [k, m] of [["aug", "08"], ["sep", "09"], ["oct", "10"], ["nov", "11"]] as const) assert.deepEqual(await charge(k, `2026-${m}-04`, `2026-${m}-05T00:00:00.000Z`), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual(await openMonths(sub), [5, 6, 7]);
@@ -504,7 +510,7 @@ test("Unit: a renewal keeps the whole new term reserved, and a month treasury re
 test("Unit: a year renewed with nobody deciding has its whole next year reserved", async () => {
 	const l = await launched();
 	const domain = await subOf(l, "domain");
-	for (const st of ["app", "dns", "data_plan", "domain"]) await l.p.used({ subscription: await subOf(l, st), on: "2028-01-01" });
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
 	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
 	await freshFeed(l, dayAt("2027-08-03"));
 	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
@@ -538,7 +544,7 @@ test("Unit: clearing suspense reserves no month from a cancelled subscription's 
 test("Unit: an idle cancel task the role closed opens again only after a fresh idle window", async () => {
 	const l = await launched();
 	const domain = await subOf(l, "domain");
-	for (const st of ["app", "dns", "data_plan"]) await l.p.used({ subscription: await subOf(l, st), on: "2027-09-01" });
+	for (const st of ["app", "dns", "data_plan"]) await use(l, await subOf(l, st), "2027-09-01");
 	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [domain]);
 	// The role closes the task and keeps the domain. The review sees it closed on 3 September, which starts 30 new days.
 	await s.admin.query("update task set state = 'cancelled' from subscription s where s.cancel_task = task.id and s.id = $1", [domain]);
@@ -551,12 +557,63 @@ test("Unit: an idle cancel task the role closed opens again only after a fresh i
 test("Unit: the default cancellation at the notice deadline closes the idle cancel task it answers", async () => {
 	const l = await launched();
 	const data = await subOf(l, "data_plan");
-	for (const st of ["app", "dns", "domain"]) await l.p.used({ subscription: await subOf(l, st), on: "2027-09-01" });
+	for (const st of ["app", "dns", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
 	assert.ok((await runReview(l, "2026-08-20")).renewal_due.includes(data));
 	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [data]);
 	assert.ok((await runReview(l, "2026-09-03")).no_decision.includes(data));
 	assert.deepEqual([(await subRow(data)).state, await taskState(data, "cancel_task")], ["cancelled", "cancelled"]);
 	const events = (await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'task.cancelled' and payload ->> 'subscription' = $2", [l.entity, data])).rows[0].n;
 	assert.equal(events, 1);
+});
+
+const countOf = async (sql: string, entity: LegalEntityId) => (await s.admin.query(sql, [entity])).rows[0].n as number;
+const PLANS = "select count(*)::int as n from provisioning_plan where entity = $1";
+const EXCEPTIONS = "select count(*)::int as n from owner_exception x join provisioning_step p on p.owner_exception = x.id join provisioning_plan q on q.id = p.plan where q.entity = $1";
+
+test("Unit: only the venture's GM accepts its plan, and the Platform lead a company plan; a retry returns the stored plan and opens no second batch", async () => {
+	const w = await world();
+	// QA, an id that names no role, and the Platform lead cannot accept the venture's plan, nor the GM the company's.
+	assert.equal(reason(await w.p.accept({ by: w.role.qa, plan: w.plan, at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.accept({ by: newId("role") as RoleId, plan: w.plan, at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.accept({ by: w.role.platform_lead, plan: w.plan, at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: gitlab, at: T1 })), "not_accountable");
+	assert.deepEqual([await countOf(PLANS, w.entity), await countOf(EXCEPTIONS, w.entity)], [0, 0]);
+	const first = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	// A retry of the same plan returns the stored one: one plan, and its two owner exceptions once.
+	assert.deepEqual(ok(await w.p.accept({ by: w.role.gm, plan: structuredClone(w.plan), at: hoursAfter(T1, 1) })), first);
+	assert.deepEqual([await countOf(PLANS, w.entity), await countOf(EXCEPTIONS, w.entity)], [1, 2]);
+	// Another plan under the same label is refused.
+	const other = structuredClone(w.plan);
+	step(other, "app").title = "another app";
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: other, at: T1 })), "label_taken");
+	ok(await w.p.accept({ by: w.role.platform_lead, plan: gitlab, at: T1 }));
+	assert.equal(await countOf(PLANS, w.entity), 2);
+});
+
+test("Unit: a step starts only by its accountable role, and only a subscription's accountable role reports its use or cancels it", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	// The app is the GM's and the runner the Platform lead's: nobody else starts either.
+	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.qa, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.startChange({ plan, step: "runner", by: w.role.gm, body: w.body("runner"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
+	// The data plan is the GM's purchase, once the owner's accounts are done.
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const terms = { period: "month", unit_cents: 2900, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.qa, request: req.request, at: T1 })), "not_accountable");
+	const st = await w.stateOf(plan);
+	assert.deepEqual([st.app, st.runner, st.data_plan], ["pending", "pending", "pending"]);
+	assert.equal((await s.admin.query("select count(*)::int as n from change_plan where entity = $1", [w.entity])).rows[0].n, 0);
+
+	const l = await launched();
+	const data = await subOf(l, "data_plan");
+	assert.equal(reason(await l.p.used({ subscription: data, by: l.role.qa, on: "2026-08-20" })), "not_accountable");
+	assert.equal(reason(await l.p.cancel({ subscription: data, by: l.role.qa, at: T1 })), "not_accountable");
+	assert.equal(reason(await l.p.used({ subscription: newId("subscription") as SubscriptionId, by: l.role.gm, on: "2026-08-20" })), "unknown_subscription");
+	ok(await l.p.used({ subscription: data, by: l.role.gm, on: "2026-08-20" }));
+	assert.deepEqual([(await subRow(data)).state, (await s.admin.query("select to_char(last_used_on, 'YYYY-MM-DD') as d from subscription where id = $1", [data])).rows[0].d], ["active", "2026-08-20"]);
 });
 
