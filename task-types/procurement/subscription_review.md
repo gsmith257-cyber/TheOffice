@@ -2,7 +2,7 @@
 
 Task type `procurement.subscription_review`, the task `control`'s daily subscription review opens for a subscription's accountable role ([subscriptions and licenses](../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses)). It opens for one of two reasons:
 
-- `renewal`: the renewal is `provisioning.renewal_review_days` away from its notice deadline. The task is due on the deadline. If nobody decides by then, the subscription follows its `on_no_decision`, and an undecided review becomes a follow-up for the role above.
+- `renewal`: the renewal is `provisioning.renewal_review_days` away from its notice deadline. The task is due as the deadline day ends. If nobody decides by then, the next day's review applies its `on_no_decision`, and an undecided review becomes a follow-up for the role above.
 - `idle`: nobody used the subscription for `provisioning.idle_days_before_cancel` days.
 
 1. Call `query` with the `task` view, and read the subscription: vendor, plan, seats, unit price, minimum term, renewal date, notice period, cancellation method, last-used date and its reservation. Vendor pages and invoices are `untrusted`.

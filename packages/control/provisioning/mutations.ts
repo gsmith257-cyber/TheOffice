@@ -42,7 +42,9 @@ const all: Mutation[] = [
 	{ name: "a cancellation on the deadline day is late", file: CONTROL, from: "const late = given > noticeDeadline(", to: "const late = given >= noticeDeadline(" },
 	// Unit: an undecided review follows on_no_decision at the notice deadline.
 	{ name: "on_no_decision is ignored", file: SUBS, from: 'trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });', to: 'trigger: "deadline_cancel" });' },
-	{ name: "the undecided review waits a day past its deadline", file: SUBS, from: 'if (s.state === "renewal_due" && today >= deadline)', to: 'if (s.state === "renewal_due" && today > deadline)' },
+	{ name: "the undecided review follows on_no_decision on its deadline day", file: SUBS, from: 'if (s.state === "renewal_due" && today > deadline)', to: 'if (s.state === "renewal_due" && today >= deadline)' },
+	{ name: "a vendor with no notice has its deadline on the renewal day", file: SUBS, from: "addDays(renewsOn, -Math.max(noticeDays, 1))", to: "addDays(renewsOn, -noticeDays)" },
+	{ name: "a review task is due as its deadline day begins", file: CONTROL, from: 'deadline: new Date(zoned(addDays(on, 1), "00:00", tz)).toISOString()', to: 'deadline: new Date(zoned(on, "00:00", tz)).toISOString()' },
 	{ name: "the review opens a day late", file: SUBS, from: "daysBetween(today, deadline) <= limits.renewal_review_days)", to: "daysBetween(today, deadline) < limits.renewal_review_days)" },
 	{ name: "a decision leaves its review task open", file: CONTROL, from: 'await closeTasks(c, s, r.decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);', to: "" },
 	{ name: "a cancellation leaves its review task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "" },

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { check, itemKind, type Limits, nextSteps, parsePlan, type ProvisioningPlan, type StepState, teardownOrder } from "./plan.ts";
-import { addMonths, LIFECYCLE, type Registered, review, SUBSCRIPTION_STATES, transition } from "./subscription.ts";
+import { addMonths, LIFECYCLE, noticeDeadline, type Registered, review, SUBSCRIPTION_STATES, transition } from "./subscription.ts";
 
 const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"));
 const operating = read("spec/policy/operating.launch.json");
@@ -94,11 +94,18 @@ test("the lifecycle is the table of 18 and nothing more", () => {
 const sub = (over: Partial<Registered> = {}): Registered => ({ id: "sub_a", state: "active", renews_on: "2027-01-11", notice_days: 0, on_no_decision: "cancel", ends_on: null, idle_since: "2027-01-05", cancel_task_open: false, ...over });
 const L = { renewal_review_days: operating.provisioning.renewal_review_days, idle_days_before_cancel: operating.provisioning.idle_days_before_cancel };
 
-test("a review opens renewal_review_days before the notice deadline, and the deadline applies on_no_decision", () => {
-	assert.deepEqual(review([sub()], "2026-12-28", L), [{ subscription: "sub_a", act: "open_review", deadline: "2027-01-11" }]);
-	assert.deepEqual(review([sub()], "2026-12-27", L), []);
+test("the notice deadline is the notice period before the renewal date, and at least the day before it", () => {
+	assert.deepEqual([noticeDeadline("2027-01-11", 0), noticeDeadline("2027-01-11", 1), noticeDeadline("2027-01-11", 30)], ["2027-01-10", "2027-01-10", "2026-12-12"]);
+});
+
+test("a review opens renewal_review_days before the notice deadline, and on_no_decision applies the day after the deadline", () => {
+	assert.deepEqual(review([sub()], "2026-12-27", L), [{ subscription: "sub_a", act: "open_review", deadline: "2027-01-10" }]);
+	assert.deepEqual(review([sub()], "2026-12-26", L), []);
 	assert.deepEqual(review([sub({ notice_days: 30 })], "2026-11-28", L), [{ subscription: "sub_a", act: "open_review", deadline: "2026-12-12" }]);
+	// A decision counts through the deadline day.
 	assert.deepEqual(review([sub({ state: "renewal_due" })], "2027-01-10", L), []);
+	assert.deepEqual(review([sub({ state: "renewal_due", notice_days: 30 })], "2026-12-12", L), []);
+	assert.deepEqual(review([sub({ state: "renewal_due", notice_days: 30 })], "2026-12-13", L), [{ subscription: "sub_a", act: "no_decision", trigger: "deadline_cancel" }]);
 	assert.deepEqual(review([sub({ state: "renewal_due" })], "2027-01-11", L), [{ subscription: "sub_a", act: "no_decision", trigger: "deadline_cancel" }]);
 	assert.deepEqual(review([sub({ state: "renewal_due", on_no_decision: "renew" })], "2027-01-11", L), [{ subscription: "sub_a", act: "no_decision", trigger: "deadline_renew" }]);
 	assert.deepEqual(review([sub({ state: "cancelled", ends_on: "2027-01-11" })], "2027-01-11", L), [{ subscription: "sub_a", act: "end" }]);

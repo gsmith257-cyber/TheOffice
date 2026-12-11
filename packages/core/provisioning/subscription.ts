@@ -38,8 +38,9 @@ export function addMonths(day: string, n: number): string {
 // A term is the minimum term, or one billing month when there is none.
 export const termMonths = (minTermMonths: number): number => Math.max(minTermMonths, 1);
 
-// The last day a renewal decision counts: the renewal date less the vendor's notice period.
-export const noticeDeadline = (renewsOn: string, noticeDays: number): string => addDays(renewsOn, -noticeDays);
+// The last day a renewal decision counts: the renewal date less the vendor's notice period, and at least the day before
+// it, since the vendor bills on the renewal date.
+export const noticeDeadline = (renewsOn: string, noticeDays: number): string => addDays(renewsOn, -Math.max(noticeDays, 1));
 
 // What the daily review reads of one registered subscription.
 export type Registered = {
@@ -63,16 +64,16 @@ export type Due =
 	| { subscription: string; act: "end" }
 	| { subscription: string; act: "idle_cancel" };
 
-// The daily review on the local day `today`. A review opens `renewal_review_days` before the notice deadline, which is
-// the renewal date when the vendor asks no notice. On the deadline day a review nobody decided follows on_no_decision.
-// A cancelled subscription ends on its end day. A live subscription idle for `idle_days_before_cancel` whole days
+// The daily review on the local day `today`. A review opens `renewal_review_days` before the notice deadline. A decision
+// counts through the deadline day, so on the day after it a review nobody decided follows on_no_decision. A cancelled
+// subscription ends on its end day. A live subscription idle for `idle_days_before_cancel` whole days
 // gets one cancel task for its role, and another only after a fresh idle window once that task closes.
 export function review(subs: readonly Registered[], today: string, limits: ReviewLimits): Due[] {
 	const out: Due[] = [];
 	for (const s of subs) {
 		const deadline = noticeDeadline(s.renews_on, s.notice_days);
 		if (s.state === "active" && daysBetween(today, deadline) <= limits.renewal_review_days) out.push({ subscription: s.id, act: "open_review", deadline });
-		if (s.state === "renewal_due" && today >= deadline) out.push({ subscription: s.id, act: "no_decision", trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });
+		if (s.state === "renewal_due" && today > deadline) out.push({ subscription: s.id, act: "no_decision", trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });
 		if (s.state === "cancelled" && s.ends_on !== null && today >= s.ends_on) out.push({ subscription: s.id, act: "end" });
 		if ((s.state === "active" || s.state === "renewal_due") && !s.cancel_task_open && daysBetween(s.idle_since, today) >= limits.idle_days_before_cancel) out.push({ subscription: s.id, act: "idle_cancel" });
 	}

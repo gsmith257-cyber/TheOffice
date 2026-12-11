@@ -349,11 +349,12 @@ test("Unit: a renewal review left undecided becomes due at its notice deadline, 
 	const l = await launched();
 	const [app, dns, data, domain] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan"), await subOf(l, "domain")];
 	for (const id of [app, dns, data, domain]) await use(l, id, "2027-08-01");
-	// 14 days before the monthly items renew on 3 September, each review task opens for its role, due at the deadline.
-	assert.deepEqual((await runReview(l, "2026-08-19")).renewal_due, []);
-	assert.deepEqual(sorted((await runReview(l, "2026-08-20")).renewal_due), sorted([app, dns, data]));
+	// The monthly items renew on 3 September with no notice, so their deadline is the day before. 14 days before it, each
+	// review task opens for its role, due as the deadline day ends.
+	assert.deepEqual((await runReview(l, "2026-08-18")).renewal_due, []);
+	assert.deepEqual(sorted((await runReview(l, "2026-08-19")).renewal_due), sorted([app, dns, data]));
 	const t = (await s.admin.query("select t.owner_role, t.deadline, t.input, tt.name from subscription s join task t on t.id = s.review_task join task_type tt on tt.id = t.task_type where s.id = $1", [data])).rows[0];
-	assert.deepEqual([t.owner_role, t.deadline.toISOString(), t.input, t.name], [l.role.gm, "2026-09-03T00:00:00.000Z", { subscription: data, reason: "renewal", deadline: "2026-09-03" }, REVIEW_TASK_TYPE]);
+	assert.deepEqual([t.owner_role, t.deadline.toISOString(), t.input, t.name], [l.role.gm, "2026-09-03T00:00:00.000Z", { subscription: data, reason: "renewal", deadline: "2026-09-02" }, REVIEW_TASK_TYPE]);
 	assert.equal(REVIEW_TASK_TYPE, "procurement.subscription_review");
 	// The GM decides the app's review; the platform lead cannot decide it for the GM.
 	assert.equal(reason(await l.p.decide({ subscription: app, by: l.role.platform_lead, decision: "renew", at: dayAt("2026-08-21") })), "not_accountable");
@@ -370,8 +371,8 @@ test("Unit: a renewal review left undecided becomes due at its notice deadline, 
 	assert.deepEqual(decided, [{ subscription: data, decision: "cancel", by: null, undecided: true }]);
 	assert.deepEqual((await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [app])).rows[0], { state: "active", renews_on: "2026-10-03" });
 	// The domain renews with nobody deciding, for another twelve months.
-	assert.ok((await runReview(l, "2027-07-19")).renewal_due.every((x: string) => x !== domain));
-	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	assert.ok((await runReview(l, "2027-07-18")).renewal_due.every((x: string) => x !== domain));
+	assert.ok((await runReview(l, "2027-07-19")).renewal_due.includes(domain));
 	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
 	assert.deepEqual((await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [domain])).rows[0], { state: "active", renews_on: "2028-08-03" });
 	assert.equal(reason(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-08-04") })), "wrong_state");
@@ -654,5 +655,24 @@ test("Unit: a subscription bought outside a plan is registered by the daily revi
 	assert.deepEqual((await runReview(w, "2026-09-03")).cancel, [sub]);
 	ok(await w.p.cancel({ subscription: sub, by: w.worker, at: dayAt("2026-09-04") }));
 	assert.deepEqual([await subRow(sub), await taskState(sub, "cancel_task")], [{ state: "cancelled", renews_on: "2026-10-03", ends_on: "2026-10-03" }, "cancelled"]);
+});
+
+test("Unit: a decision counts through its notice deadline day, and nobody's decision applies on the day after it", async () => {
+	const l = await launched((p) => {
+		for (const id of ["app", "dns"]) step(p, id).notice_days = 10;
+	});
+	const [app, dns] = [await subOf(l, "app"), await subOf(l, "dns")];
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
+	// The app and DNS renew on 3 September with 10 days' notice: the deadline is 24 August, and the review task is due as it ends.
+	assert.ok((await runReview(l, "2026-08-10")).renewal_due.includes(app));
+	const t = (await s.admin.query("select t.deadline, t.input ->> 'deadline' as day from subscription s join task t on t.id = s.review_task where s.id = $1", [app])).rows[0];
+	assert.deepEqual([t.deadline.toISOString(), t.day], ["2026-08-25T00:00:00.000Z", "2026-08-24"]);
+	// The deadline day's review leaves both open, and the GM's cancellation late that day is in time.
+	assert.deepEqual((await runReview(l, "2026-08-24")).no_decision, []);
+	ok(await l.p.decide({ subscription: app, by: l.role.gm, decision: "cancel", at: hoursAfter(dayAt("2026-08-24"), 23) }));
+	assert.deepEqual(await subRow(app), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
+	// Nobody decided DNS: the next day's review cancels it, given as the deadline day ended, so in time too.
+	assert.deepEqual((await runReview(l, "2026-08-25")).no_decision, [dns]);
+	assert.deepEqual(await subRow(dns), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
 });
 

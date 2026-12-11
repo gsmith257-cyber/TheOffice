@@ -446,11 +446,11 @@ export function provisioning(cfg: Config) {
 				const s = await lockSub(c, due.subscription);
 				if (!s) return;
 				// A cancel task is due by the notice deadline, the last day a cancellation saves the next term, or in a week once
-				// that day has passed.
+				// that day has passed. A task is due as its deadline day ends.
 				const notice = noticeDeadline(s.renews_on, s.notice_days);
-				const deadline = notice > today ? notice : addDays(today, 7);
+				const deadline = notice >= today ? notice : addDays(today, 7);
 				const open = (reason: "renewal" | "idle", on: string) =>
-					cfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: s.owner_role, creator: null, input: { subscription: s.id, reason, deadline: on }, deadline: new Date(zoned(on, "00:00", tz)).toISOString() }, c);
+					cfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: s.owner_role, creator: null, input: { subscription: s.id, reason, deadline: on }, deadline: new Date(zoned(addDays(on, 1), "00:00", tz)).toISOString() }, c);
 				if (due.act === "open_review" && s.state === "active") {
 					const t = await open("renewal", due.deadline);
 					if (!t.ok) throw new Error(`review task for ${s.id} refused: ${t.reason}`);
