@@ -128,7 +128,8 @@ create table followup_action (
 
 -- An action applies to an open follow-up only. assign and extend are the two that move the follow-up's own task:
 -- control may change only a task's state, so the database makes these two moves, as p0_task_follows_owner does for a
--- ticket's owner. assign gives the task to an active worker of the task's business or department, and extend moves
+-- ticket's owner. assign gives the task to an active worker of the follow-up's entity and of the task's business, or
+-- for company work of the task's department (its owner's, or its lead's: control's references()), and extend moves
 -- its deadline later. The action row, with its followup.acted event, is the record.
 create function followup_action_applies() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -147,8 +148,12 @@ begin
 		raise exception 'follow-up %: % acts on a task', f.id, new.action using errcode = '23514', constraint = 'followup_action_applies';
 	end if;
 	if new.action = 'assign' then
-		if not exists (select from public.worker w where w.role = new.body ->> 'worker' and w.state = 'active' and w.business is not distinct from k.business) then
-			raise exception 'follow-up %: % is no active worker of the task''s business', f.id, new.body ->> 'worker' using errcode = '23514', constraint = 'followup_action_applies';
+		if not exists (
+			select from public.worker w where w.role = new.body ->> 'worker' and w.state = 'active' and w.entity = f.entity and w.business is not distinct from k.business
+				and (k.business is not null or w.department is not distinct from coalesce((select o.department from public.worker o where o.role = k.owner_role),
+					(select case r.name when 'research_lead' then 'research' when 'controller' then 'finance' when 'compliance' then 'compliance' when 'platform_lead' then 'platform' end from public.role r where r.id = k.owner_role)))
+		) then
+			raise exception 'follow-up %: % is no active worker of the task''s entity and business or department', f.id, new.body ->> 'worker' using errcode = '23514', constraint = 'followup_action_applies';
 		end if;
 		update public.task set owner_role = new.body ->> 'worker' where id = k.id;
 	else

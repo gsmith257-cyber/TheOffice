@@ -355,6 +355,49 @@ test("Unit: the database opens a follow-up only open and unanswered at level 0 o
 	assert.deepEqual(await turns(), [[0, w.role.gm, "closed"]]);
 });
 
+test("Unit: the database's assign gives a company task only to an active worker of the follow-up's entity and the task's department", async () => {
+	const [w, w2] = [await world(), await world()];
+	const t0 = Date.now();
+	const lead = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, 'research_lead')", [lead]);
+	const task = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, priority) values ($1, null, $2, $3, $4, 'P1')", [task, w.tty, lead, at(t0 + 30 * 24 * H)]);
+	const fup = newId("follow_up");
+	await s.control.query(
+		`insert into followup (id, task, acting_role, entity, business, kind, source, item, priority, level, opened_at, held_since, due_at) values ($1, $2, $3, $4, null, 'unassigned', 'task', $2, 'P1', 0, now(), now(), now() + interval '1 day')`,
+		[fup, task, lead, w.entity],
+	);
+	// Department workers, written with the staffing triggers off: the fixture needs no hire behind them.
+	const route = `dept-${lead.slice(-10).toLowerCase()}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+	const worker = async (entity: LegalEntityId, department: string) => {
+		const role = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, null, 'worker')", [role]);
+		const c = await s.admin.connect();
+		try {
+			await c.query("begin");
+			await c.query("set local session_replication_role = replica");
+			await c.query(
+				`insert into worker (role, entity, business, department, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
+				values ($1, $2, null, $3, 'support', array['support.note'], 'fast', $4, 100, 'active', $5, 'stfreq_fixture', now())`,
+				[role, entity, department, route, lead],
+			);
+			await c.query("commit");
+		} finally {
+			c.release();
+		}
+		return role;
+	};
+	const assign = (n: number, to: RoleId) =>
+		s.control.query("insert into followup_action (followup, n, action, by_role, level, body, until, at) values ($1, $2, 'assign', $3, 0, $4, now() + interval '1 day', now())", [fup, n, lead, { action: "assign", worker: to }]);
+	const applies = (e: { constraint?: string }) => e.constraint === "followup_action_applies";
+	await assert.rejects(assign(1, await worker(w2.entity, "research")), applies, "another entity's worker");
+	await assert.rejects(assign(1, await worker(w.entity, "finance")), applies, "another department's worker");
+	const researcher = await worker(w.entity, "research");
+	await assign(1, researcher);
+	assert.equal((await s.admin.query("select owner_role from task where id = $1", [task])).rows[0].owner_role, researcher);
+});
+
 // The 15th of next month at noon, where the control plane is: a month every lapse of a test falls in.
 const midNextMonth = () => {
 	const [y, m] = dayOf(Date.now(), TZ).split("-").map(Number) as [number, number];
