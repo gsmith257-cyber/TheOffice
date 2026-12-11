@@ -178,11 +178,9 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf));
 				case "/loop":
 					return show("Operating loop", loopPage(await cfg.reads.loop()));
-				case "/task-types": {
-					// The ladder thresholds of the operating policy in force, when its document carries them.
-					const [rows, p] = await Promise.all([cfg.reads.taskTypes(), cfg.reads.policy()]);
-					return show("Task types", taskTypesPage(rows, ladderOf(p.document)));
-				}
+				case "/task-types":
+					// The ladder thresholds of the operating policy, from config: the policy in force holds treasury keys only.
+					return show("Task types", taskTypesPage(await cfg.reads.taskTypes(), ladderOf(cfg.operating)));
 				case "/standing":
 					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
 				case "/policy": {

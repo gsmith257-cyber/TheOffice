@@ -17,8 +17,8 @@ export async function taskTypeRows(pool: pg.Pool, entity: string): Promise<TaskT
 	return r.rows.map((x) => ({ taskType: x.name, businessName: x.business_name, level: x.level, held: x.held, runs: x.runs, accepted: x.accepted, usageBps: Number(x.usage_bps), levelRuns: x.level_runs, levelAccepted: x.level_accepted }));
 }
 
-// The ladder thresholds of a policy version's document: the operating policy's `loop.ladder`, or null without one.
-export const ladderOf = (document: unknown): LadderPolicy | null => (document as { loop?: { ladder?: LadderPolicy } } | null)?.loop?.ladder ?? null;
+// The ladder thresholds of the operating policy (ConsoleConfig.operating): its `loop.ladder`, or null without one.
+export const ladderOf = (operating: unknown): LadderPolicy | null => (operating as { loop?: { ladder?: LadderPolicy } } | null)?.loop?.ladder ?? null;
 
 const rate = (accepted: number, runs: number) => (runs ? `${Math.floor((100 * accepted) / runs)}%` : "–");
 const LEVEL: Record<Level, string> = { L1: "every result reviewed", L2: "a sample reviewed", L3: "code does the work" };
