@@ -448,6 +448,7 @@ export function executor(cfg: Config) {
 		const feed = conn?.adapter.effects;
 		if (!conn || !feed || !("operation" in conn.manifest.effects_feed)) return { ok: false, reason: "no_connector" };
 		const effects: FeedEffect[] = [];
+		const [from, to] = [Date.parse(since), Date.parse(until)];
 		for (let c: Call | null = feed.window(since, until); c; ) {
 			if (c.operation !== conn.manifest.effects_feed.operation) return { ok: false, reason: "disallowed" };
 			const a = await call(id, c);
@@ -459,7 +460,7 @@ export function executor(cfg: Config) {
 			for (const e of page.effects) {
 				const t = Date.parse(e.at);
 				if (Number.isNaN(t)) effects.push(e);
-				else if (t >= Date.parse(since) && t < Date.parse(until)) effects.push({ ...e, at: new Date(t).toISOString() });
+				else if (t >= from && t < to) effects.push({ ...e, at: new Date(t).toISOString() });
 			}
 			c = page.next;
 		}
