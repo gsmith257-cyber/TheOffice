@@ -260,6 +260,7 @@ const all: Mutation[] = [
 	{ name: "G-66 an idea's author may register its test", file: R, from: "\t\tawait notAuthor(c, ctx, idea.id);\n", to: "" },
 	{ name: "G-66 a merged card's filer may advance the idea", file: R, from: '"select from idea_card where idea = $1 and author = $2"', to: '"select from idea_card where idea = $1 and author = $2 and not merged"' },
 	{ name: "G-66 an idea's author may not archive it", file: R, from: "if (forward) await notAuthor", to: "if (true) await notAuthor" },
+	{ name: "G-66 the Research lead may file an idea card", file: T, from: "if (!r.rows[0].hired) throw", to: 'if (!r.rows[0].hired && taskType !== "research.idea_card") throw' },
 	{ name: "Simulate a report that failed the rule registers", file: R, from: '\tif (!passes) throw new Refusal("simulate_rule_failed", idea.id);\n', to: "" },
 	{ name: "Simulate an expected loss over the cap passes", file: T, from: "passes: expected_loss_cents <= lossCapCents && signal_chance_bps >= minSignalBps", to: "passes: signal_chance_bps >= minSignalBps" },
 	{ name: "Simulate a signal chance under the minimum passes", file: T, from: "passes: expected_loss_cents <= lossCapCents && signal_chance_bps >= minSignalBps", to: "passes: expected_loss_cents <= lossCapCents" },

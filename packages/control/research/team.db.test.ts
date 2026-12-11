@@ -116,41 +116,32 @@ test("G-64 Unit: a pattern card without its full not-copied list is refused, by 
 	assert.deepEqual(opened.rows, [{ entity: x.w.entity, research: true, state: "open", reason: "pattern_card", idea: filed.idea }]);
 });
 
-test("G-66 Unit: an idea's author cannot advance it, a merged card's filer included, whatever the title", async () => {
+test("G-66 Unit: the Research lead files no idea card, and an idea's author cannot advance it, a merged card's filer included, whatever the title", async () => {
 	const x = await fresh();
-	// The Research lead may file a card, and then never moves that idea forward. Another Research lead may.
-	const mine = ok(await fileIdeaCard(s.control, x.t.lead, card(), T0));
-	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: mine.idea, to: "screen" }), refusal("own_idea", x.t.lead.role));
-	assert.equal(await stageOf(mine.idea), "source");
-	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: mine.idea, to: "screen" }));
-	// Archiving it is not advancing it.
-	ok(await moveIdea(s.control, x.t.lead, operating, { idea: mine.idea, to: "archived", reason: "a forum thread showed no budget" }));
-	// A creative moves no idea, and a duplicate the lead files makes the lead an author of the creative's idea.
+	// The launch has one Research lead, who alone moves ideas, so a card from the lead, new or a duplicate, is refused.
+	// A creative moves no idea.
+	assert.deepEqual(await fileIdeaCard(s.control, x.t.lead, card(), T0), refusal("not_permitted", x.t.lead.role));
 	const c = card();
 	const theirs = ok(await fileIdeaCard(s.control, x.t.creative, c, T0));
+	assert.deepEqual(await fileIdeaCard(s.control, x.t.lead, { ...card(), buyer: c.buyer.toUpperCase(), problem: c.problem }, T0), refusal("not_permitted", x.t.lead.role));
+	assert.equal(await count("idea_card where idea = $1", [theirs.idea]), 1);
 	assert.deepEqual(await moveIdea(s.control, x.t.creative, operating, { idea: theirs.idea, to: "screen" }), refusal("not_permitted", x.t.creative.role));
-	const dup = ok(await fileIdeaCard(s.control, x.t.lead, { ...card(), buyer: c.buyer.toUpperCase(), problem: c.problem }, T0));
-	assert.deepEqual([dup.idea, dup.merged], [theirs.idea, true]);
-	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "screen" }), refusal("own_idea", x.t.lead.role));
-	// The other lead takes it to Simulate with a report that passed. The author can neither register its test nor move it
-	// to Pitch; the other lead does both.
-	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: theirs.idea, to: "screen" }));
+	// So the lead takes the creative's idea through Simulate into Test.
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "screen" }));
 	ok(await fileEvidencePack(s.control, x.t.market, pack(theirs.idea), T0));
-	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "model" }), refusal("own_idea", x.t.lead.role));
-	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: theirs.idea, to: "model" }));
-	assert.equal(await simulated(s, x.t, theirs.idea, T0, { lead: x.t.lead2 }), true);
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "model" }));
+	assert.equal(await simulated(s, x.t, theirs.idea, T0), true);
 	const r = registration(theirs.idea);
-	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, r, T1), refusal("own_idea", x.t.lead.role));
-	assert.equal(await count("experiment where idea = $1", [theirs.idea]), 0);
-	ok(await registerExperiment(s.control, x.t.lead2, operating, r, T1));
-	// With the idea in Test, the author still cannot register another experiment for it.
-	const second = registration(theirs.idea);
-	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, second, T1), refusal("own_idea", x.t.lead.role));
-	assert.equal(await count("experiment where idea = $1", [theirs.idea]), 1);
+	ok(await registerExperiment(s.control, x.t.lead, operating, r, T1));
 	assert.deepEqual(ok(await gradeExperiment(s.control, x.t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 21_000, notes: "seven paid orders in the window" }, T1)), { passed: true });
+	// A card the lead filed before this rule, merged into the idea, makes the lead an author: the lead can neither
+	// register another experiment for it nor move it to Pitch, but may archive it.
+	await s.admin.query("insert into idea_card (id, entity, idea, author, card, merged, filed_at) values ($1, $2, $3, $4, $5, true, $6)", [newId("idea_card"), x.w.entity, theirs.idea, x.t.lead.role, c, T0]);
+	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(theirs.idea), T1), refusal("own_idea", x.t.lead.role));
+	assert.equal(await count("experiment where idea = $1", [theirs.idea]), 1);
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "pitch" }), refusal("own_idea", x.t.lead.role));
-	ok(await moveIdea(s.control, x.t.lead2, operating, { idea: theirs.idea, to: "pitch" }));
-	assert.equal(await stageOf(theirs.idea), "pitch");
+	assert.equal(await stageOf(theirs.idea), "test");
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "archived", reason: "its author cannot pitch it" }));
 });
 
 test("duplicates merge: cards with one buyer and problem, after case, width, spacing and punctuation, file one idea", async () => {

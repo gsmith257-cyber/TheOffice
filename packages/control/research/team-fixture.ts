@@ -26,7 +26,7 @@ export async function team(s: Scratch, w: World) {
 		await s.admin.query("insert into role values ($1, null, $2)", [id, title]);
 		return { ...base, role: id as RoleId };
 	};
-	const [lead, lead2, ceo, reviewer, compliance, owner] = [await role("research_lead"), await role("research_lead"), await role("ceo"), await role("independent_reviewer"), await role("compliance"), await role("owner")];
+	const [lead, ceo, reviewer, compliance, owner] = [await role("research_lead"), await role("ceo"), await role("independent_reviewer"), await role("compliance"), await role("owner")];
 	const route = `research-${process.pid}-${++routes}`;
 	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'claude-code', $2)", [route, 1_000_000 + (process.pid % 100_000) * 1_000 + routes]);
 	await s.admin.query("insert into staffing_allowance (entity, route, holder, department, amount_bps, set_by, set_at) values ($1, $2, 'department', 'research', 10000, $3, now())", [w.entity, route, ceo.role]);
@@ -45,7 +45,6 @@ export async function team(s: Scratch, w: World) {
 	};
 	return {
 		lead,
-		lead2,
 		ceo,
 		reviewer,
 		compliance,

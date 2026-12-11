@@ -113,7 +113,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `idea` | `control`, when a research memo is imported or an idea card files it | `control`, only `stage`, `archived_reason` and `owner_minutes_override`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) and when the CEO overrides its owner-time estimate |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
-| `idea_card` | `control`, when a creative, a pattern analyst or the Research lead files an idea card, merged or not | nobody |
+| `idea_card` | `control`, when a creative or a pattern analyst files an idea card, merged or not. The Research lead files none. | nobody |
 | `pattern_card` | `control`, when a pattern analyst files one with its full not-copied list | nobody |
 | `evidence_pack` | `control`, when a market researcher files one | nobody |
 | `model_record` | `control`, when a quant analyst files one | nobody. A new record names the one it replaces. |

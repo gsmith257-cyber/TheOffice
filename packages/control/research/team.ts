@@ -43,13 +43,10 @@ const refused = (e: unknown): { ok: false; reason: any; field: string | null } =
 };
 
 // Filing needs a research worker whose hire names the task type (docs/spec/06-agents-and-models.md#hiring-workers). The
-// Research lead may also file idea cards, and then never moves the idea (G-66).
-async function mayFile(c: Db, ctx: Ctx, taskType: string, lead: boolean): Promise<void> {
-	const r = await c.query(
-		"select exists (select from worker where role = $1 and entity = $2 and department = 'research' and state = 'active' and $3 = any(task_types)) as hired, (select name from role where id = $1) as title",
-		[ctx.role, ctx.entity, taskType],
-	);
-	if (!r.rows[0].hired && !(lead && r.rows[0].title === "research_lead")) throw new Refusal("not_permitted", ctx.role);
+// Research lead files no card, since an author never moves the idea (G-66) and the lead is the one role that does.
+async function mayFile(c: Db, ctx: Ctx, taskType: string): Promise<void> {
+	const r = await c.query("select exists (select from worker where role = $1 and entity = $2 and department = 'research' and state = 'active' and $3 = any(task_types)) as hired", [ctx.role, ctx.entity, taskType]);
+	if (!r.rows[0].hired) throw new Refusal("not_permitted", ctx.role);
 }
 
 export type Card = { buyer: string; problem: string; offer: string; why_now: string; evidence: string[]; lens: string };
@@ -87,7 +84,7 @@ async function fileCard(c: Db, ctx: Ctx, card: Card & { key: string }, at: Insta
 	return { idea, card: id, merged: false };
 }
 
-// A creative's idea card, or the Research lead's.
+// A creative's idea card.
 export async function fileIdeaCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at: Instant): Promise<Result<Filed>> {
 	let card: ReturnType<typeof parseCard>;
 	try {
@@ -96,7 +93,7 @@ export async function fileIdeaCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at: In
 		return refused(e);
 	}
 	return tx(pool, async (c) => {
-		await mayFile(c, ctx, "research.idea_card", true);
+		await mayFile(c, ctx, "research.idea_card");
 		return fileCard(c, ctx, card, at);
 	});
 }
@@ -116,7 +113,7 @@ export async function filePatternCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at:
 		return refused(e);
 	}
 	return tx(pool, async (c) => {
-		await mayFile(c, ctx, "research.pattern_card", false);
+		await mayFile(c, ctx, "research.pattern_card");
 		const filed = await fileCard(c, ctx, card, at);
 		const id = newId("pattern_card");
 		await c.query("insert into pattern_card (id, entity, idea, author, card, filed_at) values ($1, $2, $3, $4, $5, $6)", [id, ctx.entity, filed.idea, ctx.role, body.pattern_card, at]);
@@ -137,7 +134,7 @@ async function fileAbout<T extends { idea: string }>(pool: pg.Pool, ctx: Ctx, x:
 		return refused(e);
 	}
 	return tx(pool, async (c) => {
-		await mayFile(c, ctx, x.taskType, false);
+		await mayFile(c, ctx, x.taskType);
 		const idea = await lockIdea(c, ctx.entity, b.idea);
 		if (idea.stage !== x.stage) throw new Refusal("wrong_stage", idea.stage);
 		return body(c, b);
@@ -229,7 +226,7 @@ const BASE_RUN = "variant ->> 'kind' = 'base' and rerun_of is null";
 export async function submitSimulation(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, holdbacks: Holdbacks, s: Submission, at: Instant): Promise<Result<{ run: SimulationRunId; seed: number }>> {
 	if (!["base", "rerun", "sensitivity"].includes(s.kind) || (s.kind === "sensitivity" && (!ASSUMPTIONS.includes(s.assumption) || (s.at !== "low" && s.at !== "high")))) return { ok: false, reason: "invalid_field", field: "kind" };
 	return tx(pool, async (c) => {
-		await mayFile(c, ctx, "research.simulation_report", false);
+		await mayFile(c, ctx, "research.simulation_report");
 		const idea = await lockIdea(c, ctx.entity, s.idea);
 		if (idea.stage !== "simulate") throw new Refusal("wrong_stage", idea.stage);
 		const model = await latestModel(c, idea.id);
@@ -289,7 +286,7 @@ export async function fileSimulationReport(pool: pg.Pool, ctx: Ctx, policy: Rese
 		return refused(e);
 	}
 	return tx(pool, async (c) => {
-		await mayFile(c, ctx, "research.simulation_report", false);
+		await mayFile(c, ctx, "research.simulation_report");
 		const idea = await lockIdea(c, ctx.entity, r.idea);
 		if (idea.stage !== "simulate") throw new Refusal("wrong_stage", idea.stage);
 		const model = await latestModel(c, idea.id);
