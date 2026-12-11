@@ -9,7 +9,6 @@ import { addHours, detect, type FollowUp, type KeyResult, type Org, type Policy,
 import { newId } from "../../core/ids.ts";
 import { DEPARTMENTS, type Department, LEADS } from "../../core/staffing/staffing.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
-import { LATEST_DECISION } from "../provisioning/provisioning.ts";
 import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
 
 export type AccountabilityPolicy = Policy & { manager_review_lapses_per_month: number };
@@ -31,6 +30,10 @@ const OPEN_TICKET = ["new", "triaged", "in_progress", "in_review", "verifying"];
 const REVIEW_TYPE: Readonly<Record<string, string>> = { ceo: "ceo.review_manager", director: "director.review_manager" };
 const REVIEW_DAYS = 7;
 const DEPARTMENT_OF: Readonly<Record<string, string>> = Object.fromEntries(DEPARTMENTS.map((d) => [LEADS[d], d]));
+// A subscription's latest renewal decision, as a query for its event's payload: by its role, or by the notice deadline
+// with `by` null. A cancellation is final, so a cancelled subscription's last decision is its cancellation. All these
+// events are on one chain, so seq orders them. Provisioning writes them and reads the same row to decide who may act.
+export const LATEST_DECISION = (sub: string) => `select e.payload from event e where e.type = 'subscription.renewal_decided' and e.payload ->> 'subscription' = ${sub} order by e.seq desc limit 1`;
 
 // The month of `at` in the control plane's time zone, as its first and next first instants.
 export function monthOf(at: string, tz: string): { month: string; from: string; to: string } {

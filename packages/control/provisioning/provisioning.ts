@@ -16,17 +16,13 @@ import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, pars
 import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
-import { type CompanyRoles, orgOf } from "../accountability/accountability.ts";
+import { type CompanyRoles, LATEST_DECISION, orgOf } from "../accountability/accountability.ts";
 import type { Infra } from "../infra/infra.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import { monthDay, monthlyCents, treasury, within } from "../treasury/treasury.ts";
 
 export const REVIEW_TASK_TYPE = "procurement.subscription_review";
-// A subscription's latest renewal decision, as a query for its event's payload: by its role, or by the notice deadline
-// with `by` null. A cancellation is final, so a cancelled subscription's last decision is its cancellation. All these
-// events are on one chain, so seq orders them. Accountability's undecided_renewal follow-up reads the same row.
-export const LATEST_DECISION = (sub: string) => `select e.payload from event e where e.type = 'subscription.renewal_decided' and e.payload ->> 'subscription' = ${sub} order by e.seq desc limit 1`;
 // Whether the notice deadline renewed an active subscription with nobody deciding, and no role has decided on it since.
 const UNDECIDED = (sub: string) => `coalesce((select d.payload ->> 'by' is null and d.payload ->> 'decision' = 'renew' from (${LATEST_DECISION(sub)}) d), false)`;
 const WEEK_MS = 7 * 86_400_000;

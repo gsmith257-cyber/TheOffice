@@ -72,7 +72,7 @@ const all: Mutation[] = [
 	{ name: "the follow-up's holder cannot act on the subscription", file: CONTROL, from: "(by === holder || by === above(", to: "(false || by === above(" },
 	{ name: "the role above the follow-up's holder cannot act on the subscription", file: CONTROL, from: "by === holder || by === above(holder, await orgOf(c, entity, cfg.roles))", to: "by === holder" },
 	{ name: "keeping a renewal the deadline gave starts another term", file: CONTROL, from: 'else if (r.decision === "renew") await append(c, "subscription.renewal_decided", s.business, { subscription: s.id, decision: "renew", by: r.by, renews_on: s.renews_on });', to: 'else if (r.decision === "renew") await decided(c, s, "renew", r.by, r.at, day(r.at));' },
-	{ name: "the latest renewal decision read is the first", file: CONTROL, from: "order by e.seq desc limit 1`;", to: "order by e.seq limit 1`;" },
+	{ name: "the latest renewal decision read is the first", file: "packages/control/accountability/accountability.ts", from: "order by e.seq desc limit 1`;", to: "order by e.seq limit 1`;" },
 	{ name: "V6 the register trigger lets an ended or cancelled subscription become active again", file: "packages/db/migrations/0031_provisioning.sql", from: "('active', 'cancelled'), ('cancelled', 'ended')) then", to: "('active', 'cancelled'), ('cancelled', 'ended'), ('ended', 'active'), ('cancelled', 'active')) then" },
 	{ name: "V7 a purchase step takes another business's purchase request", file: CONTROL, from: "|| (q.action.business ?? null) !== p.business || named?.plan", to: "|| named?.plan" },
 	{ name: "V8 a plan whose role does not exist is not refused by name", file: CONTROL, from: 'if (!role) return refuse("unknown_role");', to: "" },
