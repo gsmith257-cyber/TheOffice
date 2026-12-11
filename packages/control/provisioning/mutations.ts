@@ -30,6 +30,8 @@ const all: Mutation[] = [
 	// Unit: a card charge that matches no active subscription opens a suspense item.
 	{ name: "a charge for an active subscription opens suspense", file: "packages/control/ledger/ledger.ts", from: "s.state in ('active', 'renewal_due')\n", to: "s.state in ('active', 'renewal_due') and false\n" },
 	{ name: "a charge past a cancelled subscription's end settles", file: "packages/control/ledger/ledger.ts", from: "< s.ends_on))))`", to: "< s.ends_on + 10000))))`" },
+	{ name: "a charge for a cancelled subscription's last month opens suspense", file: "packages/control/ledger/ledger.ts", from: "or (s.state = 'cancelled' and (c.recorded_at", to: "or (false and (c.recorded_at" },
+	{ name: "a charge reserves a month past a cancelled subscription's end", file: "packages/control/treasury/treasury.ts", from: "if (await pastEnd(tx.c, r.subscription, m)) break;", to: "" },
 	// Unit: an undecided review follows on_no_decision at the notice deadline.
 	{ name: "on_no_decision is ignored", file: SUBS, from: 'trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });', to: 'trigger: "deadline_cancel" });' },
 	{ name: "the undecided review waits a day past its deadline", file: SUBS, from: 'if (s.state === "renewal_due" && today >= deadline)', to: 'if (s.state === "renewal_due" && today > deadline)' },

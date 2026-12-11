@@ -198,6 +198,12 @@ const requested = (r: Pick<Request, "category" | "ceilings" | "approver" | "busi
 const settled = (id: string, reservation: string, amount: number, at: Instant): Of<"reservation.settled"> => ({ type: "reservation.settled", id: key(id), reservation: key(reservation), amount, at });
 const businessOf = async (q: Query, reservation: string): Promise<string | null> => (await q.query("select business from reservation where id = $1", [reservation])).rows[0]?.business ?? null;
 const openMonth = async (c: Query, subscription: string) => (await c.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [subscription])).rows[0];
+// A subscription month's day, in SQL: its first reservation's day plus a month for each later month. A month on or past
+// a cancelled subscription's end (`ends_on`, docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses) is not
+// owed: a charge reserves none, and provisioning's daily review releases any held from before the cancellation.
+export const monthDay = (subscription: string, month: string) => `(select min(o.requested_at) from reservation o where o.subscription = ${subscription})::date + make_interval(months => ${month} - 1)`;
+const pastEnd = async (c: Query, subscription: string, month: number): Promise<boolean> =>
+	(await c.query(`select ${monthDay("s.id", "$2::int")} >= s.ends_on as past from subscription s where s.id = $1`, [subscription, month])).rows[0]?.past === true;
 
 async function settleWith(q: Query, run: Run, r: Settle): Promise<Recorded> {
 	const e = settled(r.key, r.reservation, r.amount, r.at);
@@ -205,7 +211,7 @@ async function settleWith(q: Query, run: Run, r: Settle): Promise<Recorded> {
 }
 
 // A posted charge settles the subscription's first open month and reserves forward, so max(horizon, term) months
-// stay reserved. Its head, subscription.renewed, names the subscription and not a month, so the month is picked
+// stay reserved, up to a cancelled subscription's end. Its head, subscription.renewed, names the subscription and not a month, so the month is picked
 // under the lock and two charges posted together settle two months. A forward month the core rejects leaves the
 // settlement in place, records treasury.rejected, ends the renewal and comes back as `renewal`. renewWith reserves
 // it once the blocker clears.
@@ -225,6 +231,7 @@ async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { r
 		const through = Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months);
 		const base = { ...toReservation(month), business: month.business, ceilings: month.ceilings, at: r.at };
 		for (let m = last + 1; m <= through && !renewal; m++) {
+			if (await pastEnd(tx.c, r.subscription, m)) break;
 			const next = { event: requested(base, newId("reservation"), n(sub.monthly_cents), `${r.key}/${m}`), meta: { actionRequest: month.action_request, subscription: r.subscription, month: m } };
 			const ro = tx.step(next);
 			if (ro.kind === "applied") tx.then.push([next.event, month.business, tags(m)]);

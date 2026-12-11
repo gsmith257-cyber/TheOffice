@@ -313,6 +313,19 @@ test("Unit: a card charge for an active subscription settles it, and one that ma
 	assert.deepEqual(await l.a.reserve({ request: req.request, at: hoursAfter(T1, 2) }), { ok: false, reason: "treasury_rejected", treasury: "open_suspense" });
 });
 
+test("Unit: a cancelled subscription's last month's charge settles it, and treasury reserves no month past the term's end", async () => {
+	const l = await launched();
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	// The role cancels: the term ends on its renewal day, 3 September, and the months past it are released.
+	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: T1 }));
+	assert.deepEqual(await openMonths(sub), [1]);
+	// The month inside the term is still owed: its charge matches the cancelled subscription and settles it.
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	// A charge reserves forward, but never a month from a cancelled subscription's end on: nothing is left open.
+	assert.deepEqual(await openMonths(sub), []);
+});
+
 // The loop's subscription.daily_review cycle, run on a local day.
 const cycleOf = (l: L) => loop({ pool: s.control, entity: l.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => null, beat: async () => {} });
 const runReview = async (l: L, day: string) => {

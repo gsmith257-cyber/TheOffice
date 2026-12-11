@@ -18,7 +18,7 @@ import type { Category } from "../../core/treasury/policy.ts";
 import type { Infra } from "../infra/infra.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
 import type { taskControl } from "../tasks/tasks.ts";
-import { monthlyCents, treasury } from "../treasury/treasury.ts";
+import { monthDay, monthlyCents, treasury } from "../treasury/treasury.ts";
 
 export const REVIEW_TASK_TYPE = "procurement.subscription_review";
 const WEEK_MS = 7 * 86_400_000;
@@ -294,13 +294,13 @@ export function provisioning(cfg: Config) {
 		await append(c, "subscription.cancelled", s.business, { subscription: s.id, ends_on: s.renews_on, by, at });
 	}
 
-	// Treasury's months past a cancelled subscription's end, and every open month of an ended one, are released, each
-	// under its own key, so a second run releases only what a crash left. A notice period's months stay reserved.
+	// The months past a cancelled subscription's end that treasury reserved before the cancellation (a charge after it
+	// reserves none), and every open month of an ended one, are released, each under its own key, so a second run
+	// releases only what a crash left. A notice period's months stay reserved.
 	async function releaseMonths(at: Instant): Promise<void> {
 		const months = await pool.query(
 			`select r.id, r.subscription from reservation r join subscription s on s.id = r.subscription left join business b on b.id = s.business
-			where coalesce(s.entity, b.entity) = $1 and r.state = 'open' and (s.state = 'ended' or (s.state = 'cancelled'
-				and (select min(o.requested_at) from reservation o where o.subscription = s.id)::date + make_interval(months => r.month - 1) >= s.ends_on))
+			where coalesce(s.entity, b.entity) = $1 and r.state = 'open' and (s.state = 'ended' or (s.state = 'cancelled' and ${monthDay("s.id", "r.month")} >= s.ends_on))
 			order by r.subscription, r.month desc`,
 			[entity],
 		);
