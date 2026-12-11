@@ -9,7 +9,6 @@ import { BREAKS, breakName } from "./trail.ts";
 type Resource = { type: string; name: string; properties: Record<string, unknown>; copy?: unknown };
 const read = (p: string) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
 const main = read("../../infra/audit/main.json") as { parameters: Record<string, { defaultValue?: unknown }>; variables: Record<string, unknown>; resources: Resource[] };
-const activity = read("../../infra/audit/activity.json") as { resources: Resource[] };
 const policy = read("../../spec/policy/operating.launch.json").audit as Record<string, number>;
 const of = (type: string) => main.resources.filter((r) => r.type === type);
 const roleNamed = (name: string) => of("Microsoft.Authorization/roleDefinitions").find((r) => r.properties.roleName === name)!.properties.permissions as { actions: string[]; dataActions: string[] }[];
@@ -60,7 +59,15 @@ test("the owner's alert fires on the marker a break writes, in every key form th
 	assert.deepEqual((rule.properties.actions as { actionGroups: string[] }).actionGroups, ["[resourceId('Microsoft.Insights/actionGroups', 'audit-owner')]"], "the job's own action group, not control's");
 });
 
-test("the Activity Log export targets the audit account", () => {
-	assert.equal(activity.resources.length, 1);
-	assert.equal(activity.resources[0]!.properties.storageAccountId, "[parameters('auditAccountId')]");
+// The export is a subscription-scope nested deployment inside main.json, since G-26's brain lint reads only
+// infra/<dir>/main.json and refuses any other template file under infra/.
+test("the Activity Log export targets the audit account, at the subscription, after the containers' policies", () => {
+	const [d] = of("Microsoft.Resources/deployments") as (Resource & { subscriptionId?: string; dependsOn?: string[] })[];
+	assert.equal(d!.subscriptionId, "[subscription().subscriptionId]");
+	assert.deepEqual(d!.dependsOn, ["trailPolicies"]);
+	const p = d!.properties as { parameters: { auditAccountId: { value: string } }; template: { $schema: string; resources: Resource[] } };
+	assert.match(p.template.$schema, /subscriptionDeploymentTemplate/);
+	assert.equal(p.parameters.auditAccountId.value, "[resourceId('Microsoft.Storage/storageAccounts', variables('audit'))]");
+	assert.equal(p.template.resources.length, 1);
+	assert.equal(p.template.resources[0]!.properties.storageAccountId, "[parameters('auditAccountId')]");
 });

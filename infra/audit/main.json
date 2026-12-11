@@ -290,6 +290,45 @@
 			}
 		},
 		{
+			"type": "Microsoft.Resources/deployments",
+			"apiVersion": "2022-09-01",
+			"name": "audit-activity-export",
+			"subscriptionId": "[subscription().subscriptionId]",
+			"location": "[parameters('location')]",
+			"dependsOn": ["trailPolicies"],
+			"properties": {
+				"mode": "Incremental",
+				"expressionEvaluationOptions": { "scope": "inner" },
+				"parameters": { "auditAccountId": { "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('audit'))]" } },
+				"template": {
+					"$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+					"contentVersion": "1.0.0.0",
+					"metadata": { "description": "The subscription's Activity Log export to the audit account. Azure Monitor writes it to the container it names itself, insights-activity-logs, which this template creates first under the general retention with protected append writes on." },
+					"parameters": { "auditAccountId": { "type": "string" } },
+					"resources": [
+						{
+							"type": "Microsoft.Insights/diagnosticSettings",
+							"apiVersion": "2021-05-01-preview",
+							"name": "audit-activity-log",
+							"properties": {
+								"storageAccountId": "[parameters('auditAccountId')]",
+								"logs": [
+									{ "category": "Administrative", "enabled": true },
+									{ "category": "Security", "enabled": true },
+									{ "category": "ServiceHealth", "enabled": true },
+									{ "category": "Alert", "enabled": true },
+									{ "category": "Recommendation", "enabled": true },
+									{ "category": "Policy", "enabled": true },
+									{ "category": "Autoscale", "enabled": true },
+									{ "category": "ResourceHealth", "enabled": true }
+								]
+							}
+						}
+					]
+				}
+			}
+		},
+		{
 			"type": "Microsoft.Authorization/locks",
 			"apiVersion": "2020-05-01",
 			"name": "audit-no-delete",
