@@ -27,6 +27,8 @@ const ALERTS: Readonly<Record<CheckName, { segments: number; change: string }>> 
 	caps: { segments: 3, change: "Find what drives the role to its cap, and split, automate or reassign that work." },
 	staffing: { segments: 2, change: "Find why staffing waits or workers sit idle, and change the hiring inputs or the plan." },
 	money: { segments: 1, change: "Find why the money invariants fail, and fix the writer that breaks them." },
+	// backups/<tool>/<since> for a failure, backups/<tool>/stale/<since> for a VM that ran on with none: one problem.
+	backups: { segments: 2, change: "Find why the tool's backups fail or stop running, and fix the backup job or its schedule." },
 };
 
 export const alertKey = (a: Pick<Alert, "check" | "key" | "to">): string =>

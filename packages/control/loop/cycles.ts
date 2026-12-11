@@ -38,6 +38,8 @@ export type Cycle = {
 	owner: Owner;
 	// The dead-man's switch heartbeat a completed run writes (heartbeat.ts).
 	beat?: Heartbeat;
+	// Its missed runs coalesce into one outage, under the watchdog's outage rule, not one miss each (watchdog.ts outage).
+	coalesce?: true;
 };
 
 // The registry. Times are the launch defaults of docs/spec/14-operating-loop.md. The weekly owner batch runs in the
@@ -54,7 +56,7 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "audit.segment", scope: "entity", trigger: "every audit.segment_minutes", reads: "new events", produces: "audit.segment_written", output: { segment: "string" }, period: { every: "minutes", minutes: 15 }, deadline: { minutes: 15 }, owner: "audit" },
 	{ name: "audit.verification", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the chain, the segments, each effects feed, the Activity Log export", produces: "audit.verified", output: { verified: "boolean", findings: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "09:00" }, owner: "audit" },
 	{ name: "subscription.daily_review", scope: "entity", trigger: "daily", reads: "the subscription register, usage feeds", produces: "subscription.reviewed", output: { renewal_due: "array", cancel: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
-	{ name: "self_hosted.version_check", scope: "entity", trigger: "daily", reads: "each self-hosted tool's version and its vendor's releases", produces: "version.checked", output: { upgrades: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "10:00" }, owner: "control" },
+	{ name: "self_hosted.version_check", scope: "entity", trigger: "daily", reads: "each self-hosted tool's version and its vendor's releases", produces: "version.checked", output: { upgrades: "array", tasks: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "10:00" }, owner: "control" },
 	{ name: "transcript.purge", scope: "entity", trigger: "daily", reads: "transcripts past audit.transcript_retention_days", produces: "transcript.purged", output: { purged: "number", held: "number" }, period: { every: "day", at: "00:00" }, deadline: { at: "23:59" }, owner: "audit" },
 	{ name: "money.invariants", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the event log, the treasury rows", produces: "money.checked", output: { problems: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "mail.subscriptions", scope: "entity", trigger: "hourly, and each change notification", reads: "mail subscriptions", produces: "mail.subscriptions_kept", output: { renewed: "number", created: "number" }, period: { every: "minutes", minutes: 60 }, deadline: { minutes: 60 }, owner: "control" },
@@ -62,6 +64,7 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "compliance.case_review", scope: "entity", trigger: "daily", reads: "decided cases and their review dates", produces: "cases.reopened", output: { reopened: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "infra.plan_expiry", scope: "entity", trigger: "daily", reads: "change plans past their expiry", produces: "plans.expired", output: { expired: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "processor.backfill", scope: "entity", trigger: "daily", reads: "each live processor connector's last backfill, owner stops lifted since", produces: "processor.backfilled", output: { backfilled: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "07:00" }, owner: "control" },
+	{ name: "runners.dispatch", scope: "entity", trigger: "every minute", reads: "each venture's pending CI jobs on the internal GitLab, its runner job's executions", produces: "runners.dispatched", output: { started: "array", running: "boolean" }, period: { every: "minutes", minutes: 1 }, deadline: { minutes: 5 }, owner: "control", coalesce: true },
 ];
 
 export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): Cycle | undefined => registry.find((c) => c.name === name);

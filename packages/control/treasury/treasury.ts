@@ -526,11 +526,12 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 
 	// A capability an executor claimed keeps its reservation, since that provider call may still land (G-16). So does an
 	// infra change's once its plan has a change attempt: that call may still land, or its resource changed. The
-	// executor's claim and infra's attempt take the chain heads first too.
+	// executor's claim and infra's attempt take the chain heads first too. An attempt the check at the call withdrew never
+	// went (PR-12h), so it keeps nothing.
 	async function claimedIn(tx: Tx, reservation: string): Promise<Kept | null> {
 		if ((await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [reservation])).rowCount) return "capability_claimed";
 		const attempted = await tx.c.query(
-			"select from reservation r join action_request q on q.id = r.action_request join change_attempt a on a.plan = q.action ->> 'plan' where r.id = $1 and q.action ->> 'kind' = 'infra.change'",
+			"select from reservation r join action_request q on q.id = r.action_request join change_attempt a on a.plan = q.action ->> 'plan' where r.id = $1 and q.action ->> 'kind' = 'infra.change' and a.withdrawn_at is null",
 			[reservation],
 		);
 		return attempted.rowCount ? "change_attempted" : null;

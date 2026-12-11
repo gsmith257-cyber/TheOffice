@@ -20,7 +20,7 @@ The control layer for [infrastructure changes](../../../docs/spec/16-objectives-
 
 Migration `0021_infra_change_plans.sql` adds the plan's columns and the `change_vote`, `change_review`, `infra_grant`, `change_attempt` and `change_result` tables, in which each result names its attempt, lets a `reservation` or `subscription` name its entity in place of a business, and adds the `infra.change` kind, a `spend` kind (decision D3).
 
-An `infra.change` takes no capability: `authority.issue` refuses it with `no_capability`, and `treasury.recover()` leaves its reservations to the plan. Once its plan has a `change_attempt`, the owner's release by hand keeps its reservations with `change_attempted`, as it keeps one whose capability an executor claimed.
+An `infra.change` takes no capability: `authority.issue` refuses it with `no_capability`, and `treasury.recover()` leaves its reservations to the plan. Once its plan has a `change_attempt` that was not withdrawn, the owner's release by hand keeps its reservations with `change_attempted`, as it keeps one whose capability an executor claimed. An attempt the check at the call withdrew never went, so it keeps nothing.
 
 ## Tests
 
@@ -37,9 +37,8 @@ Builders hold no Azure credential and run no `az` command. The operator runs the
 
 ## Not here yet
 
-- The executor's Azure applier, and the executor's own check of the grant before it calls Azure, are PR-12h. `apply` takes an injected `Applier`. PR-12h's applier must run `authority.blockers` and treasury's recheck before every provider call, as `apply` does here, and never send a second call while an attempt has no result.
-- The executor's reconciliation, PR-12h, records the result of a call that never answered. Until it does, the change stays in flight and its plan keeps its cost, past the plan's expiry.
+- `apply` hands the injected `Applier` a check to run right before its provider call: `authority.blockers` and treasury's recheck again, on a plan still delegated, at the applier's time of the call. A change that check stops never went, so its attempt is withdrawn and a retry may call. So is a change whose check threw, since the check comes before the call. The executor's applier (`packages/executor/infra/applier.ts`, PR-12h) runs it before each deployment's PUT. Wiring that applier into a running executor, and the executor's own check of the grant, are not built yet.
+- The executor's reconciliation records the result of a call that never answered. The applier's `lookup` finds a deployment's end by its name, which comes from the idempotency key, and tells a deployment still running from one that never landed, which reconciliation may withdraw once the manifest's `max_landing_seconds` have passed; the job that runs it over attempts with no result is not built yet. Until it records a result, the change stays in flight and its plan keeps its cost, past the plan's expiry.
 - Azure's invoice import, PR-12h or later. Until then a hosting bank line goes to suspense and the Controller clears it by naming a reservation it covers (docs/spec/05-treasury.md#recurring-costs), one per clearing.
-- A hold placed between `apply`'s check and the applier's call does not stop that call. PR-12h's executor checks again at the provider call.
 - A board seat's vote, or the CEO's S1 approval, counts under the role's `infra` delegation when it is cast. A delegation revoked after the vote does not yet stop `apply`, and this is an open item.
 - The console's list of flagged reservations does not yet mark a plan's reservation that `change_attempted` keeps, since `office_console` cannot read `change_attempt`. Its Release button gets that refusal.

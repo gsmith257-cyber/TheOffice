@@ -10,7 +10,7 @@ import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import type { Blocker } from "../../core/authority/hold.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { approveS1, type BoardPolicy, type BoardReview, type BoardState, boardState, type S1Refusal, type Vote, type VoteRefusal, voteRefusal } from "../../core/infra/board.ts";
-import { type Applier, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Target } from "../../core/infra/grant.ts";
+import { type Applier, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Recheck, type Target } from "../../core/infra/grant.ts";
 import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import type { Digest } from "../../core/authority/digest.ts";
 import { OPEN, type TicketState } from "../../core/tickets/tickets.ts";
@@ -294,17 +294,22 @@ export function infra(cfg: Config) {
 		const stopped = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);
 		if (!stopped.ok) return stopped;
 		if (stopped.value.length) return { ok: false, reason: "blocked", blockers: stopped.value };
-		const started = await run(async (c) => {
-			const p = await load(c, grant.plan, true);
-			if (p.state !== "delegated") return refuse("no_delegation");
-			if (await one(c, "select from change_attempt where plan = $1 and resource = $2", [p.id, r.target.resource])) return refuse("in_flight");
-			const checked = await recheckAll(c, q.id, r.at);
+		// Treasury's recheck under the plan's row lock. A reservation that is no longer open fails the plan.
+		const rechecked = async (c: Db, p: ChangePlan & { state: PlanState }, at: Instant): Promise<RecheckResult> => {
+			const checked = await recheckAll(c, q.id, at);
 			if (checked === "unknown_reservation") {
 				await step(c, p, "fail");
 				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: r.target.resource, recheck: checked }, r.worker);
 			}
-			if (checked === "ok") await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [p.id, r.target.resource, r.at]);
 			return checked;
+		};
+		const started = await run(async (c) => {
+			const p = await load(c, grant.plan, true);
+			if (p.state !== "delegated") return refuse("no_delegation");
+			if (await one(c, "select from change_attempt where plan = $1 and resource = $2 and withdrawn_at is null", [p.id, r.target.resource])) return refuse("in_flight");
+			const money = await rechecked(c, p, r.at);
+			if (money === "ok") await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do update set started_at = excluded.started_at, withdrawn_at = null", [p.id, r.target.resource, r.at]);
+			return money;
 		});
 		if (!started.ok) return started;
 		if (started.value === "unknown_reservation") {
@@ -312,8 +317,45 @@ export function infra(cfg: Config) {
 			if (!freed.ok) return freed;
 		}
 		if (started.value !== "ok") return { ok: false, reason: "recheck_failed", recheck: started.value };
-		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at);
+		// PR-12h: the applier runs this before each provider call that changes anything, so a hold, a stop or a release
+		// placed since the checks above stops the call. It is authority.blockers and treasury's recheck again, on a plan
+		// still delegated, at the applier's time of the call. A change it stopped never went, so it is withdrawn and a retry
+		// may call; so is one whose check threw, since the check comes before the call it guards. An applier that throws
+		// otherwise may have called, so its change stays in flight until reconciliation records the result.
+		let checkThrew = false;
+		const check = async (at: Instant): ReturnType<Recheck> => {
+			const again = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, at);
+			if (!again.ok) throw new Error(`the check at the provider call was refused: ${again.reason}`);
+			if (again.value.length) return { reason: "blocked", blockers: again.value };
+			const still = await run(async (c) => {
+				const p = await load(c, grant.plan, true);
+				return p.state === "delegated" ? rechecked(c, p, at) : ("no_delegation" as const);
+			});
+			if (!still.ok) throw new Error(`the check at the provider call was refused: ${still.reason}`);
+			if (still.value === "no_delegation") return { reason: "no_delegation" };
+			return still.value === "ok" ? null : { reason: "recheck_failed", recheck: still.value };
+		};
+		const atCall: Recheck = (at = r.at) =>
+			check(at).catch((e: unknown) => {
+				checkThrew = true;
+				throw e;
+			});
+		const withdraw = () => pool.query("update change_attempt a set withdrawn_at = $3 where plan = $1 and resource = $2 and withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [grant.plan, r.target.resource, r.at]);
+		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at, atCall).catch(async (e: unknown) => {
+			if (checkThrew) await withdraw();
+			throw e;
+		});
 		if (!done.ok) return done;
+		if (done.applied.outcome === "refused") {
+			await withdraw();
+			const why = done.applied.refused;
+			if (why.reason === "recheck_failed" && why.recheck === "unknown_reservation") {
+				const freed = await free(grant.plan, r.at);
+				if (!freed.ok) return freed;
+			}
+			return { ok: false, ...why };
+		}
+		const applied = done.applied;
 		const out = await run(async (c) => {
 			const p = await load(c, done.plan, true);
 			await c.query("insert into change_result (plan, resource, change, worker, receipt, outcome, applied_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict (plan, resource) do nothing", [
@@ -321,21 +363,21 @@ export function infra(cfg: Config) {
 				r.target.resource,
 				r.target.change,
 				r.worker,
-				done.applied.receipt,
-				done.applied.outcome,
+				applied.receipt,
+				applied.outcome,
 				r.at,
 			]);
 			const results = (await c.query("select resource, receipt, outcome from change_result where plan = $1", [p.id])).rows;
 			let state = p.state;
-			if (p.state === "delegated" && done.applied.outcome === "failed") {
+			if (p.state === "delegated" && applied.outcome === "failed") {
 				state = await step(c, p, "fail");
-				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: r.target.resource, receipt: done.applied.receipt }, r.worker);
+				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: r.target.resource, receipt: applied.receipt }, r.worker);
 			} else if (p.state === "delegated" && p.body.resources.every((x) => results.some((y) => y.resource === x.id && y.outcome === "succeeded"))) {
 				state = await step(c, p, "apply");
 				const q = await requestOf(c, p);
 				await append(c, "change.applied", p.body.business, { plan: p.id, digest: p.digest, request: q?.id ?? null, receipts: results.map((y) => y.receipt).sort() }, r.worker);
 			}
-			return { plan: p.id, receipt: done.applied.receipt, outcome: done.applied.outcome, state };
+			return { plan: p.id, receipt: applied.receipt, outcome: applied.outcome, state };
 		});
 		if (!out.ok || out.value.state !== "failed") return out;
 		const freed = await free(out.value.plan, r.at);
@@ -343,7 +385,7 @@ export function infra(cfg: Config) {
 	}
 
 	// A change in flight on plan $1: the applier was called for a resource and its result is not recorded yet.
-	const IN_FLIGHT = "exists (select from change_attempt a where a.plan = $1 and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource))";
+	const IN_FLIGHT = "exists (select from change_attempt a where a.plan = $1 and a.withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource))";
 
 	// A failed or expired plan frees its cost: treasury releases each open reservation of its infra.change requests,
 	// the latest month first so a subscription stops, each under its own key so a retry releases what is left. A plan

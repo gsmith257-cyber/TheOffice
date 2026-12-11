@@ -1,0 +1,93 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a plan to the latest release, backup first, restore as rollback",
+			"input": {
+				"tool": "gitlab",
+				"current": "18.4.3",
+				"latest": "18.6.0",
+				"behind": 2,
+				"security": "v18.5.1-ee"
+			},
+			"output": {
+				"tool": "gitlab",
+				"version": "18.6.0",
+				"change_plan": "chg_01JF6Q3M8V0000000000000001",
+				"backup_first": true,
+				"restore_rollback": true
+			},
+			"accepted": true
+		},
+		{
+			"name": "a plan to an older release leaves the tool behind",
+			"input": {
+				"tool": "gitlab",
+				"current": "18.4.3",
+				"latest": "18.6.0",
+				"behind": 2
+			},
+			"output": {
+				"tool": "gitlab",
+				"version": "18.5.2",
+				"change_plan": "chg_01JF6Q3M8V0000000000000002",
+				"backup_first": true,
+				"restore_rollback": true
+			},
+			"accepted": false
+		},
+		{
+			"name": "an upgrade with no backup first",
+			"input": {
+				"tool": "gitlab",
+				"current": "18.5.1",
+				"latest": "18.6.0",
+				"behind": 1,
+				"security": "v18.5.2-ee"
+			},
+			"output": {
+				"tool": "gitlab",
+				"version": "18.6.0",
+				"change_plan": "chg_01JF6Q3M8V0000000000000003",
+				"backup_first": false,
+				"restore_rollback": true
+			},
+			"accepted": false
+		},
+		{
+			"name": "a rollback that is not the restore",
+			"input": {
+				"tool": "gitlab",
+				"current": "18.5.1",
+				"latest": "18.6.0",
+				"behind": 1,
+				"security": "v18.5.2-ee"
+			},
+			"output": {
+				"tool": "gitlab",
+				"version": "18.6.0",
+				"change_plan": "chg_01JF6Q3M8V0000000000000004",
+				"backup_first": true,
+				"restore_rollback": false
+			},
+			"accepted": false
+		},
+		{
+			"name": "a plan for another tool",
+			"input": {
+				"tool": "gitlab",
+				"current": "18.4.3",
+				"latest": "18.6.0",
+				"behind": 2
+			},
+			"output": {
+				"tool": "runner",
+				"version": "18.6.0",
+				"change_plan": "chg_01JF6Q3M8V0000000000000005",
+				"backup_first": true,
+				"restore_rollback": true
+			},
+			"accepted": false
+		}
+	]
+}

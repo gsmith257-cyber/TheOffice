@@ -73,7 +73,7 @@ grant select on table ceiling to office_executor;
 grant select on table challenge to office_audit;
 grant select on table challenge to office_console;
 grant select, insert on table challenge to office_control;
-grant select, insert on table change_attempt to office_control;
+grant select, insert, update (started_at, withdrawn_at) on table change_attempt to office_control;
 grant select on table change_plan to office_console;
 grant select, insert, update (state) on table change_plan to office_control;
 grant select on table change_result to office_audit;
@@ -331,6 +331,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('audit.segment_written', 'office_audit', false, false),
 	('audit.verified', 'office_audit', false, false),
 	('backfill.truncated', 'office_executor', false, false),
+	('backup.finished', 'office_executor', false, false),
 	('brain.commit_malformed', 'office_control', false, false),
 	('capability.issued', 'office_control', false, true),
 	('capital.memo', 'office_control', false, false),

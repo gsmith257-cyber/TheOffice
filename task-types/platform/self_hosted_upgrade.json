@@ -1,0 +1,120 @@
+{
+	"name": "platform.self_hosted_upgrade",
+	"role": "platform-lead",
+	"skill": "platform-lead",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": {
+		"calls": 30,
+		"tokens": 100000,
+		"usage_bps": 30
+	},
+	"tools": [
+		"query",
+		"submit",
+		"report"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"tool": {
+				"type": "string",
+				"pattern": "^[a-z][a-z0-9-]{0,39}$",
+				"description": "the self-hosted tool, such as gitlab",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"current": {
+				"type": "string",
+				"pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+				"description": "the version the tool runs",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"latest": {
+				"type": "string",
+				"pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+				"description": "the vendor's latest release, the version to upgrade to",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"behind": {
+				"type": "integer",
+				"minimum": 0,
+				"description": "the monthly releases newer than the running one",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"security": {
+				"type": "string",
+				"maxLength": 60,
+				"description": "the earliest security release newer than the running version, when one is out",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"tool",
+			"current",
+			"latest",
+			"behind"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "self_hosted.upgrade",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"tool": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,39}$",
+					"description": "the tool the plan upgrades",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"version": {
+					"type": "string",
+					"pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+					"description": "the version the plan upgrades to",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"change_plan": {
+					"type": "string",
+					"pattern": "^chg_[0-9A-HJKMNP-TV-Z]{26}$",
+					"description": "the upgrade's change plan, filed with submit",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"backup_first": {
+					"type": "boolean",
+					"description": "the plan takes a backup before it upgrades",
+					"x-data-class": "business_internal"
+				},
+				"restore_rollback": {
+					"type": "boolean",
+					"description": "the plan names the restore from that backup as its rollback",
+					"x-data-class": "business_internal"
+				}
+			},
+			"required": [
+				"tool",
+				"version",
+				"change_plan",
+				"backup_first",
+				"restore_rollback"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "check",
+		"check": "self_hosted.upgrade"
+	},
+	"eval_set": "platform/self_hosted_upgrade.eval.json",
+	"playbook": "platform/self_hosted_upgrade.md"
+}

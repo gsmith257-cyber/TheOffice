@@ -37,6 +37,15 @@ export const CHECKS: Record<string, Check> = {
 		if (!o.failed_before || !o.passed_after) return "the regression test must fail before the fix and pass after it";
 		return o.ci === "green" ? null : `CI on the pull request is ${o.ci}, not green`;
 	},
+	// A self-hosted tool's upgrade plan upgrades the task's tool to the latest release the version check found, takes a
+	// backup first and rolls back by restoring it (docs/spec/18-venture-infrastructure.md#self-hosted-internal-tools).
+	"self_hosted.upgrade": (input, output) => {
+		const i = input as { tool: string; latest: string };
+		const o = output as { tool: string; version: string; backup_first: boolean; restore_rollback: boolean };
+		if (o.tool !== i.tool) return `the plan upgrades ${o.tool}, and the task is ${i.tool}'s`;
+		if (o.version !== i.latest) return `the plan upgrades to ${o.version}, and the latest release is ${i.latest}`;
+		return o.backup_first && o.restore_rollback ? null : "the plan must take a backup first and name the restore as its rollback";
+	},
 };
 
 export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer }): Promise<Verdict> {
