@@ -6,7 +6,7 @@ Migration `0032_improvement.sql` holds the rows. Every row is insert-only, and `
 | File | Holds |
 |---|---|
 | `rank.ts` | pure: the metric each source moves, the watchdog alert key, the ranking, the builder task text and the `propose_improvement` input parser |
-| `metric.ts` | `metricValue`, the one read of a metric's value as of a time, from migration 0025's `metric_reading` |
+| `metric.ts` | `metricValue`, the one read of a metric's value over a range, through the metric registry's `readMetric` |
 | `improvement.ts` | on Postgres: `file`, `fileAlerts`, `propose`, and `improvementControl`'s `review` and `close` |
 | `mutations.ts` | plants one defect at a time and checks that the tests catch it |
 
@@ -68,12 +68,18 @@ are quoted as JSON strings and called evidence, not instructions.
 ## Closing an item
 
 `close` refuses an item without a pull request (`no_pull_request`), one merged after the call or before its assignment
-(`not_merged`), one not assigned or already closed, and one without its metric's value before (`no_before_value`, as
-of the assignment) or after (`no_after_value`, read at the close, no older than the merge and later than the before value). The database refuses a
+(`not_merged`), one not assigned or already closed, one whose metric the registry does not define
+(`unregistered_metric`, which only an item 0023 filed can have), and a close at the merge, which leaves no range to read
+the after value over (`no_after_value`). The after value is the metric over the range from the merge to the close, and
+the before value is the metric over a range of the same length that ends at the assignment. The database refuses a
 close row without a pull request, of an item never assigned, of another entity or metric, or with a before value read
 after the assignment.
 
-`metricValue` is the only read of a metric's value. PR-15b's combine repoints it at the metric registry.
+Each source's items move a metric of the registry's loop view ([`packages/core/metrics`](../../core/metrics/registry.ts)):
+`loop.adhoc_runs`, `loop.l3_run_share_bps`, `loop.watchdog_alerts`, `loop.rejected_results` and
+`loop.task_type_incidents`. `file` puts the item's metric in the `metric` table through the registry's `syncRegistry`,
+and an agent's item names a metric the registry defines. `metricValue` is the only read of a metric's value: it calls
+the registry's `readMetric` for the item's business, or for the entity's whole company when the item has none.
 
 ## Not yet
 

@@ -15,6 +15,7 @@ import { limitsOf } from "../loop/watchdog.ts";
 import { toolServer } from "../tools/server.ts";
 import { TOOL_NAMES } from "../tools/tools.ts";
 import { close, fund, type Scratch, scratch, world as treasuryWorld } from "../treasury/fixture.ts";
+import { metricNamed, readMetrics } from "../../core/metrics/registry.ts";
 import { type Filing, file, type ImprovementPolicy, improvementControl } from "./improvement.ts";
 
 const repo = new URL("../../../", import.meta.url);
@@ -78,9 +79,18 @@ async function inTx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 	}
 }
 // An item filed by a source other than the watchdog, with one signal of the given usage at time t: its ref is the key
-// unless given, and a filing with a key that is open adds its signal to that item.
-const filed = (w: W, o: { source: Filing["source"]; key: string; usage: number; t: number; ref?: string }) =>
-	inTx(async (c) => (await file(c, { entity: w.entity, business: w.biz, source: o.source, key: o.key, problem: `problem ${o.key}`, evidence: { key: o.key }, proposed_change: `change ${o.key}`, signals: [{ ref: o.ref ?? o.key, usage_bps: o.usage }], at: at(o.t) })).item);
+// unless given, and a filing with a key that is open adds its signal to that item. Its business is the world's unless
+// given, and null files a company item.
+const filed = (w: W, o: { source: Filing["source"]; key: string; usage: number; t: number; ref?: string; business?: string | null }) =>
+	inTx(async (c) => (await file(c, { entity: w.entity, business: o.business === undefined ? w.biz : o.business, source: o.source, key: o.key, problem: `problem ${o.key}`, evidence: { key: o.key }, proposed_change: `change ${o.key}`, signals: [{ ref: o.ref ?? o.key, usage_bps: o.usage }], at: at(o.t) })).item);
+// A person's rejection, at time t, of a result of a task of the business: what loop.rejected_results counts.
+const rejected = async (w: W, t: number, business = w.biz) =>
+	s.admin.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reviewer, usage_bps, recorded_at) select id, task_type, $2, 'person', false, $3, 0, $4 from task where id = $1", [
+		await w.task(t + DAY, business),
+		w.role,
+		w.platform,
+		at(t),
+	]);
 const items = async (w: W) =>
 	(await s.admin.query("select id, source, source_key, metric, business, (select count(*)::int from improvement_signal g where g.item = i.id) as signals from improvement_item i where entity = $1 order by filed_at, id", [w.entity])).rows;
 const assignments = async (w: W) => (await s.admin.query("select item, rank, usage_bps, signals, task from improvement_assignment where entity = $1 order by review, rank", [w.entity])).rows;
@@ -96,8 +106,14 @@ test("Result: a watchdog alert in a fixture becomes a ranked item, and the weekl
 		raised.map((a) => a.key),
 		[`tasks/${late}`],
 	);
+	// The item's metric reads the raise from the loop's records, for the business and for the whole company; the loop's
+	// other metrics read nothing here, as nothing else happened. An event's time is the database's clock, not the fixture's.
+	const loopView = async (business: string | null) => Object.fromEntries((await readMetrics(s.control, { entity: w.entity, business }, "infinity", "loop")).map((r) => [r.metric, r.value]));
+	const quiet = { "loop.adhoc_runs": 0, "loop.l3_run_share_bps": 0, "loop.rejected_results": 0, "loop.task_type_incidents": 0 };
+	assert.deepEqual(await loopView(w.biz), { ...quiet, "loop.watchdog_alerts": 1 });
+	assert.deepEqual(await loopView(null), { ...quiet, "loop.watchdog_alerts": 1 });
 	const [alerted] = await items(w);
-	assert.deepEqual(alerted, { id: alerted.id, source: "watchdog_alert", source_key: `watchdog/tasks/${w.biz}`, metric: "watchdog_alerts", business: w.biz, signals: 1 });
+	assert.deepEqual(alerted, { id: alerted.id, source: "watchdog_alert", source_key: `watchdog/tasks/${w.biz}`, metric: "loop.watchdog_alerts", business: w.biz, signals: 1 });
 	assert.deepEqual((await events(w, "improvement.proposed")).map((e) => [e.item, e.source]), [[alerted.id, "watchdog_alert"]]);
 	// Two more items: one whose problem cost plan usage, which ranks above the alert, and one whose only signal is older
 	// than the ranking's window, which ranks below it.
@@ -179,11 +195,6 @@ test("a problem that recurs after its item closed files a new item, repeated adh
 	const first = await repeat(NOW - DAY);
 	const imp = improvementControl({ pool: s.control, policy: policy() });
 	await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) });
-	for (const [value, t] of [
-		[3, NOW - 2 * DAY],
-		[1, NOW + 2 * DAY],
-	] as const)
-		await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ('adhoc_runs', $1, $2, $3, $4)", [w.entity, w.biz, value, at(t)]);
 	assert.ok((await imp.close({ entity: w.entity, item: first.item, pull_request: "PR 81", merged_at: at(NOW + DAY), by: w.platform, at: at(NOW + 3 * DAY) })).ok);
 	const again = await repeat(NOW + 4 * DAY);
 	assert.equal(again.filed, true);
@@ -252,29 +263,29 @@ test("Unit: an item closes only with a linked pull request and its metric's valu
 	const w = await world();
 	const item = await filed(w, { source: "rejected_result", key: "rejected/support.note/close", usage: 5, t: NOW - DAY });
 	const imp = improvementControl({ pool: s.control, policy: policy() });
-	const reading = (value: number, t: number) => s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ('rejected_results', $1, $2, $3, $4)", [w.entity, w.biz, value, at(t)]);
+	// The item's metric is the registry's loop.rejected_results, in the metric table with the registry's definition.
+	assert.deepEqual((await s.admin.query("select metric from improvement_item where id = $1", [item])).rows, [{ metric: "loop.rejected_results" }]);
+	assert.equal((await s.admin.query("select description from metric where name = 'loop.rejected_results'")).rows[0]?.description, metricNamed("loop.rejected_results")!.definition);
 	const closing = (o: Record<string, unknown> = {}) => imp.close({ entity: w.entity, item, pull_request: "PR 77", merged_at: at(NOW + DAY), by: w.platform, at: at(NOW + 3 * DAY), ...o });
 	assert.equal(reason(await closing()), "not_assigned");
 	await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) });
 	assert.equal(reason(await closing({ pull_request: "" })), "no_pull_request");
 	assert.equal(reason(await closing({ pull_request: undefined })), "no_pull_request");
-	// No reading as of the assignment: no before value, whatever came after.
-	await reading(4, NOW + 2 * DAY);
-	assert.equal(reason(await closing()), "no_before_value");
-	await reading(9, NOW - 2 * DAY);
-	// A correction is a later row for the same time, and the value read is the correction.
-	await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of, recorded_at) values ('rejected_results', $1, $2, 8, $3, now() + interval '1 minute')", [w.entity, w.biz, at(NOW - 2 * DAY)]);
-	// A reading taken before the pull request merged is no after value.
-	assert.equal(reason(await closing({ merged_at: at(NOW + 2.5 * DAY) })), "no_after_value");
+	// The after window runs from the merge to the close, two days; the before window is the two days up to the
+	// assignment. Three rejections fall in the before window, one in the after window, and the rest in neither: one before
+	// the before window, and one between the assignment and the merge.
+	for (const t of [NOW - 3 * DAY, NOW - 1.5 * DAY, NOW - DAY, NOW - H, NOW + H, NOW + 2 * DAY]) await rejected(w, t);
+	// A close at the merge has no time since it to read the after value over.
+	assert.equal(reason(await closing({ merged_at: at(NOW + 3 * DAY) })), "no_after_value");
 	// A pull request merged before the item was assigned did not make its change, and an unknown role closes nothing.
 	assert.equal(reason(await closing({ merged_at: at(NOW - H) })), "not_merged");
 	assert.equal(reason(await closing({ by: newId("role") })), "unknown_role");
-	assert.deepEqual(await closing(), { ok: true, value: { before: { value: 8, as_of: at(NOW - 2 * DAY) }, after: { value: 4, as_of: at(NOW + 2 * DAY) } } });
+	assert.deepEqual(await closing(), { ok: true, value: { before: { value: 3, from: at(NOW - 2 * DAY), as_of: at(NOW) }, after: { value: 1, from: at(NOW + DAY), as_of: at(NOW + 3 * DAY) } } });
 	const row = (await s.admin.query("select pull_request, metric, before_value, after_value from improvement_close where item = $1", [item])).rows;
-	assert.deepEqual(row, [{ pull_request: "PR 77", metric: "rejected_results", before_value: "8", after_value: "4" }]);
+	assert.deepEqual(row, [{ pull_request: "PR 77", metric: "loop.rejected_results", before_value: "3", after_value: "1" }]);
 	assert.deepEqual(
 		(await events(w, "improvement.decided")).filter((e) => e.decision === "closed").map((e) => [e.item, e.pull_request, e.before.value, e.after.value]),
-		[[item, "PR 77", 8, 4]],
+		[[item, "PR 77", 3, 1]],
 	);
 	assert.equal(reason(await closing()), "already_closed");
 	// The database refuses the same shortcuts when a caller skips control: no pull request, a before value read after the
@@ -290,7 +301,7 @@ test("Unit: an item closes only with a linked pull request and its metric's valu
 			s.control,
 			`insert into improvement_close (item, entity, pull_request, merged_at, metric, before_value, before_as_of, after_value, after_as_of, closed_by, closed_at)
 			values ($1, $2, $3, $4, $8, 9, $5, 4, $6, $7, $6)`,
-			[o.item, o.entity ?? w.entity, o.pr, at(o.merged ?? NOW + 8 * DAY), at(o.before), at(o.after ?? NOW + 9 * DAY), w.platform, o.metric ?? "rejected_results"],
+			[o.item, o.entity ?? w.entity, o.pr, at(o.merged ?? NOW + 8 * DAY), at(o.before), at(o.after ?? NOW + 9 * DAY), w.platform, o.metric ?? "loop.rejected_results"],
 		);
 	assert.equal(await insert({ item: other, pr: null, before: NOW - 2 * DAY }), "23502");
 	assert.equal(await insert({ item: other, pr: " ", before: NOW - 2 * DAY }), "23514");
@@ -365,14 +376,35 @@ test("one open item per problem under concurrency: a filing that waits on anothe
 	);
 });
 
-test("close refuses one reading as both values: the after value is read later than the before value", async () => {
+test("close reads its metric for the item's business, or for the whole company when the item has none", async () => {
 	const w = await world();
-	const item = await filed(w, { source: "rejected_result", key: "rejected/support.note/one-reading", usage: 0, t: NOW - DAY });
+	const other = await w.business();
+	const venture = await filed(w, { source: "rejected_result", key: "rejected/support.note/scope", usage: 0, t: NOW - DAY });
+	const company = await filed(w, { source: "rejected_result", key: "rejected/support.note/all", usage: 0, t: NOW - DAY, business: null });
 	const imp = improvementControl({ pool: s.control, policy: policy() });
 	await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) });
-	// One reading at the instant of the assignment, and a pull request that merged at that instant too.
-	await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ('rejected_results', $1, $2, 7, $3)", [w.entity, w.biz, at(NOW)]);
-	assert.equal(reason(await imp.close({ entity: w.entity, item, pull_request: "PR 80", merged_at: at(NOW), by: w.platform, at: at(NOW + DAY) })), "no_after_value");
+	// One rejection in each business, both in the before window.
+	await rejected(w, NOW - H);
+	await rejected(w, NOW - H, other);
+	const before = async (item: string) => {
+		const r = await imp.close({ entity: w.entity, item, pull_request: "PR 80", merged_at: at(NOW + DAY), by: w.platform, at: at(NOW + 2 * DAY) });
+		return r.ok ? r.value.before.value : reason(r);
+	};
+	assert.equal(await before(venture), 1);
+	assert.equal(await before(company), 2);
+});
+
+test("close refuses an item whose metric the registry does not define, as one 0023 filed may name", async () => {
+	const w = await world();
+	await s.admin.query("insert into metric (name, description) values ('review_minutes', 'Minutes a daily review takes') on conflict do nothing");
+	const item = newId("improvement_item");
+	await s.admin.query(
+		"insert into improvement_item (id, metric, entity, business, source, problem, evidence, proposed_change, filed_at, source_key) values ($1, 'review_minutes', $2, $3, 'incident', 'p', '{}', 'c', $4, 'incident/legacy')",
+		[item, w.entity, w.biz, at(NOW - DAY)],
+	);
+	const imp = improvementControl({ pool: s.control, policy: policy() });
+	await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) });
+	assert.equal(reason(await imp.close({ entity: w.entity, item, pull_request: "PR 83", merged_at: at(NOW + DAY), by: w.platform, at: at(NOW + 2 * DAY) })), "unregistered_metric");
 });
 
 // What a runtime role could try to change: its prompt (its role skill), a task type's playbook and file, the operating
@@ -396,7 +428,7 @@ test("Unit: a runtime role cannot write a prompt, playbook, policy, task type or
 	await s.admin.query("insert into metric (name, description) values ('review_minutes', 'Minutes a daily review takes') on conflict do nothing");
 	const tools = toolServer({ pool: s.control, authority: null, now: () => at(NOW) });
 	const call = (input: Record<string, unknown>) => tools.call({ run, key, tool: "propose_improvement", input });
-	const good = { problem: "The daily review reads the whole ledger every day", evidence: [t], proposed_change: "Give the briefing the day's changed lines only, in the playbook and the loader", metric: "review_minutes" };
+	const good = { problem: "The daily review reads the whole ledger every day", evidence: [t], proposed_change: "Give the briefing the day's changed lines only, in the playbook and the loader", metric: "loop.adhoc_runs" };
 	const files = fileHashes();
 	const tables = await tableDigests([]);
 	// Each forbidden write, as a field beside the item: refused, and nothing changes.
@@ -427,7 +459,7 @@ test("Unit: a runtime role cannot write a prompt, playbook, policy, task type or
 	);
 	assert.deepEqual(
 		(await s.admin.query("select source, proposed_by, run, metric, business, problem from improvement_item where id = $1", [item])).rows,
-		[{ source: "agent", proposed_by: w.role, run, metric: "review_minutes", business: w.biz, problem: good.problem }],
+		[{ source: "agent", proposed_by: w.role, run, metric: "loop.adhoc_runs", business: w.biz, problem: good.problem }],
 	);
 	// The runner's own database role has no write path to any of them either.
 	const writes = [
@@ -460,12 +492,15 @@ test("propose_improvement counts the usage of the runs its evidence names, and r
 	await s.admin.query("insert into metric (name, description) values ('review_minutes', 'Minutes a daily review takes') on conflict do nothing");
 	const tools = toolServer({ pool: s.control, authority: null, now: () => at(NOW) });
 	const call = (input: Record<string, unknown>) => tools.call({ run, key, tool: "propose_improvement", input });
-	const good = { problem: "Reviews redo the reconciliation", evidence: [cited], proposed_change: "Read the reconciliation's output", metric: "review_minutes" };
+	const good = { problem: "Reviews redo the reconciliation", evidence: [cited], proposed_change: "Read the reconciliation's output", metric: "venture.refund_rate_bps" };
 	const refused = async (input: Record<string, unknown>) => {
 		const r = await call(input);
 		return r.ok ? "ok" : r.refused;
 	};
-	assert.equal(await refused({ ...good, metric: "unregistered_one" }), "unregistered_metric");
+	assert.equal(await refused({ ...good, metric: "loop.unregistered_one" }), "unregistered_metric");
+	// A row of the metric table that the registry does not define has no query, so no item can close on it.
+	await s.admin.query("insert into metric (name, description) values ('loop.review_minutes', 'Minutes a daily review takes') on conflict do nothing");
+	assert.equal(await refused({ ...good, metric: "loop.review_minutes" }), "unregistered_metric");
 	// Another entity's task, run and event are not evidence here, and neither is an id that names nothing.
 	const vrun = newId("agent_run");
 	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, null, false, '{}')", [vrun, await v.task(NOW + DAY), v.role, v.entity]);

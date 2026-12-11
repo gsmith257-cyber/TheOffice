@@ -17,6 +17,7 @@ test("G-44: a metric sourced from the brain, an unknown source or a second defin
 	assert.deepEqual(checkRegistry([{ ...good, source: "memory" }]), [`${good.name}: unknown_source memory`]);
 	assert.deepEqual(checkRegistry([good, good]), [`${good.name}: duplicate_name`]);
 	assert.deepEqual(checkRegistry([{ ...good, sql: " " }]), [`${good.name}: missing sql`]);
+	assert.deepEqual(checkRegistry([{ ...good, view: "board" }]), [`${good.name}: unknown_view board`]);
 });
 
 test("G-44: console code reads metrics only through the registry", () => {

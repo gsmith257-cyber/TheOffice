@@ -140,7 +140,7 @@ export async function portfolioRows(pool: pg.Pool, entity: string, at: string, p
 // Null for a business that is not one of the entity's ventures.
 export async function ventureMetrics(pool: pg.Pool, entity: string, business: string, at: string): Promise<Reading[] | null> {
 	if (!(await pool.query("select from business where id = $1 and entity = $2 and not research", [business, entity])).rowCount) return null;
-	return readMetrics(pool, { entity, business }, at);
+	return readMetrics(pool, { entity, business }, at, "venture");
 }
 
 // tz: the control plane's time zone, whose month G-63 counts lapses in.
@@ -149,7 +149,7 @@ export async function boardOf(pool: pg.Pool, entity: string, business: string, a
 	const b = (await pool.query("select id, name, state, checkout_held(id) as held from business where id = $1 and entity = $2 and not research", [business, entity])).rows[0];
 	if (!b) return null;
 	const [metrics, objs, tickets, done, tasks, holds, open, record] = await Promise.all([
-		readMetrics(pool, { entity, business }, at),
+		readMetrics(pool, { entity, business }, at, "venture"),
 		objectives(pool, entity, business, at, policy),
 		pool.query(
 			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, t.severity = 'S1' and k.state in ${LIVE} as p0

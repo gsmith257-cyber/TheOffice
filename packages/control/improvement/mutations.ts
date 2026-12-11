@@ -44,9 +44,12 @@ const all: Mutation[] = [
 	{ name: "Unit: the tool takes evidence of another entity", file: IMP, from: "if (missing) return refuse(", to: "if (false) return refuse(" },
 	{ name: "Unit: an item closes without a pull request", file: IMP, from: 'if (typeof x.pull_request !== "string" || !x.pull_request.trim() || x.pull_request.length > 200) return refuse(', to: "if (false) return refuse(" },
 	{ name: "Unit: the database takes a close without a pull request", file: SQL, from: "pull_request text not null check (length(btrim(pull_request)) between 1 and 200),", to: "pull_request text," },
-	{ name: "Unit: an item closes with its before value read at the close", file: IMP, from: "const before = await metricValue(c, { ...scope, at: iso(i.assigned_at) });", to: "const before = await metricValue(c, { ...scope, at: x.at });" },
+	{ name: "Unit: an item closes with its before value read at the close", file: IMP, from: "const before = await metricValue(c, { ...scope, from: iso(assigned - span), to: iso(assigned) });", to: "const before = await metricValue(c, { ...scope, from: iso(x.merged_at), to: iso(x.at) });" },
 	{ name: "Unit: the database takes a before value read after the assignment", file: SQL, from: "if new.before_as_of > a.assigned_at or ", to: "if " },
-	{ name: "Unit: an item closes with a reading from before the merge", file: IMP, from: " || Date.parse(after.as_of) < Date.parse(x.merged_at)", to: "" },
+	{ name: "Unit: an item closes with a reading from before the merge", file: IMP, from: "const after = await metricValue(c, { ...scope, from: iso(x.merged_at), to: iso(x.at) });", to: "const after = await metricValue(c, { ...scope, from: iso(assigned), to: iso(x.at) });" },
+	{ name: "Join: an item closes on a metric the registry does not define", file: IMP, from: "if (!registered(scope.metric)) return refuse(", to: "if (false) return refuse(" },
+	{ name: "Join: an agent's item names a metric the registry does not define", file: IMP, from: "if (!registered(p.metric)) return refuse(", to: "if (false) return refuse(" },
+	{ name: "Join: an item reads its business's metric for a company item too", file: "core/metrics/registry.ts", from: "= $1 and ($2::text is null or t.business = $2)`;", to: "= $1 and t.business = $2`;" },
 	{ name: "Unit: an item never assigned closes", file: IMP, from: 'if (!i.assigned_at) return refuse("not_assigned"', to: 'if (false) return refuse("not_assigned"' },
 	{ name: "Unit: an item closes twice", file: IMP, from: 'if (i.closed) return refuse("already_closed"', to: 'if (false) return refuse("already_closed"' },
 	{ name: "Source: a rejected result files no item", file: TASKS, from: "if (!v.accepted) await file(c, rejection(", to: "if (false) await file(c, rejection(", suite: "tasks" },
@@ -74,7 +77,9 @@ const all: Mutation[] = [
 	{ name: "V12: file takes a shared lock, so two filings race", file: IMP, from: "pg_advisory_xact_lock(hashtext('theoffice improvement')", to: "pg_advisory_xact_lock_shared(hashtext('theoffice improvement')" },
 	{ name: "V13: an L2 filing costs no usage", file: TASKS, from: "signals: [{ ref: `L2/${at}`, usage_bps: usage }],", to: "signals: [{ ref: `L2/${at}`, usage_bps: 0 }],", suite: "tasks" },
 	{ name: "V14: a rejected run's signal costs no usage", file: TASKS, from: "v.reason, Number(r.usage_bps), stamp()", to: "v.reason, 0, stamp()", suite: "tasks" },
-	{ name: "V15: metricValue takes the first reading recorded, not the correction", file: "control/improvement/metric.ts", from: "order by as_of desc, recorded_at desc", to: "order by as_of desc, recorded_at asc" },
+	// V15 planted a stored reading's correction. Since the combine joined PR-15b's registry, metricValue computes the value
+	// over a range from the loop's records and stores none, so the rule it broke is the range the value is read over.
+	{ name: "V15: metricValue reads the metric's whole history, not its range", file: "control/improvement/metric.ts", from: "{ entity: x.entity, business: x.business }, x.from, x.to)", to: '{ entity: x.entity, business: x.business }, "-infinity", x.to)' },
 	{ name: "V16: the runner's role may delete an improvement item", file: "db/grants.sql", from: "grant select on table improvement_item to office_runner;", to: "grant select, delete on table improvement_item to office_runner;" },
 	{ name: "V17: the tool takes the same evidence id twice", file: RANK, from: " || new Set(ev).size !== ev.length", to: "" },
 	{ name: "V18: the database takes an agent item without its role and run", file: SQL, from: "alter table improvement_item add constraint improvement_item_agent check ((source = 'agent') = (proposed_by is not null and run is not null)) not valid;", to: "" },
@@ -91,7 +96,8 @@ const all: Mutation[] = [
 		to: '"select from improvement_assignment where entity = $1 and review = $2"',
 		also: { from: "values ($1, $2, $3)\", [x.entity, x.planned, x.at]);", to: "values ($1, $2, $3) on conflict do nothing\", [x.entity, x.planned, x.at]);" },
 	},
-	{ name: "F5: close takes one reading as both values", file: IMP, from: " || Date.parse(after.as_of) <= Date.parse(before.as_of)", to: "" },
+	// F5's one reading as both values is, since the registry join, a close at the merge: an empty after range.
+	{ name: "F5: close takes a close at the merge, with an empty after range", file: IMP, from: "if (span <= 0) return refuse(", to: "if (false) return refuse(" },
 	{ name: "F6: the database takes a second open item for a problem", file: SQL, from: "\t\traise exception 'improvement %: % already has an open item'", to: "\t\treturn new;\n\t\traise exception 'improvement %: % already has an open item'" },
 	{ name: "F6: an adhoc item that closed blocks the next one", file: SQL, from: "drop index improvement_item_adhoc;", to: "" },
 ];

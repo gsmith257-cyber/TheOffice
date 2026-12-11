@@ -1,15 +1,19 @@
 // The metric registry, gate G-44 (docs/spec/12-metrics-and-office.md#data-dictionary-entry): every metric has one
 // definition, and its query is part of it. readMetrics() is the only way the console, the API and control read a
-// metric, and lint.ts holds console code to it. A metric's source is a record of money or orders, never the brain.
-// This module stays free of a database driver: it takes anything with pg's query() shape.
+// metric, and lint.ts holds console code to it. A metric's source is a record of money, orders or the operating loop's
+// own work, never the brain. This module stays free of a database driver: it takes anything with pg's query() shape.
 
-export const SOURCES = ["ledger", "processor"] as const;
+export const SOURCES = ["ledger", "processor", "loop"] as const;
 export type Source = (typeof SOURCES)[number];
+// The view of spec 12's Views a metric shows in. A venture board and its API read the venture view only.
+export const VIEWS = ["venture", "loop"] as const;
+export type View = (typeof VIEWS)[number];
 
 export type MetricDef = {
 	name: string;
 	// The display name the console shows.
 	label: string;
+	view: View;
 	definition: string;
 	denominator: string;
 	window: string;
@@ -18,12 +22,14 @@ export type MetricDef = {
 	freshness: string;
 	owner: string;
 	unit: "count" | "cents" | "bps";
-	// One row, (value bigint, as_of timestamptz), for $1 entity, $2 business, and the range [$3, $4).
+	// One row, (value bigint, as_of timestamptz), for $1 entity, $2 business, and the range [$3, $4). A loop metric takes a
+	// null business as the entity's whole company.
 	sql: string;
 };
 
 export type Queryable = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
-export type Scope = { entity: string; business: string };
+// A null business is the whole company, which only the loop's metrics read.
+export type Scope = { entity: string; business: string | null };
 export type Reading = { metric: string; value: number; as_of: string | null; source: Source };
 
 const OWNER = "the independent reviewer controls the definition; dashboard authors read only";
@@ -38,11 +44,21 @@ const ledger = (accounts: string) => `
 const sales = "select charge, occurred_at from processor_event where entity = $1 and business = $2 and type = 'charge.succeeded' and occurred_at >= $3 and occurred_at < $4";
 const refunds = `select distinct on (r.charge) r.charge, r.occurred_at from processor_event r join (${sales}) s on s.charge = r.charge
 	where r.entity = $1 and r.business = $2 and r.type = 'charge.refunded' and r.occurred_at < $4 order by r.charge, r.occurred_at`;
+// The loop's own records, for the entity's whole company when $2 is null. A task is the entity's through its business, or
+// through the task.created event that opened it, as control's briefings read it.
+const taskIn = `coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1)) = $1 and ($2::text is null or t.business = $2)`;
+const acceptances = (value: string, where: string) => `select ${value} as value, max(x.recorded_at) as as_of
+	from task_acceptance x join task t on t.id = x.task left join business b on b.id = t.business
+	where ${where} and ${taskIn} and x.recorded_at >= $3 and x.recorded_at < $4`;
+const events = (type: string, where: string) => `select count(*)::bigint as value, max(e.at) as as_of from event e
+	where e.entity = $1 and ($2::text is null or e.business = $2) and e.type = '${type}' and ${where} and e.at >= $3 and e.at < $4`;
+const LOOP_FRESHNESS = "as of the last record in the range: control writes each as it happens. Shown with its age.";
 
 export const METRICS: readonly MetricDef[] = [
 	{
 		name: "venture.orders",
 		label: "Paid orders",
+		view: "venture",
 		definition: "paid orders: charges the processor reports as succeeded",
 		denominator: "none. It is a count.",
 		window: "the range asked for; the watch trigger asks for each sufficiently sampled window",
@@ -56,6 +72,7 @@ export const METRICS: readonly MetricDef[] = [
 	{
 		name: "venture.refunded_orders",
 		label: "Refunded orders",
+		view: "venture",
 		definition: "paid orders in the range that were refunded in part or in full, by the end of the range",
 		denominator: "none. It is a count.",
 		window: "the range asked for",
@@ -69,6 +86,7 @@ export const METRICS: readonly MetricDef[] = [
 	{
 		name: "venture.refund_rate_bps",
 		label: "Refund rate",
+		view: "venture",
 		definition: "refunded orders per paid order, in basis points, rounded down",
 		denominator: "paid orders in the range; zero orders gives zero",
 		window: "the range asked for",
@@ -83,6 +101,7 @@ export const METRICS: readonly MetricDef[] = [
 	{
 		name: "venture.net_revenue",
 		label: "Net revenue",
+		view: "venture",
 		definition: "revenue after refunds and discounts",
 		denominator: "none. It is a sum.",
 		window: "the range asked for, by the ledger's effective day",
@@ -96,6 +115,7 @@ export const METRICS: readonly MetricDef[] = [
 	{
 		name: "venture.contribution",
 		label: "Contribution",
+		view: "venture",
 		definition: "net revenue after refunds and discounts, minus attributable delivery, payment fees, acquisition and inference",
 		denominator: "none. It is a sum. Per-subscriber variants divide by active subscribers.",
 		window: "a sufficiently sampled window, as defined in research, or the range asked for",
@@ -107,6 +127,78 @@ export const METRICS: readonly MetricDef[] = [
 		owner: OWNER,
 		unit: "cents",
 		sql: ledger("'4000', '4900', '5000', '5100', '5200', '5300'"),
+	},
+	// The operating loop's metrics, which the improvement backlog's items move (docs/spec/14-operating-loop.md#improvement-loop).
+	{
+		name: "loop.adhoc_runs",
+		label: "Adhoc runs",
+		view: "loop",
+		definition: "runs of adhoc work, which no registered task type fits",
+		denominator: "none. It is a count.",
+		window: "the range asked for, by the run's start",
+		inclusion: "agent runs of tasks recorded as adhoc work in this entity, and this business's when one is asked for",
+		source: "loop",
+		freshness: LOOP_FRESHNESS,
+		owner: OWNER,
+		unit: "count",
+		sql: `select count(*)::bigint as value, max(a.started_at) as as_of from agent_run a join adhoc_work w on w.task = a.task join task t on t.id = a.task
+			where w.entity = $1 and ($2::text is null or t.business = $2) and a.started_at >= $3 and a.started_at < $4`,
+	},
+	{
+		name: "loop.l3_run_share_bps",
+		label: "Runs at L3",
+		view: "loop",
+		definition: "judged runs at L3 per judged run, in basis points, rounded down: the loop's main efficiency measure",
+		denominator: "runs judged at any automation level in the range; zero runs gives zero",
+		window: "the range asked for, by the acceptance's time",
+		inclusion: "acceptances of runs that carry the task type's level, for tasks of this entity, and of this business when one is asked for",
+		source: "loop",
+		freshness: LOOP_FRESHNESS,
+		owner: OWNER,
+		unit: "bps",
+		sql: acceptances("coalesce(count(*) filter (where x.level = 'L3') * 10000 / nullif(count(*), 0), 0)::bigint", "x.level is not null"),
+	},
+	{
+		name: "loop.watchdog_alerts",
+		label: "Watchdog alerts",
+		view: "loop",
+		definition: "watchdog alerts raised, each raise counted once",
+		denominator: "none. It is a count.",
+		window: "the range asked for, by the alert's event time",
+		inclusion: "watchdog.alert events in state open for this entity, and this business when one is asked for",
+		source: "loop",
+		freshness: LOOP_FRESHNESS,
+		owner: OWNER,
+		unit: "count",
+		sql: events("watchdog.alert", "e.payload ->> 'state' = 'open'"),
+	},
+	{
+		name: "loop.rejected_results",
+		label: "Rejected results",
+		view: "loop",
+		definition: "results their acceptance rejected, by a check, a reviewer or a person",
+		denominator: "none. It is a count.",
+		window: "the range asked for, by the acceptance's time",
+		inclusion: "acceptances recorded as not accepted, for tasks of this entity, and of this business when one is asked for",
+		source: "loop",
+		freshness: LOOP_FRESHNESS,
+		owner: OWNER,
+		unit: "count",
+		sql: acceptances("count(*)::bigint", "not x.accepted"),
+	},
+	{
+		name: "loop.task_type_incidents",
+		label: "Task type incidents",
+		view: "loop",
+		definition: "money and data incidents recorded against task types",
+		denominator: "none. It is a count.",
+		window: "the range asked for, by the event time",
+		inclusion: "task_type.demoted events that name an incident, which every incident records, for this entity, and this business when one is asked for",
+		source: "loop",
+		freshness: LOOP_FRESHNESS,
+		owner: OWNER,
+		unit: "count",
+		sql: events("task_type.demoted", "e.payload ->> 'incident' is not null"),
 	},
 ];
 
@@ -120,6 +212,7 @@ export function checkRegistry(defs: readonly { name: string; source: string; [k:
 		seen.add(d.name);
 		if (d.source === "brain") problems.push(`${d.name}: brain_source`);
 		else if (!(SOURCES as readonly string[]).includes(d.source)) problems.push(`${d.name}: unknown_source ${d.source}`);
+		if (!(VIEWS as readonly unknown[]).includes(d.view)) problems.push(`${d.name}: unknown_view ${d.view}`);
 		for (const k of ["label", "definition", "denominator", "window", "inclusion", "freshness", "owner", "sql"]) if (typeof d[k] !== "string" || !(d[k] as string).trim()) problems.push(`${d.name}: missing ${k}`);
 	}
 	return problems;
@@ -137,12 +230,24 @@ export async function readMetric(q: Queryable, name: string, scope: Scope, from:
 	return reading(m, row.value, row.as_of);
 }
 
-// Every registered metric for one venture as of a time, in registry order: what the console and the API show. One
-// query: each definition gives one row, so their cross join is one row with a value and an as-of per metric.
-export async function readMetrics(q: Queryable, scope: Scope, at: string): Promise<Reading[]> {
-	const from = METRICS.map((m, i) => `(${m.sql}) m${i} (v${i}, a${i})`).join(",\n");
+// Every registered metric of one view as of a time, in registry order: a venture board and the API read the venture
+// view. One query: each definition gives one row, so their cross join is one row with a value and an as-of per metric.
+export async function readMetrics(q: Queryable, scope: Scope, at: string, view: View): Promise<Reading[]> {
+	const defs = METRICS.filter((m) => m.view === view);
+	const from = defs.map((m, i) => `(${m.sql}) m${i} (v${i}, a${i})`).join(",\n");
 	const row = (await q.query(`select * from ${from}`, [scope.entity, scope.business, "-infinity", at])).rows[0]!;
-	return METRICS.map((m, i) => reading(m, row[`v${i}`], row[`a${i}`]));
+	return defs.map((m, i) => reading(m, row[`v${i}`], row[`a${i}`]));
+}
+
+// The one writer of the `metric` table that key results and improvement items name: each registered metric by its
+// name, with its definition, all of them unless names are given. A name the registry lacks is an error, so the table
+// never gains a name that has no query.
+export async function syncRegistry(q: Queryable, names: readonly string[] = METRICS.map((m) => m.name)): Promise<void> {
+	const defs = names.map((n) => metricNamed(n) ?? n);
+	const missing = defs.filter((d) => typeof d === "string");
+	if (missing.length) throw new Error(`no registered metric ${missing.join(", ")}`);
+	const ms = defs as MetricDef[];
+	await q.query("insert into metric (name, description) select * from unnest($1::text[], $2::text[]) on conflict (name) do nothing", [ms.map((m) => m.name), ms.map((m) => m.definition)]);
 }
 
 // A key result's latest stored reading at or before `asOf` (docs/spec/16-objectives-and-delivery.md#objectives), as a

@@ -4,7 +4,7 @@
 // refuse the same changes when a caller skips this module.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
-import { metricNamed, readMetric } from "../../core/metrics/registry.ts";
+import { metricNamed, readMetric, syncRegistry } from "../../core/metrics/registry.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
 import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
 import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
@@ -62,10 +62,9 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 
 	// A metric of PR-15b's registry (G-44), with its definition, in the `metric` table that key results name.
 	async function registerMetric(x: { name: string }): Promise<{ ok: true } | Refusal> {
-		const m = metricNamed(x.name);
-		if (!m) return refuse("unregistered_metric", `no registered metric ${x.name}`);
+		if (!metricNamed(x.name)) return refuse("unregistered_metric", `no registered metric ${x.name}`);
 		return tx(async (c) => {
-			await c.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [m.name, m.definition]);
+			await syncRegistry(c, [x.name]);
 			return { ok: true as const };
 		});
 	}
@@ -94,7 +93,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			const parent = x.parent ? (await c.query("select deadline from objective where id = $1 and entity = $2", [x.parent, x.entity])).rows[0] : null;
 			if (x.parent && !parent) throw new Refused(refuse("unknown_parent", `no objective ${x.parent}`));
 			const names = new Set((await c.query("select name from metric where name = any ($1)", [(x.key_results ?? []).map((k) => k?.metric)])).rows.map((r) => r.name as string));
-			const bad = checkObjective(x, (m) => names.has(m), x.at, parent ? iso(parent.deadline) : null);
+			// A key result names a metric of the registry: a row of the metric table alone has no query to read it by.
+			const bad = checkObjective(x, (m) => names.has(m) && metricNamed(m) !== undefined, x.at, parent ? iso(parent.deadline) : null);
 			if (bad) throw new Refused(refuse(bad.reason, bad.message));
 			const id = newId("objective");
 			await c.query(

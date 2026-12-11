@@ -14,7 +14,7 @@
 
 ## Decisions where the spec is silent
 
-- The metric registry is PR-15b's, [`packages/core/metrics`](../../core/metrics/registry.ts). `registerMetric` fills the `metric` table with a registry metric and its definition, and `recordReading` appends a `metric_reading` row for one, with the value the registry's `readMetric` computes for the venture as of the reading's time: it takes no value from its caller. Both refuse any other name as `unregistered_metric`. A reading's business is one of its entity's, which a foreign key on `business (id, entity)` holds for every writer.
+- The metric registry is PR-15b's, [`packages/core/metrics`](../../core/metrics/registry.ts). `registerMetric` fills the `metric` table with a registry metric and its definition through the registry's `syncRegistry`, a key result names only a metric the registry defines, and `recordReading` appends a `metric_reading` row for one, with the value the registry's `readMetric` computes for the venture as of the reading's time: it takes no value from its caller. Both refuse any other name as `unregistered_metric`. A reading's business is one of its entity's, which a foreign key on `business (id, entity)` holds for every writer.
 - The verdict reads each key result's latest reading at or before its own deadline. A reading older than `accountability.kr_data_max_age_days` decides nothing (`no_data`).
 - A ticket's owner is the venture's GM until triage. Due times count from filing, and from reopening for a reopened ticket.
 - `fixers` holds every role that ever held the ticket's claim, whichever update set it. A reopened ticket keeps them.

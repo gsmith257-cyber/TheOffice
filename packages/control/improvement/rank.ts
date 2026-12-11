@@ -5,14 +5,14 @@ import type { Alert, CheckName } from "../loop/watchdog.ts";
 
 export type Source = "adhoc_repeat" | "ladder_l2" | "watchdog_alert" | "rejected_result" | "incident" | "agent";
 
-// The metric each source's items move. control registers it by name with the item, until PR-15b's registry holds it;
-// an agent's item names a registered metric of its own.
-export const METRICS: Readonly<Record<Exclude<Source, "agent">, { name: string; description: string }>> = {
-	adhoc_repeat: { name: "adhoc_runs", description: "Runs of adhoc work, which no registered task type fits" },
-	ladder_l2: { name: "l3_run_share_bps", description: "The share of runs at L3, in basis points: the loop's main efficiency measure" },
-	watchdog_alert: { name: "watchdog_alerts", description: "Watchdog alerts raised, by the problem they report" },
-	rejected_result: { name: "rejected_results", description: "Results their acceptance rejected" },
-	incident: { name: "task_type_incidents", description: "Money and data incidents recorded against task types" },
+// The metric of PR-15b's registry (packages/core/metrics) that each source's items move, from its loop view; an agent's
+// item names a registered metric of its own.
+export const METRICS: Readonly<Record<Exclude<Source, "agent">, string>> = {
+	adhoc_repeat: "loop.adhoc_runs",
+	ladder_l2: "loop.l3_run_share_bps",
+	watchdog_alert: "loop.watchdog_alerts",
+	rejected_result: "loop.rejected_results",
+	incident: "loop.task_type_incidents",
 };
 
 // What recurs behind a watchdog alert: the leading segments of its key that name the problem without its occurrence
@@ -74,7 +74,7 @@ export function parseProposal(i: Record<string, unknown>): { ok: true; value: Pr
 	const text = (k: "problem" | "proposed_change") => (typeof i[k] === "string" && (i[k] as string).trim().length >= 1 && (i[k] as string).length <= 2000 ? (i[k] as string) : null);
 	const [problem, change] = [text("problem"), text("proposed_change")];
 	if (problem === null || change === null) return { ok: false, message: "problem and proposed_change are text of 1 to 2000 characters" };
-	if (typeof i.metric !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(i.metric)) return { ok: false, message: "metric names a registered metric" };
+	if (typeof i.metric !== "string" || i.metric.length > 64 || !/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(i.metric)) return { ok: false, message: "metric names a registered metric, as loop.rejected_results" };
 	const ev = i.evidence;
 	if (!Array.isArray(ev) || ev.length < 1 || ev.length > 20 || ev.some((e) => typeof e !== "string" || !ID.test(e)) || new Set(ev).size !== ev.length)
 		return { ok: false, message: "evidence lists 1 to 20 distinct task, run or event ids" };

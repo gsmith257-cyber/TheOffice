@@ -5,7 +5,7 @@
 import type pg from "pg";
 import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";
 import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
-import { METRICS, readMetric, readMetrics, type Reading, type Scope } from "../../core/metrics/registry.ts";
+import { readMetric, readMetrics, type Reading, type Scope, syncRegistry as syncMetrics } from "../../core/metrics/registry.ts";
 import { type CapitalFacts, type CapitalRefusal, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
 import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
 import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
@@ -295,12 +295,12 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	// G-44: the data dictionary fills the metric table, and a snapshot stores each registered metric's reading as of a
 	// time, which key results read at their deadlines.
 	async function syncRegistry(): Promise<void> {
-		for (const m of METRICS) await pool.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [m.name, m.definition]);
+		await syncMetrics(pool);
 	}
 	// One transaction, so a key result never reads half a snapshot.
 	function snapshot(x: { entity: LegalEntityId; business: BusinessId; at: string }): Promise<Reading[] | Refusal> {
 		return tx(async (c) => {
-			const readings = await readMetrics(c, x, x.at);
+			const readings = await readMetrics(c, x, x.at, "venture");
 			for (const r of readings) await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [r.metric, x.entity, x.business, r.value, x.at]);
 			return readings;
 		});

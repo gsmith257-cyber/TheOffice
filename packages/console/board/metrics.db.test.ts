@@ -51,15 +51,19 @@ before(async () => {
 });
 after(() => w.close());
 
-test("PR-15b Unit, G-44: the API and the console return the same value for every registered metric", async () => {
+test("PR-15b Unit, G-44: the API and the console return the same value for every registered venture metric, and no loop metric", async () => {
 	const api = await c.get(`/api/ventures/${biz}/metrics`);
 	assert.equal(api.status, 200);
 	const json = JSON.parse(api.html) as { metrics: { metric: string; value: number; as_of: string | null; source: string }[] };
 	const page = await c.get(`/ventures/${biz}`);
 	assert.equal(page.status, 200);
 	const shown = new Map([...page.html.matchAll(/<data value="(-?\d+)" data-metric="([a-z_.]+)">([^<]+)<\/data>/g)].map((m) => [m[2], { value: Number(m[1]), text: m[3] }]));
-	assert.deepEqual(json.metrics.map((m) => m.metric), METRICS.map((m) => m.name));
-	assert.deepEqual([...shown.keys()], METRICS.map((m) => m.name));
+	// The registry also holds the loop's metrics, which are the company's: a venture board and its API show none of them.
+	const venture = METRICS.filter((m) => m.view === "venture").map((m) => m.name);
+	assert.ok(METRICS.some((m) => m.view === "loop" && m.name.startsWith("loop.")), "the registry holds the loop's metrics");
+	assert.deepEqual(json.metrics.map((m) => m.metric), venture);
+	assert.deepEqual([...shown.keys()], venture);
+	assert.deepEqual([...json.metrics.map((m) => m.metric), ...shown.keys()].filter((n) => n?.startsWith("loop.")), []);
 	for (const m of json.metrics) assert.equal(shown.get(m.metric)!.value, m.value, m.metric);
 	// The fixture ledger's values, derived from the records above.
 	assert.deepEqual(Object.fromEntries(json.metrics.map((m) => [m.metric, m.value])), {

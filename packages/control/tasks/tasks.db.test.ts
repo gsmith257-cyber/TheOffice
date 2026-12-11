@@ -272,7 +272,7 @@ test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no in
 	assert.deepEqual(await state("gm.daily_review", w.a), { level: "L2", runs: 20, accepted: 19, held: false, level_runs: 0 });
 	assert.deepEqual((await events("task_type.promoted")).at(-1), { task_type: "gm.daily_review", business: w.a, from: "L1", to: "L2" });
 	const item = (await s.admin.query("select source, business, metric from improvement_item where source = 'ladder_l2'")).rows;
-	assert.deepEqual(item, [{ source: "ladder_l2", business: w.a, metric: "l3_run_share_bps" }]);
+	assert.deepEqual(item, [{ source: "ladder_l2", business: w.a, metric: "loop.l3_run_share_bps" }]);
 	// The L2 item's signal is what the agent has spent on the task type here, which code would save.
 	const l2 = (
 		await s.admin.query(
@@ -363,7 +363,7 @@ test("PR-15a: a rejected result, a person's rejection and an incident each file 
 	const got = await item(rejected);
 	assert.deepEqual(
 		got.map((r) => [r.source, r.metric, r.task_type]),
-		[["rejected_result", "rejected_results", "support.note"]],
+		[["rejected_result", "loop.rejected_results", "support.note"]],
 	);
 	assert.deepEqual(got[0].refs, [...before, ...runs].sort());
 	// Each rejected run's signal is what that run cost.
@@ -378,7 +378,7 @@ test("PR-15a: a rejected result, a person's rejection and an incident each file 
 	assert.deepEqual((await item(`rejected/support.signoff/${w.b}`)).map((r) => [r.source, r.refs, r.usage]), [["rejected_result", [o.task], 42]]);
 	// A money incident.
 	await tc.ladder({ task_type: "support.note", entity: w.entity, business: w.b }, { kind: "incident", class: "money", ref: "inc-note-b" }, null);
-	assert.deepEqual((await item(`incident/support.note/${w.b}`)).map((r) => [r.source, r.metric, r.refs]), [["incident", "task_type_incidents", ["inc-note-b"]]]);
+	assert.deepEqual((await item(`incident/support.note/${w.b}`)).map((r) => [r.source, r.metric, r.refs]), [["incident", "loop.task_type_incidents", ["inc-note-b"]]]);
 });
 
 test("registry load at control: task-types/ loads, and a developer task type without /pstack:poteto-mode does not", () => {

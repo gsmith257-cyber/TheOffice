@@ -115,6 +115,8 @@ test("G-44: only a metric of the registry is registered or read, and a name the 
 	await s.admin.query("insert into metric (name, description) values ('paying_customers', 'by name')");
 	assert.equal(reason(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", as_of: "2026-01-20T00:00:00.000Z" })), "unregistered_metric");
 	assert.equal((await s.admin.query("select count(*)::int as n from metric_reading where metric = 'paying_customers'")).rows[0].n, 0);
+	// Nor does a key result name it: propose takes the registry's names only.
+	assert.equal(reason(await d.propose(venture({ key_results: [kr({ metric: "paying_customers" })] }))), "unregistered_metric");
 	assert.equal((await s.admin.query("select description from metric where name = 'venture.orders'")).rows[0].description, metricNamed("venture.orders")!.definition);
 });
 

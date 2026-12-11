@@ -420,10 +420,17 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	assert.equal(await issue(), false);
 });
 
-test("G-44: the data dictionary fills the metric table, and a snapshot stores each registered metric's reading", async () => {
+test("G-44: the data dictionary fills the metric table, and a snapshot stores each registered venture metric's reading", async () => {
 	await v.syncRegistry();
 	await v.syncRegistry();
-	assert.deepEqual((await s.admin.query(`select name from metric order by name collate "C"`)).rows.map((r) => r.name), ["venture.contribution", "venture.net_revenue", "venture.orders", "venture.refund_rate_bps", "venture.refunded_orders"]);
+	// The loop view's metrics are in the table too, for improvement items; a venture's snapshot reads the venture view.
+	assert.deepEqual((await s.admin.query(`select name from metric order by name collate "C"`)).rows.map((r) => r.name), [
+		"loop.adhoc_runs",
+		"loop.l3_run_share_bps",
+		"loop.rejected_results",
+		"loop.task_type_incidents",
+		"loop.watchdog_alerts",
+		"venture.contribution", "venture.net_revenue", "venture.orders", "venture.refund_rate_bps", "venture.refunded_orders"]);
 	const biz = await venture("operating");
 	const con = await connector(biz);
 	for (let i = 0; i < 4; i++) await sale(con, biz, ago(5 - i), i === 0);

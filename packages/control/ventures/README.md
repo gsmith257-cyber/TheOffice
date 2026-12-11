@@ -12,7 +12,7 @@
 | `evaluate({ entity, business, at })` | G-42: cuts the windows, records the verdict in `venture_evaluation`, and moves an `operating` venture to `watch` on a `watch` verdict | a stale or missing payment feed records `data_incident` and moves nothing |
 | `authorizeRecovery({ entity, business, by, hypothesis, deadline, spend_ceiling_cents, exit_contribution_cents, exit_refund_rate_bps, at })` | the director's recovery experiment for a `watch` venture: the experiment, its loss cap as a treasury ceiling, its forecast with the exit thresholds as the pass rule, the `venture_recovery` record and the move to `turnaround` | as `move` for `recovery_authorized`, or `ceiling_refused` |
 | `ownerCapital({ entity, business, use, at })` | G-18's `mayProposeOwnerCapital` from the venture's records | each failed condition, such as `too_soon` at 59 days; and `no_downside_limit` and `no_concentration_limit` while the operating policy lacks the owner's values for them, and `limit_unchecked` while either is set, because no record yet gives the low-case loss or the committed-capital share they bound: so every proposal, until those records exist |
-| `syncRegistry()`, `snapshot({ entity, business, at })` | G-44: fills `metric` from the data dictionary, and stores each registered metric's reading for key results | |
+| `syncRegistry()`, `snapshot({ entity, business, at })` | G-44: fills `metric` from the data dictionary through the registry's `syncRegistry`, and stores the reading of each registered metric of the venture view for key results | |
 
 ## Guards and their records
 

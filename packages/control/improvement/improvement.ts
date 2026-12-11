@@ -7,7 +7,8 @@ import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import { TASK_ENTITY } from "../briefings/load.ts";
 import type { Alert } from "../loop/watchdog.ts";
-import { metricValue, type Reading } from "./metric.ts";
+import { syncRegistry } from "../../core/metrics/registry.ts";
+import { metricValue, type Reading, registered } from "./metric.ts";
 import { alertChange, alertKey, type Budget, builderTask, METRICS, type Proposal, rank, type Source } from "./rank.ts";
 
 export type Refusal = { ok: false; reason: string; message: string };
@@ -73,12 +74,9 @@ export async function file(c: pg.ClientBase, f: Filing): Promise<{ item: string;
 			return { item: open.id, filed: false };
 		}
 	}
-	let metric = f.metric;
-	if (f.source !== "agent") {
-		const m = METRICS[f.source];
-		await c.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [m.name, m.description]);
-		metric = m.name;
-	}
+	// The item's metric is the registry's, in the metric table through the registry's own writer.
+	const metric = f.source === "agent" ? (f.metric ?? "") : METRICS[f.source];
+	await syncRegistry(c, [metric]);
 	const id = newId("improvement_item");
 	await c.query(
 		`insert into improvement_item (id, metric, entity, business, task_type, source, problem, evidence, proposed_change, adhoc_key, filed_at, source_key, proposed_by, run)
@@ -125,7 +123,8 @@ export const runsUsage = async (c: pg.ClientBase, entity: string, ids: readonly 
 // An agent's propose_improvement, in the tool call's transaction. Every evidence id names a task, run or event of the
 // run's entity, and the item's usage is what the cited runs, and the runs of the cited tasks, cost.
 export async function propose(c: pg.ClientBase, run: { id: string; role: string; task: string; entity: string }, p: Proposal, at: string): Promise<{ ok: true; value: { item: string } } | Refusal> {
-	if (!(await c.query("select from metric where name = $1", [p.metric])).rowCount) return refuse("unregistered_metric", `no registered metric ${p.metric}`);
+	// A metric of the registry, so the item can close on its value: a row of the metric table alone has no query.
+	if (!registered(p.metric)) return refuse("unregistered_metric", `no registered metric ${p.metric}`);
 	const found = new Set(
 		(
 			await c.query(
@@ -201,8 +200,9 @@ export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPoli
 		});
 	}
 
-	// An assigned item closes with the pull request that made its change, once it merged, and its metric's value as of the
-	// assignment and as of a time since the merge, both read through metricValue.
+	// An assigned item closes with the pull request that made its change, once it merged, and its metric's value over two
+	// ranges of the same length, both read through metricValue: after, from the merge to the close; before, the same
+	// length up to the assignment.
 	async function close(x: { entity: string; item: string; pull_request: unknown; merged_at: string; by: string; at: string }): Promise<{ ok: true; value: { before: Reading; after: Reading } } | Refusal> {
 		if (typeof x.pull_request !== "string" || !x.pull_request.trim() || x.pull_request.length > 200) return refuse("no_pull_request", "an item closes only with the pull request that made its change");
 		if (!(Date.parse(x.merged_at) <= Date.parse(x.at))) return refuse("not_merged", "an item closes only after its pull request merged");
@@ -220,12 +220,13 @@ export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPoli
 			if (Date.parse(x.merged_at) < Date.parse(iso(i.assigned_at))) return refuse("not_merged", "the pull request merged before the item was assigned");
 			if (!(await c.query("select from role where id = $1", [x.by])).rowCount) return refuse("unknown_role", `no role ${x.by}`);
 			const scope = { metric: i.metric as string, entity: x.entity, business: i.business as string | null };
-			const before = await metricValue(c, { ...scope, at: iso(i.assigned_at) });
-			if (!before) return refuse("no_before_value", `${scope.metric} has no reading as of the assignment`);
-			// The after value is a reading since the merge, and a later one than the before value.
-			const after = await metricValue(c, { ...scope, at: x.at });
-			if (!after || Date.parse(after.as_of) < Date.parse(x.merged_at) || Date.parse(after.as_of) <= Date.parse(before.as_of))
-				return refuse("no_after_value", `${scope.metric} has no reading since the pull request merged and after the one as of the assignment`);
+			// An item 0023 filed before the registry may name a metric with no definition, and so no value to read.
+			if (!registered(scope.metric)) return refuse("unregistered_metric", `${scope.metric} is not a metric of the registry, so it has no value to read`);
+			const span = Date.parse(x.at) - Date.parse(x.merged_at);
+			if (span <= 0) return refuse("no_after_value", `${scope.metric} has no time since the pull request merged to read its after value over`);
+			const assigned = Date.parse(iso(i.assigned_at));
+			const before = await metricValue(c, { ...scope, from: iso(assigned - span), to: iso(assigned) });
+			const after = await metricValue(c, { ...scope, from: iso(x.merged_at), to: iso(x.at) });
 			await c.query(
 				`insert into improvement_close (item, entity, pull_request, merged_at, metric, before_value, before_as_of, after_value, after_as_of, closed_by, closed_at)
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
