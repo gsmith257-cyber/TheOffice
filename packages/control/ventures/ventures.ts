@@ -1,0 +1,310 @@
+// control's side of the venture lifecycle (build plan PR-15b), as office_control: gates G-42, G-43 and G-44, and G-18's
+// owner-capital predicate. Every guard reads a record, never an agent's claim. Each move commits with its
+// venture_transition row and its venture.transitioned event in one transaction (G-70), and migration 0033's trigger
+// refuses a state change without them.
+import type pg from "pg";
+import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";
+import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import { METRICS, readMetric, readMetrics, type Reading, type Scope } from "../../core/metrics/registry.ts";
+import { type CapitalFacts, type CapitalRefusal, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
+import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
+import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
+import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
+import { archive } from "../research/research.ts";
+import { within } from "../treasury/treasury.ts";
+
+export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" };
+class Refused extends Error {
+	readonly refusal: Refusal;
+	constructor(reason: Refusal["reason"]) {
+		super(reason);
+		this.refusal = { ok: false, reason };
+	}
+}
+
+// The records the repository does not hold yet, each one function the combine wires to its record: PR-12g's
+// subscription register for live subscriptions, and whichever entries record launch tests, campaigns, wind-down
+// notice receipts and unrelated paying customers. Null means no record, which refuses as `record_missing`.
+export type VentureSources = {
+	// How many of checkout, fulfillment, support and refund are untested.
+	launchUntested(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
+	liveCheckouts(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
+	liveCampaigns(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
+	liveSubscriptions(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
+	customersWithoutNotice(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
+	payingCustomers(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
+};
+const none = async () => null;
+export const NO_RECORDS: VentureSources = { launchUntested: none, liveCheckouts: none, liveCampaigns: none, liveSubscriptions: none, customersWithoutNotice: none, payingCustomers: none };
+
+const iso = (d: Date | string) => new Date(d).toISOString();
+const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
+const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'ambiguous')";
+
+export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources> }) {
+	const { pool, policy } = cfg;
+	const sources: VentureSources = { ...NO_RECORDS, ...cfg.sources };
+
+	async function tx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T | Refusal> {
+		const c = await pool.connect();
+		try {
+			await c.query("begin");
+			const v = await body(c);
+			await c.query("commit");
+			return v;
+		} catch (e) {
+			await c.query("rollback").catch(() => {});
+			if (e instanceof Refused) return e.refusal;
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
+	const count = async (c: pg.ClientBase, sql: string, params: unknown[]) => Number((await c.query(sql, params)).rows[0].n);
+
+	async function venture(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<VentureState> {
+		const b = (await c.query("select state from business where id = $1 and entity = $2 and not research for update", [business, entity])).rows[0];
+		if (!b) throw new Refused("unknown_business");
+		return b.state;
+	}
+	// A role's titles for a move on this venture. A business role acts only for its own venture. The venture's director
+	// is the director whose staffing pool holds it, by the pool query tasks.ts's supervisorOf runs, and the CEO stands in
+	// only while the venture is in the CEO pool (docs/spec/04-authority.md).
+	async function titles(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId, role: RoleId): Promise<Title[]> {
+		const r = (
+			await c.query(
+				"select r.name, r.business, b.entity, (select a.pool from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool is not null limit 1) as director from role r left join business b on b.id = r.business where r.id = $1",
+				[role, business],
+			)
+		).rows[0];
+		if (!r || (r.business && (r.entity !== entity || r.business !== business))) throw new Refused("unknown_role");
+		if (r.name === "director") return r.director === role ? ["director"] : [];
+		return r.name === "ceo" && r.director === null ? ["ceo", "director"] : [r.name];
+	}
+	const held = async (c: pg.ClientBase, entity: LegalEntityId, business: BusinessId) =>
+		(await c.query("select from hold where released_at is null and (scope = 'portfolio' or (scope = 'entity' and scope_ref = $1) or (scope = 'business' and scope_ref = $2))", [entity, business])).rowCount! > 0;
+
+	async function record(c: pg.ClientBase, x: { entity: LegalEntityId; business: BusinessId; from: VentureState; event: VentureEvent; to: VentureState; by: RoleId | null; verifiedBy?: RoleId; evaluatedAt?: string; request?: ActionRequestId; recovery?: string; at: string }) {
+		await c.query(
+			"insert into venture_transition (business, from_state, event, to_state, decided_by, verified_by, evaluated_at, request, recovery, at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+			[x.business, x.from, x.event, x.to, x.by, x.verifiedBy ?? null, x.evaluatedAt ?? null, x.request ?? null, x.recovery ?? null, x.at],
+		);
+		await c.query("update business set state = $2 where id = $1", [x.business, x.to]);
+		await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, null)", [
+			newId("event"),
+			"venture.transitioned",
+			x.entity,
+			x.business,
+			{ business: x.business, from: x.from, event: x.event, to: x.to, by: x.by, verified_by: x.verifiedBy ?? null, evaluated_at: x.evaluatedAt ?? null, request: x.request ?? null, recovery: x.recovery ?? null },
+			x.by,
+		]);
+	}
+
+	// The windows since a time, each counted from the registry's metrics, and its S1 tickets as operational misses.
+	async function windowsSince(c: pg.ClientBase, scope: Scope, from: string, at: string): Promise<Window[]> {
+		const orders = (await c.query("select occurred_at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at >= $2 and occurred_at < $3", [scope.business, from, at])).rows.map((r) => iso(r.occurred_at));
+		const out: Window[] = [];
+		for (const b of cutWindows(orders, from, at, policy.window)) {
+			const [o, r, k] = await Promise.all(["venture.orders", "venture.refunded_orders", "venture.contribution"].map((m) => readMetric(c, m, scope, b.start, b.end)));
+			const misses = await count(c, "select count(*) as n from ticket where business = $1 and severity = 'S1' and filed_at >= $2 and filed_at < $3", [scope.business, b.start, b.end]);
+			out.push({ ...b, orders: o!.value, refunded_orders: r!.value, contribution_cents: k!.value, misses });
+		}
+		return out;
+	}
+	// When the venture last entered a state; for operating with no recorded move, its first sale.
+	async function since(c: pg.ClientBase, business: BusinessId, state: VentureState): Promise<string | null> {
+		const t = (await c.query("select max(at) as at from venture_transition where business = $1 and to_state = $2", [business, state])).rows[0].at;
+		if (t) return iso(t);
+		if (state !== "operating") return null;
+		const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded'", [business])).rows[0].at;
+		return first ? iso(first) : null;
+	}
+	const openSuspense = (c: pg.ClientBase, entity: LegalEntityId) =>
+		count(c, "select count(*) as n from event o where o.entity = $1 and o.type = 'suspense.opened' and not exists (select from event x where x.entity = $1 and x.type = 'suspense.cleared' and x.payload ->> 'item' = o.payload ->> 'item')", [entity]);
+
+	async function closeRecords(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<CloseRecords> {
+		const policyDays = (await c.query("select (document -> 'holdbacks' ->> 'dispute_days')::integer as days from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.days;
+		const lastSale = (await c.query("select max(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded'", [business])).rows[0].at;
+		return {
+			live_checkouts: await sources.liveCheckouts(c, business),
+			live_campaigns: await sources.liveCampaigns(c, business),
+			live_subscriptions: await sources.liveSubscriptions(c, business),
+			customers_without_notice: await sources.customersWithoutNotice(c, business),
+			last_sale_at: lastSale ? iso(lastSale) : null,
+			// G-14 keeps the policy's dispute_days at least the processor manifest's window.
+			dispute_days: policyDays ?? Number.POSITIVE_INFINITY,
+			open_holdbacks: await count(c, "select count(*) as n from holdback h join obligation o on o.id = h.obligation join processor_event s on s.connector = h.connector and s.id = h.sale where s.business = $1 and o.closed_at is null", [business]),
+			open_refunds: await count(c, `select count(*) as n from action_request q join task k on k.id = q.task where k.business = $1 and q.action ->> 'kind' = 'refund' and q.state in ${OPEN_REQUEST}`, [business]),
+			open_suspense: await openSuspense(c, entity),
+			live_connectors: await count(c, "select count(*) as n from connector where business = $1 and state <> 'revoked'", [business]),
+		};
+	}
+
+	// Each guard of a row, computed from records. watch_evaluation and recovery pass only through evaluate() and
+	// authorizeRecovery(), which make the record first; move() cannot.
+	async function guard(c: pg.ClientBase, g: Guard, x: { entity: LegalEntityId; business: BusinessId; request?: ActionRequestId; at: string }): Promise<MoveRefusal | null> {
+		const scope = { entity: x.entity, business: x.business };
+		switch (g) {
+			case "first_paid_order":
+				return (await readMetric(c, "venture.orders", scope, "-infinity", x.at)).value > 0 ? null : "no_paid_order";
+			case "launch_tested": {
+				const n = await sources.launchUntested(c, x.business);
+				return n === null ? "record_missing" : n > 0 ? "launch_untested" : null;
+			}
+			case "wind_down_approved":
+				return x.request && (await c.query(`select from action_request q join task k on k.id = q.task where q.id = $1 and k.business = $2 and q.action ->> 'kind' = 'venture.wind_down' and q.state in ${LIVE_REQUEST}`, [x.request, x.business])).rowCount ? null : "no_wind_down";
+			case "watch_evaluation":
+				return "no_watch_evaluation";
+			case "recovery":
+				return "no_recovery";
+			case "in_band": {
+				const watched = await since(c, x.business, "watch");
+				const first = watched ? (await windowsSince(c, scope, watched, x.at)).find((w) => w.closed && w.orders >= policy.window.min_orders) : undefined;
+				return first && inBand(first, policy) ? null : "out_of_band";
+			}
+			case "exit_met": {
+				const r = (await c.query("select authorized_at, deadline, exit_contribution_cents, exit_refund_rate_bps from venture_recovery where business = $1 order by authorized_at desc limit 1", [x.business])).rows[0];
+				if (!r || Date.parse(x.at) > Date.parse(r.deadline)) return "exit_not_met";
+				const [k, rate] = await Promise.all(["venture.contribution", "venture.refund_rate_bps"].map((m) => readMetric(c, m, scope, iso(r.authorized_at), x.at)));
+				return k!.value >= Number(r.exit_contribution_cents) && rate!.value <= r.exit_refund_rate_bps ? null : "exit_not_met";
+			}
+			case "closed_commercially":
+			case "closed_financially":
+				return closeProblems(g === "closed_commercially" ? "commercially_closed" : "financially_closed", await closeRecords(c, x.entity, x.business), x.at)[0] ?? null;
+		}
+	}
+
+	async function decideAndRecord(c: pg.ClientBase, x: { entity: LegalEntityId; business: BusinessId; event: VentureEvent; by: RoleId | null; verifiedBy?: RoleId; actors: Signed; given?: Partial<Record<Guard, null>>; request?: ActionRequestId; evaluatedAt?: string; recovery?: string; at: string }) {
+		const from = await venture(c, x.entity, x.business);
+		const row = rowOf(from, x.event);
+		const guards: Partial<Record<Guard, MoveRefusal | null>> = { ...x.given };
+		for (const g of row?.guards ?? []) if (!(g in guards)) guards[g] = await guard(c, g, x);
+		const d = decide(from, x.event, { ...x.actors, held: await held(c, x.entity, x.business), guards });
+		if (!d.ok) throw new Refused(d.reason);
+		await record(c, { ...x, from, to: d.to });
+		return { ok: true as const, from, to: d.to };
+	}
+
+	// A role's move. `by` decides, and `verifiedBy` verifies where the row names a verifier: the venture's director for
+	// the GM's launched and commercially_closed, and the other of the Controller and Compliance for financially_closed.
+	function move(x: { entity: LegalEntityId; business: BusinessId; event: VentureEvent; by: RoleId; verifiedBy?: RoleId; request?: ActionRequestId; at: string }) {
+		return tx(async (c) => {
+			const by = await titles(c, x.entity, x.business, x.by);
+			const actors: Signed = x.verifiedBy ? { by, verifiedBy: await titles(c, x.entity, x.business, x.verifiedBy) } : { by };
+			return decideAndRecord(c, { ...x, actors });
+		});
+	}
+
+	// G-42: evaluate the automatic trigger from the records, record the verdict, and move an operating venture to watch
+	// on a watch verdict. A stale or missing payment feed records a data incident and moves nothing.
+	function evaluate(x: { entity: LegalEntityId; business: BusinessId; at: string }): Promise<{ ok: true; verdict: Verdict; moved: boolean } | Refusal> {
+		return tx(async (c) => {
+			const state = await venture(c, x.entity, x.business);
+			const sync = (await c.query("select max(recorded_at) as at from cycle_run where entity = $1 and loop = 'processor.backfill' and state = 'completed' and recorded_at <= $2", [x.entity, x.at])).rows[0].at;
+			const feed = parseFeed(sync ? iso(sync) : null, x.at, policy.payment_feed_max_age_hours);
+			const from = state === "operating" ? await since(c, x.business, "operating") : null;
+			const windows = from && feed.kind === "fresh" ? await windowsSince(c, x, from, x.at) : [];
+			const verdict = state === "operating" ? evaluateVentureTriggers(windows, feed, policy) : ({ verdict: "none", reason: null } as const);
+			await c.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, feed_as_of, windows) values ($1, $2, $3, $4, $5, $6)", [
+				x.business,
+				x.at,
+				verdict.verdict,
+				verdict.reason,
+				feed.kind === "missing" ? null : feed.as_of,
+				JSON.stringify(windows),
+			]);
+			if (verdict.verdict !== "watch") return { ok: true as const, verdict, moved: false };
+			// A refused move, such as under a hold, keeps the venture where it is and the verdict recorded.
+			await c.query("savepoint watch");
+			try {
+				await decideAndRecord(c, { ...x, event: "watch_triggered", by: null, actors: { by: ["control"] }, given: { watch_evaluation: null }, evaluatedAt: x.at });
+				return { ok: true as const, verdict, moved: true };
+			} catch (e) {
+				if (!(e instanceof Refused)) throw e;
+				await c.query("rollback to savepoint watch");
+				return { ok: true as const, verdict, moved: false };
+			}
+		});
+	}
+
+	// A watch venture's recovery experiment, authorized by its director: the experiment, its loss cap as a treasury
+	// ceiling, its forecast with the exit thresholds as the pass rule (G-41), the recovery record, and the move to
+	// turnaround, in one transaction. It has no error rates: research's power designs cover acquisition only.
+	function authorizeRecovery(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; hypothesis: string; deadline: string; spend_ceiling_cents: number; exit_contribution_cents: number; exit_refund_rate_bps: number; at: string }) {
+		return tx(async (c) => {
+			const actors = { by: await titles(c, x.entity, x.business, x.by) };
+			const state = await venture(c, x.entity, x.business);
+			const pre = decide(state, "recovery_authorized", { ...actors, held: await held(c, x.entity, x.business), guards: { recovery: null } });
+			if (!pre.ok) throw new Refused(pre.reason);
+			const experiment = newId("experiment");
+			await c.query("insert into experiment (id, business, hypothesis) values ($1, $2, $3)", [experiment, x.business, x.hypothesis]);
+			await c.query(
+				"insert into venture_recovery (experiment, business, authorized_by, authorized_at, deadline, spend_ceiling_cents, exit_contribution_cents, exit_refund_rate_bps) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+				[experiment, x.business, x.by, x.at, x.deadline, x.spend_ceiling_cents, x.exit_contribution_cents, x.exit_refund_rate_bps],
+			);
+			const set = await within(c, x.entity, x.by).post({
+				type: "ceiling.set",
+				id: `${experiment}/loss_cap` as EventKey,
+				ceiling: newId("ceiling") as unknown as CeilingKey,
+				limit: x.spend_ceiling_cents,
+				at: x.at as never,
+				links: { business: x.business, kind: "experiment_loss", experiment },
+			});
+			if (set.outcome.kind !== "applied") throw new Refused("ceiling_refused");
+			const policyVersion = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [x.entity])).rows[0]?.id;
+			await archive(
+				c,
+				{ entity: x.entity, policyVersion, role: x.by },
+				experiment,
+				"experiment",
+				{
+					hypothesis: x.hypothesis,
+					pass_rule: `contribution at least ${x.exit_contribution_cents} cents and refund rate at most ${x.exit_refund_rate_bps} bps from authorization to the deadline`,
+					deadline: x.deadline,
+					spend_ceiling_cents: x.spend_ceiling_cents,
+				},
+				x.at as Instant,
+			);
+			await decideAndRecord(c, { ...x, event: "recovery_authorized", actors, given: { recovery: null }, recovery: experiment });
+			return { ok: true as const, experiment };
+		});
+	}
+
+	// G-18: whether the CEO may propose more owner cash for this venture, from its records.
+	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; use: CapitalFacts["use"]; at: string }): Promise<{ ok: true } | { ok: false; reasons: CapitalRefusal[] } | Refusal> {
+		return tx(async (c) => {
+			await venture(c, x.entity, x.business);
+			const scope = { entity: x.entity, business: x.business };
+			const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at <= $2", [x.business, x.at])).rows[0].at;
+			return mayProposeOwnerCapital(
+				{
+					paying_customers: await sources.payingCustomers(c, x.business),
+					first_order_at: first ? iso(first) : null,
+					orders: (await readMetric(c, "venture.orders", scope, "-infinity", x.at)).value,
+					contribution_cents: (await readMetric(c, "venture.contribution", scope, "-infinity", x.at)).value,
+					open_suspense: await openSuspense(c, x.entity),
+					open_issues: await count(c, "select count(*) as n from compliance_case where business = $1 and state <> 'decided'", [x.business]),
+					use: x.use,
+				},
+				policy.owner_capital,
+				x.at,
+			);
+		});
+	}
+
+	// G-44: the data dictionary fills the metric table, and a snapshot stores each registered metric's reading as of a
+	// time, which key results read at their deadlines.
+	async function syncRegistry(): Promise<void> {
+		for (const m of METRICS) await pool.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [m.name, m.definition]);
+	}
+	// One transaction, so a key result never reads half a snapshot.
+	function snapshot(x: { entity: LegalEntityId; business: BusinessId; at: string }): Promise<Reading[] | Refusal> {
+		return tx(async (c) => {
+			const readings = await readMetrics(c, x, x.at);
+			for (const r of readings) await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [r.metric, x.entity, x.business, r.value, x.at]);
+			return readings;
+		});
+	}
+
+	return { move, evaluate, authorizeRecovery, ownerCapital, syncRegistry, snapshot };
+}

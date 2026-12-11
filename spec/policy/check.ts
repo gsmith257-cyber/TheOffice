@@ -85,6 +85,13 @@ if (JSON.stringify(Object.keys(teamSplit).sort()) !== JSON.stringify(Object.keys
 positive("research_team.simulation.runs", team.simulation?.runs);
 positive("research_team.simulation.cpu_seconds_max", team.simulation?.cpu_seconds_max);
 bps("research_team.simulation.min_signal_chance_bps", team.simulation?.min_signal_chance_bps);
+const ven = p.ventures ?? {};
+for (const k of ["payment_feed_max_age_hours", "watch_after_windows", "refund_trigger_min_orders"]) positive(`ventures.${k}`, ven[k]);
+for (const k of ["min_days", "max_days", "min_orders"]) positive(`ventures.window.${k}`, ven.window?.[k]);
+if (ven.window?.min_days > ven.window?.max_days) errors.push("ventures.window.min_days must not exceed ventures.window.max_days");
+bps("ventures.refund_rate_max_bps", ven.refund_rate_max_bps);
+if (!Number.isSafeInteger(ven.contribution_target_cents)) errors.push("ventures.contribution_target_cents must be an integer");
+for (const k of ["min_customers", "min_days", "min_orders"]) positive(`ventures.owner_capital.${k}`, ven.owner_capital?.[k]);
 const order = ["P0", "P1", "P2", "P3"].map((pr) => acc.unclaimed_minutes?.[pr]);
 if (order.some((v, i) => i > 0 && v < order[i - 1])) errors.push("accountability.unclaimed_minutes must not shrink from P0 to P3");
 

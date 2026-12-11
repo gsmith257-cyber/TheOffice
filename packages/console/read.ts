@@ -11,7 +11,7 @@ import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 import { staffingView } from "./staffing.ts";
 import { taskTypeRows } from "./tasktypes.ts";
-import { type BoardPolicy, boardOf, portfolioRows } from "./board/board.ts";
+import { type BoardPolicy, boardOf, portfolioRows, ventureMetrics } from "./board/board.ts";
 import { officeFeed } from "./office/read.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
@@ -230,6 +230,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		staffing: (now: Instant) => staffingView(pool, entity, now),
 		ventures: (at: Instant, policy: BoardPolicy) => portfolioRows(pool, entity, at, policy),
 		board: (business: string, at: Instant, policy: BoardPolicy, tz: string) => boardOf(pool, entity, business, at, policy, tz),
+		metrics: (business: string, at: Instant) => ventureMetrics(pool, entity, business, at),
 		office,
 	};
 }

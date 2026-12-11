@@ -1,0 +1,579 @@
+{
+	"policy": {
+		"payment_feed_max_age_hours": 24,
+		"window": {
+			"min_days": 30,
+			"max_days": 90,
+			"min_orders": 30
+		},
+		"watch_after_windows": 2,
+		"refund_trigger_min_orders": 10,
+		"refund_rate_max_bps": 1000,
+		"contribution_target_cents": 0,
+		"owner_capital": {
+			"min_customers": 5,
+			"min_days": 60,
+			"min_orders": 30
+		}
+	},
+	"scenarios": [
+		{
+			"scenario": "a 30-hour-old feed with a low window",
+			"source": "G-42: a 30-hour-old feed with a low window gives data_incident and no transition",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 40,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					},
+					{
+						"start": "2026-01-31T00:00:00.000Z",
+						"end": "2026-03-02T00:00:00.000Z",
+						"closed": true,
+						"orders": 35,
+						"refunded_orders": 0,
+						"contribution_cents": -1,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-18T18:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "data_incident",
+				"reason": "stale_feed"
+			}
+		},
+		{
+			"scenario": "no feed at all",
+			"source": "10: a stale or missing payment feed is a data incident",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 40,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					},
+					{
+						"start": "2026-01-31T00:00:00.000Z",
+						"end": "2026-03-02T00:00:00.000Z",
+						"closed": true,
+						"orders": 35,
+						"refunded_orders": 0,
+						"contribution_cents": -1,
+						"misses": 0
+					}
+				],
+				"last_sync": null,
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "data_incident",
+				"reason": "missing_feed"
+			}
+		},
+		{
+			"scenario": "a feed exactly the maximum age old",
+			"source": "policy: payment_feed_max_age_hours; at the maximum the feed is still fresh",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 40,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					},
+					{
+						"start": "2026-01-31T00:00:00.000Z",
+						"end": "2026-03-02T00:00:00.000Z",
+						"closed": true,
+						"orders": 35,
+						"refunded_orders": 0,
+						"contribution_cents": -1,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T00:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "watch",
+				"reason": "contribution"
+			}
+		},
+		{
+			"scenario": "two sampled windows below target",
+			"source": "10: two consecutive sufficiently sampled windows below target",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 40,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					},
+					{
+						"start": "2026-01-31T00:00:00.000Z",
+						"end": "2026-03-02T00:00:00.000Z",
+						"closed": true,
+						"orders": 35,
+						"refunded_orders": 0,
+						"contribution_cents": -1,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "watch",
+				"reason": "contribution"
+			}
+		},
+		{
+			"scenario": "one sampled window below target",
+			"source": "10: the trigger needs two consecutive windows",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 40,
+						"refunded_orders": 0,
+						"contribution_cents": 9000,
+						"misses": 0
+					},
+					{
+						"start": "2026-01-31T00:00:00.000Z",
+						"end": "2026-03-02T00:00:00.000Z",
+						"closed": true,
+						"orders": 35,
+						"refunded_orders": 0,
+						"contribution_cents": -1,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "none",
+				"reason": null
+			}
+		},
+		{
+			"scenario": "a window at the target",
+			"source": "03: below the contribution target; at it is inside the band",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 40,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					},
+					{
+						"start": "2026-01-31T00:00:00.000Z",
+						"end": "2026-03-02T00:00:00.000Z",
+						"closed": true,
+						"orders": 35,
+						"refunded_orders": 0,
+						"contribution_cents": 0,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "none",
+				"reason": null
+			}
+		},
+		{
+			"scenario": "a low unsampled window before a low sampled one",
+			"source": "10: a low-volume window never triggers watch on contribution alone",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-04-01T00:00:00.000Z",
+						"closed": true,
+						"orders": 29,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					},
+					{
+						"start": "2026-04-01T00:00:00.000Z",
+						"end": "2026-05-01T00:00:00.000Z",
+						"closed": true,
+						"orders": 30,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "none",
+				"reason": null
+			}
+		},
+		{
+			"scenario": "90 days with 29 orders",
+			"source": "10: a window that reaches 90 days with fewer than 30 orders goes to the GM's review as low volume",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-04-01T00:00:00.000Z",
+						"closed": true,
+						"orders": 29,
+						"refunded_orders": 0,
+						"contribution_cents": -5000,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "low_volume",
+				"reason": "unsampled_window"
+			}
+		},
+		{
+			"scenario": "a refund rate above its threshold at 10 orders",
+			"source": "10: a refund-rate trigger needs at least 10 orders in the window",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-04-01T00:00:00.000Z",
+						"closed": true,
+						"orders": 10,
+						"refunded_orders": 2,
+						"contribution_cents": 500,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "watch",
+				"reason": "refund_rate"
+			}
+		},
+		{
+			"scenario": "a high refund rate at 9 orders",
+			"source": "10: fewer than 10 orders never trigger on refunds",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-04-01T00:00:00.000Z",
+						"closed": true,
+						"orders": 9,
+						"refunded_orders": 5,
+						"contribution_cents": 500,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "low_volume",
+				"reason": "unsampled_window"
+			}
+		},
+		{
+			"scenario": "a refund rate exactly at its threshold",
+			"source": "03: a refund rate above its threshold",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 30,
+						"refunded_orders": 3,
+						"contribution_cents": 500,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "none",
+				"reason": null
+			}
+		},
+		{
+			"scenario": "an undelivered order in the open window",
+			"source": "10: an operational miss triggers watch at once",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-31T00:00:00.000Z",
+						"closed": true,
+						"orders": 40,
+						"refunded_orders": 0,
+						"contribution_cents": 9000,
+						"misses": 0
+					},
+					{
+						"start": "2026-01-31T00:00:00.000Z",
+						"end": "2026-02-10T00:00:00.000Z",
+						"closed": false,
+						"orders": 3,
+						"refunded_orders": 0,
+						"contribution_cents": 100,
+						"misses": 1
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "watch",
+				"reason": "operational_miss"
+			}
+		},
+		{
+			"scenario": "an operational miss behind a stale feed",
+			"source": "10: the GM checks freshness before any trigger is evaluated",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-11T00:00:00.000Z",
+						"closed": false,
+						"orders": 3,
+						"refunded_orders": 0,
+						"contribution_cents": 100,
+						"misses": 1
+					}
+				],
+				"last_sync": "2026-07-18T18:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "data_incident",
+				"reason": "stale_feed"
+			}
+		},
+		{
+			"scenario": "no closed window yet",
+			"source": "10: nothing to judge until a window closes",
+			"evaluate": {
+				"windows": [
+					{
+						"start": "2026-01-01T00:00:00.000Z",
+						"end": "2026-01-13T00:00:00.000Z",
+						"closed": false,
+						"orders": 4,
+						"refunded_orders": 0,
+						"contribution_cents": -900,
+						"misses": 0
+					}
+				],
+				"last_sync": "2026-07-19T22:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": {
+				"verdict": "none",
+				"reason": null
+			}
+		},
+		{
+			"scenario": "30 orders in the first 10 days",
+			"source": "10: a window is at least 30 days",
+			"cut": {
+				"orders": [
+					"2026-01-01T00:00:00.000Z",
+					"2026-01-01T08:00:00.000Z",
+					"2026-01-01T16:00:00.000Z",
+					"2026-01-02T00:00:00.000Z",
+					"2026-01-02T08:00:00.000Z",
+					"2026-01-02T16:00:00.000Z",
+					"2026-01-03T00:00:00.000Z",
+					"2026-01-03T08:00:00.000Z",
+					"2026-01-03T16:00:00.000Z",
+					"2026-01-04T00:00:00.000Z",
+					"2026-01-04T08:00:00.000Z",
+					"2026-01-04T16:00:00.000Z",
+					"2026-01-05T00:00:00.000Z",
+					"2026-01-05T08:00:00.000Z",
+					"2026-01-05T16:00:00.000Z",
+					"2026-01-06T00:00:00.000Z",
+					"2026-01-06T08:00:00.000Z",
+					"2026-01-06T16:00:00.000Z",
+					"2026-01-07T00:00:00.000Z",
+					"2026-01-07T08:00:00.000Z",
+					"2026-01-07T16:00:00.000Z",
+					"2026-01-08T00:00:00.000Z",
+					"2026-01-08T08:00:00.000Z",
+					"2026-01-08T16:00:00.000Z",
+					"2026-01-09T00:00:00.000Z",
+					"2026-01-09T08:00:00.000Z",
+					"2026-01-09T16:00:00.000Z",
+					"2026-01-10T00:00:00.000Z",
+					"2026-01-10T08:00:00.000Z",
+					"2026-01-10T16:00:00.000Z"
+				],
+				"from": "2026-01-01T00:00:00.000Z",
+				"now": "2026-02-10T00:00:00.000Z"
+			},
+			"result": [
+				{
+					"start": "2026-01-01T00:00:00.000Z",
+					"end": "2026-01-31T00:00:00.000Z",
+					"closed": true
+				},
+				{
+					"start": "2026-01-31T00:00:00.000Z",
+					"end": "2026-02-10T00:00:00.000Z",
+					"closed": false
+				}
+			]
+		},
+		{
+			"scenario": "the 30th order on day 45",
+			"source": "10: a window extends past 30 days until it reaches 30 orders",
+			"cut": {
+				"orders": [
+					"2026-01-02T12:00:00.000Z",
+					"2026-01-04T00:00:00.000Z",
+					"2026-01-05T12:00:00.000Z",
+					"2026-01-07T00:00:00.000Z",
+					"2026-01-08T12:00:00.000Z",
+					"2026-01-10T00:00:00.000Z",
+					"2026-01-11T12:00:00.000Z",
+					"2026-01-13T00:00:00.000Z",
+					"2026-01-14T12:00:00.000Z",
+					"2026-01-16T00:00:00.000Z",
+					"2026-01-17T12:00:00.000Z",
+					"2026-01-19T00:00:00.000Z",
+					"2026-01-20T12:00:00.000Z",
+					"2026-01-22T00:00:00.000Z",
+					"2026-01-23T12:00:00.000Z",
+					"2026-01-25T00:00:00.000Z",
+					"2026-01-26T12:00:00.000Z",
+					"2026-01-28T00:00:00.000Z",
+					"2026-01-29T12:00:00.000Z",
+					"2026-01-31T00:00:00.000Z",
+					"2026-02-01T12:00:00.000Z",
+					"2026-02-03T00:00:00.000Z",
+					"2026-02-04T12:00:00.000Z",
+					"2026-02-06T00:00:00.000Z",
+					"2026-02-07T12:00:00.000Z",
+					"2026-02-09T00:00:00.000Z",
+					"2026-02-10T12:00:00.000Z",
+					"2026-02-12T00:00:00.000Z",
+					"2026-02-13T12:00:00.000Z",
+					"2026-02-15T00:00:00.000Z"
+				],
+				"from": "2026-01-01T00:00:00.000Z",
+				"now": "2026-02-20T00:00:00.000Z"
+			},
+			"result": [
+				{
+					"start": "2026-01-01T00:00:00.000Z",
+					"end": "2026-02-15T00:00:00.001Z",
+					"closed": true
+				},
+				{
+					"start": "2026-02-15T00:00:00.001Z",
+					"end": "2026-02-20T00:00:00.000Z",
+					"closed": false
+				}
+			]
+		},
+		{
+			"scenario": "12 orders in 100 days",
+			"source": "10: a window extends up to 90 days",
+			"cut": {
+				"orders": [
+					"2026-01-01T00:00:00.000Z",
+					"2026-01-09T00:00:00.000Z",
+					"2026-01-17T00:00:00.000Z",
+					"2026-01-25T00:00:00.000Z",
+					"2026-02-02T00:00:00.000Z",
+					"2026-02-10T00:00:00.000Z",
+					"2026-02-18T00:00:00.000Z",
+					"2026-02-26T00:00:00.000Z",
+					"2026-03-06T00:00:00.000Z",
+					"2026-03-14T00:00:00.000Z",
+					"2026-03-22T00:00:00.000Z",
+					"2026-03-30T00:00:00.000Z"
+				],
+				"from": "2026-01-01T00:00:00.000Z",
+				"now": "2026-04-11T00:00:00.000Z"
+			},
+			"result": [
+				{
+					"start": "2026-01-01T00:00:00.000Z",
+					"end": "2026-04-01T00:00:00.000Z",
+					"closed": true
+				},
+				{
+					"start": "2026-04-01T00:00:00.000Z",
+					"end": "2026-04-11T00:00:00.000Z",
+					"closed": false
+				}
+			]
+		},
+		{
+			"scenario": "no orders for 200 days",
+			"source": "10: a window that reaches 90 days closes with what it holds",
+			"cut": {
+				"orders": [],
+				"from": "2026-01-01T00:00:00.000Z",
+				"now": "2026-07-20T00:00:00.000Z"
+			},
+			"result": [
+				{
+					"start": "2026-01-01T00:00:00.000Z",
+					"end": "2026-04-01T00:00:00.000Z",
+					"closed": true
+				},
+				{
+					"start": "2026-04-01T00:00:00.000Z",
+					"end": "2026-06-30T00:00:00.000Z",
+					"closed": true
+				},
+				{
+					"start": "2026-06-30T00:00:00.000Z",
+					"end": "2026-07-20T00:00:00.000Z",
+					"closed": false
+				}
+			]
+		}
+	]
+}

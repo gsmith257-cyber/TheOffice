@@ -199,6 +199,16 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  packages/control/ventures:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/core: {}
 
   packages/db:

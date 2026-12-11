@@ -4,6 +4,7 @@
 // refuse the same changes when a caller skips this module.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
+import { metricNamed, readMetric } from "../../core/metrics/registry.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
 import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
 import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
@@ -59,22 +60,26 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (r.entity !== entity) throw new Refused(refuse("entity_mismatch", `business ${business} belongs to another entity`));
 	}
 
-	// PR-15b's metric registry replaces this: until it lands, a metric is registered by name.
-	async function registerMetric(x: { name: string; description: string }): Promise<{ ok: true } | Refusal> {
+	// A metric of PR-15b's registry (G-44), with its definition, in the `metric` table that key results name.
+	async function registerMetric(x: { name: string }): Promise<{ ok: true } | Refusal> {
+		const m = metricNamed(x.name);
+		if (!m) return refuse("unregistered_metric", `no registered metric ${x.name}`);
 		return tx(async (c) => {
-			await c.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [x.name, x.description]);
+			await c.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [m.name, m.definition]);
 			return { ok: true as const };
 		});
 	}
 
-	// A metric's value for a scope as of a time, which progress and the verdict at the deadline read.
-	async function recordReading(x: { entity: string; business: string | null; metric: string; value: number; as_of: string }): Promise<{ ok: true } | Refusal> {
-		if (!Number.isSafeInteger(x.value)) return refuse("bad_value", "a reading is an integer");
+	// A registered metric's reading for a venture as of a time, which progress and the verdict at the deadline read. The
+	// registry computes the value from its records, so nobody types it (G-44, docs/spec/16-objectives-and-delivery.md).
+	async function recordReading(x: { entity: string; business: string; metric: string; as_of: string }): Promise<{ ok: true; value: number } | Refusal> {
+		if (!metricNamed(x.metric)) return refuse("unregistered_metric", `no registered metric ${x.metric}`);
 		return tx(async (c) => {
-			if (x.business) await venture(c, x.entity, x.business);
+			await venture(c, x.entity, x.business);
 			if (!(await c.query("select from metric where name = $1", [x.metric])).rowCount) throw new Refused(refuse("unregistered_metric", `no registered metric ${x.metric}`));
-			await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [x.metric, x.entity, x.business, x.value, x.as_of]);
-			return { ok: true as const };
+			const { value } = await readMetric(c, x.metric, { entity: x.entity, business: x.business }, "-infinity", x.as_of);
+			await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [x.metric, x.entity, x.business, value, x.as_of]);
+			return { ok: true as const, value };
 		});
 	}
 

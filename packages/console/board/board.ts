@@ -3,10 +3,11 @@
 // offers no command. Every venture and record is the signed-in entity's; another entity's business is not found.
 import type pg from "pg";
 import { judge, pace } from "../../core/accountability/followups.ts";
+import { latestReadingSql, type MetricDef, metricNamed, readMetrics, type Reading } from "../../core/metrics/registry.ts";
 import { paceBps, progressBps } from "../../core/objectives/objectives.ts";
 import { holdsCheckout, type Severity, type TicketState } from "../../core/tickets/tickets.ts";
 import { type AccountabilityPolicy, monthOf } from "../../control/accountability/accountability.ts";
-import { type Html, h, role } from "../page.ts";
+import { type Html, h, money, role } from "../page.ts";
 
 // The operating policy's accountability section, which the console's config carries: the board judges each key result
 // with detection's own rule (core accountability's judge), and counts each manager's month as G-63 does.
@@ -30,7 +31,7 @@ export type FollowUpRow = { id: string; kind: string; item: string; holder: stri
 // and its objectives decided in the month.
 export type ManagerRow = { role: string; title: string; received: number; actedInTime: number; handedUp: number; lapsed: number; repeated: number; achieved: number; missed: number };
 export type Board = {
-	id: string; name: string; stage: string; at: string; checkoutHeld: boolean; objectives: ObjectiveView[]; tickets: TicketCard[]; done: { closed: number; duplicate: number; wont_fix: number }; tasks: TaskRow[]; holds: HoldRow[];
+	id: string; name: string; stage: string; at: string; checkoutHeld: boolean; metrics: Reading[]; objectives: ObjectiveView[]; tickets: TicketCard[]; done: { closed: number; duplicate: number; wont_fix: number }; tasks: TaskRow[]; holds: HoldRow[];
 	followups: FollowUpRow[]; month: string; managers: ManagerRow[]; lapseLimit: number;
 };
 export type VentureRow = { id: string; name: string; stage: string; objectives: Record<string, number>; atRisk: number; s1: number; s2: number; checkoutHeld: boolean };
@@ -51,8 +52,7 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 			`select o.id, o.business, o.level, o.statement, o.state, o.deadline, coalesce(o.started_at, o.proposed_at) as start,
 				k.id as kr, k.metric, k.baseline, k.target, k.deadline as kr_deadline, r.value, r.as_of, p.followup, p.body as plan, p.accepted
 			from objective o join key_result k on k.objective = o.id
-			left join lateral (select value, as_of from metric_reading r where r.metric = k.metric and r.entity = o.entity and r.business is not distinct from o.business and r.as_of <= $3
-				order by r.as_of desc, r.recorded_at desc limit 1) r on true
+			left join lateral (${latestReadingSql("k.metric", "o.entity", "o.business", "$3")}) r on true
 			left join lateral (select a.followup, a.body, exists (select from followup_action x where x.followup = a.followup and x.action = 'accept' and (x.body ->> 'plan')::int = a.n) as accepted
 				from followup f join followup_action a on a.followup = f.id and a.action = 'recovery_plan' where $2::text is not null and f.item = k.id order by a.at desc, a.n desc limit 1) p on true
 			where o.entity = $1 and ($2::text is null or o.business = $2) and (o.state in ('draft', 'active') or o.decided_at > $3::timestamptz - interval '30 days')
@@ -136,12 +136,20 @@ export async function portfolioRows(pool: pg.Pool, entity: string, at: string, p
 	}));
 }
 
+// A venture's registered metrics as of a time (G-44): what the board shows and the API returns, from the one read.
+// Null for a business that is not one of the entity's ventures.
+export async function ventureMetrics(pool: pg.Pool, entity: string, business: string, at: string): Promise<Reading[] | null> {
+	if (!(await pool.query("select from business where id = $1 and entity = $2 and not research", [business, entity])).rowCount) return null;
+	return readMetrics(pool, { entity, business }, at);
+}
+
 // tz: the control plane's time zone, whose month G-63 counts lapses in.
 export async function boardOf(pool: pg.Pool, entity: string, business: string, at: string, policy: BoardPolicy, tz: string): Promise<Board | null> {
 	// The research business is no venture (03), so it has no board.
 	const b = (await pool.query("select id, name, state, checkout_held(id) as held from business where id = $1 and entity = $2 and not research", [business, entity])).rows[0];
 	if (!b) return null;
-	const [objs, tickets, done, tasks, holds, open, record] = await Promise.all([
+	const [metrics, objs, tickets, done, tasks, holds, open, record] = await Promise.all([
+		readMetrics(pool, { entity, business }, at),
 		objectives(pool, entity, business, at, policy),
 		pool.query(
 			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, t.severity = 'S1' and k.state in ${LIVE} as p0
@@ -164,7 +172,7 @@ export async function boardOf(pool: pg.Pool, entity: string, business: string, a
 	]);
 	const count = Object.fromEntries(done.rows.map((r) => [r.state, r.n]));
 	return {
-		id: b.id, name: b.name, stage: b.state, at, checkoutHeld: b.held, objectives: objs, followups: open, month: record.month, managers: record.rows, lapseLimit: policy.manager_review_lapses_per_month,
+		id: b.id, name: b.name, stage: b.state, at, checkoutHeld: b.held, metrics, objectives: objs, followups: open, month: record.month, managers: record.rows, lapseLimit: policy.manager_review_lapses_per_month,
 		tickets: tickets.rows.map((t) => ({ id: t.id, summary: t.summary, kind: t.kind, severity: t.severity, state: t.state, owner: t.owner, filedAt: iso(t.filed_at), dueAt: t.due_at ? iso(t.due_at) : null, p0: t.p0 === true, holdsCheckout: holdsCheckout(t) })),
 		done: { closed: count.closed ?? 0, duplicate: count.duplicate ?? 0, wont_fix: count.wont_fix ?? 0 },
 		tasks: tasks.rows.map((k) => ({ id: k.id, type: k.type, state: k.state, holder: k.holder, run: k.run, deadline: iso(k.deadline), p0: k.p0 })),
@@ -185,6 +193,15 @@ function span(ms: number): string {
 	const m = Math.max(0, Math.round(Math.abs(ms) / 60_000));
 	return m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
 }
+// A metric's value as the owner reads it, by its registered unit; the <data> element carries the registry's number itself.
+const UNIT: Record<MetricDef["unit"], (n: number) => string> = { count, cents: money, bps: (n) => `${(n / 100).toFixed(2)}%` };
+const shown = (metric: string, n: number) => UNIT[metricNamed(metric)?.unit ?? "count"](n);
+const label = (metric: string) => metricNamed(metric)?.label ?? metric;
+function metricsPanel(b: Board): Html {
+	return h`<section class="panel" aria-labelledby="metrics"><h2 id="metrics">Metrics <span class="sub">since launch, from the metric registry</span></h2>
+<div class="table-wrap"><table class="metrics"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Age</th><th scope="col">Source</th></tr></thead><tbody>
+${b.metrics.map((m) => h`<tr><th scope="row">${label(m.metric)} <span class="id">${m.metric}</span></th><td class="n"><data value="${String(m.value)}" data-metric="${m.metric}">${shown(m.metric, m.value)}</data></td><td>${m.as_of ? h`<time datetime="${m.as_of}">${span(Date.parse(b.at) - Date.parse(m.as_of))} ago</time>` : h`<span class="sub">no records yet</span>`}</td><td>${m.source}</td></tr>`)}</tbody></table></div></section>`;
+}
 function due(t: { dueAt: string | null }, at: string): Html {
 	if (!t.dueAt) return h`<span class="sub">next planned release</span>`;
 	const left = Date.parse(t.dueAt) - Date.parse(at);
@@ -203,11 +220,11 @@ function recovery(k: KeyResultView): Html {
 
 // A draft has not started, so it has no pace line yet.
 function keyResult(k: KeyResultView, started: boolean): Html {
-	const reading = k.value === null ? "no reading yet" : h`${count(k.value)} as of ${date(k.asOf!)}`;
+	const reading = k.value === null ? "no reading yet" : h`${shown(k.metric, k.value)} as of ${date(k.asOf!)}`;
 	const pace = started ? `pace ${fraction(k.pace)}` : "pace starts when approved";
 	// The same unclamped share judge() reads, so a key result marked behind says how far, even when it went backwards.
 	const come = k.share < 0 ? `moved away from its target by ${Math.floor(-k.share * 100)}% of the planned change` : `${Math.floor(k.share * 100)}% of the way`;
-	return h`<li class="kr${k.atRisk ? " at-risk" : ""}"><div class="kr-head"><span class="metric">${k.metric.replaceAll("_", " ")}</span><span class="kr-figures">${reading} <span class="sub">from ${count(k.baseline)} to ${count(k.target)} by ${date(k.deadline)}</span></span></div>
+	return h`<li class="kr${k.atRisk ? " at-risk" : ""}"><div class="kr-head"><span class="metric">${label(k.metric)}</span><span class="kr-figures">${reading} <span class="sub">from ${shown(k.metric, k.baseline)} to ${shown(k.metric, k.target)} by ${date(k.deadline)}</span></span></div>
 <div class="bar" role="img" aria-label="${come}${k.share < 0 ? "" : " to the target"}, ${pace}"><span class="done" style="--w:${k.progress / 100}%"></span>${started ? h`<span class="pace" style="--at:${k.pace / 100}%"></span>` : ""}</div>
 <p class="sub">${come}, ${pace}${k.atRisk ? h` · <strong class="late">behind its pace line</strong>` : ""}${k.stale ? h` · <strong class="late">no reading in its data window</strong>` : ""}</p>${k.atRisk ? recovery(k) : ""}</li>`;
 }
@@ -262,6 +279,7 @@ export function boardPage(b: Board, view: "board" | "table"): Html {
 	const p0 = b.tasks.filter((t) => t.p0).length;
 	return h`<p class="meta">${stage(b.stage)} What ${b.name} is working toward, what is broken and who is fixing it. This board reads the venture's records and changes nothing.</p>
 ${b.checkoutHeld ? h`<p class="banner stop" role="status">Checkout is held. An S1 ticket breaks checkout or customer data, and checkout reopens when its fix ships.</p>` : ""}
+${metricsPanel(b)}
 <section class="panel" aria-labelledby="objectives"><h2 id="objectives">Objectives</h2>${b.objectives.length ? h`<ol class="objectives">${b.objectives.map(objective)}</ol>` : h`<p class="empty">No objectives yet. The GM proposes the venture's objectives each month.</p>`}</section>
 <section class="panel" aria-labelledby="followups"><h2 id="followups">Follow-ups <span class="sub">${b.followups.length} open</span></h2>${b.followups.length
 	? followupTable(b)

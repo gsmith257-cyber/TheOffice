@@ -95,6 +95,8 @@ The launch rule: registration fails when either rate is above `experiments.max_f
 
 The research envelope and the pilot envelope pay for tests. The experiment's loss cap is a ceiling in [treasury](05-treasury.md), so a new cash event never resets it.
 
+A `watch` venture's recovery experiment is exempt from this registration and its error rates. It tests an operating venture's exit thresholds, its contribution and its refund rate, over a dated window, and the power designs in `node spec/research/power.ts` cover acquisition only. The venture's director authorizes it with a hypothesis, a deadline, a spend ceiling and the exit thresholds. `control` archives its forecast in the same transaction, with the exit thresholds as its pass rule, so every experiment still has its forecast (G-41). Its loss cap is a treasury ceiling, as above.
+
 ## Example: a $49 a month data digest
 
 This example corrects the source plan's version. The figures are illustrative.
@@ -123,6 +125,16 @@ Automatic venture triggers compare a window of results with its target. At launc
 - A window that reaches 90 days with fewer than 30 orders goes to the GM's review as "low volume". It never triggers `watch` on contribution alone.
 - The `watch` trigger needs two consecutive sufficiently sampled windows below target. A refund-rate trigger needs at least 10 orders in the window. An operational miss, such as an undelivered order, triggers `watch` at once.
 - A stale or missing payment feed is a data incident, not a drop in sales. The GM checks freshness before any trigger is evaluated.
+
+The `ventures` section of `spec/policy/operating.launch.json` holds these numbers, and [`packages/core/ventures`](../../packages/core/ventures/triggers.ts) applies them, with golden vectors in `spec/ventures/`. The payment feed is as fresh as the entity's last completed `processor.backfill` cycle and is stale after `payment_feed_max_age_hours`. A material operational miss is an S1 ticket filed in the window. Three values are launch defaults awaiting the owner's decision, and the policy keeps them until the owner decides:
+
+| Key | Launch default |
+|---|---|
+| `payment_feed_max_age_hours` | 24, the bank feed's |
+| `refund_rate_max_bps` | 1000, a refund threshold of 10% |
+| `contribution_target_cents` | 0 per window, so a window below break-even is below target |
+
+`spec/ventures/vectors.ts` runs inside `packages/core`'s test, because the CI workflow does not list it.
 
 ## Limits on work in progress
 
@@ -154,6 +166,8 @@ The CEO may propose more owner cash when all of these hold:
 - a concrete use for the next tranche, with its stop condition
 
 The 60-day, 30-order test replaces the source plan's "two consecutive 30-day periods". Under the delivery reviewer's assumed cost model, two 30-day periods let a venture losing $40 a month pass within six months about one time in five. The 60-day, 30-order values are launch defaults chosen without a simulation. At launch volume, 30 orders may take several months, renewals included. Revisit the values before the first capital request.
+
+`mayProposeOwnerCapital` in [`packages/core/ventures`](../../packages/core/ventures/capital.ts) checks these conditions from the venture's records (G-18). The downside and concentration limits are the owner's values, and no policy holds them yet. Until `ventures.owner_capital` in the operating policy holds them, the predicate refuses every proposal with `no_downside_limit` and `no_concentration_limit`. The downside limit, `downside_limit_cents`, bounds the proposal's loss in the low case of its option in the capital memo: the low case's incremental cash, negated, when it is negative. The concentration limit, `concentration_limit_bps`, bounds the venture's share of the portfolio's committed capital after the proposal: the capital committed to the venture plus the proposal, over the capital committed to every venture plus the proposal. No record yet links a proposal to its memo option or holds the capital committed to each venture, so while either limit is set the predicate also refuses with `limit_unchecked`. Setting the values therefore opens nothing: the comparison lands with those records.
 
 ## Intervention and shutdown
 

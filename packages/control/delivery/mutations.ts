@@ -80,7 +80,7 @@ const all: Mutation[] = [
 	m("the severity pill drops its class", BRD, '<span class="pill sev-${s.toLowerCase()}"', '<span class="pill"', "board"),
 	m("tasks in flight omit claimed and waiting", BRD, "where k.business = $1 and k.state in ${LIVE}", "where k.business = $1 and k.state = 'open'", "board"),
 	m("the portfolio counts S3 as S2", BRD, "t.severity = 'S2' and", "t.severity = 'S3' and", "board"),
-	m("the board reads another entity's business", BRD, 'from business where id = $1 and entity = $2 and not research", [business, entity]', 'from business where id = $1 and $2::text is not null and not research", [business, entity]', "board"),
+	m("the board reads another entity's business", BRD, 'held from business where id = $1 and entity = $2 and not research", [business, entity]', 'held from business where id = $1 and $2::text is not null and not research", [business, entity]', "board"),
 	m("the portfolio lists every entity's ventures", BRD, "from business b where b.entity = $1 and not b.research order by", "from business b where $1::text is not null and not b.research order by", "board"),
 	m("the board shows every venture's tickets", BRD, "where t.business = $1 and t.state in ${OPEN} order by", "where t.state in ${OPEN} and $1::text is not null order by", "board"),
 	m("the board shows every venture's holds", BRD, "scope = 'business' and scope_ref = $1 order by", "$1::text is not null order by", "board"),

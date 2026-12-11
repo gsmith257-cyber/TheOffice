@@ -34,23 +34,31 @@ export async function seed(w: Harness, extra = 0) {
 	await tasks.sync();
 	const d = delivery({ pool: w.s.control, tasks, policy: operating });
 	const entity = w.entity as string;
-	ok(await d.registerMetric({ name: "paying_customers", description: "Customers with a paid order in the month" }));
-	ok(await d.registerMetric({ name: "refund_rate_bps", description: "Refunds as a share of orders, in basis points" }));
+	ok(await d.registerMetric({ name: "venture.orders" }));
+	ok(await d.registerMetric({ name: "venture.refund_rate_bps" }));
 
 	const deadline = ago(-20 * DAY);
 	const o = ok(
 		await d.propose({
 			entity, by: w.role.gm, level: "venture", department: null, business: biz, parent: null, statement: "Grow to 40 paying customers while refunds fall", deadline, at: ago(10 * DAY),
-			key_results: [{ metric: "paying_customers", baseline: 12, target: 40, deadline }, { metric: "refund_rate_bps", baseline: 300, target: 150, deadline }],
+			key_results: [{ metric: "venture.orders", baseline: 12, target: 40, deadline }, { metric: "venture.refund_rate_bps", baseline: 300, target: 150, deadline }],
 		}),
 	);
 	ok(await d.approve({ entity, objective: o.objective, by: w.role.ceo, at: ago(10 * DAY) }));
-	ok(await d.recordReading({ entity, business: biz, metric: "paying_customers", value: 23, as_of: ago(DAY) }));
-	ok(await d.recordReading({ entity, business: biz, metric: "refund_rate_bps", value: 290, as_of: ago(DAY) }));
+	// 35 paid orders in the last ten days, one refunded: control computes the readings from them, 35 orders and 285 bps.
+	const con = newId("connector");
+	await w.s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [con, biz]);
+	for (let i = 0; i < 35; i++) {
+		const sale = [con, `evt_fs${i}`, entity, biz, `ch_f${i}`, ago(2 * DAY + i * 6 * 3_600_000)];
+		await w.s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.succeeded', $5, 4900, $6)", sale);
+		if (i === 0) await w.s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.refunded', $5, 4900, $6)", [con, "evt_fr0", entity, biz, "ch_f0", ago(2 * DAY)]);
+	}
+	ok(await d.recordReading({ entity, business: biz, metric: "venture.orders", as_of: ago(DAY) }));
+	ok(await d.recordReading({ entity, business: biz, metric: "venture.refund_rate_bps", as_of: ago(DAY) }));
 	const draft = ok(
 		await d.propose({
 			entity, by: w.role.gm, level: "venture", department: null, business: biz, parent: null, statement: "Launch the annual plan", deadline, at: ago(DAY),
-			key_results: [{ metric: "paying_customers", baseline: 23, target: 30, deadline }],
+			key_results: [{ metric: "venture.orders", baseline: 35, target: 45, deadline }],
 		}),
 	);
 
