@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import type pg from "pg";
 import { officePage, regions } from "./page.ts";
+import { officeFeed } from "./read.ts";
 import { after, type EventRow, type Facts, initial, type OfficeEvent, parseEvent, replay, type TaskFacts, view } from "./project.ts";
 
 const E = newId("legal_entity") as LegalEntityId;
@@ -378,4 +380,15 @@ test("The desk panel shows what 12 lists, and says what no event carries", () =>
 	assert.match(p, /<dt>Next deadline<\/dt><dd>2026-12-11 09:00 UTC, in 23 h<\/dd>/);
 	assert.match(p, /href="\/batch"/);
 	assert.equal(initial().handoffs.size, 0);
+});
+
+// The feed renders each desk once per minute, however many pages poll, and keeps no render past its minute: a full
+// render at 2,000 open tasks holds about 7.8 MB, so renders of past minutes would pile up (README, open items).
+test("The feed reuses a render within its minute and keeps none from an earlier minute", () => {
+	const feed = officeFeed({} as pg.Pool, E);
+	const at = (m: number) => `2026-12-10T10:0${m}:30.000Z` as Instant;
+	const first = feed.office(null, at(0)).rendered;
+	assert.equal(feed.office(null, "2026-12-10T10:00:59.000Z" as Instant).rendered, first);
+	assert.notEqual(feed.office(null, at(1)).rendered, first);
+	assert.notEqual(feed.office(null, at(0)).rendered, first);
 });

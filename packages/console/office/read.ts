@@ -25,7 +25,8 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 	let running: Promise<void> | null = null;
 	// Moves when a refresh moves the cursor or the entity's ventures change: nothing else changes what the office shows.
 	let version = 0;
-	let shown: { version: number; office: Office; rendered: Map<string, Rendered> } | null = null;
+	// The office of the current version, and its renders of the current minute by desk.
+	let shown: { version: number; office: Office; minute: string; rendered: Map<string, Rendered> } | null = null;
 	// The latest regions rendered, by hash, so a poll from a page that shows one gets only what changed since.
 	const seen = new Map<string, Known>();
 
@@ -63,11 +64,17 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 		// The office as of the last refresh, and its regions rendered for a desk. A region that shows the time is right
 		// to the minute.
 		office(desk: string | null, now: Instant): { office: Office; rendered: Rendered } {
+			const minute = now.slice(0, 16);
 			if (shown?.version !== version) {
 				const facts: Facts = { tasks, roles, businesses };
-				shown = { version, office: view(s, facts), rendered: new Map() };
+				shown = { version, office: view(s, facts), minute, rendered: new Map() };
 			}
-			const key = `${now.slice(0, 16)} ${desk ?? ""}`;
+			// A render is right for its minute only, so a new minute empties the memo, as an office event does.
+			if (shown.minute !== minute) {
+				shown.minute = minute;
+				shown.rendered.clear();
+			}
+			const key = desk ?? "";
 			let rendered = shown.rendered.get(key);
 			if (!rendered) {
 				if (shown.rendered.size >= 32) shown.rendered.clear();
