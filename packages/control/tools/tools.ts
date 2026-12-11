@@ -11,7 +11,8 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	query: { description: "Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it).", inputSchema: schema({ view: { enum: ["task"] } }, ["view"]) },
 	submit: { description: "Create a typed internal record in control.", inputSchema: schema({ record: { type: "object" } }, ["record"]) },
 	decide: {
-		description: "Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields.",
+		description:
+			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action.",
 		inputSchema: schema({ request: { type: "string" }, decision: { type: "object" } }, ["request", "decision"]),
 	},
 	request_action: {

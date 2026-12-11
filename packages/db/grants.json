@@ -69,7 +69,7 @@
 		"infra_grant": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"change_attempt": {"office_control": ["SELECT", "INSERT"]},
 		"change_result": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
-		"followup": {"office_control": ["SELECT", "INSERT", "UPDATE (acting_role, level, due_at, acted_until, closed_at)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
+		"followup": {"office_control": ["SELECT", "INSERT", "UPDATE (acting_role, level, held_since, due_at, acted_until, closed_at)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"library_item": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"provisioning_plan": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"subscription": {"office_control": ["SELECT", "INSERT", "UPDATE (renews_on)"], "office_console": ["SELECT"]},
@@ -90,7 +90,8 @@
 		"metric_reading": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"idea": {"office_control": ["SELECT", "INSERT", "UPDATE (stage, archived_reason)"], "office_console": ["SELECT"]},
 		"forecast": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
-		"followup_action": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]}
+		"followup_action": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
+		"followup_turn": {"office_control": ["SELECT"], "office_console": ["SELECT"]}
 	},
 	"functions": {"restore_events": ["office_audit"], "lock_chain_heads": ["office_control", "office_executor"], "append_events": ["office_control"], "objective_verdict": ["office_control"], "checkout_held": ["office_control", "office_console"]},
 	"action_request_types": ["action.requested", "approval.requested", "approval.decided", "action.transitioned", "capability.issued", "action.executed", "action.ambiguous"],

@@ -93,7 +93,7 @@ const all: Mutation[] = [
 	m("rv1 R4 filed for any venture's role", MIG, "r.id = new.owner_role and r.business = new.business)) then", "r.id = new.owner_role and r.business is not null)) then", "delivery"),
 	m("rv1 R5 triage to any venture's role", MIG, "r.id = new.owner_role and r.business = new.business) then\n\t\traise exception 'ticket %: its owner", "r.id = new.owner_role and r.business is not null) then\n\t\traise exception 'ticket %: its owner", "delivery"),
 	m("rv1 R6 the owner hand-off moves an ended task", MIG, "\t\tand k.owner_role <> new.owner_role and k.state in ('open', 'claimed', 'waiting');", "\t\tand k.owner_role <> new.owner_role;", "delivery"),
-	m("rv1 R10 a draft is at risk", BRD, 'atRisk: o.state === "active" && atRisk(', "atRisk: atRisk(", "board"),
+	m("rv1 R10 a draft is at risk", BRD, 'const judged = o.state === "active" ? judge(', "const judged = true ? judge(", "board"),
 	m("rv1 R15 a reopened S1 keeps its ended P0 task", DEL, 'if (t.p0_task && !TERMINAL_TASK.includes(t.p0_state ?? "")) return t.p0_task;', "if (t.p0_task) return t.p0_task;", "delivery"),
 	m("rv1 R17 a parent of another entity", MIG, "if p.entity <> new.entity or new.deadline > p.deadline then", "if new.deadline > p.deadline then", "delivery"),
 	m("rv1 R19 the P0 task commits outside the ticket's transaction", "packages/control/tasks/tasks.ts", "await (within ? body(within) : tx(pool, body));", "await tx(pool, body);", "delivery"),

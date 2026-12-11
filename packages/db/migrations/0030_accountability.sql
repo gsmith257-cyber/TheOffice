@@ -17,6 +17,8 @@ alter table followup add column item text not null;
 alter table followup add column priority text not null check (priority in ('P0', 'P1', 'P2', 'P3'));
 alter table followup add column level integer not null check (level >= 0);
 alter table followup add column opened_at timestamptz not null;
+-- held_since: when the current acting role's turn began, the opening or the latest escalation.
+alter table followup add column held_since timestamptz not null;
 alter table followup add column due_at timestamptz not null;
 alter table followup add column acted_until timestamptz;
 alter table followup add column closed_at timestamptz;
@@ -25,8 +27,35 @@ alter table followup add check (task is null or task = item);
 create unique index followup_open_item on followup (item) where closed_at is null;
 create index followup_open_business on followup (entity, business) where closed_at is null;
 
--- control changes only acting_role, level, due_at, acted_until and closed_at (grants.sql). A closed follow-up stays
--- closed, and the role that must act changes only one level up at a time.
+-- G-63's record (docs/spec/14-operating-loop.md#managing-the-managers): each role's turn holding a follow-up, from the
+-- opening or the escalation that gave it the follow-up to the close or escalation that ended it. outcome: closed;
+-- lapsed, its due time passed with no action at its level; climbed, it acted, but the condition outlived the action's
+-- own deadline; handed_up, it escalated the follow-up itself. The database writes every row from followup's own
+-- changes, and no role may write one, so the record is the follow-ups' history and nothing else. The venture board
+-- reads it, and never the event log.
+create table followup_turn (
+	followup text not null references followup,
+	level integer not null check (level >= 0),
+	role text not null references role,
+	opened_at timestamptz not null,
+	due_at timestamptz not null,
+	ended_at timestamptz,
+	outcome text check (outcome in ('closed', 'lapsed', 'climbed', 'handed_up')),
+	check ((ended_at is null) = (outcome is null)),
+	primary key (followup, level)
+);
+create index followup_turn_role on followup_turn (role, opened_at);
+create index followup_turn_lapsed on followup_turn (ended_at) where outcome = 'lapsed';
+
+create function followup_opens() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+	insert into public.followup_turn (followup, level, role, opened_at, due_at) select id, level, acting_role, held_since, due_at from new_rows;
+	return null;
+end $$;
+create trigger followup_opens after insert on followup referencing new table as new_rows for each statement execute function followup_opens();
+
+-- control changes only acting_role, level, held_since, due_at, acted_until and closed_at (grants.sql). A closed
+-- follow-up stays closed, and the role that must act changes only one level up at a time, with the turn it starts.
 create function followup_moves() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
 	if old.closed_at is not null then
@@ -35,12 +64,32 @@ begin
 	if new.level <> old.level and new.level <> old.level + 1 then
 		raise exception 'follow-up % climbs one level at a time', old.id using errcode = '23514', constraint = 'followup_moves';
 	end if;
-	if (new.acting_role is distinct from old.acting_role) <> (new.level = old.level + 1) then
-		raise exception 'follow-up %: a new acting role is the next level, and the next level a new acting role', old.id using errcode = '23514', constraint = 'followup_moves';
+	if (new.acting_role is distinct from old.acting_role) <> (new.level = old.level + 1) or (new.held_since is distinct from old.held_since) <> (new.level = old.level + 1) then
+		raise exception 'follow-up %: a new acting role and turn are the next level, and the next level a new acting role and turn', old.id using errcode = '23514', constraint = 'followup_moves';
 	end if;
 	return new;
 end $$;
 create trigger followup_moves before update on followup for each row execute function followup_moves();
+
+-- Each statement's turns, from the new rows alone (followup_moves has checked each move): a close ends the turn at
+-- its level, and a climb ends the turn below it and starts its own. The lapse rule is core's step: a climb is a lapse
+-- when no action other than an unaccepted recovery plan was recorded at the level it leaves, as control's
+-- openFollowUps reads it. Set-based, so a pass that moves 10,000 follow-ups runs two writes here.
+create function followup_turns() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+	update public.followup_turn t set ended_at = case when t.level = n.level then n.closed_at else n.held_since end, outcome = case
+			when t.level = n.level then 'closed'
+			when exists (select from public.followup_action a where a.followup = n.id and a.level = t.level and a.action = 'escalate') then 'handed_up'
+			when exists (select from public.followup_action a where a.followup = n.id and a.level = t.level and a.action <> 'recovery_plan') then 'climbed'
+			else 'lapsed' end
+	from new_rows n
+	where t.followup = n.id and t.ended_at is null and (t.level = n.level - 1 or (t.level = n.level and n.closed_at is not null));
+	insert into public.followup_turn (followup, level, role, opened_at, due_at)
+	select n.id, n.level, n.acting_role, n.held_since, n.due_at from new_rows n
+	where n.closed_at is null and not exists (select from public.followup_turn t where t.followup = n.id and t.level = n.level);
+	return null;
+end $$;
+create trigger followup_turns after update on followup referencing new table as new_rows for each statement execute function followup_turns();
 
 -- G-62: a typed action on a follow-up, numbered from 1 per follow-up, at the level it was recorded. `until` is when a
 -- counted action stops holding off escalation; a recovery plan has none until the role above accepts it.

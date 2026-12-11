@@ -30,9 +30,6 @@ const OPEN_TICKET = ["new", "triaged", "in_progress", "in_review", "verifying"];
 const REVIEW_TYPE: Readonly<Record<string, string>> = { ceo: "ceo.review_manager", director: "director.review_manager" };
 const REVIEW_DAYS = 7;
 const DEPARTMENT_OF: Readonly<Record<string, string>> = Object.fromEntries(DEPARTMENTS.map((d) => [LEADS[d], d]));
-// Each followup.* event records the instant of the pass or action that wrote it as `at`, and G-63's month counts by that
-// instant: the event's own `at` is the database clock at the append.
-const PASS_AT = "(payload ->> 'at')::timestamptz";
 
 // The month of `at` in the control plane's time zone, as its first and next first instants.
 export function monthOf(at: string, tz: string): { month: string; from: string; to: string } {
@@ -140,15 +137,18 @@ export function accountability(cfg: AccountabilityConfig) {
 		await c.query("select count(*) from append_events($1, $2, $3, $4, $5, $6::jsonb[])", [entity, await policyOf(c), events.map(() => newId("event")), events.map((e) => e.type), events.map((e) => e.business), events.map((e) => JSON.stringify(e.payload))]);
 	}
 
-	// A follow-up that reaches the owner stops climbing and goes into the owner's weekly batch as an owner exception
+	// The follow-ups that reach the owner stop climbing and go into the owner's weekly batch as owner exceptions
 	// (docs/spec/14-operating-loop.md#when-the-accountable-role-does-not-act): P0 work due within its hour, other work
-	// within the week, as the batch's other exceptions are.
-	async function toOwner(c: pg.ClientBase, fu: { id: string; kind: string; item: string; priority: Priority }, business: string | null, at: string, events: Pending[]) {
-		const ox = newId("owner_exception");
-		const act = `act on follow-up ${fu.id}: ${fu.kind.replaceAll("_", " ")} on ${fu.item}${fu.priority === "P0" ? ", P0 work" : ""}, which the CEO left unanswered`;
-		const deadline = addHours(at, fu.priority === "P0" ? p.followup_due_hours.P0 : REVIEW_DAYS * 24);
-		await c.query("insert into owner_exception (id, business, deadline, act, opened_at) values ($1, $2, $3, $4, $5)", [ox, business, deadline, act, at]);
-		events.push({ type: "owner.exception_opened", business, payload: { owner_exception: ox, act, followup: fu.id } });
+	// within the week, as the batch's other exceptions are. One insert for all of them.
+	async function toOwner(c: pg.ClientBase, fus: readonly { id: string; kind: string; item: string; priority: Priority; business: string | null }[], at: string, events: Pending[]) {
+		if (!fus.length) return;
+		const rows = fus.map((fu) => ({
+			id: newId("owner_exception"), business: fu.business, followup: fu.id,
+			act: `act on follow-up ${fu.id}: ${fu.kind.replaceAll("_", " ")} on ${fu.item}${fu.priority === "P0" ? ", P0 work" : ""}, which the CEO left unanswered`,
+			deadline: addHours(at, fu.priority === "P0" ? p.followup_due_hours.P0 : REVIEW_DAYS * 24),
+		}));
+		await c.query("insert into owner_exception (id, business, deadline, act, opened_at) select *, $5 from unnest($1::text[], $2::text[], $3::timestamptz[], $4::text[])", [rows.map((r) => r.id), rows.map((r) => r.business), rows.map((r) => r.deadline), rows.map((r) => r.act), at]);
+		for (const r of rows) events.push({ type: "owner.exception_opened", business: r.business, payload: { owner_exception: r.id, act: r.act, followup: r.followup } });
 	}
 
 	// One detection pass, in the watchdog pass's transaction `c`, which holds the entity's watchdog lock and the chain
@@ -159,9 +159,10 @@ export function accountability(cfg: AccountabilityConfig) {
 		const snap = await snapshot(c, entity, at);
 		const window = addHours(at, -p.repeat_window_days * 24);
 		const history = (await c.query("select item, opened_at from followup where entity = $1 and opened_at > $2", [entity, window])).rows.map((r) => ({ item: r.item as string, openedAt: iso(r.opened_at) }));
+		// G-63 counts each role's lapsed turns in the month: a turn ends at the pass instant that moved it on.
 		const month = monthOf(at, cfg.tz);
 		const lapses = new Map(
-			(await c.query(`select payload ->> 'from' as role, count(*)::int as n from event where entity = $1 and type = 'followup.escalated' and (payload ->> 'lapsed')::boolean and ${PASS_AT} >= $2 and ${PASS_AT} < $3 group by 1`, [entity, month.from, month.to])).rows.map(
+			(await c.query("select t.role, count(*)::int as n from followup_turn t join followup f on f.id = t.followup where f.entity = $1 and t.outcome = 'lapsed' and t.ended_at >= $2 and t.ended_at < $3 group by 1", [entity, month.from, month.to])).rows.map(
 				(r) => [r.role as string, r.n as number],
 			),
 		);
@@ -177,26 +178,22 @@ export function accountability(cfg: AccountabilityConfig) {
 		if (s.open.length) {
 			const biz = (f: FollowUp) => (f.kind === "capacity" ? f.item : (snap.business.get(f.item) ?? null));
 			await c.query(
-				`insert into followup (id, task, acting_role, entity, business, kind, source, item, priority, level, opened_at, due_at)
-				select id, case when source = 'task' then item end, role, $1, business, kind, source, item, priority, level, $2, due from
+				`insert into followup (id, task, acting_role, entity, business, kind, source, item, priority, level, opened_at, held_since, due_at)
+				select id, case when source = 'task' then item end, role, $1, business, kind, source, item, priority, level, $2, $2, due from
 				unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::int[], $11::timestamptz[]) as x(id, role, business, kind, source, item, priority, level, due)`,
 				[entity, at, ...(["id", "accountable"] as const).map((k) => s.open.map((f) => f[k])), s.open.map(biz), ...(["kind", "source", "item", "priority", "level", "dueAt"] as const).map((k) => s.open.map((f) => f[k]))],
 			);
-			for (const f of s.open) {
-				events.push({ type: "followup.opened", business: biz(f), payload: { followup: f.id, kind: f.kind, source: f.source, item: f.item, accountable: f.accountable, level: f.level, due_at: f.dueAt, priority: f.priority, repeat: f.level > 0, at } });
-				if (f.accountable === org.owner) await toOwner(c, f, biz(f), at, events);
-			}
+			for (const f of s.open) events.push({ type: "followup.opened", business: biz(f), payload: { followup: f.id, kind: f.kind, source: f.source, item: f.item, accountable: f.accountable, level: f.level, due_at: f.dueAt, priority: f.priority, repeat: f.level > 0, at } });
+			await toOwner(c, s.open.filter((f) => f.accountable === org.owner).map((f) => ({ ...f, business: biz(f) })), at, events);
 		}
 		if (s.escalate.length)
 			await c.query(
-				"update followup f set acting_role = x.role, level = x.level, due_at = x.due, acted_until = null from unnest($1::text[], $2::text[], $3::int[], $4::timestamptz[]) as x(id, role, level, due) where f.id = x.id",
-				[s.escalate.map((e) => e.from.id), s.escalate.map((e) => e.to.accountable), s.escalate.map((e) => e.to.level), s.escalate.map((e) => e.to.dueAt)],
+				"update followup f set acting_role = x.role, level = x.level, held_since = $5, due_at = x.due, acted_until = null from unnest($1::text[], $2::text[], $3::int[], $4::timestamptz[]) as x(id, role, level, due) where f.id = x.id",
+				[s.escalate.map((e) => e.from.id), s.escalate.map((e) => e.to.accountable), s.escalate.map((e) => e.to.level), s.escalate.map((e) => e.to.dueAt), at],
 			);
-		for (const e of s.escalate) {
-			const business = businessOf.get(e.from.id) ?? null;
-			events.push({ type: "followup.escalated", business, payload: { followup: e.from.id, from: e.from.accountable, to: e.to.accountable, level: e.to.level, due_at: e.to.dueAt, lapsed: e.lapsed, at } });
-			if (e.to.accountable === org.owner) await toOwner(c, e.from, business, at, events);
-		}
+		for (const e of s.escalate)
+			events.push({ type: "followup.escalated", business: businessOf.get(e.from.id) ?? null, payload: { followup: e.from.id, from: e.from.accountable, to: e.to.accountable, level: e.to.level, due_at: e.to.dueAt, lapsed: e.lapsed, at } });
+		await toOwner(c, s.escalate.filter((e) => e.to.accountable === org.owner).map((e) => ({ ...e.from, business: businessOf.get(e.from.id) ?? null })), at, events);
 		await appendAll(c, events);
 		for (const r of s.review) await review(c, org, r, month.month, at);
 		return s;
@@ -220,13 +217,19 @@ export function accountability(cfg: AccountabilityConfig) {
 		if (!opened.ok) throw new Error(`the review of ${r.manager} was refused: ${opened.reason}: ${opened.message}`);
 	}
 
-	// G-62: a typed action by the follow-up's holder or the role above, recorded with its followup.acted event. It takes
-	// the entity's watchdog lock, so it and a pass take turns. Anything that is no typed action, a comment included, is
-	// refused and records nothing.
-	async function act(x: { followup: string; by: string; action: unknown; at: string }): Promise<{ ok: true; n: number; until: string | null } | Refusal> {
+	// G-62: a typed action by the follow-up's holder or the role above, recorded with its followup.acted event. Anything
+	// that is no typed action, a comment included, is refused and records nothing. On its own it takes the entity's
+	// watchdog lock, then the chain heads, the pass's order, so it and a pass take turns. In `db`, the transaction of an
+	// agent's `decide` call (packages/control/tools), it takes the chain heads alone: the call already holds them, and
+	// the pass reads follow-ups only under them, so the turns hold, and the watchdog lock after the heads could deadlock.
+	async function act(x: { followup: string; by: string; action: unknown; at: string }, db?: pg.ClientBase): Promise<{ ok: true; n: number; until: string | null } | Refusal> {
 		const parsed = parseAction(x.action);
 		if (!parsed.ok) return refuse(parsed.reason ?? "bad_action", parsed.errors.join("; "));
 		const a = parsed.value;
+		if (db) {
+			await db.query("select lock_chain_heads()");
+			return record(db, x.followup, x.by, a, x.at);
+		}
 		const c = await pool.connect();
 		try {
 			await c.query("begin");
@@ -275,9 +278,9 @@ export function accountability(cfg: AccountabilityConfig) {
 			events.push({ type: "task.cancelled", business: f.business, payload: { task: f.task, reason: a.cancel, by, followup: id } });
 		}
 		if (v.handUp) {
-			await c.query("update followup set acting_role = $2, level = $3, due_at = $4, acted_until = null where id = $1", [id, v.handUp.accountable, v.handUp.level, v.handUp.dueAt]);
+			await c.query("update followup set acting_role = $2, level = $3, held_since = $5, due_at = $4, acted_until = null where id = $1", [id, v.handUp.accountable, v.handUp.level, v.handUp.dueAt, at]);
 			events.push({ type: "followup.escalated", business: f.business, payload: { followup: id, from: f.acting_role, to: v.handUp.accountable, level: v.handUp.level, due_at: v.handUp.dueAt, lapsed: false, reason: (a as { reason: string }).reason, at } });
-			if (v.handUp.accountable === org.owner) await toOwner(c, fu, f.business, at, events);
+			if (v.handUp.accountable === org.owner) await toOwner(c, [{ ...fu, business: f.business }], at, events);
 		} else if (v.acts && v.until) await c.query("update followup set acted_until = greatest(coalesce(acted_until, $2), $2) where id = $1", [id, v.until]);
 		await appendAll(c, events);
 		return { ok: true, n, until: v.until };
@@ -318,49 +321,3 @@ export function accountability(cfg: AccountabilityConfig) {
 }
 
 export type Accountability = ReturnType<typeof accountability>;
-
-// What the venture board shows (docs/spec/16-objectives-and-delivery.md#the-venture-board), read as office_console:
-// each open follow-up of the business with its holder and when it escalates, each key result's latest recovery plan
-// and whether the role above accepted it, and the GM's record for the month.
-export type FollowUpRow = { id: string; kind: string; source: string; item: string; holder: string; holderTitle: string; level: number; priority: string; openedAt: string; dueAt: string; actedUntil: string | null };
-export type RecoveryPlan = { followup: string; item: string; cause: string; forecast: string; steps: { what: string; owner: string; by: string }[]; accepted: boolean };
-export type ManagerRecord = { role: string; month: string; received: number; actedInTime: number; escalated: number; lapsed: number; repeated: number; achieved: number; missed: number };
-
-export async function followupsOf(q: Q, entity: string, business: string): Promise<{ open: FollowUpRow[]; plans: RecoveryPlan[] }> {
-	const open = (
-		await q.query(
-			`select f.id, f.kind, f.source, f.item, f.acting_role, r.name, f.level, f.priority, f.opened_at, f.due_at, f.acted_until from followup f join role r on r.id = f.acting_role
-			where f.entity = $1 and f.business = $2 and f.closed_at is null order by f.due_at, f.id collate "C"`,
-			[entity, business],
-		)
-	).rows.map((f): FollowUpRow => ({ id: f.id, kind: f.kind, source: f.source, item: f.item, holder: f.acting_role, holderTitle: f.name, level: f.level, priority: f.priority, openedAt: iso(f.opened_at), dueAt: iso(f.due_at), actedUntil: f.acted_until ? iso(f.acted_until) : null }));
-	const plans = (
-		await q.query(
-			`select distinct on (f.item) f.id, f.item, a.body, exists (select from followup_action x where x.followup = f.id and x.action = 'accept' and (x.body ->> 'plan')::int = a.n) as accepted
-			from followup f join followup_action a on a.followup = f.id and a.action = 'recovery_plan'
-			where f.entity = $1 and f.business = $2 and f.source = 'key_result' order by f.item, a.at desc, a.n desc`,
-			[entity, business],
-		)
-	).rows.map((r): RecoveryPlan => ({ followup: r.id, item: r.item, cause: r.body.cause, forecast: r.body.forecast, steps: r.body.steps, accepted: r.accepted }));
-	return { open, plans };
-}
-
-// G-63's record of one manager in the month of `at`: follow-ups it received (opened at it or escalated to it), acted on
-// in time, handed up itself, let lapse, and received as repeats, and its objectives achieved and missed that month.
-export async function managerRecord(q: Q, entity: string, role: string, at: string, tz: string): Promise<ManagerRecord> {
-	const m = monthOf(at, tz);
-	const r = (
-		await q.query(
-			`select
-				count(*) filter (where (type = 'followup.opened' and payload ->> 'accountable' = $2) or (type = 'followup.escalated' and payload ->> 'to' = $2))::int as received,
-				count(distinct payload ->> 'followup') filter (where type = 'followup.acted' and payload ->> 'by' = $2 and (payload ->> 'counts')::boolean and (payload ->> 'in_time')::boolean)::int as acted,
-				count(*) filter (where type = 'followup.escalated' and payload ->> 'from' = $2 and not (payload ->> 'lapsed')::boolean and payload ? 'reason')::int as escalated,
-				count(*) filter (where type = 'followup.escalated' and payload ->> 'from' = $2 and (payload ->> 'lapsed')::boolean)::int as lapsed,
-				count(*) filter (where type = 'followup.opened' and payload ->> 'accountable' = $2 and (payload ->> 'repeat')::boolean)::int as repeated
-			from event where entity = $1 and type like 'followup.%' and ${PASS_AT} >= $3 and ${PASS_AT} < $4`,
-			[entity, role, m.from, m.to],
-		)
-	).rows[0];
-	const o = (await q.query("select count(*) filter (where state = 'achieved')::int as achieved, count(*) filter (where state = 'missed')::int as missed from objective where entity = $1 and owner_role = $2 and decided_at >= $3 and decided_at < $4", [entity, role, m.from, m.to])).rows[0];
-	return { role, month: m.month, received: r.received, actedInTime: r.acted, escalated: r.escalated, lapsed: r.lapsed, repeated: r.repeated, achieved: o.achieved, missed: o.missed };
-}

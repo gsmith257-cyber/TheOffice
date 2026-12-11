@@ -43,7 +43,7 @@ try {
 	const c = client(w.base);
 	await c.signIn();
 	const at = new Date().toISOString();
-	const b = (await boardOf(w.consolePool, w.entity, f.biz, at, accountability))!;
+	const b = (await boardOf(w.consolePool, w.entity, f.biz, at, accountability, "America/Denver"))!;
 	if (b.tickets.length !== OPEN) throw new Error(`the board shows ${b.tickets.length} open tickets, not ${OPEN}`);
 	const html = layout({ title: b.name, path: `/ventures/${f.biz}`, owner: "Owner", csrf: "x", notice: null, stops: 0 }, boardPage(b, "board")).length;
 	console.log(`${OPEN} open tickets, ${(html / 1024).toFixed(0)} KiB of HTML, ${RUNS} runs each`);
@@ -53,7 +53,7 @@ try {
 				const r = await c.get(`/ventures/${f.biz}${view === "table" ? "?view=table" : ""}`);
 				if (r.status !== 200) throw new Error(`status ${r.status}`);
 			}));
-		const reads = report(`${label}reads alone`, await time(() => boardOf(w.consolePool, w.entity, f.biz, at, accountability)));
+		const reads = report(`${label}reads alone`, await time(() => boardOf(w.consolePool, w.entity, f.biz, at, accountability, "America/Denver")));
 		report(`${label}portfolio HTTP load`, await time(() => c.get("/ventures")));
 		return quantile(reads, 0.5);
 	};

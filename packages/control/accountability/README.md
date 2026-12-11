@@ -4,7 +4,7 @@
 
 | File | Holds |
 |---|---|
-| `accountability.ts` | `accountability(config)`: `pass`, the detection pass the watchdog runs, and `act`, a typed action by a follow-up's holder or the role above; `orgOf`, the chain as role ids; and the console's reads, `followupsOf` and `managerRecord` |
+| `accountability.ts` | `accountability(config)`: `pass`, the detection pass the watchdog runs, and `act`, a typed action by a follow-up's holder or the role above, which an agent's `decide` call on a `fup_` id reaches through [`packages/control/tools`](../tools/server.ts); `orgOf`, the chain as role ids; and `monthOf`, G-63's month. The venture board's reads are in [`packages/console/board`](../../console/board/board.ts). |
 | `accountability.db.test.ts` | the build plan's Result, Unit and Perf items, and G-62 and G-63 |
 | `mutations.ts` | one planted defect at a time in core, control, the watchdog pass and migration 0030; each must fail this package's database tests or core's accountability tests |
 
@@ -13,9 +13,10 @@
 | Table | Holds |
 |---|---|
 | `followup` (`fup_`) | one item not getting done: its `kind`, the record the item is (`source`, `item`), the work's priority, the role that must act now (`acting_role`) at its `level` of the chain, `due_at`, `acted_until` while a counted action holds off escalation, and `closed_at`. One open follow-up per item. |
+| `followup_turn` | each role's turn holding a follow-up: its level, when it began (`followup.held_since`) and was due, and how it ended: `closed`, `lapsed` with no action at its level, `climbed` past an action's own deadline, or `handed_up` with `escalate`. Triggers on `followup` write it, and no role may. G-63's lapse count and the board's manager record read it. |
 | `followup_action` | each typed action, numbered per follow-up, with the role that recorded it, the level it was recorded at, its body and its own deadline (`until`) |
 
-Each change writes its event: `followup.opened`, `followup.acted`, `followup.escalated` (with `lapsed`) and `followup.closed`. Each payload's `at` is the pass's or the action's instant, and G-63's month counts by it. A follow-up that reaches the owner opens an owner exception, which the console lists in the weekly batch.
+Each change writes its event: `followup.opened`, `followup.acted`, `followup.escalated` (with `lapsed`) and `followup.closed`. Each payload's `at` is the pass's or the action's instant, as each turn's times are, and G-63 counts a month's lapses from the turns, not the events. A follow-up that reaches the owner opens an owner exception, which the console lists in the weekly batch.
 
 ## Where each rule is enforced
 
@@ -27,7 +28,7 @@ Each change writes its event: `followup.opened`, `followup.acted`, `followup.esc
 | Only the holder or the role above acts; one extension, no longer than the work's original length; a second needs the role above; a recovery plan counts once the role above accepts it | `checkAction` | `act`, which also checks what an action names | `followup_action_applies` refuses an action on a closed follow-up |
 | `assign` and `extend` move the task | no | `act` | `followup_action_applies`, a security-definer trigger: control has no `UPDATE` on a task's owner or deadline |
 | An unanswered follow-up climbs one level at a time and stops at the owner | `escalate`, `step` | in the pass | `followup_moves` keeps a closed follow-up closed and moves `acting_role` only with `level + 1` |
-| A manager's fourth lapse in a month opens one review by the role above | `step` | the CEO's or a director's `*.review_manager` task, or an owner exception for the CEO | no |
+| A manager's fourth lapse in a month opens one review by the role above | `step` | counts the month's `lapsed` turns, and opens the CEO's or a director's `*.review_manager` task, or an owner exception for the CEO | `followup_turns` writes each turn's outcome by `step`'s lapse rule; no role writes a turn |
 
 The chain comes from staffing: a GM's director is the director whose staffing pool holds the venture ([`supervisorOf`](../tasks/tasks.ts), C-1), and a venture with no director's pool answers to the CEO. The deployment names the entity's CEO, owner and department leads in `config.roles`, since a role over no business has no entity of record.
 

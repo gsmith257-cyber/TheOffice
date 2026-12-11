@@ -103,6 +103,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		rpId: "localhost",
 		secureCookies: false,
 		operating,
+		tz: "America/Denver",
 		now,
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));

@@ -85,7 +85,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `infra_grant` | `control` | nobody. A plan is delegated once. |
 | `change_attempt` | `control`, committed before it calls the executor's applier for a resource | nobody |
 | `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
-| `followup` | `control`, in a watchdog pass | `control`, only `acting_role`, `level`, `due_at`, `acted_until` and `closed_at`, through the [follow-up rules](14-operating-loop.md#accountability). A trigger keeps a closed follow-up closed and moves it up one level at a time. |
+| `followup` | `control`, in a watchdog pass | `control`, only `acting_role`, `level`, `held_since`, `due_at`, `acted_until` and `closed_at`, through the [follow-up rules](14-operating-loop.md#accountability). A trigger keeps a closed follow-up closed and moves it up one level at a time. |
 | `library_item` | `control` | nobody |
 | `provisioning_plan` | `control` | nobody |
 | `subscription` | `control` | `control`, only `renews_on`, when it renews |
@@ -114,6 +114,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
 | `followup_action` | `control`, when the follow-up's holder or the role above records a typed action | nobody |
+| `followup_turn` | nobody. A trigger on `followup` writes each role's turn when a follow-up opens, climbs or closes. | nobody. The same trigger ends a turn. |
 
 ## Untrusted input
 

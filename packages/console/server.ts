@@ -22,8 +22,7 @@ import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
 import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
-import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
-import { boardPage, portfolioPage } from "./board/board.ts";
+import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -44,7 +43,9 @@ export type ConsoleConfig = {
 	// The operating policy, spec/policy/operating.launch.json (G-30). Its sections reach code through config, never from a
 	// policy_version document, which holds only treasury keys. The Staffing page states its Workers share and limits, and
 	// the board reads its accountability section.
-	operating: { accountability: AtRiskPolicy };
+	operating: { accountability: BoardPolicy };
+	// The control plane's time zone, an IANA name: the month whose follow-up record the board shows, as G-63 counts it.
+	tz: string;
 	now?: () => Instant;
 };
 
@@ -215,7 +216,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			}
 			// A venture's board, only for a business of the signed-in entity.
 			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
-			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability) : null;
+			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability, cfg.tz) : null;
 			if (board) return show(board.name, boardPage(board, url.searchParams.get("view") === "table" ? "table" : "board"));
 			return send(404, "text/plain", "not found");
 		}

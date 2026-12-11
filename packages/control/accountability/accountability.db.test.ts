@@ -2,6 +2,7 @@
 // typed actions and their effects (G-61, G-62), the manager review (G-63), and a detection pass at 10,000 open tasks.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/accountability/accountability.db.test.ts
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import pg from "pg";
@@ -14,8 +15,10 @@ import { loop } from "../loop/store.ts";
 import { limitsOf } from "../loop/watchdog.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
+import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, world as treasuryWorld } from "../treasury/fixture.ts";
-import { accountability, followupsOf, managerRecord } from "./accountability.ts";
+import { boardOf, boardPage } from "../../console/board/board.ts";
+import { accountability } from "./accountability.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const TZ = "America/Denver";
@@ -271,6 +274,28 @@ test("Unit: assign and extend move the task through the database, and control ca
 	);
 });
 
+test("decide: a role's decide tool on a fup_ id records the typed action as act does, and refuses a comment as not_an_action", async () => {
+	const w = await world();
+	const t1 = Math.ceil(Date.now() / 1000) * 1000;
+	const late = await w.task({ owner: w.role.worker, priority: "P1", deadline: t1 + 2 * H });
+	await w.claim(late, w.role.worker, 600);
+	await w.l.watch(at(t1 + 3 * H));
+	const g = (await open(w)).find((x) => x.item === late)!;
+	const key = "7".repeat(64);
+	const run = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{decide}')", [run, late, w.role.gm, w.entity, createHash("sha256").update(key).digest("hex")]);
+	const decide = (decision: unknown) => toolServer({ pool: s.control, authority: null, now: () => at(t1 + 3 * H), accountability: w.acc }).call({ run, key, tool: "decide", input: { request: g.id, decision } });
+	assert.deepEqual(await decide({ action: "comment", text: "on it" }), { ok: false, refused: "not_an_action", message: `control refused the action: a follow-up takes one of assign, hire, unblock, replan, extend, recovery_plan, accept, escalate; a comment closes nothing` });
+	assert.equal((await s.admin.query("select count(*)::int as n from followup_action where followup = $1", [g.id])).rows[0].n, 0);
+	assert.deepEqual(await decide({ action: "extend", deadline: at(t1 + 3.5 * H) }), { ok: true, result: { followup: g.id, n: 1, until: at(t1 + 3.5 * H) } });
+	assert.equal(Date.parse((await s.admin.query("select deadline from task where id = $1", [late])).rows[0].deadline), t1 + 3.5 * H);
+	assert.deepEqual((await events(w, "followup.acted")).map((e) => [e.followup, e.action, e.by]), [[g.id, "extend", w.role.gm]]);
+	// A second extension through decide is refused as act refuses it, and the next pass closes the answered follow-up.
+	assert.equal(((await decide({ action: "extend", deadline: at(t1 + 4 * H) })) as { refused: string }).refused, "second_extension");
+	await w.l.watch(at(t1 + 3.2 * H));
+	assert.ok(!(await open(w)).some((x) => x.id === g.id));
+});
+
 test("Unit: the database keeps one open follow-up per item, a closed one closed, and moves one up one level at a time", async () => {
 	const w = await world();
 	const t0 = Date.now();
@@ -279,8 +304,8 @@ test("Unit: the database keeps one open follow-up per item, a closed one closed,
 	const [f] = await open(w);
 	await assert.rejects(
 		s.control.query(
-			`insert into followup (id, task, acting_role, entity, business, kind, source, item, priority, level, opened_at, due_at)
-			select $1, task, acting_role, entity, business, kind, source, item, priority, 0, opened_at, due_at from followup where id = $2`,
+			`insert into followup (id, task, acting_role, entity, business, kind, source, item, priority, level, opened_at, held_since, due_at)
+			select $1, task, acting_role, entity, business, kind, source, item, priority, 0, opened_at, held_since, due_at from followup where id = $2`,
 			[newId("follow_up"), f.id],
 		),
 		(e: { code?: string }) => e.code === "23505",
@@ -318,8 +343,8 @@ test("G-63: a GM's fourth lapse in the month opens one review task for the CEO, 
 	assert.deepEqual(await ceoReviews(T + 4 * H), []);
 	await w.l.watch(at(T + 25 * H));
 	assert.deepEqual(await reviewsOf(), [{ owner_role: w.role.ceo, business: null, input: { manager: w.role.gm, month: dayOf(T, TZ).slice(0, 7), lapses: 4 } }]);
-	const record = await managerRecord(consolePool, w.entity, w.role.gm, at(T + 25 * H), TZ);
-	assert.deepEqual([record.received, record.lapsed, record.actedInTime], [4, 4, 0]);
+	const gm = (await boardOf(consolePool, w.entity, w.biz, at(T + 25 * H), operating.accountability, TZ))!.managers.find((m) => m.role === w.role.gm)!;
+	assert.deepEqual([gm.received, gm.lapsed, gm.actedInTime], [4, 4, 0]);
 	// The CEO's fourth: the owner reviews the CEO, in the batch, beside the four follow-ups that reached it.
 	await w.l.watch(at(T + 50 * H));
 	assert.deepEqual(await ceoReviews(T + 50 * H), [`review the CEO: 4 follow-ups passed their due time in ${dayOf(T, TZ).slice(0, 7)}`]);
@@ -348,6 +373,51 @@ test("G-63: a GM under a director is reviewed by that director", async () => {
 	);
 	const reviews = (await s.admin.query("select t.owner_role, y.name from task t join task_type y on y.id = t.task_type where y.name like '%.review_manager' and t.input ->> 'manager' = $1", [w.role.gm])).rows;
 	assert.deepEqual(reviews, [{ owner_role: director, name: "director.review_manager" }]);
+});
+
+test("Board: the venture board shows each open follow-up with the role that must act, its level and when it climbs, and each manager's month as its turns record it", async () => {
+	const w = await world();
+	const T = midNextMonth();
+	const [acted, ignored, handed] = [await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H }), await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H }), await w.task({ owner: w.role.gm, priority: "P1", deadline: T + 30 * 24 * H })];
+	await w.l.watch(at(T + 5 * H));
+	const id = Object.fromEntries((await open(w)).map((x) => [x.item, x.id as string]));
+	// The GM answers one in time, hands one up, and lets one lapse.
+	assert.ok((await act(w, id[acted]!, w.role.gm, { action: "unblock", input: acted, note: "the input is attached" }, T + 6 * H)).ok);
+	assert.ok((await act(w, id[handed]!, w.role.gm, { action: "escalate", reason: "needs a second worker" }, T + 6 * H)).ok);
+	await w.l.watch(at(T + 30 * H));
+	const turns = async (item: string) => (await s.admin.query("select level, role, outcome from followup_turn where followup = $1 order by level", [id[item]])).rows.map((t) => [t.level, t.role, t.outcome]);
+	assert.deepEqual(await turns(acted), [[0, w.role.gm, null]]);
+	assert.deepEqual(await turns(ignored), [[0, w.role.gm, "lapsed"], [1, w.role.ceo, null]]);
+	assert.deepEqual(await turns(handed), [[0, w.role.gm, "handed_up"], [1, w.role.ceo, null]]);
+	const board = (await boardOf(consolePool, w.entity, w.biz, at(T + 31 * H), operating.accountability, TZ))!;
+	// Soonest to climb first; the two that climb at the same instant in either order.
+	const rows = board.followups.map((f) => [f.climbsAt, f.item, f.holder, f.level]);
+	assert.deepEqual(rows.slice(2), [[at(T + 54 * H), ignored, "ceo", 1]]);
+	assert.deepEqual(rows.slice(0, 2).sort(), [[at(T + 30 * H), acted, "gm", 0], [at(T + 30 * H), handed, "ceo", 1]].sort());
+	// What the board shows is the record: each role's month counted from followup_turn directly.
+	const record = async (role: string) =>
+		(
+			await s.admin.query(
+				`select count(*)::int as received, count(*) filter (where outcome = 'lapsed')::int as lapsed, count(*) filter (where outcome = 'handed_up')::int as handed_up,
+				count(*) filter (where exists (select from followup_action a where a.followup = t.followup and a.level = t.level and a.by_role = t.role and a.at <= t.due_at))::int as acted
+				from followup_turn t join followup f on f.id = t.followup where f.entity = $1 and t.role = $2`,
+				[w.entity, role],
+			)
+		).rows[0];
+	assert.deepEqual(
+		board.managers.map((m) => [m.role, m.received, m.actedInTime, m.handedUp, m.lapsed, m.repeated]),
+		[[w.role.gm, 3, 2, 1, 1, 0], [w.role.ceo, 2, 0, 0, 0, 0]],
+	);
+	for (const m of board.managers) assert.deepEqual([m.received, m.lapsed, m.handedUp, m.actedInTime], Object.values(await record(m.role)));
+	const { html } = boardPage(board, "board");
+	const panel = html.split('id="followups"')[1]!.split("</section>")[0]!;
+	assert.match(panel, /Follow-ups <span class="sub">3 open<\/span>/);
+	assert.match(panel, new RegExp(`Unassigned task <span class="id">${ignored}</span></th><td><span class="label">must act </span>CEO <span class="sub">one level up</span>`));
+	assert.match(html.split('id="managers"')[1]!, /<th scope="row">GM<\/th><td class="n">3<span class="label"> received<\/span><\/td><td class="n">2<span class="label"> acted in time<\/span>/);
+	// Only the database writes a turn: control can neither add one nor rewrite one, and a climb without its turn is refused.
+	await assert.rejects(s.control.query("insert into followup_turn (followup, level, role, opened_at, due_at) values ($1, 5, $2, now(), now())", [id[acted], w.role.owner]), /permission denied/);
+	await assert.rejects(s.control.query("update followup_turn set outcome = 'closed', ended_at = now() where followup = $1", [id[ignored]]), /permission denied/);
+	await assert.rejects(s.control.query("update followup set level = level + 1, acting_role = $2 where id = $1", [id[acted], w.role.ceo]), (e: { constraint?: string }) => e.constraint === "followup_moves");
 });
 
 // Each test gets 30 s (db-test.ts), so the seeding, the opening pass and the escalating pass are three tests on one world.
@@ -391,6 +461,9 @@ test("Perf: a detection pass finishes in under 10 seconds escalating 10,000 foll
 	assert.equal((await s.admin.query("select count(*)::int as n from followup where entity = $1 and closed_at is null and acting_role = $2", [w.entity, w.role.ceo])).rows[0].n, 10_001);
 	console.log(`accountability perf: escalating pass ${climbing} ms, load average ${loadavg().map((x) => x.toFixed(2)).join(" ")}`);
 	assert.ok(climbing < 10_000, `${climbing} ms`);
+	// The same fixture's watchdog pass without the accountability hook, for what detection adds to it.
+	const bare = loop({ pool: s.control, entity: w.entity, tz: TZ, live: {}, limits: limitsOf(operating, { bank_feed_max_age_hours: 48 }), treasuryHold: async () => null, beat: async () => {} });
+	const start = performance.now();
+	await bare.watch(at(t0 + 75 * H));
+	console.log(`accountability perf: the watchdog pass alone ${Math.round(performance.now() - start)} ms on the same fixture`);
 });
-
-void followupsOf;
