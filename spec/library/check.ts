@@ -1,21 +1,22 @@
 // Check the company library rules on fixtures.   node spec/library/check.ts
+// `failures` runs every case against an implementation of library.ts: this model when run directly, the port in
+// packages/core/library from its own test, and control on Postgres from its database test, so all three answer each
+// case the same way.
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { acceptResult, checkItem, updatesFor, type Instance, type Item, type SearchRecord } from "./library.ts";
+import { pathToFileURL } from "node:url";
+import * as model from "./library.ts";
+import type { Instance, Item, SearchRecord, Update } from "./library.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const operating = JSON.parse(readFileSync(join(root, "spec/policy/operating.launch.json"), "utf8"));
-const allowed: string[] = operating.provisioning.open_source_allowed;
-const policy = operating.library;
+// Each call may answer now or later: the database implementation answers through Postgres.
+type Async<F> = F extends (...a: infer A) => infer R ? (...a: A) => R | Promise<R> : never;
+export type Implementation = { checkItem: Async<typeof model.checkItem>; acceptResult: Async<typeof model.acceptResult>; updatesFor: Async<typeof model.updatesFor> };
 
-const errors: string[] = [];
-const expect = (name: string, ok: boolean, detail = "") => {
-	if (!ok) errors.push(`${name}${detail ? `: ${detail}` : ""}`);
-};
+const operating = JSON.parse(readFileSync(new URL("../policy/operating.launch.json", import.meta.url), "utf8"));
+export const allowed: string[] = operating.provisioning.open_source_allowed;
+export const policy = operating.library;
 const h = (c: string) => c.repeat(64);
 
-const items: Item[] = [
+export const items: Item[] = [
 	{ id: "lib_terms", version: "1.0.0", kind: "legal", status: "deprecated", owner_role: "compliance", author: "compliance", reviewer: "independent-reviewer", counsel_confirmed: true, license: "company-owned", files: [{ path: "terms.md", sha256: h("a") }] },
 	{ id: "lib_terms", version: "1.1.0", kind: "legal", status: "approved", owner_role: "compliance", author: "compliance", reviewer: "independent-reviewer", counsel_confirmed: true, license: "company-owned", files: [{ path: "terms.md", sha256: h("b") }] },
 	{ id: "lib_privacy", version: "1.0.0", kind: "legal", status: "withdrawn", owner_role: "compliance", author: "compliance", reviewer: "independent-reviewer", counsel_confirmed: true, license: "company-owned", files: [{ path: "privacy.md", sha256: h("c") }] },
@@ -26,15 +27,8 @@ const items: Item[] = [
 	{ id: "lib_footer", version: "0.1.0", kind: "legal", status: "draft", owner_role: "compliance", author: "compliance", license: "company-owned", files: [{ path: "footer.md", sha256: h("1") }] },
 ];
 
-// 1. Every fixture item is valid.
-for (const i of items) {
-	const p = checkItem(i, allowed);
-	expect(`item ${i.id}@${i.version} is valid`, p.length === 0, JSON.stringify(p));
-}
-
-// 2. Broken items are refused for their own reason.
-const base = items[1];
-const ITEM_CASES: [string, Partial<Item>, string][] = [
+// Broken items, each refused for its own reason: a change to the approved terms, and the code it must get.
+export const ITEM_CASES: [string, Partial<Item>, string][] = [
 	["approved by its author", { reviewer: "compliance" }, "self_approved"],
 	["approved with no reviewer", { reviewer: undefined }, "unreviewed"],
 	["a legal template approved before counsel confirmed it", { counsel_confirmed: false }, "legal_unconfirmed"],
@@ -45,14 +39,11 @@ const ITEM_CASES: [string, Partial<Item>, string][] = [
 	["an unknown kind", { kind: "music" as any }, "unknown_kind"],
 	["no owner role", { owner_role: "" }, "no_owner_role"],
 ];
-for (const [name, change, code] of ITEM_CASES) {
-	const got = checkItem({ ...base, ...change }, allowed).map((p) => p.code);
-	expect(`refused item: ${name}`, got.includes(code), `got [${got}], want ${code}`);
-}
 
-// 3. Reuse before create.
+// Reuse before create: whether the task type's output is a kind the library holds, the result's search record, and
+// the code it is refused with, or null when it is accepted.
 const rec = (decision: SearchRecord["decision"], considered = ["lib_terms", "lib_privacy"]): SearchRecord => ({ query: "terms of service for a subscription", considered, decision });
-const RESULT_CASES: [string, boolean, SearchRecord | undefined, string | null][] = [
+export const RESULT_CASES: [string, boolean, SearchRecord | undefined, string | null][] = [
 	["reuse of an approved item", true, rec({ kind: "reuse", item: "lib_terms", version: "1.1.0" }), null],
 	["adapting a deprecated version", true, rec({ kind: "adapt", item: "lib_terms", version: "1.0.0" }), null],
 	["something new, with a reason", true, rec({ kind: "new", reason: "no template covers usage-based billing" }), null],
@@ -66,30 +57,58 @@ const RESULT_CASES: [string, boolean, SearchRecord | undefined, string | null][]
 	["reuse of a version that does not exist", true, rec({ kind: "reuse", item: "lib_terms", version: "9.0.0" }), "unknown_item"],
 	["reuse of an item the search never considered", true, rec({ kind: "reuse", item: "lib_starter", version: "1.0.0" }), "decision_not_considered"],
 ];
-for (const [name, reusable, record, code] of RESULT_CASES) {
-	const got = acceptResult(reusable, record, items).map((p) => p.code);
-	expect(`${code ? "refused" : "accepted"}: ${name}`, code === null ? got.length === 0 : got.includes(code), `got [${got}]`);
-}
 
-// 4. Updates reach every venture on an older version.
-const instances: Instance[] = [
+export const instances: Instance[] = [
 	{ business: "biz_a", item: "lib_terms", version: "1.0.0" },
 	{ business: "biz_a", item: "lib_privacy", version: "1.0.0" },
 	{ business: "biz_b", item: "lib_terms", version: "1.1.0" },
 	{ business: "biz_b", item: "lib_starter", version: "1.0.0" },
 ];
-const ups = updatesFor(items, instances, policy);
-const up = (b: string, i: string) => ups.find((u) => u.business === b && u.item === i);
-expect("an older legal version is due in the legal window", up("biz_a", "lib_terms")?.due_days === policy.legal_update_days && up("biz_a", "lib_terms")?.to === "1.1.0", JSON.stringify(up("biz_a", "lib_terms")));
-expect("a withdrawn legal version is due now and blocks checkout", up("biz_a", "lib_privacy")?.due_days === 0 && up("biz_a", "lib_privacy")?.blocks_checkout === true && up("biz_a", "lib_privacy")?.to === "2.0.0");
-expect("instances on the newest version get no task", !up("biz_b", "lib_terms") && !up("biz_b", "lib_starter"));
-expect("exactly two update tasks", ups.length === 2, String(ups.length));
-{
-	const more = [...items, { ...items[5], version: "1.2.0", reviewer: "platform-lead" }];
-	const u = updatesFor(more, instances, policy).find((x) => x.item === "lib_starter");
+// Newer code versions, approved by the Platform lead: 1.2.0 alone, then 1.10.0 beside 1.9.0.
+export const starterAt = (...versions: string[]): Item[] => versions.map((version) => ({ ...items[5]!, version, reviewer: "platform-lead" }));
+
+export async function failures(impl: Implementation): Promise<{ cases: number; failures: string[] }> {
+	const failures: string[] = [];
+	let cases = 0;
+	const expect = (name: string, ok: boolean, detail = "") => {
+		cases++;
+		if (!ok) failures.push(`${name}${detail ? `: ${detail}` : ""}`);
+	};
+
+	// 1. Every fixture item is valid.
+	for (const i of items) {
+		const p = await impl.checkItem(i, allowed);
+		expect(`item ${i.id}@${i.version} is valid`, p.length === 0, JSON.stringify(p));
+	}
+
+	// 2. Broken items are refused for their own reason.
+	for (const [name, change, code] of ITEM_CASES) {
+		const got = (await impl.checkItem({ ...items[1]!, ...change }, allowed)).map((p) => p.code);
+		expect(`refused item: ${name}`, got.includes(code), `got [${got}], want ${code}`);
+	}
+
+	// 3. Reuse before create.
+	for (const [name, reusable, record, code] of RESULT_CASES) {
+		const got = (await impl.acceptResult(reusable, record, items)).map((p) => p.code);
+		expect(`${code ? "refused" : "accepted"}: ${name}`, code === null ? got.length === 0 : got.includes(code), `got [${got}]`);
+	}
+
+	// 4. Updates reach every venture on an older version.
+	const ups = await impl.updatesFor(items, instances, policy);
+	const up = (b: string, i: string) => ups.find((u: Update) => u.business === b && u.item === i);
+	expect("an older legal version is due in the legal window", up("biz_a", "lib_terms")?.due_days === policy.legal_update_days && up("biz_a", "lib_terms")?.to === "1.1.0", JSON.stringify(up("biz_a", "lib_terms")));
+	expect("a withdrawn legal version is due now and blocks checkout", up("biz_a", "lib_privacy")?.due_days === 0 && up("biz_a", "lib_privacy")?.blocks_checkout === true && up("biz_a", "lib_privacy")?.to === "2.0.0");
+	expect("instances on the newest version get no task", !up("biz_b", "lib_terms") && !up("biz_b", "lib_starter"));
+	expect("exactly two update tasks", ups.length === 2, String(ups.length));
+	const u = (await impl.updatesFor([...items, ...starterAt("1.2.0")], instances, policy)).find((x: Update) => x.item === "lib_starter");
 	expect("a new code version is due in the general window", u?.due_days === policy.update_days && u?.blocks_checkout === false && u?.to === "1.2.0", JSON.stringify(u));
-	expect("versions compare numerically, not as text", updatesFor([...items, { ...items[5], version: "1.10.0", reviewer: "platform-lead" }, { ...items[5], version: "1.9.0", reviewer: "platform-lead" }], instances, policy).find((x) => x.item === "lib_starter")?.to === "1.10.0");
+	const n = (await impl.updatesFor([...items, ...starterAt("1.10.0", "1.9.0")], instances, policy)).find((x: Update) => x.item === "lib_starter");
+	expect("versions compare numerically, not as text", n?.to === "1.10.0", JSON.stringify(n));
+	return { cases, failures };
 }
 
-console.log(errors.length ? errors.join("\n") : `ok: ${items.length} items valid, ${ITEM_CASES.length} broken items refused, ${RESULT_CASES.length} reuse cases decided, updates reach every older instance`);
-process.exit(errors.length ? 1 : 0);
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+	const { failures: errors } = await failures(model);
+	console.log(errors.length ? errors.join("\n") : `ok: ${items.length} items valid, ${ITEM_CASES.length} broken items refused, ${RESULT_CASES.length} reuse cases decided, updates reach every older instance`);
+	process.exit(errors.length ? 1 : 0);
+}
