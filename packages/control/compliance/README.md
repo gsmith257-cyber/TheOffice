@@ -9,7 +9,7 @@ Build plan PR-14: cases, playbooks with tests, and the launch gate from [legal a
 | `library.ts` | the cited sources, the legal templates and their rendering, and counsel's confirmation status |
 | `playbook.ts` | the playbooks, their tests and the playbook lint |
 | `cases.ts` | cases on Postgres: open with a hold, decide, refer, reopen (G-48) |
-| `gate.ts` | gate runs, launch blockers and the checkout behind them (G-49) |
+| `gate.ts` | gate runs, launch blockers and the checkout behind them (G-49). `openCheckout` answers `checkout_held` while an open S1 holds the venture's checkout, read before the call or from the executor's `blocked` answer |
 | `country.ts` | the refund for a sale billed outside the checkout countries (G-51) |
 
 ```sh

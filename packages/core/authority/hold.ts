@@ -38,7 +38,8 @@ export type CallKind = "read" | "write";
 
 // What blockedBy() checks: the action, and each approval it rests on with its approver. A call no action request
 // covers has a call kind, no expiry and no approvals. `stop`: the owner stop a stop runbook action was made for. It
-// runs while any stop in force covers it, that one or a later one.
+// runs while any stop in force covers it, that one or a later one. `checkout`: the call opens a hosted checkout, which
+// its connector's manifest flags on the operation.
 export type Subject = {
 	entity: LegalEntityId;
 	business: BusinessId | null;
@@ -47,11 +48,13 @@ export type Subject = {
 	expires_at: Instant | null;
 	approvals: readonly { decision: DecisionId; role: RoleId; expires_at: Instant }[];
 	stop?: HoldId | null;
+	checkout?: boolean;
 };
 
 // The guards in force: active holds and stops, and the approving roles whose delegation for the kind's permission is
-// no longer active.
-export type Guards = { holds: readonly Hold[]; stops: readonly OwnerStop[]; revoked: ReadonlySet<RoleId> };
+// no longer active. `checkoutHeld`: the businesses whose checkout an open S1 holds until its fix ships
+// (docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
+export type Guards = { holds: readonly Hold[]; stops: readonly OwnerStop[]; revoked: ReadonlySet<RoleId>; checkoutHeld?: ReadonlySet<BusinessId> };
 
 export type Blocker =
 	| { blocker: "hold"; hold: HoldId; class: HoldClass }
@@ -59,7 +62,8 @@ export type Blocker =
 	| { blocker: "stop_lifted"; hold: HoldId }
 	| { blocker: "action_expired" }
 	| { blocker: "approval_expired"; decision: DecisionId }
-	| { blocker: "delegation_revoked"; role: RoleId };
+	| { blocker: "delegation_revoked"; role: RoleId }
+	| { blocker: "checkout_held"; business: BusinessId };
 
 export function covers(s: Scope, x: Pick<Subject, "entity" | "business" | "kind" | "connector">): boolean {
 	switch (s.scope) {
@@ -87,6 +91,7 @@ export function blockedBy(x: Subject, g: Guards, now: Instant): Blocker[] {
 	for (const s of g.stops) if (!runbook && covers(s, x)) out.push({ blocker: "owner_stop", hold: s.id });
 	if (x.stop && !g.stops.some((s) => covers(s, x))) out.push({ blocker: "stop_lifted", hold: x.stop });
 	for (const h of g.holds) if (covers(h, x) && !(x.kind === "read" && (h.scope === "business" || h.scope === "entity"))) out.push({ blocker: "hold", hold: h.id, class: h.class });
+	if (x.checkout && x.business !== null && g.checkoutHeld?.has(x.business)) out.push({ blocker: "checkout_held", business: x.business });
 	if (x.expires_at !== null && Date.parse(x.expires_at) <= t) out.push({ blocker: "action_expired" });
 	for (const a of x.approvals) {
 		if (Date.parse(a.expires_at) <= t) out.push({ blocker: "approval_expired", decision: a.decision });

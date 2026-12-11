@@ -386,19 +386,34 @@ export function executor(cfg: Config) {
 	// adapter declares needs none, such as a hosted checkout session, which moves no money. Its provider.called row,
 	// with no action request, commits first, and in that transaction blockedBy() refuses it under every hold and stop
 	// that covers it, as it does a capability (G-20), so no such call leaves after the stop
-	// (docs/spec/07-security.md#the-owner-stop).
+	// (docs/spec/07-security.md#the-owner-stop). An operation the manifest flags as a hosted checkout says so in its
+	// row, and 0025's hold_checkout refuses that row while an S1 holds the business's checkout. The executor reads no
+	// tickets, so that refusal, in this transaction, is its read of the hold: it rolls back to before the row and
+	// answers blocked with checkout_held through blockedBy(), with every other blocker in force.
 	async function recordCall(id: ConnectorId, c: Call): Promise<Request> {
 		const conn = live.get(id);
 		if (!conn) return refuse("no_connector");
-		const effect = conn.manifest.operations[c.operation]?.effect ?? "write";
+		const op = conn.manifest.operations[c.operation];
+		const effect = op?.effect ?? "write";
 		if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
+		const checkout = op?.checkout === true;
 		const req = request(conn, c, null);
 		await tx(async (db) => {
-			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) };
-			await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]);
-			const subject: Subject = { entity, business: conn.business, kind: effect, connector: conn.id, expires_at: null, approvals: [] };
-			const blockers = blockedBy(subject, guardsOf(await holds(db), new Set()), iso(clock.now()));
-			if (blockers.length) refuse("blocked", blockers);
+			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req), ...(checkout ? { checkout: true } : {}) };
+			if (checkout) await db.query("savepoint checkout_hold");
+			const held = await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]).then(
+				() => false,
+				async (e: unknown) => {
+					if (!checkout || (e as { code?: string }).code !== "23514" || !String((e as Error).message).startsWith("checkout is held")) throw e;
+					await db.query("rollback to savepoint checkout_hold");
+					return true;
+				},
+			);
+			const subject: Subject = { entity, business: conn.business, kind: effect, connector: conn.id, expires_at: null, approvals: [], checkout };
+			const guards = guardsOf(await holds(db), new Set());
+			const blockers = blockedBy(subject, held && conn.business ? { ...guards, checkoutHeld: new Set([conn.business]) } : guards, iso(clock.now()));
+			// A held checkout has no row, so it never leaves, whatever the blockers say.
+			if (blockers.length || held) refuse("blocked", blockers);
 		});
 		return req;
 	}

@@ -8,7 +8,7 @@
 // playbooks rest on. The environment is the processor connector's own. Campaigns are meant to ask launchBlockers too;
 // no sender does yet (spec 11, "What is not wired").
 import type pg from "pg";
-import { openCheckout as stripeCheckout, type Receiver } from "../../connectors/processor/receive.ts";
+import { type Receiver, openCheckout as stripeCheckout, Unsent } from "../../connectors/processor/receive.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CHECKS } from "./checks.ts";
 import { append, caseState, type Ctx, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
@@ -75,15 +75,28 @@ export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Recei
 	return out;
 }
 
-export type Checkout = { ok: true; url: string } | { ok: false; reason: "launch_gate"; blockers: string[] } | { ok: false; reason: "no_subscription_checkout" };
+export type Checkout =
+	| { ok: true; url: string }
+	| { ok: false; reason: "launch_gate"; blockers: string[] }
+	| { ok: false; reason: "no_subscription_checkout" }
+	| { ok: false; reason: "checkout_held" };
 
 // A hosted checkout for the offer, at the price and name that were checked, through the executor's processor
 // connector, in that connector's environment. Refused while any launch blocker stands. Refused for a renewal offer
 // too: the connector opens only Stripe's one-time payment session, which can neither show the renewal consent the
-// gate checked nor bill the renewal.
+// gate checked nor bill the renewal. Refused while an S1 holds the business's checkout
+// (docs/spec/16-objectives-and-delivery.md#qa-and-tickets): read before the call, and, for a hold filed after that
+// read, from the executor's blocked answer, which the hold's trigger gives before the call leaves.
 export async function openCheckout(pool: pg.Pool, r: Receiver, o: Offer, order: { order: string; success_url: string; cancel_url: string }): Promise<Checkout> {
 	const blockers = await launchBlockers(pool, o, r.environment);
 	if (blockers.length) return { ok: false, reason: "launch_gate", blockers };
 	if (o.renewal) return { ok: false, reason: "no_subscription_checkout" };
-	return { ok: true, url: await stripeCheckout(r, { ...order, name: o.name, amount_cents: o.price_cents }) };
+	const held = async () => (await pool.query("select checkout_held($1) as held", [o.business])).rows[0].held === true;
+	if (await held()) return { ok: false, reason: "checkout_held" };
+	try {
+		return { ok: true, url: await stripeCheckout(r, { ...order, name: o.name, amount_cents: o.price_cents }) };
+	} catch (e) {
+		if (e instanceof Unsent && e.message === "blocked" && (await held())) return { ok: false, reason: "checkout_held" };
+		throw e;
+	}
 }
