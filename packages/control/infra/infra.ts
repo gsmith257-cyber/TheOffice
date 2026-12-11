@@ -13,6 +13,7 @@ import { approveS1, type BoardPolicy, type BoardReview, type BoardState, boardSt
 import { type Applier, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Target } from "../../core/infra/grant.ts";
 import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import type { Digest } from "../../core/authority/digest.ts";
+import { OPEN, type TicketState } from "../../core/tickets/tickets.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId, type TicketId } from "../../core/ids.ts";
 import type { Instant, ReservationKey } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
@@ -181,18 +182,17 @@ export function infra(cfg: Config) {
 	}
 
 	// The S1 path: the CEO, who did not request the plan, approves alone a plan that cites an open S1 ticket. The board's
-	// review is due one business day later in the control plane's time zone. A ticket is open until a
-	// ticket.transitioned event closes it.
+	// review is due one business day later in the control plane's time zone. A ticket is open in the states board's S1
+	// rules call open (core/tickets OPEN), so a closed, duplicate or won't-fix ticket opens no S1 path.
 	async function approveIncident(r: { plan: ChangePlanId; by: RoleId; at: Instant }): Promise<Outcome<BoardReview>> {
 		return run(async (c) => {
 			const p = await load(c, r.plan, true);
 			if (p.state !== "submitted") return refuse("wrong_state");
 			const who = await actor(c, r.by);
 			const ticket = p.body.incident ?? refuse("other_incident");
-			const k = await one(c, "select t.severity, t.business from ticket t join business b on b.id = t.business where t.id = $1 and b.entity = $2", [ticket, entity]);
+			const k = await one(c, "select t.severity, t.business, t.state from ticket t join business b on b.id = t.business where t.id = $1 and b.entity = $2", [ticket, entity]);
 			if (!k) return refuse("unknown_ticket");
-			const closed = await one(c, "select from event where entity = $1 and type = 'ticket.transitioned' and payload ->> 'ticket' = $2 and payload ->> 'to' = 'closed'", [entity, ticket]);
-			const s1 = approveS1(p, who, { ticket, business: k.business as BusinessId, severity: String(k.severity), open: !closed }, r.at, cfg.tz);
+			const s1 = approveS1(p, who, { ticket, business: k.business as BusinessId, severity: String(k.severity), open: OPEN.includes(k.state as TicketState) }, r.at, cfg.tz);
 			if (!s1.ok) return refuse(s1.reason);
 			await infraDelegated(c, who.role);
 			const review = s1.review;
