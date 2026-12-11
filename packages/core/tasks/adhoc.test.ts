@@ -19,9 +19,9 @@ test("a hyphen joins a word, and a description of punctuation alone has no key (
 	assert.equal(adhocKey("worker", "support", "??? --"), null);
 });
 
-test("Unit: the third repeat of the same adhoc work files an improvement item, once", () => {
+test("Unit: the third repeat of the same adhoc work files an improvement item, and each later repeat files again", () => {
 	assert.equal(ADHOC_REPEATS, 3);
-	assert.deepEqual([1, 2, 3, 4, 5].map(filesImprovement), [false, false, true, false, false]);
+	assert.deepEqual([1, 2, 3, 4, 5].map(filesImprovement), [false, false, true, true, true]);
 });
 
 test("adhoc borrows the evaluation of a registered task type of its skill only when that type covers what the run loads (G-36, option B)", () => {

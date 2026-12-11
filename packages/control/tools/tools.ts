@@ -21,7 +21,10 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	},
 	consult: { description: "Ask a specialist role a question, or add a question to an open compliance case.", inputSchema: schema({ to: { type: "string" }, question: { type: "string" } }, ["to", "question"]) },
 	propose_claim: { description: "Propose a memory claim with its source.", inputSchema: schema({ claim: { type: "string" }, source: { type: "string" } }, ["claim", "source"]) },
-	propose_improvement: { description: "File an item in the improvement backlog, with its evidence.", inputSchema: schema({ item: { type: "string" }, evidence: { type: "string" } }, ["item", "evidence"]) },
+	propose_improvement: {
+		description: "File an item in the improvement backlog: the problem, the evidence as ids of tasks, runs or events, the proposed change, and the registered metric it should move. The item is all it writes.",
+		inputSchema: schema({ problem: { type: "string" }, evidence: { type: "array", items: { type: "string" } }, proposed_change: { type: "string" }, metric: { type: "string" } }, ["problem", "evidence", "proposed_change", "metric"]),
+	},
 	report: { description: "Attach an artifact or a result to your task, such as venture.daily_report.", inputSchema: schema({ kind: { type: "string" }, body: { type: "object" } }, ["kind", "body"]) },
 };
 

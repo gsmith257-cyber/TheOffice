@@ -94,7 +94,11 @@
 		"followup_turn": {"office_control": ["SELECT"], "office_console": ["SELECT"]},
 		"venture_evaluation": {"office_control": ["SELECT", "INSERT (business, evaluated_at, verdict, reason, feed_as_of, windows)"], "office_console": ["SELECT"]},
 		"venture_recovery": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
-		"venture_transition": {"office_control": ["SELECT", "INSERT (business, from_state, event, to_state, decided_by, verified_by, evaluated_at, request, recovery, at)"], "office_console": ["SELECT"]}
+		"venture_transition": {"office_control": ["SELECT", "INSERT (business, from_state, event, to_state, decided_by, verified_by, evaluated_at, request, recovery, at)"], "office_console": ["SELECT"]},
+		"improvement_signal": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
+		"improvement_assignment": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
+		"improvement_close": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
+		"improvement_review": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]}
 	},
 	"functions": {"restore_events": ["office_audit"], "lock_chain_heads": ["office_control", "office_executor"], "append_events": ["office_control"], "objective_verdict": ["office_control"], "checkout_held": ["office_control", "office_console"]},
 	"action_request_types": ["action.requested", "approval.requested", "approval.decided", "action.transitioned", "capability.issued", "action.executed", "action.ambiguous"],

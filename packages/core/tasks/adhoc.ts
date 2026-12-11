@@ -22,8 +22,9 @@ export function adhocKey(role: string, skill: string, description: string): stri
 	return words ? createHash("sha256").update(JSON.stringify([role, skill, words])).digest("hex") : null;
 }
 
-// Whether the nth time this work happened files the improvement item. Only the third does, so a fourth adds none.
-export const filesImprovement = (nth: number) => nth === ADHOC_REPEATS;
+// Whether the nth time this work happened files to the improvement backlog: the third files the item, and each later
+// repeat files again, which adds a signal to the item while it is open.
+export const filesImprovement = (nth: number) => nth >= ADHOC_REPEATS;
 
 // adhoc has no evaluation set of its own (G-36). An adhoc run borrows the passing evaluation of a registered task type
 // of the same skill that loads what the adhoc run loads: the same tier, so the same binding and its data terms, the same

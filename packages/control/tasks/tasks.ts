@@ -13,6 +13,7 @@ import { validate } from "../../core/tasks/schema.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
+import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 import { reviewMissed } from "../loop/store.ts";
 
@@ -85,6 +86,22 @@ async function under(q: Q, x: { entity: string; business: string | null }, paren
 const event = (c: pg.ClientBase, type: string, w: Who, payload: Record<string, unknown>) =>
 	c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, w.entity, w.business, payload, w.role ?? null, w.task ?? null]);
 
+// A rejected result, by a check, a reviewer or a person, as an improvement item's signal (14's improvement loop): one
+// open item per task type and business, each rejection a signal with the usage its run cost.
+const rejection = (s: Scope, ref: string, by: string, reason: string | null, usage_bps: number, at: string): Filing => ({
+	entity: s.entity,
+	business: s.business,
+	source: "rejected_result",
+	key: `rejected/${s.task_type}/${s.business ?? "-"}`,
+	task_type: s.task_type,
+	problem: `A ${s.task_type} result was rejected by ${by}${reason ? `: ${reason}` : ""}`,
+	evidence: { task_type: s.task_type, rejected: ref },
+	proposed_change: "Find why its results fail their acceptance, and change the task type's playbook, schemas or check so they pass.",
+	signals: [{ ref, usage_bps }],
+	event: { task_type: s.task_type },
+	at,
+});
+
 // The verdict a task_acceptance row records.
 function recorded(x: { via: string; accepted: boolean; reason: string | null; reviewer: string | null; draw_bps: number | null }): Verdict {
 	if (x.via === "reviewer") return { via: "reviewer", accepted: x.accepted, reason: x.reason, reviewer: x.reviewer!, draw: x.draw_bps };
@@ -112,6 +129,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
 	const now = cfg.now ?? Date.now;
+	const stamp = () => new Date(now()).toISOString();
 	const typeOf = (name: string, adhoc: { role: string; skill: string } | null): TaskType | null => (name === "adhoc" && adhoc ? registry.adhoc.type(adhoc) : (registry.types.get(name) ?? null));
 
 	// The task-type row of each registered type and of adhoc, by name. A task names its type by this row.
@@ -148,13 +166,21 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			if (e.kind === "promoted") await event(c, "task_type.promoted", w, { task_type: s.task_type, business: s.business, from: e.from, to: e.to });
 			else if (e.kind === "demoted") await event(c, "task_type.demoted", w, { task_type: s.task_type, business: s.business, from: e.from, to: e.to, incident: e.incident, held: r.incident !== null });
 			else {
-				const id = newId("improvement_item");
-				await c.query(
-					`insert into improvement_item (id, metric, entity, business, task_type, source, problem, evidence, proposed_change, filed_at)
-					select $1, 'share of runs at L3', $2, $3, id, 'ladder_l2', $5, $6, $7, now() from task_type where name = $4`,
-					[id, s.entity, s.business, s.task_type, `${s.task_type} reached L2: an agent still does work a reviewer now samples`, { level: "L2" }, "Turn it into code that passes the task type's evaluation set and replays its last runs with the same accepted outputs, so it can reach L3."],
-				);
-				await event(c, "improvement.proposed", w, { item: id, source: "ladder_l2", task_type: s.task_type });
+				// The usage the agent has spent on the task type here is what code would save.
+				const usage = Number((await c.query(`select usage_bps from task_type_state where ${STATE}`, [s.task_type, s.entity, s.business])).rows[0]?.usage_bps ?? 0);
+				const at = stamp();
+				await file(c, {
+					...w,
+					source: "ladder_l2",
+					key: `ladder_l2/${s.task_type}/${s.business ?? "-"}`,
+					task_type: s.task_type,
+					problem: `${s.task_type} reached L2: an agent still does work a reviewer now samples`,
+					evidence: { level: "L2" },
+					proposed_change: "Turn it into code that passes the task type's evaluation set and replays its last runs with the same accepted outputs, so it can reach L3.",
+					signals: [{ ref: `L2/${at}`, usage_bps: usage }],
+					event: { task_type: s.task_type },
+					at,
+				});
 			}
 		}
 	}
@@ -281,16 +307,20 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			const same = (await c.query("select task from adhoc_work where entity = $1 and key_sha256 = $2 order by recorded_at, task", [x.entity, key])).rows.map((r) => r.task as string);
 			let improvement: string | null = null;
 			if (filesImprovement(same.length)) {
-				const id = newId("improvement_item");
-				const r = await c.query(
-					`insert into improvement_item (id, metric, entity, business, source, problem, evidence, proposed_change, adhoc_key, filed_at)
-					values ($1, 'adhoc runs', $2, $3, 'adhoc_repeat', $4, $5, $6, $7, now()) on conflict do nothing returning id`,
-					[id, x.entity, x.business, `The same adhoc work ran ${same.length} times as ${x.identity} with skill ${x.skill}: ${x.description}`, { tasks: same }, "Register a task type for this work, with its schemas, acceptance check, evaluation set and playbook.", key],
-				);
-				if (r.rowCount) {
-					improvement = id;
-					await event(c, "improvement.proposed", w, { item: id, source: "adhoc_repeat", adhoc_key: key, tasks: same });
-				}
+				const r = await file(c, {
+					entity: x.entity,
+					business: x.business,
+					source: "adhoc_repeat",
+					key: `adhoc/${key}`,
+					adhoc_key: key,
+					problem: `The same adhoc work ran ${same.length} times as ${x.identity} with skill ${x.skill}: ${x.description}`,
+					evidence: { tasks: same },
+					proposed_change: "Register a task type for this work, with its schemas, acceptance check, evaluation set and playbook.",
+					signals: same.map((t) => ({ ref: t, usage_bps: 0 })),
+					event: { adhoc_key: key, tasks: same },
+					at: stamp(),
+				});
+				if (r.filed) improvement = r.item;
 			}
 			return { ok: true as const, task, nth: same.length, improvement };
 		});
@@ -386,6 +416,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 				const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
 				await save(c, s, next.rung, { accepted: v.accepted, usage_bps: Number(r.usage_bps) });
 				await event(c, "task.judged", { entity: s.entity, business: s.business, task: r.task, role: r.claimant }, { run, task: r.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
+				if (!v.accepted) await file(c, rejection(s, run, `its ${v.via}`, v.reason, Number(r.usage_bps), stamp()));
 				await apply(c, s, next.effects, next.rung);
 				return { ok: true as const, verdict: v, level, effects: next.effects };
 			});
@@ -418,6 +449,8 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
 			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });
+			// A person's rejection, the owner's included, is an owner correction of the work, and saves what the task's runs cost.
+			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, await runsUsage(c, r.entity, [x.task]), stamp()));
 		});
 		return { ok: true };
 	}
@@ -445,6 +478,20 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 			const next = step(before, e, policy);
 			await save(c, s, next.rung, null);
 			if (e.kind === "incident_reviewed") await event(c, "task_type.incident_reviewed", { entity: s.entity, business: s.business, role: by }, { task_type: s.task_type, business: s.business, incident: e.ref });
+			if (e.kind === "incident")
+				await file(c, {
+					entity: s.entity,
+					business: s.business,
+					source: "incident",
+					key: `incident/${s.task_type}/${s.business ?? "-"}`,
+					task_type: s.task_type,
+					problem: `${s.task_type} had a ${e.class} incident, ${e.ref}`,
+					evidence: { task_type: s.task_type, incident: e.ref, class: e.class },
+					proposed_change: "Find the incident's cause, and change the task type's playbook, schemas, check or code so it cannot happen again.",
+					signals: [{ ref: e.ref, usage_bps: 0 }],
+					event: { task_type: s.task_type, incident: e.ref },
+					at: stamp(),
+				});
 			await apply(c, s, next.effects, next.rung);
 			return { ok: true as const, level: next.rung.level, effects: next.effects };
 		});

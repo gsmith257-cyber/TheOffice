@@ -5,6 +5,7 @@ import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
 import { cardBackstop, recordCardLimit } from "./card.ts";
@@ -206,6 +207,10 @@ export function loop(cfg: LoopConfig) {
 			},
 			() => at,
 		);
+	// PR-15a's weekly improvement review, run as its cycle: improvement's review ranks the backlog and assigns builders,
+	// and its output is the assignments.
+	const reviewImprovements = (planned: Instant, at: Instant, review: (x: { entity: string; planned: Instant; at: Instant }) => Promise<readonly object[]>) =>
+		run("improvement.weekly_review", null, planned, async () => ({ assigned: await review({ entity, planned, at }) }), () => at);
 	// PR-12's processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
 	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
@@ -336,6 +341,7 @@ export function loop(cfg: LoopConfig) {
 			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
 			await appendAll(c, events);
 			if (cfg.accountability) await cfg.accountability(c, at);
+			await fileAlerts(c, entity, raised, at);
 			return { raised, cleared };
 		});
 		await cfg.beat("watchdog", at);
@@ -356,7 +362,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, reviewImprovements, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
 }
 
 export type Loop = ReturnType<typeof loop>;

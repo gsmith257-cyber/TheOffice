@@ -55,6 +55,12 @@
 			"route_early_bps": 8000,
 			"route_early_days": 4,
 			"second_miss_days": 7
+		},
+		"improvement": {
+			"assign_per_review": 5,
+			"rank_window_days": 28,
+			"builder_reasoning": "xhigh",
+			"builder_max_turns": 160
 		}
 	},
 	"challenge": {
