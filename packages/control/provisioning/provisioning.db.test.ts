@@ -691,3 +691,41 @@ test("Unit: the review records a task open the task path refused, and carries on
 	assert.deepEqual((await runReview(l, "2026-08-20")).renewal_due, [app]);
 });
 
+test("Teardown: an open owner exception is withdrawn, and a purchase whose request is undecided comes down once it is decided", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	// The owner made the data provider's account, not the mailbox. The GM starts the data plan, and nobody decides it yet.
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1 and p.step = 'data_account'", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const terms = { period: "month", unit_cents: 2900, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK };
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
+	const mailbox = (await s.admin.query("select owner_exception from provisioning_step where plan = $1 and step = 'mailbox'", [plan])).rows[0].owner_exception;
+	// The owner's batch, without the company plans' exceptions other fixtures left, which have no entity.
+	const batch = async () => (await reads(s.control, w.entity).batch(T1)).filter((b) => b.businessName === "Digest").map((b) => b.exception);
+	assert.deepEqual(await batch(), [mailbox]);
+	await s.admin.query("update business set state = 'winding_down' where id = $1", [w.business]);
+	const run = (at: Instant) => w.p.teardown({ plan, task: w.task, category: "pilot", disputeWindowEnds: T1, removal: (step) => w.body(step, "remove"), at });
+	const first = ok(await run(hoursAfter(T1, 2)));
+	// The mailbox exception leaves the owner's batch, withdrawn, and its step created nothing. The data plan waits for its
+	// request, and the data account waits for the data plan.
+	assert.deepEqual(await batch(), []);
+	const withdrawn = (await s.admin.query("select payload from event where entity = $1 and type = 'owner.exception_cleared'", [w.entity])).rows.map((r) => r.payload);
+	assert.deepEqual(withdrawn, [{ owner_exception: mailbox, withdrawn: true, plan, step: "mailbox" }]);
+	assert.deepEqual([first.mailbox, first.data_plan, first.data_account], ["done", "none", "none"]);
+	assert.deepEqual((await w.stateOf(plan)).mailbox, "failed");
+	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [plan])).rows[0].state, "tearing_down");
+	// The request is approved and treasury reserves it. The next run registers the subscription, cancels it, and the
+	// data plan and then the data account come down.
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: hoursAfter(T1, 3) }));
+	ok(await w.a.reserve({ request: req.request, at: hoursAfter(T1, 3) }));
+	const second = ok(await run(hoursAfter(T1, 4)));
+	assert.deepEqual([second.data_plan, second.data_account], ["done", "started"]);
+	const sub = (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = 'data_plan'", [plan])).rows[0].subscription as SubscriptionId;
+	assert.equal((await subRow(sub)).state, "cancelled");
+	// No owner exception opens again while the plan tears down.
+	ok(await w.p.advance({ plan, at: hoursAfter(T1, 5) }));
+	assert.equal(await countOf(EXCEPTIONS, w.entity), 2);
+});
+

@@ -178,7 +178,7 @@ When a venture moves to `winding_down`, the GM runs the plan's teardown in rever
 
 Gate G-43 already refuses to close a venture with a live subscription or connector.
 
-`control` runs the teardown from the plan it accepted, and refuses it while the venture is not `winding_down`. A step comes down only once every step that needs it is down. A step that created nothing, because it never started or its change plan never applied, is down at once. A step marked `after_dispute_window` waits for the window. Otherwise its subscription is cancelled, a change plan step's resources leave through a removal plan that goes to the review board like any other, and any other step's teardown is its role's act, which the role reports. Each run changes only what moved since the last.
+`control` runs the teardown from the plan it accepted, and refuses it while the venture is not `winding_down`. A step comes down only once every step that needs it is down. When the teardown starts, the plan's owner exceptions still open are withdrawn from the owner's batch. A step that created nothing, because it never started, failed, its change plan never applied or its owner exception was withdrawn, is down at once. A purchase whose request is still undecided comes down once the request is decided or expires, with its subscription cancelled if treasury reserved it. A step marked `after_dispute_window` waits for the window. Otherwise its subscription is cancelled, a change plan step's resources leave through a removal plan that goes to the review board like any other, and any other step's teardown is its role's act, which the role reports. Each run changes only what moved since the last.
 
 ## Who does what
 

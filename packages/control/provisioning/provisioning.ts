@@ -485,12 +485,27 @@ export function provisioning(cfg: Config) {
 
 	// The teardown at wind-down (18, Teardown), in reverse dependency order: a step comes down only after every step
 	// that needs it is down. Its subscription is cancelled, a change plan's resources leave through a removal plan, and
-	// a step that waits for the dispute window waits. Any other step's teardown is its role's act, which `tornDown`
-	// records. Run it again as removal plans apply and the window passes; it changes only what moved.
+	// a step that waits for the dispute window waits. A purchase whose request is undecided waits for its decision. Any
+	// other step's teardown is its role's act, which `tornDown` records. Run it again as removal plans apply, requests
+	// are decided and the window passes; it changes only what moved.
 	async function teardown(r: { plan: ProvisioningPlanId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; at: Instant }): Promise<Outcome<Record<string, string>>> {
 		const p0 = await load(pool, r.plan);
 		if (!p0) return refuse("unknown_plan");
 		if (!p0.business || (await pool.query("select state from business where id = $1", [p0.business])).rows[0]?.state !== "winding_down") return refuse("not_winding_down");
+		// The plan opens no owner exception from here on, and each one still open is withdrawn from the owner's batch: its
+		// step created nothing.
+		await tx(async (c) => {
+			const p = (await load(c, r.plan, true))!;
+			await c.query("update provisioning_plan set state = 'tearing_down' where id = $1 and state = 'running'", [p.id]);
+			for (const s of p.steps.values()) {
+				if (s.kind !== "owner_exception" || s.state !== "started") continue;
+				if (!(await c.query("update owner_exception set cleared_at = $2 where id = $1 and cleared_at is null", [s.owner_exception, r.at])).rowCount) continue;
+				await append(c, "owner.exception_cleared", p.business, { owner_exception: s.owner_exception, withdrawn: true, plan: p.id, step: s.step });
+				await finish(c, p, s, "failed", `owner exception ${s.owner_exception} withdrawn at wind-down`);
+			}
+		});
+		// A purchase decided since the last run registers its subscription, or fails, before anything comes down.
+		await advance({ plan: r.plan, at: r.at });
 		const waiting = Date.parse(r.at) < Date.parse(r.disputeWindowEnds);
 		for (const id of teardownOrder(p0.body)) {
 			const p = (await load(pool, r.plan))!;
@@ -499,9 +514,11 @@ export function provisioning(cfg: Config) {
 			if (s.teardown === "done") continue;
 			const dependents = p.body.steps.filter((x) => x.needs.includes(id));
 			if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;
-			// Nothing was created: the step never started, or its change plan never applied. Nothing waits for the window.
+			if (s.kind === "purchase" && s.state === "started") continue;
+			// Nothing was created: the step never started, failed or was blocked, or its change plan never applied. Only an
+			// account the owner cleared may exist unverified. Nothing waits for the window.
 			const unapplied = s.kind === "change_plan" && s.state !== "done";
-			const nothing = s.state === "pending" || unapplied || (s.state !== "done" && !s.owner_exception && !s.action_request);
+			const nothing = s.state !== "done" && !(s.kind === "owner_exception" && s.state === "started");
 			if (!nothing && def.after_dispute_window && waiting) {
 				if (s.teardown !== "waiting") await pool.query("update provisioning_step set teardown = 'waiting' where plan = $1 and step = $2", [p.id, id]);
 				continue;
@@ -522,7 +539,6 @@ export function provisioning(cfg: Config) {
 			} else if (s.kind === "purchase") await tx(async (c) => tornDownIn(c, p, s, `subscription ${s.subscription} cancelled`));
 			else if (s.teardown === "none") await pool.query("update provisioning_step set teardown = 'started' where plan = $1 and step = $2", [p.id, id]);
 		}
-		await pool.query("update provisioning_plan set state = 'tearing_down' where id = $1 and state = 'running'", [r.plan]);
 		const p = (await load(pool, r.plan))!;
 		return { ok: true, value: Object.fromEntries([...p.steps].map(([k, v]) => [k, v.teardown])) };
 	}

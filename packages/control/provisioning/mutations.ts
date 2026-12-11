@@ -59,6 +59,9 @@ const all: Mutation[] = [
 	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },
 	{ name: "teardown ignores the dispute window", file: CONTROL, from: "if (!nothing && def.after_dispute_window && waiting) {", to: "if (false) {" },
 	{ name: "teardown starts while the venture runs", file: CONTROL, from: ')).rows[0]?.state !== "winding_down") return refuse("not_winding_down");', to: ')).rows[0]?.state === "never") return refuse("not_winding_down");' },
+	{ name: "teardown takes down a purchase whose request is undecided", file: CONTROL, from: 'if (s.kind === "purchase" && s.state === "started") continue;', to: "" },
+	{ name: "teardown leaves an open owner exception in the batch", file: CONTROL, from: 'if (!(await c.query("update owner_exception set cleared_at = $2 where id = $1 and cleared_at is null", [s.owner_exception, r.at])).rowCount) continue;', to: "continue;" },
+	{ name: "teardown never sees a purchase decided since its last run", file: CONTROL, from: "\t\tawait advance({ plan: r.plan, at: r.at });\n\t\tconst waiting", to: "\t\tconst waiting" },
 	// Who acts: the GM accepts, a step's or a subscription's accountable role starts it or reports its use.
 	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!accountable.rowCount) return refuse("not_accountable");', to: "" },
 	{ name: "a retried accept stores a second plan", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored && !stored.same) return null;" },
