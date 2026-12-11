@@ -115,10 +115,10 @@ function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-accountability-mutant-"));
 	// audit: the console's harness reads transcripts through packages/audit since PR-09c.
 	for (const p of ["core", "db", "control", "runner", "console", "connectors", "audit"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	const linked = ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`), ...readdirSync(join(repo, "packages/connectors")).map((d) => `connectors/${d}`)];
-	for (const p of linked) {
+	// Every package the copy holds, so a package added above gets its node_modules too.
+	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
 		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
 	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
 	for (const d of ["spec", "docs/spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
@@ -142,7 +142,9 @@ async function suite(dir: string, which: Suite): Promise<string | null> {
 	} catch (err) {
 		const out = String((err as { stdout?: string }).stdout ?? err);
 		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
-		return failed.length ? failed.join("; ") : "the suite failed";
+		// A test file that cannot load fails as one item named after the file, so keep the error it printed.
+		const error = failed.some((f) => f?.endsWith(".test.ts")) ? out.match(/^# (.*Error\b.*)$/m)?.[1] : undefined;
+		return (failed.length ? failed.join("; ") : "the suite failed") + (error ? ` (${error})` : "");
 	}
 }
 
