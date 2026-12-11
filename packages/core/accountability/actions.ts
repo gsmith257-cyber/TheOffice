@@ -86,14 +86,16 @@ export type Verdict = { ok: true; until: string | null; acts: boolean; handUp: F
 const no = (reason: ActionRefusal, message: string): Verdict => ({ ok: false, reason, message });
 
 // G-62: whether the role may record the action on the follow-up, and until when it holds off escalation. The holder
-// acts, and so may the role above it. A second extension and accepting a recovery plan are the role above's alone.
+// acts, and so may the role above it, except that only the holder escalates: the role above acts on the work itself.
+// A second extension and accepting a recovery plan are the role above's alone.
 export function checkAction(fu: Held, a: Action, x: ActionContext): Verdict {
 	const only = APPLIES[a.action];
 	if (only && !only.includes(fu.source)) return no("wrong_item", `${a.action} acts on a ${only.join(" or ")}, and this follow-up is about a ${fu.source}`);
 	const roleAbove = above(fu.accountable, x.org);
+	if (x.by !== fu.accountable && x.by !== roleAbove) return no("not_accountable", "only the follow-up's holder and the role above act on it");
+	if (a.action === "escalate" && x.by !== fu.accountable) return no("not_accountable", "only the follow-up's holder escalates it; the role above acts on the work");
 	if (a.action === "accept" && x.by !== roleAbove) return no("not_role_above", "only the role above accepts a recovery plan");
 	if (a.action === "extend" && x.extensions > 0 && x.by !== roleAbove) return no("second_extension", "the deadline moved once already; a second extension needs the role above");
-	if (x.by !== fu.accountable && x.by !== roleAbove) return no("not_accountable", "only the follow-up's holder and the role above act on it");
 	const due = addHours(x.now, x.p.followup_due_hours[fu.priority]);
 	switch (a.action) {
 		case "extend": {

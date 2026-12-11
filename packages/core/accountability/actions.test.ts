@@ -55,6 +55,7 @@ test("extend moves the deadline once, later and by no more than the work's origi
 	assert.equal((checkAction(held(), ext(11), ctx()) as { reason: string }).reason, "too_long");
 	assert.equal((checkAction(held(), ext(0), ctx()) as { reason: string }).reason, "not_later");
 	assert.equal((checkAction(held(), ext(5), ctx({ extensions: 1 })) as { reason: string }).reason, "second_extension");
+	assert.equal((checkAction(held(), ext(5), ctx({ extensions: 1, by: "research-lead" })) as { reason: string }).reason, "not_accountable", "a stranger is no actor, first");
 	assert.equal(checkAction(held(), ext(5), ctx({ extensions: 1, by: "ceo" })).ok, true);
 	// The original length stays the bound after a first extension moved the deadline.
 	assert.equal((checkAction(held(), ext(21), ctx({ extensions: 1, by: "ceo", item: { ...task, deadline: t(10) } })) as { reason: string }).reason, "too_long");
@@ -73,10 +74,11 @@ test("the holder or the role above acts; a recovery plan acts only once the role
 	assert.deepEqual(checkAction(held(), act({ action: "assign", worker: "role-w" }), ctx()), { ok: true, until: t(26), acts: true, handUp: null });
 });
 
-test("escalate hands the follow-up up at once and counts as acting; the owner has nothing above", () => {
+test("escalate hands the follow-up up at once and counts as acting; only its holder escalates, and the owner has nothing above", () => {
 	const r = checkAction(held(), act({ action: "escalate", reason: "needs a hire beyond my allowance" }), ctx({ org: withDirector }));
 	assert.ok(r.ok);
 	assert.deepEqual([r.handUp?.accountable, r.handUp?.level, r.handUp?.dueAt, r.acts], ["dir-1", 1, t(26), true]);
+	assert.equal((checkAction(held(), act({ action: "escalate", reason: "x" }), ctx({ org: withDirector, by: "dir-1" })) as { reason: string }).reason, "not_accountable", "the role above acts on the work itself");
 	assert.equal((checkAction(held({ accountable: "owner", level: 2 }), act({ action: "escalate", reason: "x" }), ctx({ by: "owner" })) as { reason: string }).reason, "at_owner");
 });
 

@@ -296,6 +296,18 @@ test("decide: a role's decide tool on a fup_ id records the typed action as act 
 	assert.ok(!(await open(w)).some((x) => x.id === g.id));
 });
 
+test("G-62: only the holder escalates; the role above's escalate is refused, and the follow-up and the GM's turn stay as they were", async () => {
+	const w = await world();
+	const t0 = Date.now();
+	await w.task({ owner: w.role.gm, priority: "P1", deadline: t0 + 30 * 24 * H });
+	await w.l.watch(at(t0 + 5 * H));
+	const [f] = await open(w);
+	assert.equal(((await act(w, f.id, w.role.ceo, { action: "escalate", reason: "the CEO cannot fix it either" }, t0 + 6 * H)) as { reason: string }).reason, "not_accountable");
+	assert.deepEqual((await open(w)).map((x) => [x.id, x.acting_role, x.level]), [[f.id, w.role.gm, 0]]);
+	assert.deepEqual((await s.admin.query("select level, outcome from followup_turn where followup = $1", [f.id])).rows, [{ level: 0, outcome: null }]);
+	assert.deepEqual(await events(w, "followup.escalated"), []);
+});
+
 test("Unit: the database keeps one open follow-up per item, a closed one closed, and moves one up one level at a time", async () => {
 	const w = await world();
 	const t0 = Date.now();
