@@ -2,9 +2,10 @@
 // Read-only projections, as office_console, of what control records for objectives, tickets and tasks: the board
 // offers no command. Every venture and record is the signed-in entity's; another entity's business is not found.
 import type pg from "pg";
+import { latestReadingSql, readMetrics, type Reading } from "../../core/metrics/registry.ts";
 import { type AtRiskPolicy, atRisk, paceBps, progressBps } from "../../core/objectives/objectives.ts";
 import { holdsCheckout, type Severity, type TicketState } from "../../core/tickets/tickets.ts";
-import { type Html, h, role } from "../page.ts";
+import { type Html, h, money, role } from "../page.ts";
 
 export type KeyResultView = { metric: string; baseline: number; target: number; deadline: string; value: number | null; asOf: string | null; progress: number; pace: number; atRisk: boolean };
 export type ObjectiveView = { id: string; level: string; statement: string; state: string; deadline: string; krs: KeyResultView[] };
@@ -12,7 +13,7 @@ export type TicketCard = { id: string; summary: string | null; kind: string; sev
 // A task is held by the role whose run is open on it, and by its owner while no run is.
 export type TaskRow = { id: string; type: string; state: string; holder: string; run: string | null; deadline: string; p0: boolean };
 export type HoldRow = { id: string; kind: string; since: string };
-export type Board = { id: string; name: string; stage: string; at: string; checkoutHeld: boolean; objectives: ObjectiveView[]; tickets: TicketCard[]; done: { closed: number; duplicate: number; wont_fix: number }; tasks: TaskRow[]; holds: HoldRow[] };
+export type Board = { id: string; name: string; stage: string; at: string; checkoutHeld: boolean; metrics: Reading[]; objectives: ObjectiveView[]; tickets: TicketCard[]; done: { closed: number; duplicate: number; wont_fix: number }; tasks: TaskRow[]; holds: HoldRow[] };
 export type VentureRow = { id: string; name: string; stage: string; objectives: Record<string, number>; atRisk: number; s1: number; s2: number; checkoutHeld: boolean };
 
 const iso = (d: Date | string) => new Date(d).toISOString();
@@ -29,7 +30,7 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 			`select o.id, o.business, o.level, o.statement, o.state, o.deadline, coalesce(o.started_at, o.proposed_at) as start,
 				k.metric, k.baseline, k.target, k.deadline as kr_deadline, r.value, r.as_of
 			from objective o join key_result k on k.objective = o.id
-			left join lateral (select value, as_of from metric_reading r where r.metric = k.metric and r.entity = o.entity and r.business is not distinct from o.business order by r.as_of desc, r.recorded_at desc limit 1) r on true
+			left join lateral (${latestReadingSql("k.metric", "o.entity", "o.business")}) r on true
 			where o.entity = $1 and ($2::text is null or o.business = $2) and (o.state in ('draft', 'active') or o.decided_at > $3::timestamptz - interval '30 days')
 			order by o.state <> 'active', o.deadline, o.id, k.id`,
 			[entity, business, at],
@@ -68,11 +69,19 @@ export async function portfolioRows(pool: pg.Pool, entity: string, at: string, p
 	}));
 }
 
+// A venture's registered metrics as of a time (G-44): what the board shows and the API returns, from the one read.
+// Null for a business that is not one of the entity's ventures.
+export async function ventureMetrics(pool: pg.Pool, entity: string, business: string, at: string): Promise<Reading[] | null> {
+	if (!(await pool.query("select from business where id = $1 and entity = $2 and not research", [business, entity])).rowCount) return null;
+	return readMetrics(pool, { entity, business }, at);
+}
+
 export async function boardOf(pool: pg.Pool, entity: string, business: string, at: string, policy: AtRiskPolicy): Promise<Board | null> {
 	// The research business is no venture (03), so it has no board.
 	const b = (await pool.query("select id, name, state, checkout_held(id) as held from business where id = $1 and entity = $2 and not research", [business, entity])).rows[0];
 	if (!b) return null;
-	const [objs, tickets, done, tasks, holds] = await Promise.all([
+	const [metrics, objs, tickets, done, tasks, holds] = await Promise.all([
+		readMetrics(pool, { entity, business }, at),
 		objectives(pool, entity, business, at, policy),
 		pool.query(
 			`select t.id, t.summary, t.kind, t.severity, t.state, t.breaks, r.name as owner, t.filed_at, t.due_at, t.severity = 'S1' and k.state in ${LIVE} as p0
@@ -93,7 +102,7 @@ export async function boardOf(pool: pg.Pool, entity: string, business: string, a
 	]);
 	const count = Object.fromEntries(done.rows.map((r) => [r.state, r.n]));
 	return {
-		id: b.id, name: b.name, stage: b.state, at, checkoutHeld: b.held, objectives: objs,
+		id: b.id, name: b.name, stage: b.state, at, checkoutHeld: b.held, metrics, objectives: objs,
 		tickets: tickets.rows.map((t) => ({ id: t.id, summary: t.summary, kind: t.kind, severity: t.severity, state: t.state, owner: t.owner, filedAt: iso(t.filed_at), dueAt: t.due_at ? iso(t.due_at) : null, p0: t.p0 === true, holdsCheckout: holdsCheckout(t) })),
 		done: { closed: count.closed ?? 0, duplicate: count.duplicate ?? 0, wont_fix: count.wont_fix ?? 0 },
 		tasks: tasks.rows.map((k) => ({ id: k.id, type: k.type, state: k.state, holder: k.holder, run: k.run, deadline: iso(k.deadline), p0: k.p0 })),
@@ -109,6 +118,13 @@ const STAGE: Record<string, string> = { incubating: "Incubating", operating: "Op
 const stage = (s: string) => h`<span class="pill${s === "operating" ? " ok" : s === "watch" || s === "turnaround" ? " warn" : s === "winding_down" ? " stop" : ""}">${STAGE[s] ?? s}</span>`;
 const date = (s: string) => h`<time datetime="${s}">${s.slice(0, 10)}</time>`;
 const count = (n: number) => n.toLocaleString("en-US");
+// A registered metric's value as the owner reads it; the <data> element carries the registry's number itself.
+const shown = (m: Reading) => (m.metric.endsWith("_bps") ? `${(m.value / 100).toFixed(2)}%` : m.metric.endsWith("orders") ? count(m.value) : money(m.value));
+function metricsPanel(b: Board): Html {
+	return h`<section class="panel" aria-labelledby="metrics"><h2 id="metrics">Metrics <span class="sub">since launch, from the metric registry</span></h2>
+<div class="table-wrap"><table class="metrics"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">As of</th><th scope="col">Source</th></tr></thead><tbody>
+${b.metrics.map((m) => h`<tr><th scope="row">${m.metric}</th><td class="n"><data value="${String(m.value)}" data-metric="${m.metric}">${shown(m)}</data></td><td>${m.as_of ? date(m.as_of) : h`<span class="sub">no records yet</span>`}</td><td>${m.source}</td></tr>`)}</tbody></table></div></section>`;
+}
 // A span of time as the owner reads it: minutes under two hours, hours under two days, then days.
 function span(ms: number): string {
 	const m = Math.max(0, Math.round(Math.abs(ms) / 60_000));
@@ -163,6 +179,7 @@ export function boardPage(b: Board, view: "board" | "table"): Html {
 	const p0 = b.tasks.filter((t) => t.p0).length;
 	return h`<p class="meta">${stage(b.stage)} What ${b.name} is working toward, what is broken and who is fixing it. This board reads the venture's records and changes nothing.</p>
 ${b.checkoutHeld ? h`<p class="banner stop" role="status">Checkout is held. An S1 ticket breaks checkout or customer data, and checkout reopens when its fix ships.</p>` : ""}
+${metricsPanel(b)}
 <section class="panel" aria-labelledby="objectives"><h2 id="objectives">Objectives</h2>${b.objectives.length ? h`<ol class="objectives">${b.objectives.map(objective)}</ol>` : h`<p class="empty">No objectives yet. The GM proposes the venture's objectives each month.</p>`}</section>
 <section class="panel tickets-panel" aria-labelledby="tickets"><div class="panel-head"><h2 id="tickets">Tickets <span class="sub">${b.tickets.length} open</span></h2>
 <nav class="views" aria-label="Ticket view"><a href="?view=board"${view === "board" ? h` aria-current="page"` : ""}>Board</a><a href="?view=table"${view === "table" ? h` aria-current="page"` : ""}>Table</a></nav></div>

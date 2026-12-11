@@ -213,6 +213,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return send(200, "application/json", JSON.stringify({ cursor: formatCursor(o.cursor), regions, handoffs: after(o.handoffs, since).map(liveHandoff) }));
 				}
 			}
+			// The read-only API's metrics for a venture: the registry's read the board shows (G-44).
+			const api = /^\/api\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})\/metrics$/.exec(path)?.[1];
+			const metrics = api ? await cfg.reads.metrics(api, at) : null;
+			if (metrics) return send(200, "application/json", JSON.stringify({ business: api, at, metrics }));
 			// A venture's board, only for a business of the signed-in entity.
 			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
 			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability) : null;
