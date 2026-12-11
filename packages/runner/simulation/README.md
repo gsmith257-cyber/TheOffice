@@ -27,8 +27,10 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/ru
   the run row, which `control` filled from policy or copied from the run it repeats.
 - **Holdbacks.** The share of each payment held until the refund window closes, and the dispute share until
   `dispute_days`, come from the treasury's holdback policy in force, which `control` stores on the run. The refund window
-  and the dispute fee per payment come from the model record, since the treasury policy names no fee. Each holdback
-  rounds up to the cent, as the treasury's does. The expected loss is measured on this cash path, so the Simulate rule
+  and the dispute fee per payment come from the model record, since the treasury policy names no fee. A payment refunded
+  in full holds the fee alone for the dispute window from its last refund on, as the treasury's rule says, and the
+  model takes a first-month refund at the end of that month, the latest it can fall. Each holdback rounds up to the
+  cent, as the treasury's does. The expected loss is measured on this cash path, so the Simulate rule
   sees the cash the test really ties up. With no holdbacks the code returns exactly what the reference returns, which
   `simulation.unit.test.ts` checks to the bit over 25 input sets, and it passes the reference's `--check` cases.
 - **Code version.** The SHA-256 of `child.ts` and `subscription.ts`, the files the sandboxed process loads, and the

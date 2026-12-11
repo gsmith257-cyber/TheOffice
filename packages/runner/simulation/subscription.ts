@@ -80,7 +80,7 @@ const MONTH_DAYS = 30;
 // What one payment holds, in cents, `age` days after it was paid (docs/spec/05-treasury.md#receipts-and-holdbacks): its
 // refund share until the offer's refund window closes, then its dispute share plus the processor's fee until the dispute
 // window closes, then nothing. The two never stack, and each rounds up to the cent. A payment refunded in full holds the
-// fee alone, from its refund on, for the dispute window.
+// fee alone, from its last refund on, for the dispute window: for it, `age` counts from the refund.
 export function heldCents(h: Holdbacks, age: number, refunded: boolean): number {
 	if (age >= h.dispute_days) return 0;
 	if (refunded) return h.dispute_fee_cents;
@@ -106,10 +106,12 @@ export function simulate(x: Inputs): Result {
 			const kept = added - refunded;
 			subscribers = binomial(subscribers, 1 - x.monthly_churn, r) + kept;
 			net += subscribers * (x.price - x.variable_cost) - x.monthly_spend;
-			// Each payment of month m is made at its start, so at the end of the window it is (months - m) months old.
+			// Each payment of month m is made at its start, so at the end of the window it is (months - m) months old. A
+			// first-month refund falls by the end of that month at the latest, and its fee is held from the refund on, so
+			// a refunded payment's age counts from the end of its first month.
 			if (x.holdbacks) {
 				const age = (x.months - m) * MONTH_DAYS;
-				heldCentsNow += subscribers * heldCents(x.holdbacks, age, false) + refunded * heldCents(x.holdbacks, age, true);
+				heldCentsNow += subscribers * heldCents(x.holdbacks, age, false) + refunded * heldCents(x.holdbacks, age - MONTH_DAYS, true);
 			}
 		}
 		nets.push(net - heldCentsNow / 100);

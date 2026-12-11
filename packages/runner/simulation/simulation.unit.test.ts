@@ -77,6 +77,14 @@ test("a payment holds its refund share until the refund window closes, then its 
 	assert.equal(heldCents({ ...H, refund_window_days: 0 }, 0, false), 1_990);
 });
 
+test("a payment refunded in full holds its dispute fee for the dispute window from its refund, not from its payment", () => {
+	// Five months of about ten $50 sales, each refunded in its first month. The refund falls by the end of that month at
+	// the latest, so the fee of a payment made 120 days before the window's end, refunded 90 days before it, is still
+	// held. Only the first month's, refunded 120 days before, is not: four months of ten fees of $15.
+	const held = simulate({ ...FIXED, months: 5, first_month_refund: 1, holdbacks: H }).mean_held;
+	assert.ok(Math.abs(held - 4 * 10 * 15) < 5, String(held));
+});
+
 test("holdbacks lower each run's net by what is still held at the window's end, and move nothing else", () => {
 	for (const x of [EXAMPLE, FIXED, { ...EXAMPLE, months: 6, seed: 7 }]) {
 		const [without, held] = [simulate(plain(x)), simulate({ ...x, holdbacks: H })];
