@@ -265,12 +265,22 @@ test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no in
 	// The Result test left 1 accepted and 1 rejected run at L1.
 	await runs(17);
 	assert.deepEqual(await state("gm.daily_review", w.a), { level: "L1", runs: 19, accepted: 18, held: false, level_runs: 19 });
-	// The 20th run makes 19 of 20 accepted, which is 95%.
-	await runs(1);
+	// The 20th run makes 19 of 20 accepted, which is 95%. It cost plan usage.
+	const last = await ran(await gmTask(w.a, "operating"), w.gm, "venture.daily_report", report("operating"));
+	await usage(last, 7);
+	await judged(last);
 	assert.deepEqual(await state("gm.daily_review", w.a), { level: "L2", runs: 20, accepted: 19, held: false, level_runs: 0 });
 	assert.deepEqual((await events("task_type.promoted")).at(-1), { task_type: "gm.daily_review", business: w.a, from: "L1", to: "L2" });
 	const item = (await s.admin.query("select source, business, metric from improvement_item where source = 'ladder_l2'")).rows;
 	assert.deepEqual(item, [{ source: "ladder_l2", business: w.a, metric: "l3_run_share_bps" }]);
+	// The L2 item's signal is what the agent has spent on the task type here, which code would save.
+	const l2 = (
+		await s.admin.query(
+			"select g.usage_bps::int as signal, st.usage_bps::int as spent from improvement_signal g join improvement_item i on i.id = g.item join task_type_state st on st.task_type = i.task_type and st.entity = i.entity and st.business = i.business where i.source = 'ladder_l2'",
+		)
+	).rows;
+	assert.equal(l2.length, 1);
+	assert.ok(l2[0].signal >= 7 && l2[0].signal === l2[0].spent, JSON.stringify(l2));
 	// An incident moves it back one level and holds it there until the incident review decides.
 	const down = await tc.ladder({ task_type: "gm.daily_review", entity: w.entity, business: w.a }, { kind: "incident", class: "data", ref: "incident-7" }, null);
 	assert.deepEqual(down.ok && down.level, "L1");
@@ -341,9 +351,11 @@ test("PR-15a: a rejected result, a person's rejection and an incident each file 
 		).rows;
 	const rejected = `rejected/support.note/${w.b}`;
 	const before: string[] = (await item(rejected))[0]?.refs ?? [];
+	const spent: number = (await item(rejected))[0]?.usage ?? 0;
 	const runs: string[] = [];
 	for (const n of [1, 2]) {
 		const run = await ran(await noteTask(w.b), w.workerB, "note.result", { summary: n });
+		await usage(run, 5 * n);
 		const v = (await judged(run)).verdict;
 		assert.ok("accepted" in v && v.accepted === false);
 		runs.push(run);
@@ -354,6 +366,8 @@ test("PR-15a: a rejected result, a person's rejection and an incident each file 
 		[["rejected_result", "rejected_results", "support.note"]],
 	);
 	assert.deepEqual(got[0].refs, [...before, ...runs].sort());
+	// Each rejected run's signal is what that run cost.
+	assert.equal(got[0].usage, spent + 15);
 	// A person's rejection is an owner correction of the work: one item for its task type and business.
 	const counsel = await role(null, "counsel");
 	const o = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.b, owner: w.workerB, input: { business: w.b }, deadline: deadline(), priority: "P1" });

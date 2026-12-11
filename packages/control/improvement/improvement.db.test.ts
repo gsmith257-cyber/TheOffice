@@ -181,7 +181,7 @@ test("a problem that recurs after its item closed files a new item, repeated adh
 	for (const [value, t] of [
 		[3, NOW - 2 * DAY],
 		[1, NOW + 2 * DAY],
-	])
+	] as const)
 		await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ('adhoc_runs', $1, $2, $3, $4)", [w.entity, w.biz, value, at(t)]);
 	assert.ok((await imp.close({ entity: w.entity, item: first.item, pull_request: "PR 81", merged_at: at(NOW + DAY), by: w.platform, at: at(NOW + 3 * DAY) })).ok);
 	const again = await repeat(NOW + 4 * DAY);
@@ -261,33 +261,109 @@ test("Unit: an item closes only with a linked pull request and its metric's valu
 	await reading(4, NOW + 2 * DAY);
 	assert.equal(reason(await closing()), "no_before_value");
 	await reading(9, NOW - 2 * DAY);
+	// A correction is a later row for the same time, and the value read is the correction.
+	await s.admin.query("insert into metric_reading (metric, entity, business, value, as_of, recorded_at) values ('rejected_results', $1, $2, 8, $3, now() + interval '1 minute')", [w.entity, w.biz, at(NOW - 2 * DAY)]);
 	// A reading taken before the pull request merged is no after value.
 	assert.equal(reason(await closing({ merged_at: at(NOW + 2.5 * DAY) })), "no_after_value");
-	assert.deepEqual(await closing(), { ok: true, value: { before: { value: 9, as_of: at(NOW - 2 * DAY) }, after: { value: 4, as_of: at(NOW + 2 * DAY) } } });
+	// A pull request merged before the item was assigned did not make its change, and an unknown role closes nothing.
+	assert.equal(reason(await closing({ merged_at: at(NOW - H) })), "not_merged");
+	assert.equal(reason(await closing({ by: newId("role") })), "unknown_role");
+	assert.deepEqual(await closing(), { ok: true, value: { before: { value: 8, as_of: at(NOW - 2 * DAY) }, after: { value: 4, as_of: at(NOW + 2 * DAY) } } });
 	const row = (await s.admin.query("select pull_request, metric, before_value, after_value from improvement_close where item = $1", [item])).rows;
-	assert.deepEqual(row, [{ pull_request: "PR 77", metric: "rejected_results", before_value: "9", after_value: "4" }]);
+	assert.deepEqual(row, [{ pull_request: "PR 77", metric: "rejected_results", before_value: "8", after_value: "4" }]);
 	assert.deepEqual(
 		(await events(w, "improvement.decided")).filter((e) => e.decision === "closed").map((e) => [e.item, e.pull_request, e.before.value, e.after.value]),
-		[[item, "PR 77", 9, 4]],
+		[[item, "PR 77", 8, 4]],
 	);
 	assert.equal(reason(await closing()), "already_closed");
 	// The database refuses the same shortcuts when a caller skips control: no pull request, a before value read after the
-	// assignment, and an item never assigned.
+	// assignment, a merge before it, an after reading from before the merge, another entity or metric, and an item never
+	// assigned.
 	const other = await filed(w, { source: "rejected_result", key: "rejected/support.note/other", usage: 0, t: NOW - DAY });
 	await imp.review({ entity: w.entity, planned: at(REVIEW + 7 * DAY), at: at(NOW + 7 * DAY) });
 	const never = await filed(w, { source: "rejected_result", key: "rejected/support.note/never", usage: 0, t: NOW + 8 * DAY });
-	const insert = (o: { item: string; pr: string | null; before: number }) =>
+	const elsewhere = (await world()).entity;
+	await s.admin.query("insert into metric (name, description) values ('review_minutes', 'Minutes a daily review takes') on conflict do nothing");
+	const insert = (o: { item: string; pr: string | null; before: number; merged?: number; after?: number; entity?: string; metric?: string }) =>
 		code(
 			s.control,
 			`insert into improvement_close (item, entity, pull_request, merged_at, metric, before_value, before_as_of, after_value, after_as_of, closed_by, closed_at)
-			values ($1, $2, $3, $4, 'rejected_results', 9, $5, 4, $6, $7, $6)`,
-			[o.item, w.entity, o.pr, at(NOW + 8 * DAY), at(o.before), at(NOW + 9 * DAY), w.platform],
+			values ($1, $2, $3, $4, $8, 9, $5, 4, $6, $7, $6)`,
+			[o.item, o.entity ?? w.entity, o.pr, at(o.merged ?? NOW + 8 * DAY), at(o.before), at(o.after ?? NOW + 9 * DAY), w.platform, o.metric ?? "rejected_results"],
 		);
 	assert.equal(await insert({ item: other, pr: null, before: NOW - 2 * DAY }), "23502");
 	assert.equal(await insert({ item: other, pr: " ", before: NOW - 2 * DAY }), "23514");
 	assert.equal(await insert({ item: other, pr: "PR 78", before: NOW + 7.5 * DAY }), "23514");
+	assert.equal(await insert({ item: other, pr: "PR 78", before: NOW - 2 * DAY, merged: NOW + 6 * DAY }), "23514");
+	assert.equal(await insert({ item: other, pr: "PR 78", before: NOW - 2 * DAY, after: NOW + 7.9 * DAY }), "23514");
+	assert.equal(await insert({ item: other, pr: "PR 78", before: NOW - 2 * DAY, entity: elsewhere }), "23514");
+	assert.equal(await insert({ item: other, pr: "PR 78", before: NOW - 2 * DAY, metric: "review_minutes" }), "23514");
 	assert.equal(await insert({ item: never, pr: "PR 79", before: NOW - 2 * DAY }), "23503");
 	assert.equal(await insert({ item: other, pr: "PR 78", before: NOW - 2 * DAY }), "ok");
+});
+
+test("the review counts usage and signals in its window and up to its own time only", async () => {
+	const w = await world();
+	const signal = (key: string, ref: string, usage: number, t: number) =>
+		inTx((c) => file(c, { entity: w.entity, business: w.biz, source: "incident", key, problem: `problem ${key}`, evidence: {}, proposed_change: `change ${key}`, signals: [{ ref, usage_bps: usage }], at: at(t) }));
+	// old: a costly signal from before the 28-day window, and a small one inside it.
+	const old = (await signal("incident/old", "old-1", 50, NOW - 40 * DAY)).item;
+	await signal("incident/old", "old-2", 1, NOW - DAY);
+	// recent: one signal inside the window, and one after the review's own time.
+	const recent = (await signal("incident/recent", "recent-1", 10, NOW - DAY)).item;
+	await signal("incident/recent", "recent-2", 100, NOW + H);
+	const imp = improvementControl({ pool: s.control, policy: policy() });
+	assert.deepEqual(
+		(await imp.review({ entity: w.entity, planned: at(REVIEW), at: at(NOW) })).map((a) => [a.item, a.rank, a.usage_bps, a.signals]),
+		[
+			[recent, 1, 10, 1],
+			[old, 2, 1, 1],
+		],
+	);
+});
+
+test("one open item per problem under concurrency: a filing that waits on another's lock adds its signal to that item", async () => {
+	const w = await world();
+	const filing = (ref: string): Filing => ({ entity: w.entity, business: w.biz, source: "incident", key: "incident/race", problem: "p", evidence: {}, proposed_change: "c", signals: [{ ref, usage_bps: 0 }], at: at(NOW) });
+	const [a, b] = [await s.control.connect(), await s.control.connect()];
+	try {
+		await a.query("begin");
+		await b.query("begin");
+		await b.query("set local lock_timeout = '20s'");
+		const pid = (await b.query("select pg_backend_pid() as pid")).rows[0].pid;
+		// a stops just before it writes its item, holding what file() locked to look for an open one.
+		let go = () => {};
+		let paused = () => {};
+		const [gate, reached] = [new Promise<void>((r) => (go = r)), new Promise<void>((r) => (paused = r))];
+		const gated = {
+			query: async (sql: string, args?: unknown[]) => {
+				if (sql.includes("insert into improvement_item")) {
+					paused();
+					await gate;
+				}
+				return a.query(sql, args);
+			},
+		} as unknown as pg.ClientBase;
+		const first = file(gated, filing("a"));
+		await reached;
+		const second = file(b, filing("b"));
+		for (let i = 0; i < 200 && !(await s.admin.query("select from pg_locks where pid = $1 and not granted", [pid])).rowCount; i++) await new Promise((r) => setTimeout(r, 25));
+		go();
+		const x = await first;
+		await a.query("commit");
+		const y = await second;
+		await b.query("commit");
+		assert.deepEqual([x.filed, y.filed, y.item], [true, false, x.item]);
+	} finally {
+		await a.query("rollback").catch(() => {});
+		await b.query("rollback").catch(() => {});
+		a.release();
+		b.release();
+	}
+	assert.deepEqual(
+		(await items(w)).map((i) => [i.source_key, i.signals]),
+		[["incident/race", 2]],
+	);
 });
 
 test("close refuses one reading as both values: the after value is read later than the before value", async () => {
@@ -363,7 +439,9 @@ test("Unit: a runtime role cannot write a prompt, playbook, policy, task type or
 		["update task_type_state set level = 'L3'", []],
 		["insert into improvement_item (id, metric) values ($1, 'review_minutes')", [newId("improvement_item")]],
 		["update improvement_item set problem = 'x'", []],
+		["delete from improvement_item where id = $1", [item]],
 		["insert into improvement_signal (item, entity, ref, usage_bps, at) values ($1, $2, 'x', 0, now())", [item, w.entity]],
+		["delete from improvement_signal where item = $1", [item]],
 		["insert into improvement_assignment (item, entity, review, rank, usage_bps, signals, task, task_sha256, assigned_at) values ($1, $2, now(), 1, 0, 0, '/pstack:poteto-mode ' || $1, repeat('0', 64), now())", [item, w.entity]],
 		["insert into improvement_close (item, entity, pull_request, merged_at, metric, before_value, before_as_of, after_value, after_as_of, closed_by, closed_at) values ($1, $2, 'PR 1', now(), 'review_minutes', 1, now(), 1, now(), $3, now())", [item, w.entity, w.role]],
 	] as const;
@@ -389,11 +467,25 @@ test("propose_improvement counts the usage of the runs its evidence names, and r
 		return r.ok ? "ok" : r.refused;
 	};
 	assert.equal(await refused({ ...good, metric: "unregistered_one" }), "unregistered_metric");
-	assert.equal(await refused({ ...good, evidence: [await v.task(NOW + DAY)] }), "unknown_evidence");
-	assert.equal(await refused({ ...good, evidence: [newId("event")] }), "unknown_evidence");
-	assert.equal(await refused(good), "ok");
-	assert.deepEqual(
-		(await s.admin.query("select g.ref, g.usage_bps from improvement_signal g join improvement_item i on i.id = g.item where i.entity = $1 and i.source = 'agent'", [w.entity])).rows,
-		[{ ref: run, usage_bps: "25" }],
+	// Another entity's task, run and event are not evidence here, and neither is an id that names nothing.
+	const vrun = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, null, false, '{}')", [vrun, await v.task(NOW + DAY), v.role, v.entity]);
+	const vevent = (await s.admin.query("select id from event where entity = $1 order by seq limit 1", [v.entity])).rows[0]?.id;
+	assert.ok(vevent, "the other entity has an event");
+	for (const id of [await v.task(NOW + DAY), vrun, vevent, newId("event")]) assert.equal(await refused({ ...good, evidence: [id] }), "unknown_evidence", id);
+	// The item's usage is what its evidence cost: the cited run, the runs of a cited task, and a run cited twice over once.
+	const usageOf = async (evidence: string[]) => {
+		const r = await call({ ...good, evidence });
+		assert.ok(r.ok, JSON.stringify(r));
+		const item = (r as { result: { item: string } }).result.item;
+		return (await s.admin.query("select g.ref, g.usage_bps::int as usage from improvement_signal g where g.item = $1", [item])).rows;
+	};
+	assert.deepEqual(await usageOf([cited]), [{ ref: run, usage: 25 }]);
+	assert.deepEqual(await usageOf([t]), [{ ref: run, usage: 25 }]);
+	assert.deepEqual(await usageOf([t, cited]), [{ ref: run, usage: 25 }]);
+	// The database refuses an agent's item without the role and run that filed it.
+	assert.equal(
+		await code(s.control, "insert into improvement_item (id, metric, entity, business, source, problem, evidence, proposed_change, filed_at) values ($1, 'review_minutes', $2, $3, 'agent', 'p', '{}', 'c', now())", [newId("improvement_item"), w.entity, w.biz]),
+		"23514",
 	);
 });

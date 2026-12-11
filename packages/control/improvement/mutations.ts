@@ -13,7 +13,8 @@ const run = promisify(execFile);
 const repo = join(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 
 // file: under packages/. suite: the improvement package's tests, or the task tests that file items from task verdicts.
-type Mutation = { name: string; file: string; from: string; to: string; suite?: "tasks" };
+// equivalent: why no test can catch the plant, which the run reports instead of failing.
+type Mutation = { name: string; file: string; from: string; to: string; suite?: "tasks"; equivalent?: string };
 
 const IMP = "control/improvement/improvement.ts";
 const RANK = "control/improvement/rank.ts";
@@ -51,6 +52,31 @@ const all: Mutation[] = [
 	{ name: "Source: a person's rejection files no item", file: TASKS, from: "if (!x.accepted) await file(c, rejection(", to: "if (false) await file(c, rejection(", suite: "tasks" },
 	{ name: "Source: an incident files no item", file: TASKS, from: '\t\t\tif (e.kind === "incident")\n\t\t\t\tawait file(c, {', to: '\t\t\tif (false)\n\t\t\t\tawait file(c, {', suite: "tasks" },
 	{ name: "Source: the third adhoc repeat returns no item", file: TASKS, from: "if (r.filed) improvement = r.item;", to: "", suite: "tasks" },
+	// The verifier's plants (v1), each caught by a test of fix round 1 but V06.
+	{ name: "V01: propose counts no usage of the runs of cited tasks", file: IMP, from: "(r.id = any($1) or r.task = any($1))", to: "(r.id = any($1))" },
+	{ name: "V02: propose takes an event of another entity", file: IMP, from: "exists (select from event e where e.id = x.id and e.entity = $2)", to: "exists (select from event e where e.id = x.id)" },
+	{ name: "V03: propose takes a run of another entity", file: IMP, from: "exists (select from agent_run r where r.id = x.id and r.entity = $2)", to: "exists (select from agent_run r where r.id = x.id)" },
+	{ name: "V04: the review sums usage from before its window", file: IMP, from: "coalesce(sum(s.usage_bps) filter (where s.at > $2), 0) as usage_bps", to: "coalesce(sum(s.usage_bps), 0) as usage_bps" },
+	{ name: "V05: the review counts signals after its own time", file: IMP, from: "left join improvement_signal s on s.item = i.id and s.at <= $3", to: "left join improvement_signal s on s.item = i.id" },
+	{
+		name: "V06: the review ranks closed items",
+		file: IMP,
+		from: "and not exists (select from improvement_close x where x.item = i.id) group by",
+		to: "group by",
+		equivalent: "a close row references its item's assignment, and the review already leaves out every assigned item",
+	},
+	{ name: "V07: close takes a merge before the assignment", file: IMP, from: "if (Date.parse(x.merged_at) < Date.parse(iso(i.assigned_at))) return refuse(", to: "if (false) return refuse(" },
+	{ name: "V08: the database takes a merge before the assignment", file: SQL, from: "if new.before_as_of > a.assigned_at or new.merged_at < a.assigned_at then", to: "if new.before_as_of > a.assigned_at then" },
+	{ name: "V09: the database takes another entity or metric on a close", file: SQL, from: "if new.entity is distinct from a.entity or new.metric is distinct from a.metric then", to: "if false then" },
+	{ name: "V10: the database takes an after reading before the merge", file: SQL, from: "check (after_as_of >= merged_at and after_as_of > before_as_of", to: "check (after_as_of > before_as_of" },
+	{ name: "V11: close takes an unknown role", file: IMP, from: 'if (!(await c.query("select from role where id = $1", [x.by])).rowCount) return refuse(', to: "if (false) return refuse(" },
+	{ name: "V12: file takes a shared lock, so two filings race", file: IMP, from: "pg_advisory_xact_lock(hashtext('theoffice improvement')", to: "pg_advisory_xact_lock_shared(hashtext('theoffice improvement')" },
+	{ name: "V13: an L2 filing costs no usage", file: TASKS, from: "signals: [{ ref: `L2/${at}`, usage_bps: usage }],", to: "signals: [{ ref: `L2/${at}`, usage_bps: 0 }],", suite: "tasks" },
+	{ name: "V14: a rejected run's signal costs no usage", file: TASKS, from: "v.reason, Number(r.usage_bps), stamp()", to: "v.reason, 0, stamp()", suite: "tasks" },
+	{ name: "V15: metricValue takes the first reading recorded, not the correction", file: "control/improvement/metric.ts", from: "order by as_of desc, recorded_at desc", to: "order by as_of desc, recorded_at asc" },
+	{ name: "V16: the runner's role may delete an improvement item", file: "db/grants.sql", from: "grant select on table improvement_item to office_runner;", to: "grant select, delete on table improvement_item to office_runner;" },
+	{ name: "V17: the tool takes the same evidence id twice", file: RANK, from: " || new Set(ev).size !== ev.length", to: "" },
+	{ name: "V18: the database takes an agent item without its role and run", file: SQL, from: "alter table improvement_item add constraint improvement_item_agent check ((source = 'agent') = (proposed_by is not null and run is not null)) not valid;", to: "" },
 	// Fix round 1 (f1): one plant per fixed finding.
 	{ name: "F1: an alert raised again after it cleared adds no signal", file: IMP, from: "ref: `${a.key}@${at}`", to: "ref: a.key" },
 	{ name: "F2: an adhoc repeat after the third adds no signal", file: "core/tasks/adhoc.ts", from: "nth >= ADHOC_REPEATS", to: "nth === ADHOC_REPEATS", suite: "tasks" },
@@ -76,7 +102,8 @@ function copy(): string {
 
 async function suite(dir: string, which: Mutation["suite"]): Promise<string | null> {
 	const cwd = join(dir, "packages/control", which === "tasks" ? "tasks" : "improvement");
-	const files = which === "tasks" ? ["--test-name-pattern=PR-15a|third repeat", "tasks.db.test.ts"] : readdirSync(cwd).filter((f) => f.endsWith(".unit.test.ts") || f.endsWith(".db.test.ts"));
+	// The whole task test file: its L2 test reads the runs its earlier tests judged.
+	const files = which === "tasks" ? ["tasks.db.test.ts"] : readdirSync(cwd).filter((f) => f.endsWith(".unit.test.ts") || f.endsWith(".db.test.ts"));
 	try {
 		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...files], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
@@ -95,7 +122,7 @@ async function mutant(m: Mutation): Promise<string> {
 	try {
 		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
 		const failed = await suite(dir, m.suite);
-		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+		return failed ? `ok   ${m.name}: fails ${failed}` : m.equivalent ? `eq   ${m.name}: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -122,5 +149,6 @@ try {
 const lines: string[] = [];
 for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
 const survived = lines.filter((l) => l.startsWith("FAIL")).length;
-console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+const equivalent = lines.filter((l) => l.startsWith("eq")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length - equivalent} mutations caught${equivalent ? `, and ${equivalent} equivalent` : ""}`);
 process.exit(survived ? 1 : 0);
