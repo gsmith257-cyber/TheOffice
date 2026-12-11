@@ -8,11 +8,11 @@ import { type IdeaId, newId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { moveIdea, registerExperiment } from "../../control/research/research.ts";
 import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, simulateRule, submitSimulation } from "../../control/research/team.ts";
-import { digestModel, holdbacks, ok, operating, reviewed, type Team, team } from "../../control/research/team-fixture.ts";
+import { digestModel, holdbacks, ok, operating, review, type Team, team } from "../../control/research/team-fixture.ts";
 import { close, hoursAfter, type Scratch, scratch, type World, world } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { inputsOf, runSubmitted } from "./run.ts";
-import { codeVersion } from "./sandbox.ts";
+import { codeVersion, runSandboxed } from "./sandbox.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 30);
@@ -62,7 +62,7 @@ test("Result: two creatives and a pattern analyst file ideas, duplicates merge, 
 	pack.idea = idea;
 	pack.operability.compliance_path = { answer: "yes", evidence: [CLAIM] };
 	ok(await fileEvidencePack(s.control, t.market, pack, T0));
-	await reviewed(s, t, pattern.pattern_card, "allow");
+	await review(s, t, pattern.pattern_card, "allow", T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "model" }));
 	// Model and Simulate: the digest's record, a base run, its rerun on the recorded seed, and the four acquisition-cost
 	// and price sensitivity runs on that seed, each run by the runner in the sandbox.
@@ -135,6 +135,16 @@ test("Unit: a simulation past the CPU cap is stopped and recorded as failed", as
 	assert.equal(await runSubmitted(runner, id), null);
 	const rerun = ok(await submitSimulation(s.control, t.sims, tight, holdbacks, { idea, model, kind: "rerun", of: id }, T0)).run;
 	assert.deepEqual(await fileSimulationReport(s.control, t.sims, operating, { idea, model, base_run: id, rerun, sensitivity: [], most_sensitive: "cac_cents", notes: "the base run failed" }, T0), { ok: false, reason: "run_not_succeeded", field: id });
+});
+
+test("a run on a host without the sandbox's namespaces is recorded failed, sandbox_unavailable", async () => {
+	const idea = await simulating();
+	const model = (await s.admin.query("select id from model_record where idea = $1", [idea])).rows[0].id;
+	const { run: id } = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model, kind: "base" }, T0));
+	const done = await runSubmitted(runner, id, (inputs, cap) => runSandboxed(inputs, cap, { unshare: "false" }));
+	assert.ok(done && !done.outcome.ok && done.outcome.failure === "sandbox_unavailable", JSON.stringify(done?.outcome));
+	const row = await runRow(id);
+	assert.deepEqual([row.state, row.failure, row.result], ["failed", "sandbox_unavailable", null]);
 });
 
 // A card idea in Simulate with the digest's model record, filed by a creative and moved by the Research lead.

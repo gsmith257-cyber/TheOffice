@@ -108,6 +108,12 @@ test("the sandbox returns exactly what the code returns, with the CPU time it us
 	assert.equal(codeVersion(), codeVersion());
 });
 
+test("a host that refuses the sandbox's namespaces fails the run closed as sandbox_unavailable, and never runs it unsandboxed", async () => {
+	// `false` stands in for unshare on a host whose user namespaces are off: it refuses whatever it is asked.
+	const out = await runSandboxed({ ...EXAMPLE, runs: 2_000, holdbacks: H }, 60, { unshare: "false" });
+	assert.deepEqual(out.ok ? out : { ok: out.ok, failure: out.failure }, { ok: false, failure: "sandbox_unavailable" });
+});
+
 test("Unit: a run past its CPU cap is stopped by the kernel and reported cpu_cap, before the wall-clock backstop", async () => {
 	const started = Date.now();
 	const out = await runSandboxed({ ...EXAMPLE, runs: 100_000_000, holdbacks: H }, 1);

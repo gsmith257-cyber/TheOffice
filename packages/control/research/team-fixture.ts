@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { type IdeaId, newId, type PolicyVersionId, type RoleId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { caseState, tx as caseTx, decideCase, type Outcome, referCase, reopenCase } from "../compliance/cases.ts";
 import type { Scratch, World } from "../treasury/fixture.ts";
 import { type Ctx, moveIdea, type ResearchPolicy } from "./research.ts";
 import { fileModelRecord, fileSimulationReport, type Holdbacks, submitSimulation } from "./team.ts";
@@ -25,7 +26,7 @@ export async function team(s: Scratch, w: World) {
 		await s.admin.query("insert into role values ($1, null, $2)", [id, title]);
 		return { ...base, role: id as RoleId };
 	};
-	const [lead, lead2, ceo, reviewer, compliance] = [await role("research_lead"), await role("research_lead"), await role("ceo"), await role("independent_reviewer"), await role("compliance")];
+	const [lead, lead2, ceo, reviewer, compliance, owner] = [await role("research_lead"), await role("research_lead"), await role("ceo"), await role("independent_reviewer"), await role("compliance"), await role("owner")];
 	const route = `research-${process.pid}-${++routes}`;
 	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'claude-code', $2)", [route, 1_000_000 + (process.pid % 100_000) * 1_000 + routes]);
 	await s.admin.query("insert into staffing_allowance (entity, route, holder, department, amount_bps, set_by, set_at) values ($1, $2, 'department', 'research', 10000, $3, now())", [w.entity, route, ceo.role]);
@@ -48,6 +49,7 @@ export async function team(s: Scratch, w: World) {
 		ceo,
 		reviewer,
 		compliance,
+		owner,
 		worker,
 		creative: await worker("research.idea_card", "creative"),
 		creative2: await worker("research.idea_card", "creative"),
@@ -58,16 +60,26 @@ export async function team(s: Scratch, w: World) {
 	};
 }
 
-// Compliance's review of a pattern card: a case whose opening cites the card, open, or decided with the outcome given.
-// The compliance module opens a case on a business, and an idea in Screen has none yet, so the fixture records the case
-// and its events as office_control would.
-export async function reviewed(s: Scratch, t: Team, card: string, outcome: "allow" | "allow_with_conditions" | "block" | null): Promise<string> {
-	const id = newId("compliance_case");
-	await s.admin.query("insert into compliance_case (id, business, state) values ($1, null, $2)", [id, outcome ? "decided" : "open"]);
-	const event = (type: string, payload: object) =>
-		s.control.query("select append_event($1, $2, $3, null, $4, $5, $6)", [newId("event"), type, t.compliance.entity, t.compliance.policyVersion, payload, t.compliance.role]);
-	await event("case.opened", { case: id, reason: "pattern_card", activity: "pattern card review", authorities: [], affected: null, review_on: "2027-06-01", pattern_card: card });
-	if (outcome) await event("case.decided", { case: id, outcome, conditions: [], review_on: "2027-06-01", playbooks: [] });
+// The compliance case a pattern card's filing opened, by the card.
+export async function caseOf(s: Scratch, card: string): Promise<string> {
+	const r = await s.admin.query("select payload ->> 'case' as id from event where type = 'case.opened' and payload ->> 'pattern_card' = $1", [card]);
+	if (r.rows.length !== 1) throw new Error(`${r.rows.length} compliance cases cite ${card}`);
+	return r.rows[0].id;
+}
+
+// Compliance's review of a pattern card through the compliance module. No reviewed case playbook decides a pattern card,
+// so Compliance refers its case to counsel and the owner records counsel's decision. A decided case is reopened first,
+// and with no outcome the case is left referred.
+export async function review(s: Scratch, t: Team, card: string, outcome: Outcome | null, at: Instant): Promise<string> {
+	const id = await caseOf(s, card);
+	const cx = { ...t.compliance, tz: "UTC" };
+	await caseTx(s.control, async (c) => {
+		const state = await caseState(c, cx.entity, id);
+		if (state === "decided") await reopenCase(c, cx, id, "a new review", at);
+		if (state !== "referred") await referCase(c, cx, id, { to: "counsel", reason: "whether the card copies any expression" }, at);
+	});
+	const human = { by: "counsel" as const, name: "counsel of record", decided_on: at.slice(0, 10) };
+	if (outcome) await caseTx(s.control, (c) => decideCase(c, { ...t.owner, tz: "UTC" }, id, { outcome, conditions: [], review_on: "2027-06-01", human }, at));
 	return id;
 }
 

@@ -139,8 +139,8 @@ type Pack = { launch_constraints: { passes: boolean; excluded_category: string }
 
 // Screen's exit. A memo idea with a "no" operability line or a failed launch-constraint check never reaches Screen: the
 // import archives it. A card idea needs its latest evidence pack to pass the launch constraints in no excluded
-// category, with every operability line yes, and each of its pattern cards reviewed in a decided compliance case that
-// does not block it (G-64).
+// category, with every operability line yes, and each of its pattern cards reviewed in a decided compliance case on the
+// entity's research business that does not block it (G-64).
 async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
 	if (idea.card_key === null) return screened(idea.facts, policy, idea.owner_minutes_override);
 	const pack: Pack | undefined = (
@@ -156,8 +156,8 @@ async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promi
 	screened(pack, policy, idea.owner_minutes_override);
 	const unreviewed = await c.query(
 		`select p.id from pattern_card p where p.idea = $1 and not exists (
-			select from compliance_case k join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id
-			where o.entity = p.entity and o.payload ->> 'pattern_card' = p.id and k.state = 'decided'
+			select from compliance_case k join business b on b.id = k.business join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id
+			where b.entity = p.entity and b.research and o.payload ->> 'pattern_card' = p.id and k.state = 'decided'
 			and (select d.payload ->> 'outcome' from event d where d.type = 'case.decided' and d.payload ->> 'case' = k.id order by d.seq desc limit 1) <> 'block'
 		) order by p.id limit 1`,
 		[idea.id],
@@ -287,10 +287,11 @@ export async function moveIdea(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, 
 	});
 }
 
-// An idea has no business until Incubate creates the venture's, so its experiment runs under its entity's research
-// business. control opens it at the entity's first registration, and no role names or creates it. It holds no money of
-// its own: the research and pilot envelopes pay for tests, and each experiment's loss cap is its own ceiling.
-async function researchBusiness(c: Db, ctx: Ctx): Promise<BusinessId> {
+// An idea has no business until Incubate creates the venture's, so its experiment and its pattern cards' compliance
+// cases sit under its entity's research business. control opens it at the entity's first registration or pattern card,
+// and no role names or creates it. It holds no money of its own: the research and pilot envelopes pay for tests, and
+// each experiment's loss cap is its own ceiling.
+export async function researchBusiness(c: Db, ctx: Ctx): Promise<BusinessId> {
 	const r = await c.query("select id from business where entity = $1 and research", [ctx.entity]);
 	if (r.rows[0]) return r.rows[0].id;
 	const id = newId("business");

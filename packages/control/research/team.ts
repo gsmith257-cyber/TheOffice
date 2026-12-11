@@ -12,8 +12,9 @@ import type pg from "pg";
 import { type ExperimentId, type IdeaCardId, type IdeaId, type ModelRecordId, newId, parseId, type PatternCardId, type SimulationReportId, type SimulationRunId } from "../../core/ids.ts";
 import { parseSchema, type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { openCase } from "../compliance/cases.ts";
 import { text } from "./memo.ts";
-import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, OPERABILITY, Refusal, type ResearchPolicy, type Result, tx } from "./research.ts";
+import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, OPERABILITY, Refusal, type ResearchPolicy, type Result, researchBusiness, tx } from "./research.ts";
 
 const output = (name: string): Schema => parseSchema(JSON.parse(readFileSync(new URL(`../../../task-types/research/${name}.json`, import.meta.url), "utf8")).output.schema);
 const field = (s: Schema, key: string): Schema => (s.type === "object" ? s.properties[key]! : assert(`${key} is not in an object schema`));
@@ -100,7 +101,9 @@ export async function fileIdeaCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at: In
 }
 
 // G-64: a pattern card and the idea card for the agents' version. The schema requires every not-copied item, and the
-// database refuses a card without all seven.
+// database refuses a card without all seven. Filing opens the card's compliance case through the compliance module, on
+// the entity's research business, since the idea has no business before Incubate. The case is due at once: its review
+// date is the filing's day until Compliance's decision sets the next one, so openCase reads no time zone.
 export async function filePatternCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at: Instant): Promise<Result<Filed & { pattern_card: PatternCardId }>> {
 	let body: { pattern_card: { evidence: string[] }; idea_card: unknown };
 	let card: ReturnType<typeof parseCard>;
@@ -117,6 +120,8 @@ export async function filePatternCard(pool: pg.Pool, ctx: Ctx, raw: unknown, at:
 		const id = newId("pattern_card");
 		await c.query("insert into pattern_card (id, entity, idea, author, card, filed_at) values ($1, $2, $3, $4, $5, $6)", [id, ctx.entity, filed.idea, ctx.role, body.pattern_card, at]);
 		await append(c, ctx, "pattern_card.filed", null, { pattern_card: id, idea: filed.idea });
+		const review = { reason: "pattern_card", activity: "pattern card review", authorities: [], affected: null, review_on: at.slice(0, 10), pattern_card: id, idea: filed.idea };
+		await openCase(c, { ...ctx, tz: "UTC" }, await researchBusiness(c, ctx), review, at);
 		return { ...filed, pattern_card: id };
 	});
 }

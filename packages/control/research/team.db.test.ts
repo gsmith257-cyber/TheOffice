@@ -9,7 +9,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { latestModel, moveIdea, OPERABILITY, registerExperiment } from "./research.ts";
-import { digestModel, finish, holdbacks, ok, operating, PASSING, reviewed, simulated, type Team, team } from "./team-fixture.ts";
+import { caseOf, digestModel, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, overrideOwnerMinutes, submitSimulation } from "./team.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
@@ -107,6 +107,13 @@ test("G-64 Unit: a pattern card without its full not-copied list is refused, by 
 	assert.equal(await stageOf(filed.idea), "source");
 	assert.deepEqual((await s.admin.query("select idea, author, card from pattern_card where id = $1", [filed.pattern_card])).rows, [{ idea: filed.idea, author: x.t.patterns.role, card: PATTERN.pattern_card }]);
 	assert.deepEqual(await tally(), [2, 2, 1]);
+	// Filing it opened its compliance case, through the compliance module, on the entity's research business: an idea
+	// before Incubate has no business of its own.
+	const opened = await s.admin.query(
+		"select b.entity, b.research, k.state, e.payload ->> 'reason' as reason, e.payload ->> 'idea' as idea from compliance_case k join business b on b.id = k.business join event e on e.type = 'case.opened' and e.payload ->> 'case' = k.id where k.id = $1",
+		[await caseOf(s, filed.pattern_card)],
+	);
+	assert.deepEqual(opened.rows, [{ entity: x.w.entity, research: true, state: "open", reason: "pattern_card", idea: filed.idea }]);
 });
 
 test("G-66 Unit: an idea's author cannot advance it, a merged card's filer included, whatever the title", async () => {
@@ -201,17 +208,14 @@ test("G-40: a card idea leaves Screen with an evidence pack in no excluded categ
 	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "  " }, T0), refusal("invalid_field", "reason"));
 	ok(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "the payout review is the only touch" }, T0));
 	assert.equal(await count("event where entity = $1 and type = 'idea.owner_minutes_overridden'", [x.w.entity]), 1);
-	// Compliance reviews the pattern card in a case: open, or decided block, keeps the idea in Screen.
+	// Compliance reviews the pattern card in the case its filing opened. Open, referred to counsel, or decided block, the
+	// case keeps the idea in Screen. Reopened and decided allow, it lets the idea out.
 	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
-	await reviewed(s, x.t, pattern_card, null);
+	await review(s, x.t, pattern_card, null, T0);
 	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
-	await reviewed(s, x.t, pattern_card, "block");
+	await review(s, x.t, pattern_card, "block", T0);
 	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
-	// Another entity's allow does not count.
-	const y = await fresh();
-	await reviewed(s, y.t, pattern_card, "allow");
-	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
-	await reviewed(s, x.t, pattern_card, "allow");
+	await review(s, x.t, pattern_card, "allow", T0);
 	ok(await out());
 	assert.equal(await stageOf(idea), "model");
 	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "late" }, T0), refusal("wrong_stage", "model"));

@@ -97,7 +97,7 @@ create table simulation_run (
 	inputs jsonb,
 	result jsonb,
 	cpu_ms integer check (cpu_ms >= 0),
-	failure text check (failure in ('cpu_cap', 'wall_cap', 'crashed', 'bad_output')),
+	failure text check (failure in ('sandbox_unavailable', 'cpu_cap', 'wall_cap', 'crashed', 'bad_output')),
 	finished_at timestamptz,
 	check ((state = 'submitted') = (finished_at is null)),
 	check ((state = 'succeeded') = (result is not null)),
