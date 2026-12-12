@@ -27,7 +27,7 @@ Builders hold no production credentials, so each of these runs on the operator's
 
 1. Put the venture's app in multiple revision mode with ingress on, and give the executor's managed identity Contributor on that app only.
 2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line.
-3. Install the CI template on a fixture venture's project with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job.
+3. Install the CI template on a fixture venture's project with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job. Set the project's `ci_pipeline_variables_minimum_override_role` to `no_one_allowed` (Settings, CI/CD, Variables), since `installCi` does not set it yet, and check that a pipeline run with `OFFICE_LICENSES_ALLOWED` overridden is refused.
 4. Preview that commit and open the `preview` label's URL. QA records the release check with `releases.checkPreview`.
 5. Submit `deploy.release` with a rollback, have the GM approve it, and let the executor release it. Check that all traffic moved and that a second run of the same capability is refused `already_claimed`.
 6. Break the released revision's checkout, run the `synthetic.hourly` cycle, and check that traffic returns to the rollback and an S1 is open.

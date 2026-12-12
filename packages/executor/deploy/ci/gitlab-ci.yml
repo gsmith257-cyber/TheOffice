@@ -21,10 +21,11 @@ office:test:
 
 # Every dependency's license against provisioning.open_source_allowed. OFFICE_LICENSES_ALLOWED and
 # OFFICE_LICENSE_EXCEPTIONS are project variables only the executor sets; an exception is a dependency a decided
-# compliance case allows.
+# compliance case allows. The install runs no lifecycle script and no .pnpmfile.cjs, so no repository code runs before
+# the check.
 office:license:
   script:
-    - pnpm install --frozen-lockfile --offline
+    - pnpm install --frozen-lockfile --offline --ignore-scripts --ignore-pnpmfile
     - pnpm licenses list --json --prod > licenses.json
     - node /opt/office/license.ts licenses.json
 
