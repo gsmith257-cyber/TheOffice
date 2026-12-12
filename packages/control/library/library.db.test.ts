@@ -9,6 +9,15 @@ import { newId, type BusinessId, type RoleId } from "../../core/ids.ts";
 import type { Instance, Item, SearchRecord, Update } from "../../core/library/library.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { close, type Scratch, scratch } from "../treasury/fixture.ts";
+import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
+import { gitlab } from "../../connectors/gitlab/gitlab.ts";
+import type { Receiver } from "../../connectors/processor/receive.ts";
+import { direct } from "../../executor/infra/send.ts";
+import { libraryTags, tagFile } from "../../executor/library/tags.ts";
+import { launchBlockers, runLaunchGate } from "../compliance/gate.ts";
+import { loadLibrary } from "../compliance/library.ts";
+import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
+import type { Venture } from "../compliance/venture.ts";
 import { AT, sha256, taskTypesDir, world, type World } from "./fixture.ts";
 import { withdrawnLegal } from "./library.ts";
 
@@ -291,4 +300,93 @@ test("Perf: a library search returns within 500 milliseconds for 1,000 items, an
 	times.sort((a, b) => a - b);
 	console.log(`library search over 1,000 items: p50 ${times[12]!.toFixed(1)} ms, max ${times[24]!.toFixed(1)} ms, load average ${loadavg().map((x) => x.toFixed(2)).join(" ")}`);
 	assert.ok(times[24]! < 500, `slowest search ${times[24]} ms`);
+});
+
+// Result (build plan PR-13a): venture A's tasks find nothing to reuse and publish PR-14's legal templates with counsel's
+// confirmation, the company brand, and a site starter tagged in the fake GitLab's library group. Venture B's reusable
+// tasks each search, reuse an approved item, are accepted, and record an instance; B's offer is built from its legal
+// instances and passes the launch gate, and its developer's clone of the starter's tag is the commit the card pins.
+test("Result: a second venture launches with the first one's legal templates, brand and site starter, and its tasks record each reuse", async () => {
+	const w = await world(s, types.dir);
+	const { biz_a: A, biz_b: B } = w.biz;
+	const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(JSON.stringify(r)));
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
+	const gitlabAdapter = gitlab();
+	const tags = libraryTags(direct(gitlabAdapter.parsed, gl, { credential: () => "glpat-library-a", stopped: () => false, check: gitlabAdapter.check }));
+	const accepted = async (task: string, by: string, record: unknown) => {
+		const v = await w.tc.judgeRun(await w.ran(task, by, record));
+		assert.ok(v.ok && v.verdict.via === "reviewer" && v.verdict.accepted, JSON.stringify(v));
+	};
+	const none = (query: string) => ({ query, considered: [], decision: { kind: "new", reason: "the library holds no item of this kind yet" } });
+	const counselOf = (sha: string) => ({ confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-10", sha256: sha });
+
+	// Venture A: PR-14's templates, each confirmed by counsel once, the company brand the CEO approves, and the starter.
+	const aLegal = await w.task("compliance.legal_documents", A, "compliance");
+	await accepted(aLegal, "compliance", none("terms of service, privacy notice, refund policy"));
+	for (const t of loadLibrary().templates.values()) {
+		const file = { path: `playbooks/${t.file}`, sha256: sha256(t.text) };
+		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `PR-14's ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
+		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", counsel: counselOf(file.sha256), at: AT }));
+	}
+	const aBrand = await w.task("designer.brand_kit", A, "designer@biz_a");
+	await accepted(aBrand, "designer@biz_a", none("brand kit"));
+	const brand = ok(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "agentic-first", business: null, version: "1.0.0", title: "Agentic First brand kit", description: "The company brand kit: logo, colors, type and voice, with the venture's name as its variable.", owner_role: w.role("ceo"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("<svg/>") }, { path: "BRAND.md", sha256: sha256("# Brand\n") }], variables: ["business_name"], provenance: { task: aBrand, from: [] }, at: AT }));
+	ok(await w.lib.approve({ role: w.role("ceo"), item: brand.item, version: "1.0.0", at: AT }));
+	const aSite = await w.task("developer.site", A, "developer@biz_a");
+	await accepted(aSite, "developer@biz_a", none("site starter"));
+	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" });
+	const tag = ok(await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit }));
+	const site = ok(await w.lib.submit({ role: w.role("developer@biz_a"), kind: "code", slug: "site-starter", business: null, version: "1.0.0", title: "Site starter", description: "A static site starter with its GitLab CI pipeline.", owner_role: w.role("platform-lead"), license: "company-owned", files: [tag.file], variables: ["business_name"], provenance: { task: aSite, from: [] }, at: AT }));
+	ok(await w.lib.approve({ role: w.role("platform-lead"), item: site.item, version: "1.0.0", at: AT }));
+
+	// Venture B: each reusable task searches, reuses the hit it names, is accepted, and records its instance.
+	const reuse = async (o: { type: string; owner: string; recorder: string; kind: "legal" | "brand" | "code"; query: string; slug: string; variables: Record<string, string> }) => {
+		const task = await w.task(o.type, B, o.owner);
+		const found = ok(await w.lib.search({ role: w.role(o.owner), kind: o.kind, query: o.query }));
+		const hit = found.hits.find((h) => h.slug === o.slug);
+		assert.ok(hit, `${o.query} finds ${o.slug}`);
+		await accepted(task, o.owner, { query: o.query, considered: found.hits.map((h) => h.item), decision: { kind: "reuse", item: hit.item, version: hit.version } });
+		ok(await w.lib.record({ role: w.role(o.recorder), business: B, item: hit.item, version: hit.version, variables: o.variables, task, at: AT }));
+		return { task, item: hit.item as string, version: hit.version as string };
+	};
+	const base = mergePatch(loadPlaybooks().bases.digital, { offer: { business: B } }) as Venture;
+	const documents: Record<string, { template: string; vars: Record<string, string> }> = {};
+	const tasks: string[] = [];
+	// B fills each template with its offer's own values, the fixture's, which its messages and pages repeat.
+	for (const [role, d] of Object.entries(base.offer.documents)) {
+		const r = await reuse({ type: "compliance.legal_documents", owner: "compliance", recorder: "gm@biz_b", kind: "legal", query: d!.template.replace(/-/g, " "), slug: d!.template, variables: { ...d!.vars } });
+		tasks.push(r.task);
+		// The offer's document is the instance's template and variables, read back from the database.
+		const n = (await s.admin.query("select i.name, n.variables from library_instance n join library_item i on i.id = n.item where n.task = $1", [r.task])).rows[0];
+		documents[role] = { template: n.name, vars: n.variables };
+	}
+	tasks.push((await reuse({ type: "designer.brand_kit", owner: "designer@biz_b", recorder: "designer@biz_b", kind: "brand", query: "brand kit logo voice", slug: "agentic-first", variables: { business_name: "Ledger Lane" } })).task);
+	const used = await reuse({ type: "developer.site", owner: "developer@biz_b", recorder: "developer@biz_b", kind: "code", query: "site starter", slug: "site-starter", variables: { business_name: "Ledger Lane" } });
+	tasks.push(used.task);
+
+	// B's developer sandbox clones the starter at the item's tag: the commit is the one the approved card pins.
+	const sandbox = String(((await gl.api("glpat-library-a", "POST", `/api/v4/projects/${encodeURIComponent("library/site-starter")}/access_tokens`, {}, { name: "developer-b", scopes: ["read_repository"], access_level: 20, expires_at: "2026-12-18" })) as { token: string }).token);
+	const cloned = gl.cloneTag(sandbox, "library/site-starter", "v1.0.0");
+	assert.deepEqual([tagFile("site-starter", used.version, cloned.commit)], (await s.admin.query("select files from library_version where item = $1 and version = $2", [used.item, used.version])).rows[0].files);
+	assert.equal(cloned.files["index.html"], "<h1>{{business_name}}</h1>\n");
+
+	// B's offer, with its documents from the library, passes the launch gate in rehearsal, and nothing blocks checkout.
+	const venture = mergePatch(base, { offer: { documents: null } }) as Venture;
+	venture.offer.documents = documents as Venture["offer"]["documents"];
+	const ctx = { entity: w.entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id, role: w.role("compliance"), tz: "UTC" };
+	const run = await runLaunchGate(s.control, ctx, { environment: "development" } as Receiver, venture, "rehearsal_b", AT);
+	assert.deepEqual([run.passed, run.failures], [true, []]);
+	assert.deepEqual(await launchBlockers(s.control, venture.offer, "development"), []);
+
+	// Every B task records its reuse: a search report whose decision reuses an approved item, and the instance it made.
+	const rows = (
+		await s.admin.query(
+			`select t.id, r.body -> 'decision' ->> 'kind' as decision, a.accepted, count(n.seq)::int as instances
+			from task t join task_report r on r.task = t.id and r.kind = 'library.search' join task_acceptance a on a.task = t.id left join library_instance n on n.task = t.id
+			where t.business = $1 group by t.id, r.body, a.accepted order by t.id`,
+			[B],
+		)
+	).rows;
+	assert.deepEqual(rows, [...tasks].sort().map((id) => ({ id, decision: "reuse", accepted: true, instances: 1 })));
+	assert.equal(Object.keys(documents).length, 5);
 });
