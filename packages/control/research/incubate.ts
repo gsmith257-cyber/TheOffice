@@ -39,6 +39,7 @@ export type IncubateReason =
 	| "incomplete_packet"
 	| "packet_terms_not_allowed"
 	| "draft_claims_recovery"
+	| "recovery_after_move"
 	// A provisioning plan check's code (packages/core/provisioning/plan.ts) on the pitch's packets.
 	| ReturnType<typeof check>[number]["code"]
 	| "tranche_over_pilot";
@@ -250,11 +251,13 @@ export async function reviewReadiness(pool: pg.Pool, ctx: Ctx, r: ReadinessFilin
 // entry. Undefined when no connector exists for the provider, a vendor the company has never used.
 export type ManifestOf = (provider: string) => unknown;
 type Recoverable = { provider: string; owner_login: string; recovery_email: string; recovery: string; verified_at: Instant | null };
-function recoverable(provider: string, raw: unknown): Recoverable {
+// The owner verified the account before the move, so a date after it is not a verification the move can rely on.
+function recoverable(provider: string, raw: unknown, at: Instant): Recoverable {
 	const m = parseManifest(raw);
 	if (!m.ok || m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
 	const { owner_login, recovery_email, owner_recoverable_verified_at } = m.value.account;
 	if (owner_recoverable_verified_at === null) throw refuse("partner_unrecoverable", provider);
+	if (Date.parse(owner_recoverable_verified_at) > Date.parse(at)) throw refuse("recovery_after_move", provider);
 	return { provider, owner_login, recovery_email, recovery: m.value.recovery, verified_at: owner_recoverable_verified_at };
 }
 
@@ -291,7 +294,7 @@ async function pending(c: Db, entity: LegalEntityId, provider: string, s: Packet
 // The CEO moves a funded idea into Incubate (G-40, G-59). In one transaction it checks, refusing by name: the latest
 // pitch's latest decision is fund; Incubate has room for another live pilot; a physical pitch's readiness plan is
 // approved by Compliance and the Controller; the pitch names at least one partner, each with its connector's manifest
-// and the owner's recovery date, or at a new vendor a complete onboarding packet that leaves the partner pending in the
+// and the owner's recovery date no later than the move, or at a new vendor a complete onboarding packet that leaves the partner pending in the
 // recovery inventory; and the tranche is within the pilot envelope, the CEO's limit
 // for a tranche ceiling (docs/spec/05-treasury.md#ceilings). Then it opens the venture through the lifecycle's funded
 // row, sets the tranche ceiling, records the recovery inventory, and moves the idea into Incubate naming the venture.
@@ -324,7 +327,7 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy &
 		const problem = check({ id: pitch.id, business: idea.id, stack_budget_cents: Number(pitch.stack_budget_cents), steps: fresh.map((p) => ({ ...pitch.packets[p]!, id: p })) }, limits)[0];
 		if (problem) throw refuse(problem.code, problem.step ?? "packets");
 		const inventory: Recoverable[] = [];
-		for (const p of pitch.partners) inventory.push(fresh.includes(p) ? await pending(c, ctx.entity, p, pitch.packets[p]!) : recoverable(p, manifestOf(p)));
+		for (const p of pitch.partners) inventory.push(fresh.includes(p) ? await pending(c, ctx.entity, p, pitch.packets[p]!) : recoverable(p, manifestOf(p), at));
 		const tranche = Number(decision.tranche_cents);
 		if (tranche > derive(state, money).envelopes.pilot) throw refuse("tranche_over_pilot", "tranche_cents");
 		const opened = await openVenture(c, { entity: ctx.entity, name: pitch.name, by: ctx.role, at });

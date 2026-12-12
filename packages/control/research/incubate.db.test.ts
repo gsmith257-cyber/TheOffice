@@ -237,6 +237,9 @@ test("G-40 into Incubate: each guard refuses by name, in the move's transaction"
 	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? { ...(MANIFESTS.stripe as object), recovery: undefined } : MANIFESTS[p])), refusal("partner_manifest_invalid", "stripe"));
 	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? MANIFESTS.sendgrid : MANIFESTS[p])), refusal("partner_manifest_invalid", "stripe"));
 	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? manifest("sendgrid") : MANIFESTS[p])), refusal("partner_unrecoverable", "sendgrid"));
+	// The owner verified the account before the move, not after it.
+	const later = { ...manifest("sendgrid"), account: { ...manifest("sendgrid").account, owner_recoverable_verified_at: hoursAfter(T2, 1) } };
+	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? later : MANIFESTS[p])), refusal("recovery_after_move", "sendgrid"));
 	// A pitch whose bill names no partner has no recovery inventory.
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: [] }), T1));
 	ok(await decide(x, idea, m));

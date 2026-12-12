@@ -352,6 +352,7 @@ const all: Mutation[] = [
 	{ name: "f1: the launch ignores a pending partner", file: "control/ventures/ventures.ts", from: '[x.business])).rowCount ? "partner_unrecoverable" : null;', to: '[x.business])).rowCount ? null : null;' },
 	{ name: "f1: any connector state verifies a pending partner", file: "control/ventures/ventures.ts", from: "k.provider = i.provider and k.state = 'live')", to: "k.provider = i.provider)" },
 	{ name: "f1: the launched row drops the recovery guard", file: "core/ventures/lifecycle.ts", from: '["partners_recoverable", "first_paid_order", "launch_tested"]', to: '["first_paid_order", "launch_tested"]' },
+	{ name: "f2: a recovery date after the move passes", file: I, from: 'if (Date.parse(owner_recoverable_verified_at) > Date.parse(at)) throw refuse("recovery_after_move", provider);', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and
