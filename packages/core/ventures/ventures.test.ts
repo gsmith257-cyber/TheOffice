@@ -44,7 +44,7 @@ test("03: a hold stops every move except winding down; financially_closed needs 
 
 test("03: the GM decides launched and commercially_closed, and the director verifies", () => {
 	for (const [from, event, guards] of [
-		["incubating", "launched", { first_paid_order: null, launch_tested: null }],
+		["incubating", "launched", { partners_recoverable: null, first_paid_order: null, launch_tested: null }],
 		["winding_down", "commercially_closed", { closed_commercially: null }],
 	] as const) {
 		assert.deepEqual(decide(from, event, { by: ["gm"], verifiedBy: ["director"], held: false, guards }), { ok: true, to: event === "launched" ? "operating" : "commercially_closed" });
@@ -52,6 +52,12 @@ test("03: the GM decides launched and commercially_closed, and the director veri
 		assert.deepEqual(decide(from, event, { by: ["director"], verifiedBy: ["gm"], held: false, guards }), { ok: false, reason: "not_decider" });
 		assert.deepEqual(decide(from, event, { by: ["ceo", "director"], held: false, guards }), { ok: false, reason: "not_decider" });
 	}
+});
+
+test("G-40: launched waits for every partner in the recovery inventory to be verified owner-recoverable, and fails closed unchecked", () => {
+	const signed = { by: ["gm"], verifiedBy: ["director"], held: false } as const;
+	assert.deepEqual(decide("incubating", "launched", { ...signed, guards: { first_paid_order: null, launch_tested: null } }), { ok: false, reason: "guard_unchecked" });
+	assert.deepEqual(decide("incubating", "launched", { ...signed, guards: { partners_recoverable: "partner_unrecoverable", first_paid_order: null, launch_tested: null } }), { ok: false, reason: "partner_unrecoverable" });
 });
 
 const clean: CloseRecords = { live_checkouts: 0, live_campaigns: 0, live_subscriptions: 0, customers_without_notice: 0, last_sale_at: daysBefore(200), dispute_days: 120, open_holdbacks: 0, open_refunds: 0, open_suspense: 0, live_connectors: 0 };

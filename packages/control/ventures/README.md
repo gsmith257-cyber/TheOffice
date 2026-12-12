@@ -18,6 +18,7 @@
 
 | Guard | Record | Refusal |
 |---|---|---|
+| every partner recoverable, first on `launched` | `recovery_inventory` rows with no date, which research's `incubate` records for a partner at a new vendor, each needing a `live` `connector` of the venture at that provider. G-24 lets a connector go live only with the owner's date. No per-account directory table holds the date yet ([security](../../../docs/spec/07-security.md)), so the live connector stands in for it | `partner_unrecoverable` |
 | a paid order | `processor_event` `charge.succeeded`, through `venture.orders` | `no_paid_order` |
 | launch tested | `sources.launchUntested` | `launch_untested`, `record_missing` |
 | the CEO's wind-down | an `action_request` of kind `venture.wind_down` for the business, approved or later | `no_wind_down` |

@@ -191,6 +191,11 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 			case "closed_commercially":
 			case "closed_financially":
 				return closeProblems(g === "closed_commercially" ? "commercially_closed" : "financially_closed", await closeRecords(c, x.entity, x.business), x.at)[0] ?? null;
+			// A partner at a new vendor enters the recovery inventory pending, with no date. G-24's owner command verifies the
+			// account before its connector goes live, and no account directory table holds that date yet, so a pending
+			// partner counts as verified once this business has a live connector for it (docs/spec/07-security.md).
+			case "partners_recoverable":
+				return (await c.query("select from recovery_inventory i where i.business = $1 and i.verified_at is null and not exists (select from connector k where k.business = i.business and k.provider = i.provider and k.state = 'live')", [x.business])).rowCount ? "partner_unrecoverable" : null;
 		}
 	}
 

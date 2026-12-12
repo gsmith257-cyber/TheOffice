@@ -9,6 +9,8 @@ import { type IdeaId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
+import { tx as caseTx, decideCase, openCase, referCase } from "../compliance/cases.ts";
+import { ventures } from "../ventures/ventures.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "./capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, READINESS, reviewReadiness } from "./incubate.ts";
 import { OPERABILITY } from "./memo.ts";
@@ -61,7 +63,38 @@ async function pitched(): Promise<Crew & { idea: IdeaId }> {
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "pitch" }));
 	return { w, t, idea };
 }
-const pitchOf = (idea: IdeaId, change: object = {}) => ({ idea, name: "Receipt chaser", stack_budget_cents: 1_000, offer_kind: "digital", partners: ["stripe", "sendgrid"], ...change });
+const pitchOf = (idea: IdeaId, change: object = {}) => ({ idea, name: "Receipt chaser", stack_budget_cents: 1_000, offer_kind: "digital", partners: ["stripe", "sendgrid"], owner_minutes: 0, ...change });
+// A vendor the company has never used: no connector ships its manifest, so its pitch carries an onboarding packet, the
+// owner exception step of spec/provisioning/example.json with the parts of 18's packet and a draft manifest.
+const NEW = "acme-data";
+const DRAFT = { ...manifest("sendgrid"), provider: NEW };
+const packetOf = (termsCase: string, change: object = {}, packet: object = {}) => ({
+	kind: "owner_exception",
+	title: "Account at the data provider",
+	needs: [],
+	creates: { kind: "account", name: "data provider account" },
+	setup_cents: 0,
+	monthly_cents: 100,
+	min_term_months: 1,
+	owner_minutes: 15,
+	owner_role: "gm",
+	cancellation: "billing_page",
+	teardown: "close the account after the plan ends",
+	packet: {
+		vendor: "an example data API",
+		quote_cents: 100,
+		cancellation: "billing page, no notice period",
+		terms_case: termsCase,
+		steps: ["sign up with the owner's login", "enroll MFA with recovery to the owner", "attach the card"],
+		plan: "starter",
+		quoted_on: "2026-12-01",
+		why_new: "no vendor in use sells this data",
+		manifest: DRAFT,
+		verify: "control reads the account's plan at the provider",
+		...packet,
+	},
+	...change,
+});
 // The CEO files a capital memo with one option per idea, each committing its tranche, and returns the memo's event.
 async function memo(x: Crew, tranches: Record<string, number>, at = T1): Promise<string> {
 	const options = Object.entries(tranches).map(([subject, cents]) => ({ subject, commitment_cents: cents, cases: { low: { cash_cents: -cents, probability_bps: 3000 }, base: { cash_cents: cents, probability_bps: 5000 }, high: { cash_cents: 3 * cents, probability_bps: 2000 } }, max_cash_at_risk_cents: cents, next_evidence_days: 30 }));
@@ -167,8 +200,9 @@ test("G-40 into Incubate: each guard refuses by name, in the move's transaction"
 	ok(await decide(x, idea, m, "defer"));
 	assert.deepEqual(await move(x, idea), refusal("not_funded", "defer"));
 	ok(await decide(x, idea, m));
-	// A partner without a manifest, with an invalid one, or one the owner has not verified recoverable.
-	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? undefined : MANIFESTS[p])), refusal("partner_no_manifest", "sendgrid"));
+	// A partner with no connector and no onboarding packet, with an invalid manifest, or one the owner has not verified
+	// recoverable.
+	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? undefined : MANIFESTS[p])), refusal("partner_no_packet", "sendgrid"));
 	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? { ...(MANIFESTS.stripe as object), recovery: undefined } : MANIFESTS[p])), refusal("partner_manifest_invalid", "stripe"));
 	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? MANIFESTS.sendgrid : MANIFESTS[p])), refusal("partner_manifest_invalid", "stripe"));
 	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? manifest("sendgrid") : MANIFESTS[p])), refusal("partner_unrecoverable", "sendgrid"));
@@ -250,6 +284,66 @@ test("G-40 Result: a funded idea moves into Incubate and opens its venture throu
 	assert.deepEqual(inventory.map((r) => [r.provider, r.verified_at.toISOString()]), [["sendgrid", VERIFIED], ["stripe", VERIFIED]]);
 	// The move is made once.
 	assert.deepEqual(await move(x, idea), refusal("wrong_stage", "incubate"));
+});
+
+// Compliance's terms review of a new vendor: a case on the entity's research business, referred to counsel, whose
+// decision the owner records with what it found on automated access and agent use.
+async function termsReview(x: Crew, found: object | null): Promise<string> {
+	const research = (await s.admin.query("select id from business where entity = $1 and research", [x.w.entity])).rows[0].id;
+	const cx = { ...x.t.compliance, tz: "UTC" };
+	const id = await caseTx(s.control, async (c) => (await openCase(c, cx, research, { reason: "vendor_terms", activity: "an account at a new data vendor", authorities: [], affected: null, review_on: "2027-06-01" }, T0)).case);
+	await caseTx(s.control, (c) => referCase(c, cx, id, { to: "counsel", reason: "whether the terms allow automated access and agent use" }, T0));
+	const human = { by: "counsel" as const, name: "counsel of record", decided_on: T0.slice(0, 10) };
+	if (found) await caseTx(s.control, (c) => decideCase(c, { ...x.t.owner, tz: "UTC" }, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human, ...found }, T0));
+	return id;
+}
+
+test("G-40 option (a): a partner at a new vendor enters Incubate on a complete onboarding packet, and the venture launches only once the owner verifies the account", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	const m = await memo(x, { [idea]: 4_000 });
+	const allowed = await termsReview(x, { automated_access: true, agent_use: true });
+	// Each pitch is filed and funded, and the move refuses it by name. A re-filed pitch needs its packets again.
+	const refused = async (change: object, reason: string, field: string) => {
+		ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW], ...change }), T1));
+		ok(await decide(x, idea, m));
+		assert.deepEqual(await move(x, idea), refusal(reason, field));
+	};
+	await refused({}, "partner_no_packet", NEW);
+	await refused({ packets: { [NEW]: packetOf(allowed, { kind: "configure" }) } }, "partner_no_packet", NEW);
+	for (const part of ["plan", "quoted_on", "why_new", "manifest", "verify"]) await refused({ packets: { [NEW]: packetOf(allowed, {}, { [part]: part === "quoted_on" ? "1 December" : undefined }) } }, "incomplete_packet", `${NEW}.${part}`);
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { vendor: "" }) } }, "incomplete_packet", NEW);
+	await refused({ packets: { [NEW]: packetOf(allowed, { owner_minutes: 0 }) } }, "owner_exception_without_minutes", NEW);
+	// The packets' owner minutes with the pitch's fit the launch cap, and their commitments the stack's share.
+	await refused({ owner_minutes: 46, packets: { [NEW]: packetOf(allowed) } }, "owner_minutes_over_cap", "packets");
+	await refused({ packets: { [NEW]: packetOf(allowed, { monthly_cents: 1_001 }) } }, "over_stack_budget", "packets");
+	// The terms review is a decided case of this entity that allows automated access and agent use.
+	await refused({ packets: { [NEW]: packetOf(await termsReview(x, null)) } }, "packet_terms_not_allowed", NEW);
+	await refused({ packets: { [NEW]: packetOf(await termsReview(x, { automated_access: true, agent_use: false })) } }, "packet_terms_not_allowed", NEW);
+	await refused({ packets: { [NEW]: packetOf(await termsReview(x, { automated_access: false, agent_use: true })) } }, "packet_terms_not_allowed", NEW);
+	await refused({ packets: { [NEW]: packetOf(await termsReview(x, { outcome: "block", automated_access: true, agent_use: true })) } }, "packet_terms_not_allowed", NEW);
+	// The draft manifest passes the core schema for this partner, and only the owner's command dates its recovery.
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: manifest("sendgrid") }) } }, "partner_manifest_invalid", NEW);
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", NEW);
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: recoverable(DRAFT) }) } }, "draft_claims_recovery", NEW);
+	assert.deepEqual(await stageOf(idea), { stage: "pitch", business: null });
+	// A complete packet: the venture opens, the partner with a connector keeps its date, and the new one is pending.
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW], owner_minutes: 45, packets: { [NEW]: packetOf(allowed) } }), T1));
+	ok(await decide(x, idea, m));
+	const { business } = ok(await move(x, idea));
+	const inventory = (await s.admin.query("select provider, owner_login, verified_at from recovery_inventory where business = $1 order by provider", [business])).rows;
+	assert.deepEqual(inventory.map((r) => [r.provider, r.owner_login, r.verified_at?.toISOString() ?? null]), [[NEW, DRAFT.account.owner_login, null], ["stripe", (MANIFESTS.stripe as any).account.owner_login, VERIFIED]]);
+	// The launch waits for the owner's date: G-24's live connector for this business at the new vendor.
+	const v = ventures({ pool: s.control, policy: (operating as any).ventures, sources: { launchUntested: async () => 0 } });
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	const launch = () => v.move({ entity: x.w.entity, business, event: "launched", by: gm, verifiedBy: x.t.ceo.role, at: T2 });
+	assert.deepEqual(await launch(), { ok: false, reason: "partner_unrecoverable" });
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'tested')", [newId("connector"), business, NEW]);
+	assert.deepEqual(await launch(), { ok: false, reason: "partner_unrecoverable" });
+	await s.admin.query("update connector set state = 'live' where business = $1 and provider = $2", [business, NEW]);
+	// The recovery guard passes, and the next guard, the first paid order, refuses.
+	assert.deepEqual(await launch(), { ok: false, reason: "no_paid_order" });
 });
 
 test("G-40 database: control opens a venture only with its funded transition and the idea that moved into Incubate", async () => {

@@ -17,6 +17,10 @@ create table pitch (
 	partners text[] not null check (cardinality(partners) <= 50 and array_position(partners, null) is null),
 	readiness jsonb check (jsonb_typeof(readiness) = 'object'),
 	filed_by text not null references role,
+	-- The owner minutes the launch needs besides the accounts at new vendors, and the onboarding packet of each partner
+	-- at a vendor the company has never used, by partner: the owner exception step a provisioning plan carries (0031).
+	owner_minutes integer not null check (owner_minutes >= 0),
+	packets jsonb not null check (jsonb_typeof(packets) = 'object'),
 	filed_at timestamptz not null,
 	check ((offer_kind = 'physical') = (readiness is not null))
 );
@@ -78,14 +82,15 @@ create table readiness_review (
 create index readiness_review_pitch on readiness_review (pitch, title, id);
 
 -- The recovery inventory a venture opens with: each partner account its pitch named, from the account directory entry
--- and the recovery path of the partner's checked manifest, with the date the owner verified the account recoverable.
+-- and the recovery path of the partner's checked manifest, with the date the owner verified the account recoverable. A
+-- partner at a new vendor is pending, with no date, from its packet's draft manifest until the owner creates the account.
 create table recovery_inventory (
 	business text not null references business,
 	provider text not null check (provider ~ '^[a-z][a-z0-9_-]{0,63}$'),
 	owner_login text not null,
 	recovery_email text not null,
 	recovery text not null,
-	verified_at timestamptz not null,
+	verified_at timestamptz,
 	recorded_at timestamptz not null,
 	primary key (business, provider)
 );

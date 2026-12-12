@@ -181,7 +181,7 @@ Every provider account is created by the owner. This rule closes the path where 
 - The account's login and recovery email is an owner-held address outside every agent's mailbox scope.
 - The owner enrolls MFA with a passkey or hardware key, and keeps recovery codes in an owner-controlled password manager with offline recovery.
 - Agents get API tokens or OAuth app grants, scoped to one business, and nothing else.
-- The account directory records, for each account: provider, business, the owner login, the machine identity, the recovery email, the renewal date, the vault reference and `owner_recoverable_verified_at`. An account without that date cannot back a live connector.
+- The account directory records, for each account: provider, business, the owner login, the machine identity, the recovery email, the renewal date, the vault reference and `owner_recoverable_verified_at`. An account without that date cannot back a live connector. Open: no per-account directory table exists yet. A connector's manifest carries the entry per provider, and the `launched` guard counts a venture's pending partner as verified once the venture has a live connector at that provider, which G-24 allows only with the date ([funding and incubation](10-research-and-ventures.md#funding-and-incubation)).
 - If a later milestone automates vendor signup, the signup ends by moving the login and recovery email to an owner address and enrolling owner MFA. Until both are verified, the account is flagged not owner-recoverable.
 
 ## Microsoft 365 isolation

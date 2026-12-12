@@ -8,7 +8,8 @@
 import type pg from "pg";
 import { type ChallengePolicy, type ChallengeRefusal, challengeFault, challengeRefusal, fundingIsMaterial } from "../../core/authority/challenge.ts";
 import { parseManifest } from "../../core/connector/manifest.ts";
-import { type BusinessId, type ForecastId, type IdeaId, newId, parseId, type RoleId } from "../../core/ids.ts";
+import { type BusinessId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type RoleId } from "../../core/ids.ts";
+import { check, type Limits, parsePlan, type ProvisioningStep } from "../../core/provisioning/plan.ts";
 import { type CeilingKey, type EventKey, type Instant, parseInstant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import type { MoveRefusal } from "../../core/ventures/lifecycle.ts";
@@ -18,7 +19,7 @@ import { openVenture } from "../ventures/ventures.ts";
 import { cut, isObject, text } from "./memo.ts";
 import { actingAs, append, type Ctx, type Db, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
 
-export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy };
+export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy; provisioning: Omit<Limits, "forecast_horizon_months"> };
 export type IncubateReason =
 	| Reason
 	| ChallengeRefusal
@@ -33,9 +34,13 @@ export type IncubateReason =
 	| "not_funded"
 	| "readiness_unapproved"
 	| "no_recovery_inventory"
-	| "partner_no_manifest"
+	| "partner_no_packet"
 	| "partner_manifest_invalid"
-	| "partner_unrecoverable"
+	| "incomplete_packet"
+	| "packet_terms_not_allowed"
+	| "draft_claims_recovery"
+	// A provisioning plan check's code (packages/core/provisioning/plan.ts) on the pitch's packets.
+	| ReturnType<typeof check>[number]["code"]
 	| "tranche_over_pilot";
 const refuse = (reason: IncubateReason, field: string | null = null) => new Refusal<IncubateReason>(reason, field);
 const bad = (field: string) => ({ ok: false as const, reason: "invalid_field" as const, field });
@@ -52,11 +57,17 @@ export type PitchFiling = {
 	// The providers and partners the pitch's bill of materials names, each once: the manifest's `provider`.
 	partners: string[];
 	readiness: Record<(typeof READINESS)[number], string> | null;
+	// The owner minutes the launch needs besides the accounts at new vendors, whose packets carry their own.
+	owner_minutes: number;
+	// The onboarding packet of each partner at a vendor the company has never used, by partner: the owner exception step
+	// the venture's provisioning plan carries (docs/spec/18-venture-infrastructure.md), with 18's parts its packet holds.
+	packets: Record<string, Packet>;
 };
+export type Packet = Omit<ProvisioningStep, "id"> & { packet?: NonNullable<ProvisioningStep["packet"]> & { plan?: unknown; quoted_on?: unknown; why_new?: unknown; manifest?: unknown; verify?: unknown } };
 
 export function parsePitch(raw: unknown): Result<PitchFiling, IncubateReason> {
 	if (!isObject(raw)) return bad("pitch");
-	const extra = unknownKey(raw, ["idea", "name", "stack_budget_cents", "offer_kind", "partners", "readiness"]);
+	const extra = unknownKey(raw, ["idea", "name", "stack_budget_cents", "offer_kind", "partners", "readiness", "owner_minutes", "packets"]);
 	if (extra !== undefined) return { ok: false, reason: "unknown_field", field: extra };
 	if (!parseId("idea", raw.idea).ok) return bad("idea");
 	if (!text(raw.name) || (raw.name as string).length > 200) return bad("name");
@@ -67,13 +78,20 @@ export function parsePitch(raw: unknown): Result<PitchFiling, IncubateReason> {
 	const r = raw.readiness ?? null;
 	if ((raw.offer_kind === "physical") !== (r !== null)) return bad("readiness");
 	if (r !== null && (!isObject(r) || unknownKey(r, READINESS) !== undefined || !READINESS.every((k) => text(r[k])))) return bad("readiness");
-	return { ok: true, value: { idea: raw.idea as IdeaId, name: raw.name as string, stack_budget_cents: raw.stack_budget_cents as number, offer_kind: raw.offer_kind as OfferKind, partners: p, readiness: r as PitchFiling["readiness"] } };
+	if (!Number.isSafeInteger(raw.owner_minutes) || (raw.owner_minutes as number) < 0) return bad("owner_minutes");
+	// Each packet has the shape of a provisioning plan's step, which PR-12g's parse checks; the move into Incubate judges it.
+	const k = raw.packets ?? {};
+	if (!isObject(k) || unknownKey(k, p) !== undefined || !parsePlan({ id: "packets", business: "", stack_budget_cents: 0, steps: Object.entries(k).map(([id, s]) => ({ ...(s as object), id })) }).ok) return bad("packets");
+	return {
+		ok: true,
+		value: { idea: raw.idea as IdeaId, name: raw.name as string, stack_budget_cents: raw.stack_budget_cents as number, offer_kind: raw.offer_kind as OfferKind, partners: p, readiness: r as PitchFiling["readiness"], owner_minutes: raw.owner_minutes as number, packets: k as PitchFiling["packets"] },
+	};
 }
 
-type PitchRow = { id: string; name: string; stack_budget_cents: string; offer_kind: OfferKind; partners: string[]; filed_by: RoleId };
+type PitchRow = { id: string; name: string; stack_budget_cents: string; offer_kind: OfferKind; partners: string[]; filed_by: RoleId; owner_minutes: number; packets: PitchFiling["packets"] };
 // The idea's latest pitch, which supersedes any earlier one: decisions and reviews count only on it.
 async function latestPitch(c: Db, idea: IdeaId): Promise<PitchRow> {
-	const p = (await c.query("select id, name, stack_budget_cents, offer_kind, partners, filed_by from pitch where idea = $1 order by id desc limit 1", [idea])).rows[0];
+	const p = (await c.query("select id, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets from pitch where idea = $1 order by id desc limit 1", [idea])).rows[0];
 	if (!p) throw refuse("no_pitch", idea);
 	return p;
 }
@@ -95,12 +113,12 @@ export async function filePitch(pool: pg.Pool, ctx: Ctx, raw: unknown, at: Insta
 		const pitch = String(
 			(
 				await c.query(
-					"insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, readiness, filed_by, filed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id",
-					[ctx.entity, p.idea, p.name, p.stack_budget_cents, p.offer_kind, p.partners, p.readiness, ctx.role, at],
+					"insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, readiness, filed_by, filed_at, owner_minutes, packets) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id",
+					[ctx.entity, p.idea, p.name, p.stack_budget_cents, p.offer_kind, p.partners, p.readiness, ctx.role, at, p.owner_minutes, JSON.stringify(p.packets)],
 				)
 			).rows[0].id,
 		);
-		await append(c, ctx, "pitch.filed", null, { pitch, idea: p.idea, offer_kind: p.offer_kind, partners: p.partners, stack_budget_cents: p.stack_budget_cents });
+		await append(c, ctx, "pitch.filed", null, { pitch, idea: p.idea, offer_kind: p.offer_kind, partners: p.partners, stack_budget_cents: p.stack_budget_cents, owner_minutes: p.owner_minutes, packets: Object.keys(p.packets) });
 		return { pitch };
 	});
 }
@@ -229,16 +247,45 @@ export async function reviewReadiness(pool: pg.Pool, ctx: Ctx, r: ReadinessFilin
 }
 
 // A partner's manifest by its provider: the connector registry's manifest.json, which holds G-24's account directory
-// entry. Undefined when no connector exists for the provider.
+// entry. Undefined when no connector exists for the provider, a vendor the company has never used.
 export type ManifestOf = (provider: string) => unknown;
-type Recoverable = { provider: string; owner_login: string; recovery_email: string; recovery: string; verified_at: Instant };
+type Recoverable = { provider: string; owner_login: string; recovery_email: string; recovery: string; verified_at: Instant | null };
 function recoverable(provider: string, raw: unknown): Recoverable {
-	if (raw === undefined) throw refuse("partner_no_manifest", provider);
 	const m = parseManifest(raw);
 	if (!m.ok || m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
 	const { owner_login, recovery_email, owner_recoverable_verified_at } = m.value.account;
 	if (owner_recoverable_verified_at === null) throw refuse("partner_unrecoverable", provider);
 	return { provider, owner_login, recovery_email, recovery: m.value.recovery, verified_at: owner_recoverable_verified_at };
+}
+
+// 18's parts of an onboarding packet that PR-12g's packet check does not cover, each by its field: the plan and the
+// quote's date, why no vendor in use can do the job, the draft manifest, and what control verifies after the sign-up.
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const PARTS: readonly [string, (k: NonNullable<Packet["packet"]>) => boolean][] = [
+	["plan", (k) => text(k.plan)],
+	["quoted_on", (k) => typeof k.quoted_on === "string" && DAY.test(k.quoted_on) && !Number.isNaN(Date.parse(k.quoted_on))],
+	["why_new", (k) => text(k.why_new)],
+	["manifest", (k) => isObject(k.manifest)],
+	["verify", (k) => text(k.verify)],
+];
+// A partner at a vendor the company has never used. Its packet's terms review is a decided compliance case of the entity
+// whose latest decision allows automated access and agent use, and its draft manifest passes the core schema for this
+// partner with no recovery date: only the owner's command sets one, once the owner has created the account. The partner
+// enters the recovery inventory pending, and the venture's launch waits for that date.
+async function pending(c: Db, entity: LegalEntityId, provider: string, s: Packet): Promise<Recoverable> {
+	const k = s.packet!;
+	const terms = (
+		await c.query(
+			`select (select d.payload from event d where d.type = 'case.decided' and d.payload ->> 'case' = k.id order by d.seq desc limit 1) as decision
+			from compliance_case k join business b on b.id = k.business where k.id = $1 and b.entity = $2 and k.state = 'decided'`,
+			[k.terms_case, entity],
+		)
+	).rows[0]?.decision;
+	if (terms?.outcome === "block" || terms?.automated_access !== true || terms?.agent_use !== true) throw refuse("packet_terms_not_allowed", provider);
+	const m = parseManifest(k.manifest);
+	if (!m.ok || m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
+	if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);
+	return { provider, owner_login: m.value.account.owner_login, recovery_email: m.value.account.recovery_email, recovery: m.value.recovery, verified_at: null };
 }
 
 // The CEO moves a funded idea into Incubate (G-40, G-59). In one transaction it checks, refusing by name: the latest
@@ -247,7 +294,7 @@ function recoverable(provider: string, raw: unknown): Recoverable {
 // the core schema with an owner-verified recovery date; and the tranche is within the pilot envelope, the CEO's limit
 // for a tranche ceiling (docs/spec/05-treasury.md#ceilings). Then it opens the venture through the lifecycle's funded
 // row, sets the tranche ceiling, records the recovery inventory, and moves the idea into Incubate naming the venture.
-export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, r: { idea: IdeaId }, manifestOf: ManifestOf, at: Instant): Promise<Result<{ business: BusinessId; ceiling: string }, IncubateReason>> {
+export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy & Pick<IncubatePolicy, "provisioning">, r: { idea: IdeaId }, manifestOf: ManifestOf, at: Instant): Promise<Result<{ business: BusinessId; ceiling: string }, IncubateReason>> {
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["ceo"]);
 		const idea = await inPitch(c, ctx, r.idea);
@@ -262,9 +309,23 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, 
 				if (last?.outcome !== "approved") throw refuse("readiness_unapproved", title);
 			}
 		if (!pitch.partners.length) throw refuse("no_recovery_inventory", "partners");
-		const inventory = pitch.partners.map((p) => recoverable(p, manifestOf(p)));
-		const tranche = Number(decision.tranche_cents);
+		// A partner with a connector needs its manifest and the owner's date now. A partner at a new vendor needs a complete
+		// packet, which PR-12g's step checks judge with the parts above, and the packets' owner minutes and commitments
+		// must fit the launch's: the cap less the pitch's own minutes, and the stack's share of the tranche.
+		const fresh = pitch.partners.filter((p) => manifestOf(p) === undefined);
+		for (const p of fresh) {
+			const k = pitch.packets[p]?.kind === "owner_exception" ? pitch.packets[p]!.packet : undefined;
+			if (!k) throw refuse("partner_no_packet", p);
+			const missing = PARTS.find(([, ok]) => !ok(k));
+			if (missing) throw refuse("incomplete_packet", `${p}.${missing[0]}`);
+		}
 		const { state, policy: money } = await stateOn(c, ctx.entity, at);
+		const limits = { ...policy.provisioning, forecast_horizon_months: money.forecast_horizon_months, max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch - pitch.owner_minutes };
+		const problem = check({ id: pitch.id, business: idea.id, stack_budget_cents: Number(pitch.stack_budget_cents), steps: fresh.map((p) => ({ ...pitch.packets[p]!, id: p })) }, limits)[0];
+		if (problem) throw refuse(problem.code, problem.step ?? "packets");
+		const inventory: Recoverable[] = [];
+		for (const p of pitch.partners) inventory.push(fresh.includes(p) ? await pending(c, ctx.entity, p, pitch.packets[p]!) : recoverable(p, manifestOf(p)));
+		const tranche = Number(decision.tranche_cents);
 		if (tranche > derive(state, money).envelopes.pilot) throw refuse("tranche_over_pilot", "tranche_cents");
 		const opened = await openVenture(c, { entity: ctx.entity, name: pitch.name, by: ctx.role, at });
 		if (!opened.ok) throw refuse(opened.reason);
