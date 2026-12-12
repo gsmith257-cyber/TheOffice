@@ -584,6 +584,36 @@ test("Perf: a library search returns within 500 milliseconds for 1,000 items, an
 	assert.ok(times[24]! < 500, `slowest search ${times[24]} ms`);
 });
 
+test("G-49 and G-83: the launch digest covers each legal instance's item, version and file, and a version whose file is not the template rendered fails as library_template_mismatch (N9)", async () => {
+	const w = await world(s, types.dir);
+	const B = w.biz.biz_b;
+	const t = loadLibrary().templates.get("terms-of-service")!;
+	const path = `playbooks/${t.file}`;
+	const publish = async (version: string, sha: string) => {
+		const item = okOf(await w.lib.submit({ ...legalOf(w, "terms-of-service")(version), variables: [], files: [{ path, sha256: sha }] })).item;
+		w.confirm(sha);
+		okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version, at: AT }));
+		return item;
+	};
+	const item = await publish("1.0.0", sha256(t.text));
+	const venture = mergePatch(loadPlaybooks().bases.digital, { offer: { business: B } }) as Venture;
+	const ctx = { entity: w.entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id, role: w.role("compliance"), tz: "UTC" };
+	const gate = (name: string) => runLaunchGate(s.control, ctx, { environment: "development" } as Receiver, venture, name, AT);
+	const record = async (version: string) => okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: B, item, version, variables: {}, task: await w.task("compliance.memo", B, "compliance"), at: AT }));
+	const none = await gate("rehearsal_0");
+	assert.deepEqual([none.passed, none.failures], [true, []]);
+	await record("1.0.0");
+	const on = await gate("rehearsal_1");
+	assert.deepEqual([on.passed, on.failures], [true, []]);
+	assert.notEqual(on.digest, none.digest, "the digest covers the instance");
+	assert.deepEqual(await launchBlockers(s.control, venture.offer, "development"), []);
+	await publish("1.1.0", sha256("a text that is not the template's"));
+	await record("1.1.0");
+	const off = await gate("rehearsal_2");
+	assert.notEqual(off.digest, on.digest);
+	assert.deepEqual([off.passed, off.failures.map((f) => f.reason.split(":")[0])], [false, ["library_template_mismatch"]]);
+});
+
 // Result (build plan PR-13a): venture A's tasks find nothing to reuse and publish PR-14's legal templates with counsel's
 // confirmation, the company brand, and a site starter tagged in the fake GitLab's library group. Venture B's reusable
 // tasks each search, reuse an approved item, are accepted, and record an instance; B's offer is built from its legal

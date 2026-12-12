@@ -405,16 +405,22 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 }
 export type Library = ReturnType<typeof library>;
 
-// The legal documents a business uses on a withdrawn version, as `item@version`: each holds the offer's checkout and
-// campaigns until the venture moves (G-83), which the launch gate reads as a blocker.
-export async function withdrawnLegal(q: Q, business: string): Promise<string[]> {
-	const rows = (
+// A business's newest instance of each legal item, with its version's status and files, which the launch gate reads:
+// the offer digest covers each one's item, version and files (G-49), and a withdrawn one holds checkout (G-83).
+export type LegalInstance = { item: string; version: string; status: string; files: { path: string; sha256: string }[] };
+export async function legalInstances(q: Q, business: string): Promise<LegalInstance[]> {
+	return (
 		await q.query(
-			`select n.item, n.version from (select distinct on (item) item, version from library_instance where business = $1 order by item, seq desc) n
+			`select n.item, n.version, v.status, v.files from (select distinct on (item) item, version from library_instance where business = $1 order by item, seq desc) n
 			join library_version v on v.item = n.item and v.version = n.version join library_item i on i.id = n.item
-			where v.status = 'withdrawn' and i.kind = 'legal' order by n.item`,
+			where i.kind = 'legal' order by n.item`,
 			[business],
 		)
 	).rows;
-	return rows.map((r) => `${r.item}@${r.version}`);
+}
+
+// The legal documents a business uses on a withdrawn version, as `item@version`: each holds the offer's checkout and
+// campaigns until the venture moves (G-83), which the launch gate reads as a blocker.
+export async function withdrawnLegal(q: Q, business: string): Promise<string[]> {
+	return (await legalInstances(q, business)).filter((x) => x.status === "withdrawn").map((x) => `${x.item}@${x.version}`);
 }

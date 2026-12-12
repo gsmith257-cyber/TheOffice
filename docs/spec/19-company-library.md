@@ -63,7 +63,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 
 ## Versions and instances
 
-- A venture that uses an item records an instance: the item, the version, and the variables it filled. A launched offer's digest covers the versions of its legal documents, under gate G-49.
+- A venture that uses an item records an instance: the item, the version, and the variables it filled. A launched offer's digest covers the versions of its legal documents, under gate G-49: each legal instance's item, version and file SHA-256, so recording another version is another launch. A gate run fails with `library_template_mismatch` when a recorded version pins a template's file at a SHA-256 other than the text the gate renders.
 - When a new version is approved, every instance on an older version gets an update task for its venture's GM. It is due in `library.legal_update_days` for a legal item, 7 at launch, and in `library.update_days` otherwise, 30 at launch.
 - An instance of a withdrawn version is due at once. For a legal document, `control` also holds checkout and campaigns for the offer until the instance moves. That is `updatesFor` in the model.
 - An update task is met only when the venture's newest instance of the item is at the task's version or a newer one. The GM's report alone moves nothing, and the database refuses to accept the task until the instance moves.
