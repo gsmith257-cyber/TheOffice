@@ -175,15 +175,16 @@ files the pitch (`filePitch`): the venture's name, `stack_budget_cents`, the off
 materials names as `partners`, the launch's other `owner_minutes`, each new vendor's onboarding packet as `packets`, and a
 physical pitch's readiness plan with its six parts. The independent reviewer
 challenges it (`challengePitch`), Compliance and the Controller review a physical pitch's plan (`reviewReadiness`), the
-CEO decides it (`decideFunding`) and moves it (`incubate`). Each refuses an unknown field (`unknown_field`) and an idea
-not in Pitch (`wrong_stage`), and works on the idea's latest pitch, so a new pitch needs its own challenge, reviews and
+CEO decides it (`decideFunding`) and moves it (`incubate`). `filePitch`, `challengePitch` and `decideFunding` parse raw
+input and refuse an unknown field (`unknown_field`); `reviewReadiness` and `incubate` take typed arguments. Each refuses
+an idea not in Pitch (`wrong_stage`), and works on the idea's latest pitch, so a new pitch needs its own challenge, reviews and
 decision. Every row is inserted once, and no role may update or delete one.
 
 | Rule | Enforced by |
 |---|---|
 | The CEO decides, citing the memo (G-40) | `decideFunding`: only the CEO (`not_permitted`), on a pitch (`no_pitch`), against the entity's latest `capital.memo` (`stale_memo`), which must hold an option for the idea (`not_in_memo`). The option's commitment is the tranche, and the decision names the option's `capital` forecast, so every decision has its forecast without archiving another |
 | The stack fits the tranche | `decideFunding` refuses a fund whose pitch's `stack_budget_cents` exceeds the tranche (`stack_over_tranche`) |
-| A material fund has its challenge (G-28) | `fundingIsMaterial` in core: a tranche above `challenge.funding_share_of_limit_basis_bps` of the limit basis from the last treasury review. `decideFunding` then refuses without a named challenger whose challenge is on this pitch (`challenge_missing`), from the pitch's filer or the CEO (`self_challenge`), or from another title (`not_permitted`). `challengePitch` refuses evidence delivered after the conclusion, the proposer's route where two exist, and a second challenge by the same reviewer. The database refuses a material decision with no challenger, and a material one that is not a fund |
+| A material fund has its challenge (G-28) | `fundingIsMaterial` in core: a tranche above `challenge.funding_share_of_limit_basis_bps` of the limit basis from the last treasury review. `decideFunding` then refuses without a named challenger whose challenge is on this pitch (`challenge_missing`, which also covers a challenger of another title, who cannot have filed one), and a challenge by the pitch's filer (`challenger_is_proposer`) or by the CEO (`challenger_is_approver`), from core's `challengeRefusal`. `challengePitch` refuses evidence delivered after the conclusion, the proposer's route where two exist, and a second challenge by the same reviewer. The database refuses a material decision with no challenger, one whose challenger filed no challenge on its pitch, and a material one that is not a fund |
 | A decline archives the idea | `decideFunding` archives it with the reason, in the same transaction. Fund, defer and retest leave it in Pitch |
 | Into Incubate only when funded | `incubate` refuses with no decision on the latest pitch (`no_funding_decision`), and when the latest is not a fund (`not_funded`, naming it) |
 | One live pilot | `incubate` counts incubating ventures that are not research ventures against `loop.wip.live_pilots` (`stage_full`) |
