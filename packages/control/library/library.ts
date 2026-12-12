@@ -256,6 +256,8 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 	// approved versions in the same transaction.
 	async function approveIn(a: { role: RoleId; item: string; version: string; at: Instant }) {
 		return tx(pool, async (c) => {
+			// The item's lock, submit's: two approvals of one item take turns, so the second reads the first's approval.
+			await c.query("select pg_advisory_xact_lock(hashtext('library:' || entity || ':' || kind || ':' || coalesce(business, '') || ':' || name)) from library_item where id = $1 and entity = $2", [a.item, entity]);
 			const v = await versionOf(c, a.item, a.version, true);
 			if (v.status !== "draft") refuse("wrong_state");
 			// An approved version is current (19), so a draft older than one is never approved.

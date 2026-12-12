@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
+import pg from "pg";
 import { newId, type BusinessId, type RoleId } from "../../core/ids.ts";
 import type { Instance, Item, SearchRecord, Update } from "../../core/library/library.ts";
 import { after, before, test } from "../../db/db-test.ts";
@@ -387,6 +388,43 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	await assert.rejects(s.control.query("update library_version set status = 'approved', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("platform-lead")]), /older_than_approved/);
 	const hits = okOf(await w.lib.search({ role: w.role("developer@biz_b"), kind: "code", query: "starter" })).hits;
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
+});
+
+test("G-82: two approvals of one item at once take turns, so the older draft is refused and one version ends approved (APPROVE-RACE)", async () => {
+	const w = await world(s, types.dir);
+	const url = (s.control as unknown as { options: { connectionString: string } }).options.connectionString;
+	const timed = new pg.Pool({ connectionString: url, max: 4, options: "-c lock_timeout=10000" });
+	const hold = new pg.Client({ connectionString: s.url, options: "-c lock_timeout=10000" });
+	try {
+		const lib = library({ pool: timed, entity: w.entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library });
+		const code = codeOf1(w, "race");
+		const item = okOf(await lib.submit(code("1.0.0"))).item;
+		const approve = (v: string) => lib.approve({ role: w.role("platform-lead"), item, version: v, at: AT });
+		okOf(await approve("1.0.0"));
+		okOf(await lib.submit(code("1.1.0")));
+		okOf(await lib.submit(code("1.2.0")));
+		// The event chain held, the newer approval stops at its event; the older one starts while it waits.
+		await hold.connect();
+		await hold.query("begin");
+		await hold.query("select from chain_head for update");
+		const waiting = async (n: number) => {
+			for (let i = 0; i < 200; i++) {
+				if ((await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0].n >= n) return;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.fail(`fewer than ${n} sessions waited on a lock`);
+		};
+		const newer = approve("1.2.0");
+		await waiting(1);
+		const older = approve("1.1.0");
+		await waiting(2);
+		await hold.query("commit");
+		assert.deepEqual([reason(await newer), reason(await older)], ["ok", "older_than_approved"]);
+		assert.deepEqual((await s.admin.query("select version, status from library_version where item = $1 order by version", [item])).rows.map((r) => `${r.version}:${r.status}`), ["1.0.0:deprecated", "1.1.0:draft", "1.2.0:approved"]);
+	} finally {
+		await hold.end();
+		await timed.end();
+	}
 });
 
 test("G-82: a code item lists its dependencies, each under an allowed licence or a terms case decided to allow that dependency and licence (S8)", async () => {
