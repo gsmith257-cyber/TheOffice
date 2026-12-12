@@ -1,5 +1,6 @@
 // The executor's record of venture delivery (build plan PR-12e), as office_executor under the chain heads and the
-// entity's latest policy: each CI read as a ci_result row with its ci.read event, and each preview, release and rollback
+// entity's latest policy: each CI read as a ci_result row with its ci.read event, each read of a ticket's fix merge
+// request as a fix_merge row with its fix.read event, and each preview, release and rollback
 // as its event. control's release checks read ci_result; its synthetic checks read release.deployed and
 // release.rolled_back.
 import type pg from "pg";
@@ -17,6 +18,8 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			const p = r.payload;
 			if (r.type === "ci.read" && p.pipeline !== null)
 				await c.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, $3, $4, $5, $6, $7)", [r.business, p.commit, p.pipeline, p.status, p.green, JSON.stringify(p.jobs), p.at]);
+			if (r.type === "fix.read")
+				await c.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, fixed, read_at) values ($1, $2, $3, $4, $5, $6, $7)", [r.business, p.ticket, p.merge_request, p.commit, p.merge_commit, p.fixed, p.at]);
 			await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [newId("event"), r.type, cfg.entity, r.business, p]);
 			await c.query("commit");
 		} catch (e) {

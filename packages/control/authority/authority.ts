@@ -331,8 +331,9 @@ export function authority(cfg: Config) {
 		const preview = await one(c, "select id, passed from preview_check where business = $1 and commit_sha = $2 order by id desc limit 1", [a.business, a.commit]);
 		const open = (
 			await c.query(
-				"select id from ticket where business = $1 and severity in ('S1', 'S2') and state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying') and not (id = any($2) and state = 'in_review') order by id",
-				[a.business, a.fixes],
+				`select t.id from ticket t where t.business = $1 and t.severity in ('S1', 'S2') and t.state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')
+				and not (t.id = any($2) and t.state = 'in_review' and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = $3 and f.fixed and t.pull_request = '!' || f.merge_request)) order by t.id`,
+				[a.business, a.fixes, a.commit],
 			)
 		).rows;
 		return {

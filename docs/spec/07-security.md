@@ -134,6 +134,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `ci_result` | `executor`, when it reads a venture commit's pipeline on the internal GitLab, with its green verdict | nobody |
 | `preview_check` | `control`, when a QA worker of the venture records its release check of a commit on the preview revision | nobody |
 | `synthetic_run` | `control`, when the hourly synthetic check runs, with the ticket a failure filed and the release it rolled back | nobody |
+| `fix_merge` | `executor`, when it reads a ticket's fix merge request on the internal GitLab for a release commit, with whether it is merged into that commit | nobody |
 
 ## Untrusted input
 

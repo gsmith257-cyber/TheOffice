@@ -10,7 +10,8 @@ export type ReleaseFacts = {
 	// QA's latest release check of the commit on the preview environment.
 	preview: { id: string; passed: boolean } | null;
 	// Tickets of the venture that are open (new to verifying) at S1 or S2, but for those the release fixes: named in its
-	// `fixes` and in review, so a fix can ship past the ticket it fixes.
+	// `fixes`, in review, and their merge request read merged into the release commit (fix_merge), so a fix can ship
+	// past the ticket it fixes.
 	open_s1_s2: readonly string[];
 	rollback: string | null;
 	revision: string;

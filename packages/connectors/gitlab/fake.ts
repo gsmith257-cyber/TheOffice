@@ -12,8 +12,9 @@ export { GitLabError };
 type Token = { id: number; name: string; value: string; group: number | null; project: number | null; scopes: string[]; access_level: number; expires_at: string | null; revoked: boolean };
 // PR-12e: each project also keeps its commits by sha (a digest of the tree, here) and its CI variables, a pipeline
 // names its commit, and a pipeline has one job per top-level job of its .gitlab-ci.yml, each handed the commit's files
-// and the project's variables when a runner takes it.
-type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; variables?: Map<string, string> };
+// and the project's variables when a runner takes it. A commit's parent is the head of its branch when it was made, or
+// of main for a new branch, so a merge request's merge commit can be compared with a release's commit.
+type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; parents?: Map<string, string>; variables?: Map<string, string> };
 type Runner = { id: number; token: string; projects: number[]; locked: boolean; description: string };
 type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string; name?: string };
 type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[]; sha?: string };
@@ -22,7 +23,7 @@ export const shaOf = (files: Readonly<Record<string, string>>): string => create
 const RESERVED = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache"]);
 // The top-level job names of a .gitlab-ci.yml; a file with none is one job.
 const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
-type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null };
+type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; merge_commit_sha?: string };
 
 export class FakeGitLab implements Transport {
 	readonly version: string;
@@ -217,14 +218,40 @@ export class FakeGitLab implements Transport {
 			if (!mr) throw new GitLabError(405, "405 Method Not Allowed");
 			this.commit(p, mr.target_branch, { ...p.branches.get(mr.source_branch)! });
 			mr.state = "merged";
-			return { iid: mr.iid, state: mr.state, merge_commit_sha: shaOf(p.branches.get(mr.target_branch)!) };
+			mr.merge_commit_sha = shaOf(p.branches.get(mr.target_branch)!);
+			return { iid: mr.iid, state: mr.state, merge_commit_sha: mr.merge_commit_sha };
+		}
+		const one = /^\/merge_requests\/(\d+)$/.exec(rest);
+		if (method === "GET" && one) {
+			const p = this.visible(t, ref, "read_api", 20);
+			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(one[1]));
+			if (!mr) throw new GitLabError(404, "404 Not found");
+			const head = p.branches.get(mr.source_branch);
+			return { iid: mr.iid, state: mr.state, sha: head ? shaOf(head) : null, merge_commit_sha: mr.merge_commit_sha ?? null, squash_commit_sha: null };
+		}
+		if (method === "GET" && rest === "/repository/compare") {
+			const p = this.visible(t, ref, "read_api", 20);
+			if (!p.commits?.has(String(query.from)) || !p.commits.has(String(query.to))) throw new GitLabError(404, "404 Ref Not Found");
+			const from = this.ancestry(p, String(query.from));
+			return { commits: [...this.ancestry(p, String(query.to))].filter((c) => !from.has(c)).map((id) => ({ id })), compare_same_ref: query.from === query.to };
 		}
 		throw new GitLabError(404, "404 Not Found");
 	}
 
 	private commit(p: Project, branch: string, files: Record<string, string>): void {
+		const sha = shaOf(files);
+		const head = p.branches.get(branch) ?? p.branches.get("main");
+		const parents = (p.parents ??= new Map());
+		if (head && shaOf(head) !== sha && !parents.has(sha) && !(p.commits?.has(sha) ?? false)) parents.set(sha, shaOf(head));
 		p.branches.set(branch, files);
-		(p.commits ??= new Map()).set(shaOf(files), { ...files });
+		(p.commits ??= new Map()).set(sha, { ...files });
+	}
+
+	// A commit and its ancestors.
+	private ancestry(p: Project, sha: string): Set<string> {
+		const seen = new Set<string>();
+		for (let c: string | undefined = sha; c !== undefined && !seen.has(c); c = p.parents?.get(c)) seen.add(c);
+		return seen;
 	}
 
 	private mint(b: Record<string, any>, group: number | null, project: number | null) {

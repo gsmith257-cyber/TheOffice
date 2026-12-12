@@ -151,6 +151,9 @@ grant select on table external_transaction to office_control;
 grant select, insert on table external_transaction to office_executor;
 grant select on table fan_out_limit to office_console;
 grant select on table fan_out_limit to office_control;
+grant select on table fix_merge to office_console;
+grant select on table fix_merge to office_control;
+grant select, insert on table fix_merge to office_executor;
 grant select on table followup to office_console;
 grant select, insert, update (acting_role, level, held_since, due_at, acted_until, closed_at) on table followup to office_control;
 grant select on table followup to office_runner;
@@ -400,6 +403,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),
 	('financing.recorded', 'office_control', true, false),
+	('fix.read', 'office_executor', false, false),
 	('followup.acted', 'office_control', false, false),
 	('followup.closed', 'office_control', false, false),
 	('followup.escalated', 'office_control', false, false),

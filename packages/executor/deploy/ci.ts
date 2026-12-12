@@ -27,6 +27,10 @@ export const ciCalls = {
 	commit: (business: BusinessId, sha: string): Call => ({ operation: "commits.get", params: { ...project(business), sha }, query: {}, body: null, key: null }),
 	file: (business: BusinessId, sha: string): Call => ({ operation: "files.raw", params: { ...project(business), file: CI_FILE }, query: { ref: sha }, body: null, key: null }),
 	jobs: (business: BusinessId, pipeline: number): Call => ({ operation: "pipelines.jobs", params: { ...project(business), pipeline: String(pipeline) }, query: {}, body: null, key: null }),
+	mergeRequest: (business: BusinessId, iid: number): Call => ({ operation: "merge_requests.get", params: { ...project(business), merge_request: String(iid) }, query: {}, body: null, key: null }),
+	// The commits on `to` that are not on `from` (GitLab's compare with straight=true, `git log from..to`): none when `to`
+	// is `from` or an ancestor of it.
+	compare: (business: BusinessId, from: string, to: string): Call => ({ operation: "repository.compare", params: project(business), query: { from, to }, body: null, key: null }),
 };
 
 const taken = (e: unknown) => e instanceof GitLabError && e.status === 400;

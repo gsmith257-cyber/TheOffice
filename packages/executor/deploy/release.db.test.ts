@@ -112,6 +112,8 @@ async function venture() {
 		}
 		return w.gl.pipelines.at(-1)!.sha!;
 	};
+	// The change's merge request !iid merged into main.
+	const merge = (iid: number) => w.gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${iid}/merge`, {}, {});
 
 	// Container Apps: the app's live revision serves the site with the fixture bug, a checkout page without its price.
 	const apps = new FakeContainerApps(ARM_TOKEN, w.clock.now);
@@ -141,7 +143,7 @@ async function venture() {
 	};
 	// The app updates the fake received: each preview's two and each traffic switch.
 	const switches = () => apps.received.filter((q) => q.method === "PATCH").length;
-	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, live, hourly, draft, approve, switches };
+	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, merge, live, hourly, draft, approve, switches };
 }
 
 test("Result: a fixture bug a synthetic check finds becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships", async () => {
@@ -185,13 +187,30 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	done(await v.rel.checkPreview({ entity, business, commit: fix, revision: fixRev, by: role.qa, passed: true, findings: [], at: v.now() }));
 	assert.equal(reason(await v.rel.checkPreview({ entity, business, commit: fix, revision: fixRev, by: role.dev, passed: true, findings: [], at: v.now() })), "not_qa");
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), "open_ticket", "the S1 is still in progress");
-	done(await v.d.openReview({ entity, ticket, by: role.dev, pull_request: "MR !2", at: v.now() }));
+	done(await v.d.openReview({ entity, ticket, by: role.dev, pull_request: "!2", at: v.now() }));
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [] }), "open_ticket", "a release that does not name the S1 waits for it");
+
+	// Naming the S1 ships past it only once its merge request !2 is merged into the release commit, as the executor read:
+	// in control at submission, and in the database's release_refusal() for a decision written by any path.
+	const why = async (x: Record<string, unknown>) => (await s.control.query("select release_refusal($1::jsonb) as why", [{ kind: "deploy.release", business, commit: fix, revision: fixRev, rollback: base, fixes: [ticket], ...x }])).rows[0].why;
+	const named = async () => [await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), await why({})];
+	const blocked = ["open_ticket", "open_ticket"];
+	assert.deepEqual(await named(), blocked, "no read of its merge request");
+	assert.deepEqual(await v.dep.readFix({ business, ticket, merge_request: 2, commit: fix }), { fixed: false, merge_commit: null });
+	assert.deepEqual(await named(), blocked, "its merge request is not merged");
+	await v.merge(2);
+	assert.deepEqual(await v.dep.readFix({ business, ticket, merge_request: 2, commit: red }), { fixed: false, merge_commit: fix });
+	assert.deepEqual(await named(), blocked, "merged, but the read was of another commit, which the merge is not in");
+	const read = (mr: number, commit: string) => s.admin.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, fixed, read_at) values ($1, $2, $3, $4, $4, true, now())", [business, ticket, mr, commit]);
+	await read(3, fix);
+	assert.deepEqual(await named(), blocked, "a merged read of a merge request other than the ticket's !2");
+	await read(2, red);
+	assert.deepEqual(await named(), blocked, "a merged read of !2 for another release commit");
+	assert.deepEqual(await v.dep.readFix({ business, ticket, merge_request: 2, commit: fix }), { fixed: true, merge_commit: fix });
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: null, fixes: [ticket] }), "no_rollback");
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: fixRev, fixes: [ticket] }), "no_rollback", "a release is not its own rollback");
 
 	// The same rule in the database, for a decision written by any path.
-	const why = async (x: Record<string, unknown>) => (await s.control.query("select release_refusal($1::jsonb) as why", [{ kind: "deploy.release", business, commit: fix, revision: fixRev, rollback: base, fixes: [ticket], ...x }])).rows[0].why;
 	assert.deepEqual([await why({}), await why({ commit: red }), await why({ fixes: [] }), await why({ rollback: null }), await why({ commit: "f".repeat(40) })], [null, "ci_not_green", "open_ticket", "no_rollback", "ci_not_green"]);
 
 	// decision_release_gate: an approval written straight into decision, past control, is refused for each reason. Each
@@ -227,42 +246,24 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	ok(await v.a.claimed({ request: r.request }));
 	done(await v.d.ship({ entity, ticket, release: r.request, at: v.now() }));
 	assert.equal(await v.d.checkoutHeld(business), false, "the shipped fix ends the S1's checkout hold");
+	// The shipped fix's ticket is verifying, still open and no longer in review, so it blocks the next release until QA
+	// closes it, in control and in the database, whatever the release names.
+	assert.deepEqual(await named(), blocked);
 
 	// The next hourly run passes on the released code, and QA, who wrote no part of the fix, closes the ticket.
 	v.w.clock.advance(10 * 60_000);
 	assert.deepEqual((await v.hourly()).failed, []);
 	assert.ok(await v.rel.lastPass(business, "checkout"));
 	assert.deepEqual(done(await v.d.verify({ entity, ticket, by: role.qa, check: { passed: true, on: r.request }, at: v.now() })), { ok: true, state: "closed", checkout_held: false });
+	assert.equal(await why({ fixes: [] }), null, "a closed ticket blocks nothing");
 	assert.equal(v.apps.live("qha-web"), fixRev, "no rollback after a passing run");
 });
 
 test("Unit: a failed synthetic check within an hour after a release rolls it back and opens an S1", async () => {
-	const v = await venture();
-	const { entity, business, role } = v;
-	// The buggy base is first fixed and released, so the venture has no open S1.
-	await v.hourly();
-	const first = (await s.admin.query("select id from ticket where business = $1", [business])).rows[0].id as string;
-	done(await v.d.triage({ entity, ticket: first, by: role.qa, severity: "S1", breaks: ["checkout"], owner: role.dev, at: v.now() }));
-	done(await v.d.claim({ entity, ticket: first, by: role.dev, at: v.now() }));
-	const fix = await v.change({ "checkout.html": v.site["checkout.html"]! });
-	v.apps.sites.set("registry.office.internal/qha:fix", v.site);
-	ok(await v.dep.preview({ business, app: "qha-web", commit: fix, image: "registry.office.internal/qha:fix" }).then((x) => (x.ok ? { ok: true as const, value: x } : { ok: false as const, reason: x.reason })));
-	done(await v.rel.checkPreview({ entity, business, commit: fix, revision: revisionOf("qha-web", fix), by: role.qa, passed: true, findings: [], at: v.now() }));
-	done(await v.d.openReview({ entity, ticket: first, by: role.dev, pull_request: "MR !1", at: v.now() }));
-	const r1 = await v.approve({ commit: fix, image: "registry.office.internal/qha:fix", rollback: "qha-web--base", fixes: [first] });
-	assert.equal((await v.dep.release(r1.cap, r1.action)).ok, true);
-	done(await v.d.ship({ entity, ticket: first, release: r1.request, at: v.now() }));
-	v.w.clock.advance(2 * 60 * 60_000);
-	await v.hourly();
-	done(await v.d.verify({ entity, ticket: first, by: role.qa, check: { passed: true, on: r1.request }, at: v.now() }));
-
-	// A release whose checkout form posts to the wrong place passes CI and QA's preview check, then fails in the hour.
-	const broken = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
-	const bad = await v.change(broken);
-	v.apps.sites.set("registry.office.internal/qha:bad", broken);
-	ok(await v.dep.preview({ business, app: "qha-web", commit: bad, image: "registry.office.internal/qha:bad" }).then((x) => (x.ok ? { ok: true as const, value: x } : { ok: false as const, reason: x.reason })));
-	done(await v.rel.checkPreview({ entity, business, commit: bad, revision: revisionOf("qha-web", bad), by: role.qa, passed: true, findings: [], at: v.now() }));
-	const r2 = await v.approve({ commit: bad, image: "registry.office.internal/qha:bad", rollback: revisionOf("qha-web", fix), fixes: [] });
+	// The buggy base is first fixed and released, so the venture has no open S1. Then a release whose checkout form
+	// posts to the wrong place passes CI and QA's preview check, and fails in the hour.
+	const { v, fix, bad, badSite, r2 } = await broken(await fixed());
+	const { business } = v;
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", bad));
 
@@ -281,7 +282,7 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 
 	// A failure more than an hour after a release rolls nothing back: the first release, now live again, is 2 hours and
 	// 21 minutes old when its own revision starts failing.
-	v.apps.sites.set("registry.office.internal/qha:fix", broken);
+	v.apps.sites.set("registry.office.internal/qha:fix", badSite);
 	v.w.clock.advance(60_000);
 	const late = await v.hourly();
 	assert.deepEqual([late.failed, late.rolled_back], [[`${business}/checkout`], []]);
@@ -333,7 +334,9 @@ async function fixed(rollback = "qha-web--base") {
 	v.apps.sites.set("registry.office.internal/qha:fix", v.site);
 	assert.equal((await v.dep.preview({ business, app: APP, commit: fix, image: "registry.office.internal/qha:fix" })).ok, true);
 	done(await v.rel.checkPreview({ entity, business, commit: fix, revision: revisionOf(APP, fix), by: role.qa, passed: true, findings: [], at: v.now() }));
-	done(await v.d.openReview({ entity, ticket: first, by: role.dev, pull_request: "MR !1", at: v.now() }));
+	done(await v.d.openReview({ entity, ticket: first, by: role.dev, pull_request: "!1", at: v.now() }));
+	await v.merge(1);
+	assert.equal((await v.dep.readFix({ business, ticket: first, merge_request: 1, commit: fix })).fixed, true);
 	const r1 = await v.approve({ commit: fix, image: "registry.office.internal/qha:fix", rollback, fixes: [first] });
 	return { v, first, fix, r1 };
 }
@@ -348,13 +351,13 @@ async function broken(x: Awaited<ReturnType<typeof fixed>>) {
 	v.w.clock.advance(2 * 60 * 60_000);
 	await v.hourly();
 	done(await v.d.verify({ entity, ticket: x.first, by: role.qa, check: { passed: true, on: x.r1.request }, at: v.now() }));
-	const site = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
-	const bad = await v.change(site);
-	v.apps.sites.set("registry.office.internal/qha:bad", site);
+	const badSite = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
+	const bad = await v.change(badSite);
+	v.apps.sites.set("registry.office.internal/qha:bad", badSite);
 	assert.equal((await v.dep.preview({ business, app: APP, commit: bad, image: "registry.office.internal/qha:bad" })).ok, true);
 	done(await v.rel.checkPreview({ entity, business, commit: bad, revision: revisionOf(APP, bad), by: role.qa, passed: true, findings: [], at: v.now() }));
 	const r2 = await v.approve({ commit: bad, image: "registry.office.internal/qha:bad", rollback: revisionOf(APP, fix), fixes: [] });
-	return { ...x, bad, r2 };
+	return { ...x, bad, badSite, r2 };
 }
 
 // The executor's deployer over the venture's fakes, with `gitlab` in front of the fake GitLab.

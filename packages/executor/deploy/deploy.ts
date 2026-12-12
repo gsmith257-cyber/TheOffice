@@ -24,7 +24,7 @@ import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Call } from "../connector.ts";
 import { manifestOf, type Send } from "../infra/send.ts";
-import { type CiStatus, ciStatus } from "./ci.ts";
+import { type CiStatus, ciCalls, ciStatus } from "./ci.ts";
 
 export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
 export const PREVIEW_LABEL = "preview";
@@ -32,7 +32,7 @@ export const PREVIEW_LABEL = "preview";
 type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
 export type AppRef = { subscription: string; group: string; app: string };
-export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "ci.read"; business: BusinessId; payload: Record<string, unknown> };
+export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "ci.read" | "fix.read"; business: BusinessId; payload: Record<string, unknown> };
 // The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
 export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | ReleaseRefusal;
 // One traffic switch's provider.called row; `claim` is the release's capability, null for a rollback.
@@ -72,6 +72,19 @@ export function deployer(cfg: {
 		const s = await ciStatus(cfg.gitlab, business, commit);
 		await cfg.record({ type: "ci.read", business, payload: { ...s, at: iso() } });
 		return s;
+	}
+
+	// Whether a ticket's fix merge request, !<iid> in the venture's project, is merged and its merge commit is the release
+	// commit or an ancestor of it, recorded for control's checks: only then does a release that names the ticket in
+	// `fixes` ship past it.
+	async function readFix(x: { business: BusinessId; ticket: string; merge_request: number; commit: string }): Promise<{ fixed: boolean; merge_commit: string | null }> {
+		// The commit the merge put on the target branch: the merge commit, else the squashed commit, else, for a
+		// fast-forward merge, the source branch's head.
+		const mr = (await cfg.gitlab(ciCalls.mergeRequest(x.business, x.merge_request))) as { state?: string; merge_commit_sha?: string | null; squash_commit_sha?: string | null; sha?: string | null };
+		const merged = mr.state === "merged" ? (mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha ?? null) : null;
+		const fixed = merged !== null && ((await cfg.gitlab(ciCalls.compare(x.business, x.commit, merged))) as { commits?: unknown[] }).commits?.length === 0;
+		await cfg.record({ type: "fix.read", business: x.business, payload: { ticket: x.ticket, merge_request: x.merge_request, commit: x.commit, merge_commit: merged, fixed, at: iso() } });
+		return { fixed, merge_commit: merged };
 	}
 
 	async function preview(x: { business: BusinessId; app: string; commit: string; image: string }): Promise<Deployed> {
@@ -116,6 +129,6 @@ export function deployer(cfg: {
 		return { revision: d.rollback };
 	}
 
-	return { preview, release, rollback, readCi };
+	return { preview, release, rollback, readCi, readFix };
 }
 export type Deployer = ReturnType<typeof deployer>;

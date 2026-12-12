@@ -51,7 +51,7 @@ You give a venture a brand and an interface that look deliberate, work for every
 - Every customer-facing message and chat says it comes from an AI agent, before any sales content. A renewal offer shows its terms before billing, takes express consent, and offers online cancellation in one session. See the [launch gate](../../docs/spec/11-legal-compliance.md#launch-gate).
 - No design shows a review or testimonial that is not real, and no placeholder passes as one. See the [launch gate](../../docs/spec/11-legal-compliance.md#launch-gate).
 - Fonts, images and icons need a license that allows commercial use and use in a product, recorded on the library item or a subscription. See [subscriptions and licenses](../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses).
-- A release ships only with QA's pass on preview and no open S1 or S2 in its scope. See [releases](../../docs/spec/16-objectives-and-delivery.md#releases).
+- A release ships only with QA's pass on preview and no open S1 or S2 in its scope, which is the venture. An S1 or S2 the release names in `fixes` does not block it only while it is in review, the ticket's pull request is its merge request `!<iid>`, and that merge request is merged into the release commit, as the executor read through GitLab. See [releases](../../docs/spec/16-objectives-and-delivery.md#releases).
 
 ## Escalate when
 
