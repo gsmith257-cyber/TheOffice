@@ -68,7 +68,7 @@
 				"limit_changes": {
 					"type": "array",
 					"maxItems": 2,
-					"description": "the setting id of each G-18 limit change submit made in this run, if any",
+					"description": "the setting id of each G-18 limit change submit made in this run, if any: at most one per field, since control refuses a second change to the same field in one run",
 					"items": {
 						"type": "integer",
 						"minimum": 1,

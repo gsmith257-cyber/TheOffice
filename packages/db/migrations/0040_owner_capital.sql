@@ -54,8 +54,8 @@ end $$;
 
 create trigger owner_capital_limit_rules before insert on owner_capital_limit for each row execute function owner_capital_limit_rules();
 
--- A proposal of more owner cash that passed G-18, linked to its capital memo option: the latest forecast of kind
--- `capital` archived for the venture, which gives the tranche it commits and its low case's incremental cash. It keeps
+-- A proposal of more owner cash that passed G-18, linked to its capital memo option: the venture's forecast of kind
+-- `capital` in the entity's latest capital memo, which gives the tranche it commits and its low case's incremental cash. It keeps
 -- the committed tranche capital it was compared with, the limits in force with who set each, and whether the
 -- concentration limit applied or the venture held the only committed capital (`single_venture`).
 create table owner_capital_proposal (
@@ -90,13 +90,14 @@ create table owner_capital_default (
 	value bigint not null check (value >= 0 and (field = 'downside_limit_cents' or value <= 10000))
 );
 
--- The database checks what it can read: the proposer is the CEO, the option is the venture's latest capital forecast and
--- gives the commitment and the loss, the committed capital is the tranche ceilings of the entity's ventures that are
+-- The database checks what it can read: the proposer is the CEO, the option is the venture's in the entity's latest
+-- capital memo and gives the commitment and the loss, the committed capital is the tranche ceilings of the entity's ventures that are
 -- not financially closed, and each limit it records is the one in force with its source, by core's effectiveLimits:
 -- the owner's latest row when it holds a value, else the CEO's, else the default in owner_capital_default.
 create function owner_capital_proposal_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	f public.forecast;
+	low bigint;
 	mine bigint;
 	all_ventures bigint;
 	fld text;
@@ -134,9 +135,11 @@ begin
 		order by a.seq desc limit 1) then
 		raise exception 'owner-capital proposal %: the option is not the venture''s in the latest capital memo (G-18)', new.business using errcode = '23514';
 	end if;
+	-- A forecast without a commitment or a low case gives nothing to compare, so it is refused, not passed.
 	select * into f from forecast where id = new.forecast;
-	if new.commitment_cents <> (f.prediction ->> 'commitment_cents')::bigint
-		or new.loss_cents <> greatest(0, -(f.prediction -> 'cases' -> 'low' ->> 'cash_cents')::bigint) then
+	low := (f.prediction -> 'cases' -> 'low' ->> 'cash_cents')::bigint;
+	if new.commitment_cents is distinct from (f.prediction ->> 'commitment_cents')::bigint
+		or low is null or new.loss_cents is distinct from greatest(0, -low) then
 		raise exception 'owner-capital proposal %: the commitment or the loss is not the option''s (G-18)', new.business using errcode = '23514';
 	end if;
 	select coalesce(sum(c.limit_cents) filter (where c.business = new.business), 0), coalesce(sum(c.limit_cents), 0) into mine, all_ventures

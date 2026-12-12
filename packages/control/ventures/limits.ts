@@ -18,7 +18,7 @@ export const LIMIT_DOCUMENT_KEYS = ["entity", "field", "owner", "reason", "signe
 export const SKEW_MS = 5 * 60_000;
 // The one task type whose runs change a limit (task-types/ceo/capital_review.json).
 export const CAPITAL_REVIEW = "ceo.capital_review";
-export type LimitRefusal = "owner_signature_required" | "not_permitted" | "not_granted" | "wrong_entity" | "invalid_limit" | "stale_setting";
+export type LimitRefusal = "owner_signature_required" | "not_permitted" | "not_granted" | "changed_this_run" | "wrong_entity" | "invalid_limit" | "stale_setting";
 export type LimitResult = { ok: true; value: number } | { ok: false; reason: LimitRefusal };
 // One change, oldest first, as the console lists the CEO's.
 export type LimitChange = LimitSetting & { id: number; reason: string };
@@ -91,7 +91,10 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 		return r?.name ?? null;
 	}
 
-	async function record(c: pg.ClientBase, x: { field: LimitField; value: number | null; reason: string; by: RoleId; title: LimitSetter; at: string; document: string | null; session?: OwnerSession | undefined }): Promise<number> {
+	async function record(
+		c: pg.ClientBase,
+		x: { field: LimitField; value: number | null; reason: string; by: RoleId; title: LimitSetter; at: string; document: string | null; session?: OwnerSession | undefined; run?: string },
+	): Promise<number> {
 		const id = Number(
 			(
 				await c.query("insert into owner_capital_limit (entity, field, value, set_by, title, set_at, reason, document) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id", [
@@ -109,7 +112,7 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 		await c.query("select append_event($1, 'owner_capital.limit_set', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, $4)", [
 			newId("event"),
 			entity,
-			{ setting: id, field: x.field, value: x.value, by: x.title, reason: x.reason, ...(x.session ? { session: x.session } : {}) },
+			{ setting: id, field: x.field, value: x.value, by: x.title, reason: x.reason, ...(x.session ? { session: x.session } : {}), ...(x.run ? { run: x.run } : {}) },
 			x.by,
 		]);
 		return id;
@@ -148,7 +151,11 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 			if (title === "owner") return refuse("owner_signature_required");
 			if (title !== "ceo") return refuse("not_permitted");
 			if (x.run.task_type !== CAPITAL_REVIEW) return refuse("not_granted");
-			return record(c, { ...parseChange(x), by: x.role, title: "ceo", at: x.at, document: null });
+			const change = parseChange(x);
+			// One change per field per run, so the run's report names at most one setting per field.
+			const prior = await c.query("select from event where entity = $1 and type = 'owner_capital.limit_set' and payload ->> 'run' = $2 and payload ->> 'field' = $3", [entity, x.run.id, change.field]);
+			if (prior.rowCount) return refuse("changed_this_run");
+			return record(c, { ...change, by: x.role, title: "ceo", at: x.at, document: null, run: x.run.id });
 		}, db);
 	}
 

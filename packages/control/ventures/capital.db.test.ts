@@ -174,13 +174,18 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	assert.deepEqual(await ceo({ ...limit, value: 10_001 }), { ok: false, refused: "invalid_limit", message: "control refused the change: invalid_limit" });
 	assert.equal((await ceo({ ...limit, approved_by: "owner" })).ok, false);
 	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "not_built");
+	// N5: one change per field per run, so the run's report lists at most one setting per field.
+	assert.deepEqual(await ceo({ ...limit, value: null, reason: "changed again" }), { ok: false, refused: "changed_this_run", message: "control refused the change: changed_this_run" });
+	ok(await ceo({ ...limit, field: "downside_limit_cents", value: 45_000, reason: "the other field, once" }));
+	const again = await run(roles.ceo as string);
 	assert.deepEqual(((await (await run(roles.owner as string))(limit)) as { refused: string }).refused, "owner_signature_required");
 	assert.deepEqual(((await (await run(roles.controller as string))(limit)) as { refused: string }).refused, "not_permitted");
 	// v23: the CEO's run in another entity cannot change this entity's limits.
 	assert.deepEqual(((await (await run(roles.ceo as string, (await world(s)).entity))(limit)) as { refused: string }).refused, "unavailable");
-	ok(await ceo({ ...limit, value: null, reason: "back to the default" }));
-	assert.equal((await changes()).length, before + 2);
-	assert.equal((await inForce()).concentration_limit_bps.source, "default");
+	ok(await again({ ...limit, value: null, reason: "back to the default" }));
+	ok(await again({ ...limit, field: "downside_limit_cents", value: null, reason: "back to the default" }));
+	assert.equal((await changes()).length, before + 4);
+	assert.deepEqual([(await inForce()).concentration_limit_bps.source, (await inForce()).downside_limit_cents.source], ["default", "default"]);
 });
 
 test("G-18: a CEO run of the registered ceo.capital_review task type sets a limit, and a ceo.review_manager run is not granted submit", async () => {
@@ -194,7 +199,8 @@ test("G-18: a CEO run of the registered ceo.capital_review task type sets a limi
 	ok(await review(limit));
 	const downside = (await inForce()).downside_limit_cents;
 	assert.deepEqual([downside.value, downside.source], [45_000, "ceo"]);
-	ok(await review({ ...limit, value: null, reason: "back to the default" }));
+	assert.deepEqual(((await review({ ...limit, value: null, reason: "back to the default" })) as { refused: string }).refused, "changed_this_run");
+	ok(await (await run(roles.ceo as string, w.entity, granted("ceo.capital_review")))({ ...limit, value: null, reason: "back to the default" }));
 	assert.equal((await changes()).length, before + 2);
 	// Probe P4: a CEO run of another task type that grants submit cannot change a limit either.
 	const upgrade = await run(roles.ceo as string, w.entity, granted("platform.self_hosted_upgrade"), "platform.self_hosted_upgrade");
@@ -294,17 +300,18 @@ async function eligible(e: World = w): Promise<BusinessId> {
 // A capital memo the CEO filed, as fileCapitalMemo writes it in one transaction: each option's forecast with its
 // forecast.archived event, then the capital.memo event. Returns each option's forecast id.
 let made = 0;
-async function memo(options: [BusinessId, number, number][], e: World = w): Promise<string[]> {
+async function memo(options: [BusinessId, number, number, Record<string, unknown>?][], e: World = w): Promise<string[]> {
 	const at = new Date(NOW - DAY_MS + ++made * 1000).toISOString();
 	const c = await s.control.connect();
 	const event = (type: string, payload: object) => c.query("select append_event($1, $2, $3, null, $4, $5::jsonb, $6)", [newId("event"), type, e.entity, e.policyId, JSON.stringify(payload), roles.ceo]);
 	try {
 		await c.query("begin");
 		const ids: string[] = [];
-		for (const [biz, commitment, low] of options) {
+		for (const [biz, commitment, low, over = {}] of options) {
 			const id = newId("forecast");
 			const cases = { low: { cash_cents: low, probability_bps: 2_500 }, base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 2_500 } };
-			await c.query("insert into forecast (id, entity, subject, kind, prediction, made_by, made_at) values ($1, $2, $3, 'capital', $4, $5, $6)", [id, e.entity, biz, { subject: biz, commitment_cents: commitment, cases, max_cash_at_risk_cents: commitment, next_evidence_days: 30 }, roles.ceo, at]);
+			const prediction = { subject: biz, commitment_cents: commitment, cases, max_cash_at_risk_cents: commitment, next_evidence_days: 30, ...over };
+			await c.query("insert into forecast (id, entity, subject, kind, prediction, made_by, made_at) values ($1, $2, $3, 'capital', $4, $5, $6)", [id, e.entity, biz, prediction, roles.ceo, at]);
 			await event("forecast.archived", { forecast: id, subject: biz, kind: "capital" });
 			ids.push(id);
 		}
@@ -455,6 +462,13 @@ test("G-18: with nothing set, the database holds a proposal's default to the ope
 	const within = { ...row, forecast: await option(biz, 10_000, -30_000, e), loss_cents: 30_000, downside_limit_cents: defaults.downside_limit_cents };
 	assert.equal(await sqlState(insertProposal({ ...within, concentration_limit_bps: defaults.concentration_limit_bps + 1 })), "23514", "a concentration default the policy does not hold");
 	assert.equal(await sqlState(insertProposal(within)), "none");
+	// N4: an option whose forecast has no commitment, or no low case, gives the database nothing to compare, so it
+	// refuses the proposal rather than pass it vacuously.
+	const highOnly = { base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 5_000 } };
+	for (const [over, loss_cents] of [[{ commitment_cents: undefined }, 30_000], [{ cases: highOnly }, 0]] as const) {
+		const [g] = await memo([[biz, 10_000, -30_000, over]], e);
+		assert.equal(await sqlState(insertProposal({ ...within, forecast: g, loss_cents })), "23514", JSON.stringify(over));
+	}
 });
 
 test("G-18: only an operating venture gets a proposal, and its option is the one in the entity's latest capital memo", async () => {
