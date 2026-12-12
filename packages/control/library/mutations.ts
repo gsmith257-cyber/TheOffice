@@ -1,6 +1,7 @@
 // Plant one library defect at a time (build plan PR-13a, gates G-81 to G-83) in a copy of the packages, and check that a
-// suite fails: this package's database tests, or core's library unit tests, which run every case of
-// spec/library/check.ts against the port. Each gate rule and Unit item has at least one plant, in core, in control, or
+// suite fails: this package's database tests, core's library unit tests, which run every case of
+// spec/library/check.ts against the port, or the executor's tests of the library group's tags in GitLab. Each gate
+// rule and Unit item has at least one plant, in core, in control, in the GitLab connector and the executor's tags, or
 // in migration 0039's constraints and triggers that a direct write meets.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/library/mutations.ts [name ...]
@@ -13,12 +14,16 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
-type Mutation = { name: string; file: string; from: string; to: string; core?: true };
+// suite: core's library unit tests, or the executor's library tag tests, instead of this package's database tests.
+type Mutation = { name: string; file: string; from: string; to: string; core?: true; suite?: "tags" };
 
 const CORE = "core/library/library.ts";
 const CONTROL = "control/library/library.ts";
 const TASKS = "control/tasks/tasks.ts";
 const DB = "db/migrations/0039_library.sql";
+const GITLAB = "connectors/gitlab/gitlab.ts";
+const TAGS = "executor/library/tags.ts";
+const MANIFEST = "connectors/gitlab/manifest.json";
 const all: Mutation[] = [
 	// G-82: the author never approves its own item.
 	{ name: "core-self-approval", file: CORE, from: `else if (item.reviewer === item.author) out.push({ code: "self_approved" });`, to: "", core: true },
@@ -36,6 +41,17 @@ const all: Mutation[] = [
 	{ name: "control-no-update-task", file: CONTROL, from: "for (const u of updatesFor(s.items, s.instances, cfg.policy)) {", to: "for (const u of updatesFor(s.items, s.instances, cfg.policy).filter(() => false)) {" },
 	// Reuse before create: the search returns every approved item that matches.
 	{ name: "control-search-skips-approved", file: CONTROL, from: `x.adapt ? ["approved", "deprecated"] : ["approved"]`, to: `x.adapt ? ["approved", "deprecated"] : ["deprecated"]` },
+	// Result: a venture's roles find the company's items.
+	{ name: "control-search-hides-company-items", file: CONTROL, from: "(i.business is null or $4::text is null or i.business = $4)", to: "($4::text is null or i.business = $4)" },
+	// Unit and G-82: moving or deleting a published tag is refused, and a tag is v<semver> in the library group only.
+	{ name: "tags-move-published", file: TAGS, from: `if (at !== null && at !== x.commit) return { ok: false, reason: "tag_exists", commit: at };`, to: "", suite: "tags" },
+	{ name: "tags-left-unprotected", file: TAGS, from: "if (!protectedTags.some((p) => p.name === tag)) await send(libraryCalls.protectTag(x.slug, tag));", to: "", suite: "tags" },
+	{ name: "check-allows-delete", file: GITLAB, from: `if (r.method !== "GET" && r.method !== "POST") throw new Disallowed(`, to: `if (false) throw new Disallowed(`, suite: "tags" },
+	{ name: "manifest-lists-delete", file: MANIFEST, from: `"library.tags.get": {`, to: `"library.tags.delete": { "effect": "write", "method": "DELETE", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tags/{tag}" },\n\t\t"library.tags.get": {`, suite: "tags" },
+	{ name: "check-any-tag-name", file: GITLAB, from: "const TAG = /^v(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "const TAG = /^v.+$/;", suite: "tags" },
+	{ name: "check-any-project", file: GITLAB, from: "if (project === null || !LIBRARY_PATH.test(project)) throw", to: "if (project === null) throw", suite: "tags" },
+	{ name: "check-tag-from-branch", file: GITLAB, from: "if (typeof b.ref !== \"string\" || !COMMIT.test(b.ref)) throw", to: "if (typeof b.ref !== \"string\") throw", suite: "tags" },
+	{ name: "check-any-protection", file: GITLAB, from: "if (b.create_access_level !== 0) throw", to: "if (false) throw", suite: "tags" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
@@ -51,9 +67,9 @@ function copy(): string {
 	return dir;
 }
 
-async function suite(dir: string, core: boolean): Promise<string | null> {
-	const cwd = join(dir, core ? "packages/core" : "packages/control/library");
-	const files = core ? ["library/library.test.ts"] : readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"));
+async function suite(dir: string, m: Mutation): Promise<string | null> {
+	const cwd = join(dir, m.core ? "packages/core" : m.suite === "tags" ? "packages/executor" : "packages/control/library");
+	const files = m.core ? ["library/library.test.ts"] : m.suite === "tags" ? ["library/tags.unit.test.ts"] : readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"));
 	try {
 		// The search plant is caught by the Perf test's completeness check, so the Perf test runs here too.
 		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...files], { cwd, env: process.env, maxBuffer: 1 << 26 });
@@ -72,7 +88,7 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
-		const failed = await suite(dir, m.core === true);
+		const failed = await suite(dir, m);
 		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

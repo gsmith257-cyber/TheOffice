@@ -191,9 +191,9 @@ export const libraryCalls = {
 function checkLibrary(r: Request): void {
 	const project = projectOf(r);
 	if (project === null || !LIBRARY_PATH.test(project)) throw new Disallowed(`${PROVIDER}: tags are written only in the ${LIBRARY_GROUP} group, not in ${project}`);
-	if (r.method === "DELETE") throw new Disallowed(`${PROVIDER}: a published library tag and its protection are never deleted`);
+	if (r.method !== "GET" && r.method !== "POST") throw new Disallowed(`${PROVIDER}: a published library tag and its protection are never deleted or changed`);
 	const m = /^\/api\/v4\/projects\/[^/]+\/(repository\/tags|protected_tags)(?:\/([^/]+))?$/.exec(r.path);
-	if (!m || (r.method !== "GET" && r.method !== "POST")) throw new Disallowed(`${PROVIDER}: ${r.method} ${r.path} is not a library tag call`);
+	if (!m) throw new Disallowed(`${PROVIDER}: ${r.method} ${r.path} is not a library tag call`);
 	if (m[2] !== undefined && (r.method !== "GET" || !TAG.test(decodeURIComponent(m[2])))) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>`);
 	if (r.method === "GET") return;
 	const b = (r.body ?? {}) as Record<string, unknown>;
