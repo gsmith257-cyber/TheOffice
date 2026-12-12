@@ -87,10 +87,10 @@ export async function world(s: Scratch, dir: string, o: { brainDir?: string; rev
 		await b.open(AT);
 	}
 	// The template registry the library reads counsel's confirmations from: the fixture's own, empty until a test
-	// confirms a file's SHA-256 with `confirm`, which returns the step that takes it back.
+	// confirms the text at `playbooks/<file>` by its SHA-256 with `confirm`, which returns the step that takes it back.
 	const templates: TemplateRecord[] = [];
-	const confirm = (sha: string) => {
-		const t = { id: `fixture-${templates.length}`, sha256: sha, counsel: { confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-01", sha256: sha } };
+	const confirm = (sha: string, file: string) => {
+		const t = { id: `fixture-${templates.length}`, file, sha256: sha, counsel: { confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-01", sha256: sha } };
 		templates.push(t);
 		return () => void templates.splice(templates.indexOf(t), 1);
 	};

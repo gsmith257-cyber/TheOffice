@@ -136,10 +136,10 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	return null;
 }
 
-// A template in the registry the launch gate reads (playbooks/templates.json, PR-14's loader): the SHA-256 of its text
-// and counsel's confirmation, which stands only while it names that SHA-256.
-export type TemplateRecord = { id: string; sha256: string; counsel: Counsel | null };
-const repositoryTemplates = (): TemplateRecord[] => [...loadLibrary().templates.values()].map((t) => ({ id: t.id, sha256: templateSha(t.text), counsel: t.counsel }));
+// A template in the registry the launch gate reads (playbooks/templates.json, PR-14's loader): its file under
+// playbooks/, the SHA-256 of its text and counsel's confirmation, which stands only while it names that SHA-256.
+export type TemplateRecord = { id: string; file: string; sha256: string; counsel: Counsel | null };
+const repositoryTemplates = (): TemplateRecord[] => [...loadLibrary().templates.values()].map((t) => ({ id: t.id, file: t.file, sha256: templateSha(t.text), counsel: t.counsel }));
 
 export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: readonly string[]; policy: LibraryPolicy; brain?: CardWriter; open?: OpenTask; templates?: readonly TemplateRecord[] }) {
 	const { pool, entity } = cfg;
@@ -267,7 +267,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (approved.some((o) => compareVersions(o.version, a.version) > 0)) refuse("older_than_approved");
 			const reviewer = await roleOf(c, a.role);
 			const author = await roleOf(c, v.author);
-			const counsel = v.kind === "legal" ? (templates.find((t) => t.counsel?.sha256 === t.sha256 && v.files.some((f: { sha256: string }) => f.sha256 === t.sha256))?.counsel ?? null) : null;
+			// The version's file at the template's own path, playbooks/<file>, which the launch gate compares with the text it
+			// renders, holds the text counsel confirmed.
+			const counsel = v.kind === "legal" ? (templates.find((t) => t.counsel?.sha256 === t.sha256 && v.files.some((f: { path: string; sha256: string }) => f.path === `playbooks/${t.file}` && f.sha256 === t.sha256))?.counsel ?? null) : null;
 			const problems = checkItem({ ...asItem(v), status: "approved", reviewer: reviewer.id, counsel_confirmed: counsel !== null }, cfg.allowed);
 			if (problems.length) refuse(problems[0]!.code);
 			// A support item that states a policy: Compliance approves it first, which leaves it a draft for its GM.

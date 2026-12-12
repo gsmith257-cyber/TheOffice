@@ -65,7 +65,9 @@ function onPostgres() {
 	const caseOf = async (w: World, terms: string | undefined) => (terms ? termsCase(w, { reason: "library_license", license: terms }, ["allow"]) : null);
 	const submission = async (w: World, i: Item, slug: string) => ({
 		role: w.role(i.author), kind: i.kind, slug, business: scopeOf(w, i), version: i.version, title: `${i.id} ${i.version}`, description: `The fixture item ${i.id}.`,
-		owner_role: i.owner_role ? w.role(i.owner_role) : ("" as const), license: i.license, terms_case: await caseOf(w, i.terms_case), files: i.files, provenance: { task: null, from: [] }, at: AT,
+		owner_role: i.owner_role ? w.role(i.owner_role) : ("" as const), license: i.license, terms_case: await caseOf(w, i.terms_case), provenance: { task: null, from: [] }, at: AT,
+		// A legal template's file sits in playbooks/, where the registry confirms it.
+		files: i.kind === "legal" ? i.files.map((f) => ({ ...f, path: `playbooks/${f.path}` })) : i.files,
 		...(i.kind === "code" ? { dependencies: [] } : {}),
 	});
 	// One item version through control: submitted, approved when the model's status says so, withdrawn when it says so.
@@ -83,7 +85,7 @@ function onPostgres() {
 			}
 		}
 		// Counsel's confirmation is the registry's, for this approval only, so a later broken case is not confirmed by it.
-		const unconfirm = i.counsel_confirmed ? w.confirm(i.files[0]!.sha256) : () => {};
+		const unconfirm = i.counsel_confirmed ? w.confirm(i.files[0]!.sha256, i.files[0]!.path) : () => {};
 		const ap = await w.lib.approve({ role: w.role(i.reviewer), item, version: i.version, at: AT });
 		unconfirm();
 		if (!ap.ok) return { problems: [{ code: ap.reason }] };
@@ -169,7 +171,7 @@ test("Unit: each case in spec/library/check.ts gives the same result against the
 
 test("the database refuses each break of the item and reuse rules that control's checks would catch first", async () => {
 	const w = await world(s, types.dir);
-	const file = [{ path: "terms.md", sha256: sha256("terms") }];
+	const file = [{ path: "playbooks/terms.md", sha256: sha256("terms") }];
 	const sub = async (slug: string, kind = "legal", version = "1.0.0") => {
 		const r = await w.lib.submit({ role: w.role("compliance"), kind, slug, business: null, version, title: "Terms", description: "Terms of service.", owner_role: w.role("compliance"), license: "company-owned", files: file, provenance: { task: null, from: [] }, at: AT });
 		assert.ok(r.ok, JSON.stringify(r));
@@ -227,12 +229,12 @@ test("G-81: a reusable result with no search record is judged `library` before a
 
 test("G-83: a new version opens one update task per venture, due in its window, and a withdrawn legal version is due now and holds checkout", async () => {
 	const w = await world(s, types.dir);
-	const legal = (v: string, sha: string) => ({ role: w.role("compliance"), kind: "legal", slug: "privacy-notice", business: null, version: v, title: "Privacy notice", description: "The privacy notice.", owner_role: w.role("compliance"), license: "company-owned", files: [{ path: "privacy.md", sha256: sha }], variables: ["business_name"], provenance: { task: null, from: [] }, at: AT });
+	const legal = (v: string, sha: string) => ({ role: w.role("compliance"), kind: "legal", slug: "privacy-notice", business: null, version: v, title: "Privacy notice", description: "The privacy notice.", owner_role: w.role("compliance"), license: "company-owned", files: [{ path: "playbooks/privacy.md", sha256: sha }], variables: ["business_name"], provenance: { task: null, from: [] }, at: AT });
 	const one = await w.lib.submit(legal("1.0.0", sha256("a")));
 	assert.ok(one.ok);
 	const item = one.value.item;
-	w.confirm(sha256("a"));
-	w.confirm(sha256("b"));
+	w.confirm(sha256("a"), "privacy.md");
+	w.confirm(sha256("b"), "privacy.md");
 	assert.ok((await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT })).ok);
 	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
 	assert.deepEqual(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: {}, task: memo, at: AT }), { ok: false, reason: "wrong_variables", errors: ["takes business_name"] });
@@ -261,7 +263,7 @@ test("G-83: a new version opens one update task per venture, due in its window, 
 });
 
 // A legal item's version through control, and a finished run of an update task whose report says the venture moved.
-const legalOf = (w: World, slug: string) => (v: string) => ({ role: w.role("compliance"), kind: "legal", slug, business: null, version: v, title: "Terms of service", description: "The terms of service.", owner_role: w.role("compliance"), license: "company-owned", files: [{ path: `${slug}.md`, sha256: sha256(`${slug}@${v}`) }], variables: ["business_name"], provenance: { task: null, from: [] }, at: AT });
+const legalOf = (w: World, slug: string) => (v: string) => ({ role: w.role("compliance"), kind: "legal", slug, business: null, version: v, title: "Terms of service", description: "The terms of service.", owner_role: w.role("compliance"), license: "company-owned", files: [{ path: `playbooks/${slug}.md`, sha256: sha256(`${slug}@${v}`) }], variables: ["business_name"], provenance: { task: null, from: [] }, at: AT });
 const okOf = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(JSON.stringify(r)));
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
 const withdrawnOf = async (business: string) => withdrawnLegal(await legalInstances(s.control, business));
@@ -269,7 +271,7 @@ async function publishLegal(w: World, slug: string, versions: string[]): Promise
 	let item = "";
 	for (const v of versions) {
 		item = okOf(await w.lib.submit(legalOf(w, slug)(v))).item;
-		w.confirm(sha256(`${slug}@${v}`));
+		w.confirm(sha256(`${slug}@${v}`), `${slug}.md`);
 		okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: v, at: AT }));
 	}
 	return item;
@@ -287,7 +289,7 @@ test("G-83: an update task is accepted only once the venture's newest instance i
 	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
 	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: { business_name: "B" }, task: memo, at: AT }));
 	okOf(await w.lib.submit(legalOf(w, "terms")("1.1.0")));
-	w.confirm(sha256("terms@1.1.0"));
+	w.confirm(sha256("terms@1.1.0"), "terms.md");
 	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", at: AT }));
 	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "it misstates the retention period", at: AT }));
 	const task = (await w.lib.updates(AT)).opened[0]!.task;
@@ -512,10 +514,10 @@ test("G-82: a legal approval takes counsel's confirmation from the template regi
 	const byReviewer = { role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT, counsel: { confirmed_by: "Anyone At All", confirmed_on: "2026-12-01", sha256: sha } };
 	assert.deepEqual(await w.lib.approve(byReviewer as never), { ok: false, reason: "legal_unconfirmed" });
 	// Another template's confirmation, and a confirmation of text that has since changed, confirm nothing here.
-	w.confirm(sha256("another template"));
-	w.templates.push({ id: "stale", sha256: sha, counsel: { confirmed_by: "Fixture Counsel", confirmed_on: "2026-11-01", sha256: sha256("the text before") } });
+	w.confirm(sha256("another template"), "privacy.md");
+	w.templates.push({ id: "stale", file: "privacy.md", sha256: sha, counsel: { confirmed_by: "Fixture Counsel", confirmed_on: "2026-11-01", sha256: sha256("the text before") } });
 	assert.deepEqual(await w.lib.approve(byReviewer as never), { ok: false, reason: "legal_unconfirmed" });
-	w.confirm(sha);
+	w.confirm(sha, "privacy.md");
 	okOf(await w.lib.approve(byReviewer as never));
 	assert.deepEqual((await s.admin.query("select counsel from library_version where item = $1", [item])).rows[0].counsel, { confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-01", sha256: sha });
 	// playbooks/templates.json records no confirmation today, so control with the repository's registry approves no
@@ -524,6 +526,20 @@ test("G-82: a legal approval takes counsel's confirmation from the template regi
 	const t = loadLibrary().templates.get("terms-of-service")!;
 	const real = okOf(await repo.submit({ ...legalOf(w, "terms-of-service")("1.0.0"), files: [{ path: `playbooks/${t.file}`, sha256: sha256(t.text) }] })).item;
 	assert.deepEqual(await repo.approve({ role: w.role("independent-reviewer"), item: real, version: "1.0.0", at: AT }), { ok: false, reason: "legal_unconfirmed" });
+});
+
+test("G-82: counsel's confirmation counts only for a legal version's file at its template's path in playbooks/, in control and the database (TEMPLATE-OPT-IN)", async () => {
+	const w = await world(s, types.dir);
+	// Counsel confirmed the text at playbooks/terms-of-service.md once; this version pins that text under another path.
+	const old = sha256("the terms before the law changed");
+	w.confirm(old, "terms-of-service.md");
+	const item = okOf(await w.lib.submit({ ...legalOf(w, "terms-of-service")("1.0.0"), files: [{ path: "terms-of-service.md", sha256: old }] })).item;
+	assert.deepEqual(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT }), { ok: false, reason: "legal_unconfirmed" });
+	// A direct approval naming that confirmation is refused too, so no instance can stand on such a version for the
+	// launch gate to pass over: the gate compares the files at playbooks/<file>.
+	await assert.rejects(s.control.query("update library_version set status = 'approved', reviewer = $2, counsel = $3, approved_at = now() where item = $1", [item, w.role("independent-reviewer"), counsel(old)]), /legal_unconfirmed/);
+	okOf(await w.lib.submit({ ...legalOf(w, "terms-of-service")("1.1.0"), files: [{ path: "playbooks/terms-of-service.md", sha256: old }] }));
+	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", at: AT }));
 });
 
 test("G-81: a search record cites control's log of its run's search, and is refused when it departs from it (PROBE-5)", async () => {
@@ -616,7 +632,7 @@ test("G-81: a person accepts a reusable result only with a valid search record o
 test("search reads any letter and the slug, a query with no letter or digit is no search in control and the database alike, and the database refuses another venture's private item (N2, N3, N8)", async () => {
 	const w = await world(s, types.dir);
 	const privacy = okOf(await w.lib.submit({ ...legalOf(w, "lfpdppp-notice")("1.0.0"), title: "Aviso de privacidad", description: "Nuestra política de privacidad." })).item;
-	w.confirm(sha256("lfpdppp-notice@1.0.0"));
+	w.confirm(sha256("lfpdppp-notice@1.0.0"), "lfpdppp-notice.md");
 	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item: privacy, version: "1.0.0", at: AT }));
 	for (const query of ["política", "lfpdppp"]) {
 		const r = await w.lib.search({ role: w.role("compliance"), kind: "legal", query });
@@ -751,7 +767,7 @@ test("G-49 and G-83: the launch digest covers each legal instance's item, versio
 	const path = `playbooks/${t.file}`;
 	const publish = async (version: string, sha: string) => {
 		const item = okOf(await w.lib.submit({ ...legalOf(w, "terms-of-service")(version), variables: [], files: [{ path, sha256: sha }] })).item;
-		w.confirm(sha);
+		w.confirm(sha, t.file);
 		okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version, at: AT }));
 		return item;
 	};
@@ -802,7 +818,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 	for (const t of loadLibrary().templates.values()) {
 		const file = { path: `playbooks/${t.file}`, sha256: sha256(t.text) };
 		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `PR-14's ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
-		w.confirm(file.sha256);
+		w.confirm(file.sha256, t.file);
 		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT }));
 	}
 	const aBrand = await w.task("designer.brand_kit", A, "designer@biz_a");
@@ -933,7 +949,7 @@ test("G-83: control refuses an instance of a version that is not approved as not
 	const item = okOf(await w.lib.submit(legalOf(w, "shipping-policy")("1.0.0"))).item;
 	const take = async () => reason(await w.lib.record({ role: w.role("gm@biz_b"), business: B, item, version: "1.0.0", variables: { business_name: "Ledger Lane" }, task: await w.task("compliance.memo", B, "compliance"), at: AT }));
 	assert.equal(await take(), "not_reusable");
-	w.confirm(sha256("shipping-policy@1.0.0"));
+	w.confirm(sha256("shipping-policy@1.0.0"), "shipping-policy.md");
 	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT }));
 	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a carrier changed its terms", at: AT }));
 	assert.equal(await take(), "not_reusable");

@@ -74,7 +74,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 ## Legal documents
 
 - Compliance writes each legal template once, against the playbook and launch-gate check it satisfies. Counsel confirms each template once, under O-6, instead of once for each venture.
-- A legal version is approved only when the template registry the launch gate reads, `playbooks/templates.json`, holds counsel's confirmation of one of its files, naming that file's SHA-256. A name the reviewer gives is not a confirmation. The registry records none today, so no legal item can be approved yet, as the launch gate already holds.
+- A legal version is approved only when the template registry the launch gate reads, `playbooks/templates.json`, holds counsel's confirmation of one of its files, naming that file's SHA-256, and the file sits at that template's own path in `playbooks/`, the path the launch gate compares with the text it renders. A name the reviewer gives is not a confirmation. The registry records none today, so no legal item can be approved yet, as the launch gate already holds.
 - A venture fills in the variables, such as the business name, the contact, the refund window and the renewal terms. It never rewrites the text.
 - An offer that needs different words opens a case. The case produces a new version or a new template, never a one-off edit.
 - When a law changes, the cases that cite it reopen, as the [monitoring rules](11-legal-compliance.md#monitoring) say. The template's owner then publishes a corrected version, and every venture on an older version gets its update task.
