@@ -252,6 +252,11 @@ test("G-18: the database takes an owner's row only as the document signed, at it
 	const future = doc({ value: 3, signed_at: new Date(Date.now() + 3_600_000).toISOString() });
 	assert.equal(await sqlState(insertLimit(ownerRow(future))), "23514", "a document from the future");
 	assert.deepEqual(await own.setByOwner(future), { ok: false, reason: "invalid_limit" });
+	// Probe P3: a signed_at that is not the instant to the millisecond, as toISOString writes it, is refused by name,
+	// not thrown by the database's set_at check.
+	const later = new Date(NOW + ++clock * 1000).toISOString();
+	for (const signed_at of [later.replace("Z", "123Z"), later.replace("Z", "+00:00")])
+		assert.deepEqual(await own.setByOwner(doc({ value: 5, signed_at })), { ok: false, reason: "invalid_limit" }, signed_at);
 	assert.deepEqual([await count(), (await inForce(e.entity)).downside_limit_cents.value], [2, 20_000]);
 	// Within five minutes of the clock is skew, not the future.
 	ok(await own.setByOwner(doc({ value: 4, signed_at: new Date(Date.now() + 240_000).toISOString() })));
@@ -312,7 +317,7 @@ const setState = async (biz: BusinessId, state: string) => {
 	await s.admin.query("alter table business enable trigger venture_state_rules");
 };
 const tranche = (biz: BusinessId, cents: number) => s.admin.query("insert into ceiling (id, business, kind, limit_cents) values ($1, $2, 'tranche', $3)", [newId("ceiling"), biz, cents]);
-const propose = (biz: BusinessId, by = roles.ceo as RoleId, e: World = w) => v.ownerCapital({ entity: e.entity, business: biz, by, use, at: new Date().toISOString() });
+const propose = (biz: BusinessId, by = roles.ceo as RoleId, e: World = w) => v.ownerCapital({ entity: e.entity, business: biz, by, use });
 const reasons = async (biz: BusinessId, e: World = w) => {
 	const r = await propose(biz, roles.ceo as RoleId, e);
 	return "reasons" in r ? r.reasons : r.ok ? [] : [r.reason];
@@ -399,6 +404,9 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	assert.equal(await sqlState(row({ commitment_cents: 9_999 })), "23514", "an ask that is not the option's");
 	assert.equal(await sqlState(row({ portfolio_committed_cents: committed + 1 })), "23514", "committed capital that is not the ceilings'");
 	assert.equal(await sqlState(row({ concentration: "single_venture" })), "23514", "single_venture while another venture holds capital");
+	// Probe P5: a proposal dated past the database's clock plus five minutes of skew is refused.
+	assert.equal(await sqlState(row({ proposed_at: "2099-01-01T00:00:00Z" })), "23514", "a proposal from the future");
+	assert.equal(await sqlState(row({ proposed_at: new Date(Date.now() + 600_000).toISOString() })), "23514", "a proposal ten minutes ahead");
 	// Each limit it records is the one in force, by effectiveLimits' rule, with its source. With nothing set, that is the
 	// default: a setter that set nothing is refused, and so is a default the policy does not hold (the next test).
 	assert.equal(await sqlState(row({ downside_source: "ceo" })), "23514", "a downside source that set nothing");

@@ -116,6 +116,10 @@ begin
 	if not exists (select from role where id = new.proposed_by and name = 'ceo' and business is null) then
 		raise exception 'owner-capital proposal: only the CEO proposes (G-18)' using errcode = '42501';
 	end if;
+	-- The proposal's time drives its 60-day condition, so it is control's clock, at most five minutes of skew past now.
+	if new.proposed_at > now() + interval '5 minutes' then
+		raise exception 'owner-capital proposal %: proposed after now plus five minutes of skew (G-18)', new.business using errcode = '23514';
+	end if;
 	if not exists (select from business where id = new.business and entity = new.entity and not research and state = 'operating') then
 		raise exception 'owner-capital proposal %: only an operating venture takes more owner cash (G-18)', new.business using errcode = '23514';
 	end if;

@@ -52,8 +52,10 @@ const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
 const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'ambiguous')";
 
 // ownerKey: the owner's public key, which G-18's limits in force are verified under. ownerCapital needs it.
-export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources>; ownerKey?: KeyObject }) {
+// now: control's clock, which dates a G-18 proposal; the system clock unless given.
+export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources>; ownerKey?: KeyObject; now?: () => Instant }) {
 	const { pool, policy } = cfg;
+	const now = cfg.now ?? (() => new Date().toISOString() as Instant);
 	const sources: VentureSources = { ...RECORDS, ...cfg.sources };
 
 	async function tx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T | Refusal> {
@@ -285,17 +287,19 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	// from its latest capital memo option, the committed capital from the tranche ceilings, and the limits in force from
 	// their settings. A proposal that passes is recorded, with what it was compared with, and its event. A limit whose
 	// owner's latest row no longer verifies refuses as owner_resign_required, naming its field: the database still
-	// counts that row, so no proposal passes until the owner signs again.
-	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"]; at: string }): Promise<
+	// counts that row, so no proposal passes until the owner signs again. The proposal is dated by control's clock, not
+	// the caller's, since its time decides the 60-day condition.
+	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"] }): Promise<
 		{ ok: true; proposal: number; comparison: Comparison; limits: Record<LimitField, Limit> } | { ok: false; reasons: CapitalRefusal[] } | { ok: false; reason: "owner_resign_required"; fields: LimitField[] } | Refusal
 	> {
 		return tx(async (c) => {
 			await c.query("select lock_chain_heads()");
+			const at = now();
 			// More owner cash is a tranche release, which only an operating venture takes (docs/spec/03-domain-model.md).
 			if ((await venture(c, x.entity, x.business)) !== "operating") throw new Refused("not_current");
 			if (!(await c.query("select from role where id = $1 and name = 'ceo' and business is null", [x.by])).rowCount) throw new Refused("not_permitted");
 			const scope = { entity: x.entity, business: x.business };
-			const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at <= $2", [x.business, x.at])).rows[0].at;
+			const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at <= $2", [x.business, at])).rows[0].at;
 			const option = await capitalOption(c, x.entity, x.business);
 			const committed = (
 				await c.query(
@@ -313,8 +317,8 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 				{
 					paying_customers: await sources.payingCustomers(c, x.business),
 					first_order_at: first ? iso(first) : null,
-					orders: (await readMetric(c, "venture.orders", scope, "-infinity", x.at)).value,
-					contribution_cents: (await readMetric(c, "venture.contribution", scope, "-infinity", x.at)).value,
+					orders: (await readMetric(c, "venture.orders", scope, "-infinity", at)).value,
+					contribution_cents: (await readMetric(c, "venture.contribution", scope, "-infinity", at)).value,
 					open_suspense: await openSuspense(c, x.entity),
 					open_issues: await count(c, "select count(*) as n from compliance_case where business = $1 and state <> 'decided'", [x.business]),
 					use: x.use,
@@ -323,7 +327,7 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 				},
 				policy.owner_capital,
 				{ downside_limit_cents: d.value, concentration_limit_bps: k.value },
-				x.at,
+				at,
 			);
 			if (!decision.ok || !option || !x.use) return decision as { ok: false; reasons: CapitalRefusal[] };
 			const proposal = Number(
@@ -332,7 +336,7 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 						`insert into owner_capital_proposal (entity, business, forecast, commitment_cents, loss_cents, venture_committed_cents, portfolio_committed_cents, concentration,
 							downside_limit_cents, downside_source, concentration_limit_bps, concentration_source, purpose, stop_condition, proposed_by, proposed_at)
 						values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning id`,
-						[x.entity, x.business, option.forecast, option.commitment_cents, decision.comparison.loss_cents, committed.venture, committed.portfolio, decision.comparison.concentration, d.value, d.source, k.value, k.source, x.use.purpose, x.use.stop_condition, x.by, x.at],
+						[x.entity, x.business, option.forecast, option.commitment_cents, decision.comparison.loss_cents, committed.venture, committed.portfolio, decision.comparison.concentration, d.value, d.source, k.value, k.source, x.use.purpose, x.use.stop_condition, x.by, at],
 					)
 				).rows[0].id,
 			);

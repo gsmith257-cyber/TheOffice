@@ -125,8 +125,10 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 			if (b.entity !== entity) return refuse("wrong_entity");
 			if ((await titleOf(c, b.owner)) !== "owner") return refuse("owner_signature_required");
 			const change = parseChange(b as Change);
+			// signed_at is the instant to the millisecond as toISOString writes it, so the row's set_at is exactly the time
+			// signed, which the database checks against the document.
 			const at = typeof b.signed_at === "string" ? Date.parse(b.signed_at) : Number.NaN;
-			if (Number.isNaN(at) || at > Date.now() + SKEW_MS) return refuse("invalid_limit");
+			if (Number.isNaN(at) || iso(at) !== b.signed_at || at > Date.now() + SKEW_MS) return refuse("invalid_limit");
 			const prior = (await c.query("select id from owner_capital_limit where entity = $1 and document = $2", [entity, signed])).rows[0];
 			if (prior) return Number(prior.id);
 			const latest = (await c.query("select max(set_at) as at from owner_capital_limit where entity = $1 and field = $2 and title = 'owner'", [entity, change.field])).rows[0].at;

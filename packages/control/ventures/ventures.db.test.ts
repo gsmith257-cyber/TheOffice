@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type ActionRequestId, type BusinessId, newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
 import type { VenturePolicy } from "../../core/ventures/triggers.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
@@ -421,16 +422,18 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	const con = await connector(biz);
 	for (let i = 0; i < 30; i++) await sale(con, biz, ago(59 - i));
 	const use = { purpose: "a second acquisition channel", stop_condition: "stop at a $200 loss" };
-	const at59 = await v.ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use, at: ago(0) });
+	// The proposal is dated by control's clock: today, and a day later.
+	const propose = (days: number, sources: Partial<VentureSources> = clean) =>
+		ventures({ pool: s.control, policy, sources, ownerKey, now: () => ago(days) as Instant }).ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use });
+	const at59 = await propose(0);
 	assert.equal(at59.ok, false);
 	assert.ok((at59 as { reasons: string[] }).reasons.includes("too_soon"));
-	const at60 = await v.ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use, at: ago(-1) });
+	const at60 = await propose(-1);
 	assert.ok(!(at60 as { reasons: string[] }).reasons.includes("too_soon"));
 	// Without a record of unrelated paying customers, the proposal is refused.
-	const bare = ventures({ pool: s.control, policy, ownerKey });
-	assert.ok(((await bare.ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("record_missing"));
+	assert.ok(((await propose(-1, {})) as { reasons: string[] }).reasons.includes("record_missing"));
 	// A compliance case not yet decided is an open issue, referred or not.
-	const issue = async () => ((await v.ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("open_issue");
+	const issue = async () => ((await propose(-1)) as { reasons: string[] }).reasons.includes("open_issue");
 	assert.equal(await issue(), false);
 	const kase = newId("compliance_case");
 	await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, 'referred')", [kase, biz]);
