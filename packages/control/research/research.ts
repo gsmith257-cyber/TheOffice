@@ -158,10 +158,13 @@ export async function costRecord(c: Db | pg.Pool, idea: Pick<IdeaRow, "id" | "st
 
 // Screen's exit. A memo idea with a "no" operability line or a failed launch-constraint check never reaches Screen: the
 // import archives it. A card idea needs its latest evidence pack to pass the launch constraints in no excluded
-// category, with every operability line yes, at a launch cost within the constraints (G-84). Its pattern cards are
-// `move`'s check.
+// category, with every operability line yes, at a launch cost within the constraints (G-84). A memo states no stack, so
+// its test's spend ceiling is the lower bound checked. Its pattern cards are `move`'s check.
 async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
-	if (idea.card_key === null) return screened(idea.facts, policy, idea.owner_minutes_override);
+	if (idea.card_key === null) {
+		screened(idea.facts, policy, idea.owner_minutes_override);
+		return withinBudget(c, idea.id, idea.facts.test.spend_ceiling_cents, idea.id);
+	}
 	const latest = await latestPack(c, idea.id);
 	if (!latest) throw new Refusal("no_evidence_pack", idea.id);
 	const { pack } = latest;
@@ -451,6 +454,8 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 		if (rates.false_fail_bps > policy.experiments.max_false_fail_bps) throw new Refusal("false_fail_above_limit", String(rates.false_fail_bps));
 		if (rates.false_pass_bps > policy.experiments.max_false_pass_bps) throw new Refusal("false_pass_above_limit", String(rates.false_pass_bps));
 		await room(c, ctx.entity, "test", policy);
+		// G-84: the test's spend ceiling within what the constraints allow now, or the CEO's override of its model record.
+		await withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);
 		if (idea.stage === "simulate") await move(c, ctx, policy, idea, "test", null);
 		const business = await researchBusiness(c, ctx);
 		await c.query(

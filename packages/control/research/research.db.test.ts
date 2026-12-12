@@ -15,7 +15,7 @@ import { designOf, type Memo } from "./memo.ts";
 import { percent, POWER } from "./power.ts";
 import { type Ctx, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
 import { fileModelRecord } from "./team.ts";
-import { digestModel, simulated, type Team, team } from "./team-fixture.ts";
+import { afford, digestModel, simulated, type Team, team } from "./team-fixture.ts";
 
 const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 // The launch policy with other error-rate limits.
@@ -73,6 +73,7 @@ const crews = new Map<string, Team>();
 // Import a memo under a new path and move it to Model.
 async function inModel(markdown = DIGEST, by = lead): Promise<IdeaId> {
 	const { idea } = ok(await importMemo(s.control, by, operating, { source: `research/idea-${++n}.md`, markdown, at: T0 }));
+	await afford(s, crews.get(by.entity)!, idea, T0);
 	ok(await moveIdea(s.control, by, operating, { idea, to: "model" }));
 	return idea;
 }
@@ -381,6 +382,7 @@ test("V10: an idea that needs exactly the owner's monthly minutes moves to Model
 	const { lead: l } = await company();
 	const limit = operating.loop.owner_minutes_per_idea_per_month;
 	const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: variant((m) => (m.owner_minutes_per_month = limit)), at: T0 }));
+	await afford(s, crews.get(l.entity)!, idea, T0);
 	ok(await moveIdea(s.control, l, operating, { idea, to: "model" }));
 });
 
@@ -466,6 +468,7 @@ test("the Test limit counts experiments, not ideas, on every registration", asyn
 test("Unit: research cannot edit an archived forecast", async () => {
 	const source = "research/archived.md";
 	const memo = ok(await importMemo(s.control, lead, operating, { source, markdown: DIGEST, at: T0 }));
+	await afford(s, crews.get(w.entity)!, memo.idea, T0);
 	ok(await moveIdea(s.control, lead, operating, { idea: memo.idea, to: "model" }));
 	assert.equal(await simulated(s, crews.get(w.entity)!, memo.idea, T0, { lead }), true);
 	const r = registration(memo.idea);
@@ -549,6 +552,7 @@ test("stage guards: the operability test, the owner's minutes, work-in-progress 
 	assert.deepEqual(await moveIdea(s.control, lead, operating, { idea: slow.idea, to: "model" }), { ok: false, reason: "owner_minutes_over_limit", field: "owner_minutes_per_month" });
 	const fresh = ok(await importMemo(s.control, lead, operating, { source: "research/fresh.md", markdown: DIGEST, at: T0 }));
 	assert.deepEqual(await moveIdea(s.control, gm, operating, { idea: fresh.idea, to: "model" }), { ok: false, reason: "not_permitted", field: gm.role });
+	await afford(s, crews.get(w.entity)!, fresh.idea, T0);
 	const full = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, model: await count("idea where entity = $1 and stage = 'model'", [w.entity]) } } };
 	assert.deepEqual(await moveIdea(s.control, lead, full, { idea: fresh.idea, to: "model" }), { ok: false, reason: "stage_full", field: "model" });
 	const screenFull = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, screen: await count("idea where entity = $1 and stage = 'screen'", [w.entity]) } } };
@@ -605,6 +609,7 @@ test("memo text jsonb would refuse is refused by the importer, not thrown by Pos
 test("an archive needs a reason, and a blank or non-text reason is refused as invalid_field, not thrown", async () => {
 	const { lead: l } = await company();
 	const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }));
+	await afford(s, crews.get(l.entity)!, idea, T0);
 	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived" }), { ok: false, reason: "reason_required", field: "reason" });
 	// A null reason, as JSON gives for one left out, is no reason.
 	assert.deepEqual(await moveIdea(s.control, l, operating, { idea, to: "archived", reason: null } as never), { ok: false, reason: "reason_required", field: "reason" });

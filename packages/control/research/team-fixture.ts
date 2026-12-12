@@ -129,21 +129,29 @@ export async function fail(s: Scratch, run: SimulationRunId, failure = "crashed"
 	await s.admin.query("update simulation_run set state = 'failed', failure = $2, finished_at = now() where id = $1", [run, failure]);
 }
 
-// Take an idea in Model through Simulate: a model record whose test has the fields given, a base run and its rerun with
-// the result given, and the report. Returns whether the report passed.
-export async function simulated(s: Scratch, t: Team, idea: IdeaId, at: Instant, x: { test?: object; result?: object; replaces?: string; lead?: Ctx } = {}): Promise<boolean> {
+// Take an idea in Model through Simulate: a model record whose test and stack have the values given, a base run and its
+// rerun with the result given, and the report. Returns whether the report passed. The CEO overrides the record's launch
+// cost unless `afford` is false.
+export async function simulated(
+	s: Scratch,
+	t: Team,
+	idea: IdeaId,
+	at: Instant,
+	x: { test?: object; stack_cents?: number; afford?: boolean; result?: object; replaces?: string; lead?: Ctx } = {},
+): Promise<boolean> {
 	const model = ok(
 		await fileModelRecord(
 			s.control,
 			t.quant,
 			digestModel(idea, (m) => {
 				Object.assign(m.test, x.test);
+				if (x.stack_cents !== undefined) m.launch_cost.stack_cents = x.stack_cents;
 				if (x.replaces) m.replaces = x.replaces;
 			}),
 			at,
 		),
 	);
-	await afford(s, t, idea, at);
+	if (x.afford !== false) await afford(s, t, idea, at);
 	ok(await moveIdea(s.control, x.lead ?? t.lead, operating, { idea, to: "simulate" }));
 	const base = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "base" }, at)).run;
 	const rerun = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "rerun", of: base }, at)).run;

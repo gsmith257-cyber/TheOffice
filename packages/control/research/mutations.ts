@@ -390,6 +390,8 @@ const all: Mutation[] = [
 		to: "\"select max((payload ->> 'up_to_cents')::bigint) as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 and payload ->> 'record' = $3\"",
 	},
 	{ name: "G-84 S3 an override for another record of the idea counts", file: CN, from: "and payload ->> 'record' = $3 order", to: "and $3::text <> '' order" },
+	{ name: "G-84 S4 a memo idea's test spend is not checked at Screen", file: R, from: "\t\treturn withinBudget(c, idea.id, idea.facts.test.spend_ceiling_cents, idea.id);\n", to: "\t\treturn;\n" },
+	{ name: "G-84 S5 a registration is not re-checked", file: R, from: "\t\tawait withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);\n", to: "" },
 	{ name: "G-84 S3 an override names a record that is not the idea's current one", file: T, from: '\t\tif (r.record !== record) throw new Refusal("invalid_field", "record");\n', to: "" },
 	{
 		name: "G-84 V14 the Research lead may override",

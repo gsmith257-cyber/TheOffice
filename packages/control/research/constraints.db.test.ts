@@ -15,8 +15,8 @@ import { taskControl } from "../tasks/tasks.ts";
 import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { type Constraints, type ConstraintsPolicy, OPERATING, render, researchConstraints, researchSection, SHARE_BPS } from "./constraints.ts";
 import { OPERABILITY } from "./memo.ts";
-import { moveIdea } from "./research.ts";
-import { digestModel, ok, operating, type Team, team } from "./team-fixture.ts";
+import { moveIdea, registerExperiment } from "./research.ts";
+import { digestModel, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, fileModelRecord, overrideBudget } from "./team.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
@@ -286,6 +286,50 @@ test("G-84 Unit: an override counts only for the stage and record it was argued 
 	ok(await into());
 	const payloads = (await s.admin.query("select payload from event where entity = $1 and type = 'idea.budget_overridden' order by seq", [w.entity])).rows.map((r) => [r.payload.stage, r.payload.record]);
 	assert.deepEqual(payloads, [["screen", first], ["screen", pack], ["model", model], ["model", model], ["model", model]]);
+});
+
+test("G-84 Unit: a memo idea leaves Screen only with its test's spend ceiling, a lower bound of its launch cost, within the constraints", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	const room = env.research! + env.pilot!;
+	const memo = (spend: number) => idea(w, "screen", { owner_minutes_per_month: 10, test: { spend_ceiling_cents: spend } });
+	const exact = await memo(room);
+	ok(await moveIdea(s.control, t.lead, operating, { idea: exact, to: "model" }));
+	const over = await memo(room + 1);
+	const out = () => moveIdea(s.control, t.lead, operating, { idea: over, to: "model" });
+	assert.deepEqual(await out(), refusal("over_budget", "launch_cost"));
+	// A memo never changes, so the record the CEO argues against is the memo idea itself.
+	ok(await overrideBudget(s.control, t.ceo, { idea: over, record: over, up_to_cents: room + 1, reason: "the memo's test is most of the launch" }, T0));
+	ok(await out());
+});
+
+test("G-84 Unit: a registration into Test re-checks its spend ceiling, so two ideas that each fit cannot both register", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	const room = env.research! + env.pilot!;
+	// The digest's 28,000 test with no stack fits the room once, not twice.
+	assert.ok(room >= 28_000 && room < 56_000, `room ${room}`);
+	const modeled = async () => {
+		const i = await screened(t, { first_test_cents: 1_000, stack_cents: 0 });
+		ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+		return i;
+	};
+	const [a, b, c] = [await modeled(), await modeled(), await modeled()];
+	// a and b each leave Model against the same fundable figure with no override; the CEO argues for c's record at Model.
+	assert.equal(await simulated(s, t, a, T0, { stack_cents: 0, afford: false }), true);
+	assert.equal(await simulated(s, t, b, T0, { stack_cents: 0, afford: false }), true);
+	assert.equal(await simulated(s, t, c, T0, { stack_cents: 0 }), true);
+	const register = (i: IdeaId) => registerExperiment(s.control, t.lead, operating, { experiment: newId("experiment"), idea: i }, T0);
+	ok(await register(a));
+	// a's loss cap is now promised room, so b's test no longer fits, and b stays in Simulate.
+	assert.equal(value((await read(w.entity, T0)).fundable_cents), room - 28_000);
+	assert.deepEqual(await register(b), refusal("over_budget", "launch_cost"));
+	assert.equal((await s.admin.query("select stage from idea where id = $1", [b])).rows[0].stage, "simulate");
+	ok(await register(c));
 });
 
 test("G-84 briefing: a research run's briefing carries the constraints in its fixed part at any cap; a non-research briefing is unchanged", async () => {
