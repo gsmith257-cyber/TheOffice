@@ -6,7 +6,7 @@ import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
-import type { Limit, LimitField, Limits } from "../core/ventures/capital.ts";
+import { type Limit, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
 import type { LimitChange } from "../control/ventures/limits.ts";
 import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, StandingRow, StopRow } from "./read.ts";
 
@@ -126,13 +126,14 @@ ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><t
 <p class="meta" data-load-ms="${ms}">Loaded in ${ms} ms.</p>`;
 }
 
-export function batchPage(items: BatchItem[], csrf: string): Html {
+// `limits` is G-18's panel, below the items, when the console serves the owner-capital limits.
+export function batchPage(items: BatchItem[], csrf: string, limits: Html | null = null): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
 	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
 <p class="meta">Owner minutes: open an item to start its clock. It counts only while the item is open, this tab is in view, and you have clicked, typed, scrolled or moved the pointer in the last minute. Done records the minutes counted, rounded up, at least one.</p>
 ${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
 <dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div><div><dt>Where</dt><dd>${x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
-<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
+<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
 }
 
 // G-18's owner-capital limits on the weekly batch: each limit in force and who set it, the owner's form to set or clear
@@ -158,7 +159,7 @@ export function limitsPanel(limits: Limits, changes: readonly LimitChange[], csr
 <form method="post" action="/batch/limits/draft" class="grid">${csrfField(csrf)}
 <label>Limit<select name="field"><option value="downside_limit_cents">Downside, dollars</option><option value="concentration_limit_bps">Concentration, percent</option></select></label>
 <label>New value<input name="value" inputmode="decimal" placeholder="empty clears your override"></label>
-<label class="wide">Reason<input name="reason" required maxlength="500" placeholder="why this limit, for the record"></label>
+<label class="wide">Reason<input name="reason" required maxlength="${LIMIT_REASON_MAX}" placeholder="why this limit, for the record"></label>
 <div class="wide"><button class="primary">Review and sign</button></div></form></section>
 <section class="panel" aria-labelledby="ceo-limits"><h2 id="ceo-limits">Limit changes by the CEO ${ceo.length ? h`<span class="pill">${ceo.length}</span>` : ""}</h2>
 ${ceo.length ? h`<div class="table-wrap"><table class="limits"><thead><tr><th scope="col">When</th><th scope="col">Limit</th><th scope="col">Value</th><th scope="col">Reason</th></tr></thead><tbody>${ceo.map(change)}</tbody></table></div>` : h`<p class="empty">The CEO has changed no limit. Each change the CEO makes lands here, newest first.</p>`}</section>`;

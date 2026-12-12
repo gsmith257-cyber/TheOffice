@@ -167,9 +167,8 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 			// The CEO's change of a G-18 limit is the one record submit takes so far (packages/control/ventures/limits.ts).
 			// limits.setByCeo checks the run's role, and refuses the owner, who signs a change in the console instead.
 			case "submit": {
-				const r = i.record;
-				if (typeof r !== "object" || r === null || Array.isArray(r) || (r as { kind?: unknown }).kind !== "owner_capital.limit") return refuse("not_built", "submit has no record of that kind behind it yet");
-				const rec = r as Record<string, unknown>;
+				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
+				if (rec.kind !== "owner_capital.limit") return refuse("not_built", "submit has no record of that kind behind it yet");
 				if (Object.keys(rec).some((k) => !["kind", "field", "value", "reason"].includes(k)) || !("value" in rec)) return refuse("bad_input", "an owner_capital.limit holds kind, field, value (null clears it) and reason");
 				const limits = cfg.limits;
 				if (!limits || limits.entity !== run.entity) return refuse("unavailable", "control serves no owner-capital limits for this entity here");

@@ -15,7 +15,7 @@ import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, Reservat
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
-import { effectiveLimits, isLimitField, type LimitField, validLimit } from "../core/ventures/capital.ts";
+import { effectiveLimits, isLimitField, type LimitField, validLimit, validReason } from "../core/ventures/capital.ts";
 import type { OwnerCapitalLimits } from "../control/ventures/limits.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
 import { after, formatCursor, parseCursor } from "./office/project.ts";
@@ -81,8 +81,6 @@ function same(a: string, b: string): boolean {
 	return x.length === y.length && timingSafeEqual(x, y);
 }
 const dollars = (s: string | null) => (s && /^\d+(\.\d{1,2})?$/.test(s.trim()) ? Math.round(Number(s.trim()) * 100) : NaN);
-// A percent with at most two decimals, as basis points.
-const percent = (s: string) => (/^\d+(\.\d{1,2})?$/.test(s) ? Math.round(Number(s) * 100) : NaN);
 // A draft document from a form, or NOT_JSON.
 const NOT_JSON = Symbol("not JSON");
 const json = (s: string): unknown => {
@@ -186,11 +184,9 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Approvals", inboxPage(rows, session.csrf, Math.round(performance.now() - t0)));
 				}
 				case "/batch": {
-					const items = batchPage(await cfg.reads.batch(at), session.csrf);
-					if (!cfg.capital) return show("Weekly batch", items);
-					const changes = await cfg.reads.limits();
-					const limits = limitsPanel(effectiveLimits(cfg.operating.ventures.owner_capital, changes), changes, session.csrf);
-					return show("Weekly batch", { html: items.html + limits.html });
+					const changes = cfg.capital ? await cfg.reads.limits() : null;
+					const limits = changes && limitsPanel(effectiveLimits(cfg.operating.ventures.owner_capital, changes), changes, session.csrf);
+					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf, limits));
 				}
 				case "/loop":
 					return show("Operating loop", loopPage(await cfg.reads.loop()));
@@ -360,13 +356,14 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			}
 			case "/batch/limits/draft": {
 				// The owner's change of a G-18 limit: dollars for the downside, a percent for the concentration, and an empty
-				// value to clear the owner's override. The passkey signs exactly the document shown.
+				// value to clear the owner's override. Both carry two decimals, so `dollars` reads cents and basis points
+				// alike. The passkey signs exactly the document shown.
 				const field = f.get("field");
 				const raw = (f.get("value") ?? "").trim();
 				const reason = (f.get("reason") ?? "").trim();
 				if (!cfg.capital || !isLimitField(field)) return back("/batch", { ok: false, reason: "invalid_limit" }, "");
-				const value = raw === "" ? null : field === "downside_limit_cents" ? dollars(raw) : percent(raw);
-				if ((value !== null && !validLimit(field, value)) || !reason || reason.length > 500) return back("/batch", { ok: false, reason: "invalid_limit" }, "");
+				const value = raw === "" ? null : dollars(raw);
+				if ((value !== null && !validLimit(field, value)) || !validReason(reason)) return back("/batch", { ok: false, reason: "invalid_limit" }, "");
 				const body = canonical({ entity: cfg.entity, field, owner: cfg.owner, reason, signed_at: at, value });
 				return show("Sign a limit change", signPanel("/batch/limits/sign", body, session.csrf, "the limit change", await signer()));
 			}

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { checkLifecycle } from "../lifecycle/lifecycle.ts";
-import { type CapitalFacts, effectiveLimits, type LimitField, type LimitSetter, type LimitSetting, mayProposeOwnerCapital, validLimit } from "./capital.ts";
+import { type CapitalFacts, effectiveLimits, type LimitField, type LimitSetter, type LimitSetting, mayProposeOwnerCapital, validLimit, validReason } from "./capital.ts";
 import { type CloseRecords, closeProblems } from "./close.ts";
 import { decide, ventureLifecycle } from "./lifecycle.ts";
 import type { VenturePolicy } from "./triggers.ts";
@@ -155,12 +155,13 @@ test("G-18: each limit in force is the owner's latest value, else the CEO's, els
 	assert.deepEqual(effectiveLimits(defaults, [set(C, "owner", 5_000, 1), set(C, "owner", null, 2)])[C], { value: 6_000, source: "default", at: null });
 });
 
-test("G-18: a limit is whole cents from zero, or basis points from 0 to 10,000", () => {
+test("G-18: a limit is whole cents from zero, or basis points from 0 to 10,000, and its change gives a reason of 1 to 500 characters", () => {
 	assert.deepEqual(
 		[0, 1, 50_000, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", null].map((v) => validLimit("downside_limit_cents", v)),
 		[true, true, true, false, false, false, false, false],
 	);
 	assert.deepEqual([0, 10_000, 10_001, -1].map((v) => validLimit("concentration_limit_bps", v)), [true, true, false, false]);
+	assert.deepEqual(["x", "x".repeat(500), "", "  ", "x".repeat(501), 5, null].map(validReason), [true, true, false, false, false, false, false]);
 });
 
 test("G-42: the golden vectors in spec/ventures pass and match vectors.json", () => {

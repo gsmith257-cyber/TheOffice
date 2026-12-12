@@ -8,7 +8,7 @@ import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
-import { effectiveLimits, isLimitField, type LimitField, type Limits, type LimitSetter, type LimitSetting, validLimit } from "../../core/ventures/capital.ts";
+import { effectiveLimits, isLimitField, type LimitField, type Limits, type LimitSetter, type LimitSetting, validLimit, validReason } from "../../core/ventures/capital.ts";
 import type { OwnerSession } from "../authority/authority.ts";
 
 // What the owner signs, as the console builds it: the canonical JSON of these keys plus the signature.
@@ -18,7 +18,6 @@ export type LimitResult = { ok: true; value: number } | { ok: false; reason: Lim
 // One change, oldest first, as the console lists the CEO's.
 export type LimitChange = LimitSetting & { id: number; reason: string };
 
-const REASON_MAX = 500;
 const iso = (d: Date | string) => new Date(d).toISOString();
 
 class Refused extends Error {
@@ -45,8 +44,7 @@ export async function limitsInForce(c: pg.ClientBase, entity: LegalEntityId, def
 type Change = { field: unknown; value: unknown; reason: unknown };
 // A change's field, value or null to clear, and reason, checked.
 function parseChange(x: Change): { field: LimitField; value: number | null; reason: string } {
-	if (!isLimitField(x.field) || (x.value !== null && !validLimit(x.field, x.value))) return refuse("invalid_limit");
-	if (typeof x.reason !== "string" || !x.reason.trim() || x.reason.length > REASON_MAX) return refuse("invalid_limit");
+	if (!isLimitField(x.field) || (x.value !== null && !validLimit(x.field, x.value)) || !validReason(x.reason)) return refuse("invalid_limit");
 	return { field: x.field, value: x.value, reason: x.reason };
 }
 

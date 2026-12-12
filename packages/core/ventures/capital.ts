@@ -16,6 +16,9 @@ export type Limits = Record<LimitField, Limit>;
 export const isLimitField = (v: unknown): v is LimitField => LIMIT_FIELDS.includes(v as LimitField);
 // Whole cents from zero, or basis points from 0 to 10,000.
 export const validLimit = (field: LimitField, v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0 && (field !== "concentration_limit_bps" || (v as number) <= 10_000);
+// Every change gives its reason, of 1 to 500 characters.
+export const LIMIT_REASON_MAX = 500;
+export const validReason = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && v.length <= LIMIT_REASON_MAX;
 
 // Each limit in force: the owner's latest value, else the CEO's latest value, else the policy's default. A setter's
 // latest row decides for that setter alone, so the owner clearing an override lets the CEO's value or the default apply.
