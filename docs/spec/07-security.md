@@ -37,7 +37,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
 | `task_report` | `control`, when the `report` tool attaches an artifact or a result to a task | nobody |
 | `task_type_state` | `control`, when a task type first runs in a business, or in an entity outside any business | `control`, only `level`, `level_runs`, `level_accepted`, `incident`, `runs`, `accepted`, `usage_bps` and `changed_at`, as it judges each run and moves the task type on the [ladder](14-operating-loop.md#the-automation-ladder) |
-| `task_acceptance` | `control`, when it judges a run's result, or records a person's acceptance of a task | nobody |
+| `task_acceptance` | `control`, when it judges a run's result, or records a person's acceptance of a task. Migration 0039's triggers refuse an accepted row for a `reusable_kind` type without a valid library search record (`task_acceptance_reuse`, G-81), and for a `gm.library_update` task until the venture's newest instance is at its version (`task_acceptance_library_update`, G-83) | nobody |
 | `adhoc_work` | `control`, when it opens an `adhoc` task | nobody |
 | `backfill_run` | `executor`, when the feed cycle's processor backfill finishes | nobody |
 | `action_request` | `control`, when an agent submits a request through its tools | `control`, only `state`, through the action request lifecycle. The digest and the action never change. |
