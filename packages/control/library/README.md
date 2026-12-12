@@ -11,6 +11,8 @@ The company library on Postgres (build plan PR-13a, [the company library](../../
 | `record` | a venture's instance of an approved version. A legal template's variables are exactly the template's. |
 | `updates` | opens one `gm.library_update` task per venture behind the newest version, due in `library.legal_update_days` or `library.update_days`, or at once and P1 for a withdrawn version. A newer target cancels the open task of the same instance and urgency as `superseded` (`library_update.superseded_by`, `task.cancelled`). Migration 0039's `library_update_problem` refuses to accept the task until the venture's newest instance is at its `to` or newer |
 
+A code version lists its dependencies (`dependencies`, may be empty); `submit` refuses one whose license is outside `provisioning.open_source_allowed` unless it names a decided terms case (`dependency_license_not_allowed`). Open: 19's "the publisher shows the reviewer the three nearest existing items" is not built.
+
 A card is frontmatter whose every value is JSON. When the brain refuses a card, `submit`, `approve` and `withdraw` answer `card_refused` with the brain's reason after the row commits, and `cards` rewrites every card and lists the ones still refused.
 
 `reuseProblem` is G-81 for `control/tasks`: a result of a `reusable_kind` type is judged `library` without its `library.search` report. `withdrawnLegal` gives the launch gate its `library_withdrawn` blockers. Each change rewrites the item's `ITEM.md` in the brain when a brain is configured.

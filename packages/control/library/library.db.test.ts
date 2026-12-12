@@ -60,6 +60,7 @@ function onPostgres() {
 	const submission = async (w: World, i: Item, slug: string) => ({
 		role: w.role(i.author), kind: i.kind, slug, business: scopeOf(w, i), version: i.version, title: `${i.id} ${i.version}`, description: `The fixture item ${i.id}.`,
 		owner_role: i.owner_role ? w.role(i.owner_role) : ("" as const), license: i.license, terms_case: await caseOf(w, i.terms_case), files: i.files, provenance: { task: null, from: [] }, at: AT,
+		...(i.kind === "code" ? { dependencies: [] } : {}),
 	});
 	// One item version through control: submitted, approved when the model's status says so, withdrawn when it says so.
 	async function publish(w: World, i: Item, slug: string, then?: (item: string) => Promise<void>): Promise<{ problems: { code: string }[]; item?: string }> {
@@ -319,7 +320,7 @@ test("G-83: a newer approved version supersedes the open update task for the sam
 	assert.equal((await open("open")).rows.length, 2);
 });
 
-const codeOf1 = (w: World, slug: string) => (v: string) => ({ role: w.role("developer@biz_a"), kind: "code", slug, business: null, version: v, title: `Starter ${v}`, description: "A starter.", owner_role: w.role("platform-lead"), license: "MIT", files: [{ path: `gitlab:library/${slug}@v${v}`, sha256: sha256(`${slug}@${v}`) }], provenance: { task: null, from: [] }, at: AT });
+const codeOf1 = (w: World, slug: string) => (v: string) => ({ role: w.role("developer@biz_a"), kind: "code", slug, business: null, version: v, title: `Starter ${v}`, description: "A starter.", owner_role: w.role("platform-lead"), license: "MIT", files: [{ path: `gitlab:library/${slug}@v${v}`, sha256: sha256(`${slug}@${v}`) }], provenance: { task: null, from: [] }, dependencies: [], at: AT });
 
 test("G-82: a draft older than the item's newest approved version is never approved, in control or the database (PROBE-1)", async () => {
 	const w = await world(s, types.dir);
@@ -331,6 +332,24 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	await assert.rejects(s.control.query("update library_version set status = 'approved', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("platform-lead")]), /older_than_approved/);
 	const hits = okOf(await w.lib.search({ role: w.role("developer@biz_b"), kind: "code", query: "starter" })).hits;
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
+});
+
+test("G-82: a code item lists its dependencies, each under an allowed licence or a decided terms case (S8)", async () => {
+	const w = await world(s, types.dir);
+	const code = (slug: string, dependencies: unknown) => ({ ...codeOf1(w, slug)("1.0.0"), dependencies }) as never;
+	const terms = async (state: string) => {
+		const id = newId("compliance_case");
+		await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, $3)", [id, w.biz.biz_a, state]);
+		return id;
+	};
+	assert.deepEqual(await w.lib.submit(code("a", undefined)), { ok: false, reason: "invalid_item", errors: ["a code item lists its dependencies, each with its name, version and licence"] });
+	assert.deepEqual(await w.lib.submit({ ...legalOf(w, "deps")("1.0.0"), dependencies: [] } as never), { ok: false, reason: "invalid_item", errors: ["only a code item lists dependencies"] });
+	const closed = { name: "closed-lib", version: "2.1.0", license: "LicenseRef-closed" };
+	assert.deepEqual(await w.lib.submit(code("b", [{ name: "left-pad", version: "1.3.0", license: "MIT" }, closed])), { ok: false, reason: "dependency_license_not_allowed", errors: ["closed-lib@2.1.0: LicenseRef-closed"] });
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms("open") }])), { ok: false, reason: "dependency_license_not_allowed", errors: ["closed-lib@2.1.0: LicenseRef-closed"] });
+	okOf(await w.lib.submit(code("d", [{ ...closed, terms_case: await terms("decided") }])));
+	okOf(await w.lib.submit(code("e", [])));
+	await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1 and name = 'e')", [w.entity]), /lists its dependencies/);
 });
 
 test("G-82: a support item is approved by its venture's GM, with Compliance first when it states a policy, and a design item by an active designer (PROBE-8)", async () => {
@@ -451,7 +470,7 @@ test("item cards: a title or license with a control character is refused, every 
 		assert.deepEqual(head.find(([k]) => k === "title"), ["title", title]);
 		assert.deepEqual(new Set(head.map(([k]) => k)).size, head.length);
 		// The database refuses a control character on a direct write.
-		await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', E'A\\nstatus: approved', description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1)", [w.entity]), /library_version_title_check/);
+		await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at, dependencies) select item, '2.0.0', 'draft', E'A\\nstatus: approved', description, owner_role, author, license, files, provenance, now(), dependencies from library_version where item = (select id from library_item where entity = $1)", [w.entity]), /library_version_title_check/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -506,9 +525,9 @@ test("Perf: a library search returns within 500 milliseconds for 1,000 items, an
 		[w.entity],
 	);
 	await s.admin.query(
-		`insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at)
+		`insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at, dependencies)
 		select 'lib_' || lpad(upper(to_hex(n)), 26, '0'), '1.0.0', 'draft', 'Module ' || n, case when n % 10 = 0 then 'A checkout page with a hosted payment form.' else 'A component for pages and forms number ' || n || '.' end,
-			$2, $1, 'MIT', jsonb_build_array(jsonb_build_object('path', 'gitlab:library/module-' || n || '@v1.0.0', 'sha256', encode(sha256(n::text::bytea), 'hex'))), '{}', now()
+			$2, $1, 'MIT', jsonb_build_array(jsonb_build_object('path', 'gitlab:library/module-' || n || '@v1.0.0', 'sha256', encode(sha256(n::text::bytea), 'hex'))), '{}', now(), '[]'
 		from generate_series(1, 1000) n`,
 		[author, reviewer],
 	);
@@ -570,7 +589,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 	await none(aSite, "developer@biz_a", "code", "site starter");
 	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" });
 	const tag = ok(await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit }));
-	const site = ok(await w.lib.submit({ role: w.role("developer@biz_a"), kind: "code", slug: "site-starter", business: null, version: "1.0.0", title: "Site starter", description: "A static site starter with its GitLab CI pipeline.", owner_role: w.role("platform-lead"), license: "company-owned", files: [tag.file], variables: ["business_name"], provenance: { task: aSite, from: [] }, at: AT }));
+	const site = ok(await w.lib.submit({ role: w.role("developer@biz_a"), kind: "code", slug: "site-starter", business: null, version: "1.0.0", title: "Site starter", description: "A static site starter with its GitLab CI pipeline.", owner_role: w.role("platform-lead"), license: "company-owned", files: [tag.file], variables: ["business_name"], provenance: { task: aSite, from: [] }, dependencies: [], at: AT }));
 	ok(await w.lib.approve({ role: w.role("platform-lead"), item: site.item, version: "1.0.0", at: AT }));
 
 	// Venture B: each reusable task searches, reuses the hit it names, is accepted, and records its instance.

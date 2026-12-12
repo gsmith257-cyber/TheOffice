@@ -48,6 +48,9 @@ export type Submission = {
 	provenance: { task: string | null; from: string[] };
 	// Required for a support item: whether it states a policy, which Compliance then approves too.
 	states_policy?: boolean;
+	// Required for a code item, and may be empty: each dependency with its licence, and the decided terms case that
+	// allows a licence outside `provisioning.open_source_allowed`.
+	dependencies?: { name: string; version: string; license: string; terms_case?: string }[];
 	at: Instant;
 };
 // The update task's port: control/tasks' `open`, which joins the caller's transaction.
@@ -178,13 +181,23 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		// The card writes every value as JSON; a control character in a one-line field is refused all the same.
 		if (CONTROL.test(s.title) || CONTROL.test(s.license)) refuse("invalid_item", ["the title and the license hold no control character"]);
 		if ((s.kind === "support") !== (typeof s.states_policy === "boolean")) refuse("invalid_item", ["a support item says whether it states a policy"]);
+		if (s.kind !== "code" && s.dependencies !== undefined) refuse("invalid_item", ["only a code item lists dependencies"]);
+		if (s.kind === "code") {
+			const field = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= 200 && !CONTROL.test(x);
+			if (!Array.isArray(s.dependencies) || !s.dependencies.every((d) => typeof d === "object" && d !== null && field(d.name) && field(d.version) && field(d.license) && (d.terms_case === undefined || typeof d.terms_case === "string")))
+				refuse("invalid_item", ["a code item lists its dependencies, each with its name, version and licence"]);
+			const outside: string[] = [];
+			for (const d of s.dependencies!)
+				if (!cfg.allowed.includes(d.license) && (await pool.query("select state from compliance_case where id = $1", [d.terms_case ?? null])).rows[0]?.state !== "decided") outside.push(`${d.name}@${d.version}: ${d.license}`);
+			if (outside.length) refuse("dependency_license_not_allowed", outside);
+		}
 		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
 		const problems = checkItem(draft, cfg.allowed);
 		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
 		// A license outside the list stands only on a decided terms case.
 		if (s.license !== "company-owned" && !cfg.allowed.includes(s.license) && (await pool.query("select state from compliance_case where id = $1", [s.terms_case])).rows[0]?.state !== "decided") refuse("license_not_allowed", ["the terms case is not decided"]);
 		// Every field the card shows, scanned as the brain will scan the card.
-		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance].map((x) => JSON.stringify(x))].join("\n");
+		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance, s.dependencies ?? []].map((x) => JSON.stringify(x))].join("\n");
 		const found = scan(text);
 		if (found.length) refuse("scan", found);
 		return tx(pool, async (c) => {
@@ -195,9 +208,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			const versions = (await c.query("select version from library_version where item = $1", [item])).rows.map((r) => r.version as string);
 			if (versions.some((v) => compareVersions(v, s.version) >= 0)) refuse("version_not_newer");
 			await c.query(
-				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy)
-				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null],
+				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy, dependencies)
+				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null, s.dependencies ? JSON.stringify(s.dependencies) : null],
 			);
 			await event(c, "library.submitted", s.business, { item, version: s.version, kind: s.kind, slug: s.slug }, s.role);
 			return { item, version: s.version };
