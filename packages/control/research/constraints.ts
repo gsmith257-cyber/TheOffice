@@ -211,7 +211,8 @@ export async function researchSection(pool: pg.Pool, entity: LegalEntityId, at: 
 		const text = render(await researchConstraints(c, entity, policy, at));
 		await c.query("commit");
 		const share = Math.floor((policy.loop.briefing_max_tokens * SHARE_BPS) / 10_000);
-		return tokens(text) <= share ? { ok: true, text } : { ok: false, tokens: tokens(text), share };
+		const size = tokens(text);
+		return size <= share ? { ok: true, text } : { ok: false, tokens: size, share };
 	} catch (e) {
 		await c.query("rollback").catch(() => {});
 		throw e;
