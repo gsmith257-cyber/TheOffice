@@ -187,6 +187,10 @@ test("installCi first lets no one run a pipeline with variables, and stops on a 
 		const old = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "projects.update" ? { ...(got as object), ci_pipeline_variables_minimum_override_role: undefined } : got));
 		assert.match(old.done, /pipeline variables/);
 		assert.deepEqual(old.sent, ["projects.update"]);
+		// The role binds only while restrict_user_defined_variables is on: a GitLab that answers it off gets no template.
+		const loose = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "projects.update" ? { ...(got as object), restrict_user_defined_variables: false } : got));
+		assert.match(loose.done, /restrict_user_defined_variables/);
+		assert.deepEqual(loose.sent, ["projects.update"]);
 	});
 });
 

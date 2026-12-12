@@ -50,9 +50,11 @@ async function setVariable(send: Send, business: BusinessId, key: string, value:
 // finds it missing and its license check fails closed. First, no one may run a pipeline with variables, which would
 // override the license inputs; a GitLab that does not keep that setting (before 17.1) gets no template, so no CI.
 export async function installCi(send: Send, business: BusinessId, allowed: readonly string[], exceptions: readonly string[]): Promise<void> {
-	const set = (await send(calls.pipelineVariables(business))) as { ci_pipeline_variables_minimum_override_role?: unknown };
+	const set = (await send(calls.pipelineVariables(business))) as { ci_pipeline_variables_minimum_override_role?: unknown; restrict_user_defined_variables?: unknown };
 	const role = NO_PIPELINE_VARIABLES.ci_pipeline_variables_minimum_override_role;
 	if (set.ci_pipeline_variables_minimum_override_role !== role) throw new Error(`${projectPath(business)} did not keep ${role} for pipeline variables: GitLab answered ${JSON.stringify(set.ci_pipeline_variables_minimum_override_role)}`);
+	// The role binds only while restrict_user_defined_variables is on (doc/api/projects.md at 17.5).
+	if (set.restrict_user_defined_variables !== true) throw new Error(`${projectPath(business)} did not keep restrict_user_defined_variables on, so its pipeline variables role binds no one: GitLab answered ${JSON.stringify(set.restrict_user_defined_variables)}`);
 	try {
 		await send(ciCalls.install(business, "create"));
 	} catch (e) {
