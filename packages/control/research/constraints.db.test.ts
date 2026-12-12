@@ -174,17 +174,26 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, half), { ok: false, tokens: n, share: (half.loop.briefing_max_tokens * SHARE_BPS) / 10_000 });
 });
 
-// A card idea in Screen with a pack whose launch cost is the one given.
-const screened = async (t: Team, cost: { first_test_cents: number; stack_cents: number }) => {
-	const { idea: i } = ok(await fileIdeaCard(s.control, t.creative, { buyer: `buyers ${newId("idea")}`, problem: "a problem", offer: "an offer", why_now: "now", evidence: ["ev"], lens: "a lens" }, T0));
-	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "screen" }));
+// An evidence pack for the idea whose launch cost is the one given, every operability line yes.
+type Cost = { first_test_cents: number; stack_cents: number };
+const filePack = async (t: Team, i: IdeaId, cost: Cost) => {
 	const p = structuredClone(PACK);
 	p.idea = i;
 	for (const line of OPERABILITY) p.operability[line] = { answer: "yes", evidence: [CLAIM] };
 	p.launch_cost = { ...cost, basis: "fixture" };
 	ok(await fileEvidencePack(s.control, t.market, p, T0));
+};
+// A card idea in Screen with a pack whose launch cost is the one given.
+const screened = async (t: Team, cost: Cost) => {
+	const { idea: i } = ok(await fileIdeaCard(s.control, t.creative, { buyer: `buyers ${newId("idea")}`, problem: "a problem", offer: "an offer", why_now: "now", evidence: ["ev"], lens: "a lens" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "screen" }));
+	await filePack(t, i, cost);
 	return i;
 };
+// The ids of an idea's latest evidence pack and latest model record.
+const packOf = async (i: IdeaId): Promise<string> =>
+	(await s.admin.query("select p.id from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [i])).rows[0].id;
+const modelOf = async (i: IdeaId): Promise<string> => (await s.admin.query("select m.id from model_record m where m.idea = $1 and not exists (select from model_record n where n.replaces = m.id)", [i])).rows[0].id;
 
 test("G-84 Unit: Screen's exit refuses a launch cost above what the constraints allow, unless the CEO argues for it", async () => {
 	const w = await world(s);
@@ -200,11 +209,12 @@ test("G-84 Unit: Screen's exit refuses a launch cost above what the constraints 
 	const out = () => moveIdea(s.control, t.lead, operating, { idea: over, to: "model" });
 	assert.deepEqual(await out(), refusal("over_budget", "launch_cost"));
 	// Only the CEO argues for it, with a reason, and an override short of the cost does not cover it.
-	assert.deepEqual(await overrideBudget(s.control, t.lead, { idea: over, up_to_cents: room + 1, reason: "worth it" }, T0), refusal("not_permitted", t.lead.role));
-	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: over, up_to_cents: room + 1, reason: " " }, T0), refusal("invalid_field", "reason"));
-	ok(await overrideBudget(s.control, t.ceo, { idea: over, up_to_cents: room, reason: "close to the room" }, T0));
+	const record = await packOf(over);
+	assert.deepEqual(await overrideBudget(s.control, t.lead, { idea: over, record, up_to_cents: room + 1, reason: "worth it" }, T0), refusal("not_permitted", t.lead.role));
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: over, record, up_to_cents: room + 1, reason: " " }, T0), refusal("invalid_field", "reason"));
+	ok(await overrideBudget(s.control, t.ceo, { idea: over, record, up_to_cents: room, reason: "close to the room" }, T0));
 	assert.deepEqual(await out(), refusal("over_budget", "launch_cost"));
-	ok(await overrideBudget(s.control, t.ceo, { idea: over, up_to_cents: room + 1, reason: "the stack is shared with the live pilot" }, T0));
+	ok(await overrideBudget(s.control, t.ceo, { idea: over, record, up_to_cents: room + 1, reason: "the stack is shared with the live pilot" }, T0));
 	ok(await out());
 	assert.equal(Number((await s.admin.query("select count(*) from event where entity = $1 and type = 'idea.budget_overridden'", [w.entity])).rows[0].count), 2);
 	// Promised room counts: a live pilot's open tranche leaves less for a new launch.
@@ -213,7 +223,7 @@ test("G-84 Unit: Screen's exit refuses a launch cost above what the constraints 
 	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: after, to: "model" }), refusal("over_budget", "launch_cost"));
 });
 
-test("G-84 Unit: a model record whose test spend and stack exceed what the constraints allow is refused, unless the CEO argues for it", async () => {
+test("G-84 Unit: Model's exit refuses a model record whose test spend and stack exceed what the constraints allow, unless the CEO argues for it", async () => {
 	const w = await world(s);
 	const t = await team(s, w);
 	await fund(w, 50_000, T0);
@@ -221,14 +231,61 @@ test("G-84 Unit: a model record whose test spend and stack exceed what the const
 	const room = env.research! + env.pilot!;
 	const i = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
 	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
-	const record = (stack: number) => digestModel(i, (m) => (m.launch_cost.stack_cents = stack));
-	// The digest's test spends 28,000: with the stack, the launch costs more than the room.
-	assert.deepEqual(await fileModelRecord(s.control, t.quant, record(room - 28_000 + 1), T0), refusal("over_budget", "launch_cost"));
-	assert.deepEqual(await overrideBudget(s.control, t.quant, { idea: i, up_to_cents: room + 1, reason: "mine" }, T0), refusal("not_permitted", t.quant.role));
-	ok(await overrideBudget(s.control, t.ceo, { idea: i, up_to_cents: room + 1, reason: "the stack is already paid for" }, T0));
-	ok(await fileModelRecord(s.control, t.quant, record(room - 28_000 + 1), T0));
+	// Before any model record the CEO has nothing at Model to argue against.
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record: "none", up_to_cents: room + 1, reason: "early" }, T0), refusal("no_model_record", i));
+	// The digest's test spends 28,000: with the stack, the launch costs one cent more than the room. The record is filed,
+	// and the idea stays in Model.
+	ok(await fileModelRecord(s.control, t.quant, digestModel(i, (m) => (m.launch_cost.stack_cents = room - 28_000 + 1)), T0));
+	const record = await modelOf(i);
+	const into = () => moveIdea(s.control, t.lead, operating, { idea: i, to: "simulate" });
+	assert.deepEqual(await into(), refusal("over_budget", "launch_cost"));
+	assert.deepEqual(await overrideBudget(s.control, t.quant, { idea: i, record, up_to_cents: room + 1, reason: "mine" }, T0), refusal("not_permitted", t.quant.role));
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record, up_to_cents: room + 1, reason: "the stack is already paid for" }, T0));
+	ok(await into());
 	// Past Model, the CEO no longer overrides.
-	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: await idea(w, "test"), up_to_cents: 1, reason: "late" }, T0), refusal("wrong_stage", "test"));
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record, up_to_cents: 1, reason: "late" }, T0), refusal("wrong_stage", "simulate"));
+	// A record at exactly the room leaves Model with no override.
+	const j = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
+	ok(await moveIdea(s.control, t.lead, operating, { idea: j, to: "model" }));
+	ok(await fileModelRecord(s.control, t.quant, digestModel(j, (m) => (m.launch_cost.stack_cents = room - 28_000)), T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: j, to: "simulate" }));
+});
+
+test("G-84 Unit: an override counts only for the stage and record it was argued against, and the latest one for that record counts", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	const room = env.research! + env.pilot!;
+	// The CEO argues for a launch 1 cent over the room at Screen, against the idea's evidence pack.
+	const i = await screened(t, { first_test_cents: room, stack_cents: 1 });
+	const first = await packOf(i);
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: first, up_to_cents: room + 20_000, reason: "argued at Screen" }, T0));
+	// A newer pack is another record: the override for the first does not cover it, and no longer names the current one.
+	await filePack(t, i, { first_test_cents: room, stack_cents: 1 });
+	const pack = await packOf(i);
+	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }), refusal("over_budget", "launch_cost"));
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record: first, up_to_cents: room + 20_000, reason: "the older pack" }, T0), refusal("invalid_field", "record"));
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: pack, up_to_cents: room + 20_000, reason: "argued at Screen" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+	// A live pilot's tranche now holds 25,000 of room, so the fundable figure falls to a few dollars.
+	await ceiling(await venture(w, "incubating"), "tranche", 25_000);
+	const cost = room + 20_000;
+	ok(await fileModelRecord(s.control, t.quant, digestModel(i, (m) => (m.launch_cost.stack_cents = cost - 28_000)), T0));
+	const model = await modelOf(i);
+	const into = () => moveIdea(s.control, t.lead, operating, { idea: i, to: "simulate" });
+	// The Screen override covered the evidence pack, not the model record: Model's exit is refused.
+	assert.deepEqual(await into(), refusal("over_budget", "launch_cost"));
+	// An override names the idea's current record: at Model the latest model record, not the evidence pack.
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record: pack, up_to_cents: cost, reason: "the pack again" }, T0), refusal("invalid_field", "record"));
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: model, up_to_cents: cost, reason: "argued at Model" }, T0));
+	// A later, lower override for the same record replaces it.
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: model, up_to_cents: cost - 1, reason: "less than before" }, T0));
+	assert.deepEqual(await into(), refusal("over_budget", "launch_cost"));
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: model, up_to_cents: cost, reason: "the full cost after all" }, T0));
+	ok(await into());
+	const payloads = (await s.admin.query("select payload from event where entity = $1 and type = 'idea.budget_overridden' order by seq", [w.entity])).rows.map((r) => [r.payload.stage, r.payload.record]);
+	assert.deepEqual(payloads, [["screen", first], ["screen", pack], ["model", model], ["model", model], ["model", model]]);
 });
 
 test("G-84 briefing: a research run's briefing carries the constraints in its fixed part at any cap; a non-research briefing is unchanged", async () => {

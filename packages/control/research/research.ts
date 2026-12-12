@@ -144,15 +144,27 @@ type Pack = {
 	launch_cost: { first_test_cents: number; stack_cents: number };
 };
 
+// An idea's latest evidence pack.
+async function latestPack(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: string; pack: Pack } | undefined> {
+	return (await c.query("select p.id, p.pack from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [idea])).rows[0];
+}
+
+// G-84: the record an idea's launch cost comes from in Screen or Model, which a CEO's override names: a card idea's
+// latest evidence pack, a memo idea's own memo (the idea, since a memo never changes), the latest model record.
+export async function costRecord(c: Db | pg.Pool, idea: Pick<IdeaRow, "id" | "stage" | "card_key">): Promise<string | null> {
+	if (idea.stage === "model") return (await latestModel(c, idea.id))?.id ?? null;
+	return idea.card_key === null ? idea.id : ((await latestPack(c, idea.id))?.id ?? null);
+}
+
 // Screen's exit. A memo idea with a "no" operability line or a failed launch-constraint check never reaches Screen: the
 // import archives it. A card idea needs its latest evidence pack to pass the launch constraints in no excluded
-// category, with every operability line yes. Its pattern cards are `move`'s check.
+// category, with every operability line yes, at a launch cost within the constraints (G-84). Its pattern cards are
+// `move`'s check.
 async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
 	if (idea.card_key === null) return screened(idea.facts, policy, idea.owner_minutes_override);
-	const pack: Pack | undefined = (
-		await c.query("select p.pack from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [idea.id])
-	).rows[0]?.pack;
-	if (!pack) throw new Refusal("no_evidence_pack", idea.id);
+	const latest = await latestPack(c, idea.id);
+	if (!latest) throw new Refusal("no_evidence_pack", idea.id);
+	const { pack } = latest;
 	if (pack.launch_constraints.excluded_category !== "none") throw new Refusal("excluded_category", pack.launch_constraints.excluded_category);
 	if (!pack.launch_constraints.passes) throw new Refusal("launch_constraints_failed", "launch_constraints");
 	for (const line of OPERABILITY) {
@@ -160,7 +172,7 @@ async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promi
 		if (answer !== "yes") throw new Refusal(answer === "no" ? "operability_no" : "operability_open", line);
 	}
 	screened(pack, policy, idea.owner_minutes_override);
-	await withinBudget(c, idea.id, pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents);
+	await withinBudget(c, idea.id, pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents, latest.id);
 }
 
 // G-64: each of the idea's pattern cards reviewed in a decided compliance case on the entity's research business that
@@ -194,17 +206,22 @@ export const testDesign = (t: ModelTest): Design => ({ metric: t.metric, spend_c
 
 // An idea's latest model record, the one no record replaces, and whether a simulation report on it passed the Simulate
 // rule (null: no report yet).
-export async function latestModel(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: ModelRecordId; record: { shape: string; test: ModelTest }; passes: boolean | null } | null> {
+export async function latestModel(
+	c: Db | pg.Pool,
+	idea: IdeaId,
+): Promise<{ id: ModelRecordId; record: { shape: string; test: ModelTest; launch_cost: { stack_cents: number } }; passes: boolean | null } | null> {
 	const r = await c.query("select m.id, m.record, s.passes from model_record m left join simulation_report s on s.model = m.id where m.idea = $1 and not exists (select from model_record n where n.replaces = m.id)", [idea]);
 	return r.rows[0] ?? null;
 }
 
-// Into Simulate: a model record with simulation code that no report has read yet, so an idea sent back needs a new one.
+// Into Simulate: a model record with simulation code that no report has read yet, so an idea sent back needs a new one,
+// at a launch cost within the constraints: its test's spend ceiling and its stack (G-84).
 async function modeledForSimulate(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
 	const m = await latestModel(c, idea.id);
 	if (!m) throw new Refusal("no_model_record", idea.id);
 	if (m.record.shape !== "subscription") throw new Refusal("no_simulation_code", m.record.shape);
 	if (m.passes !== null) throw new Refusal("model_already_simulated", m.id);
+	await withinBudget(c, idea.id, m.record.test.spend_ceiling_cents + m.record.launch_cost.stack_cents, m.id);
 }
 // Out of Simulate: back to Model with the report, or into Test, by registration, only with a report that passed (G-66).
 async function reported(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {

@@ -240,6 +240,7 @@ test("G-64: a pattern card that merges into an idea past Screen is reviewed befo
 	};
 	const inModel = await late();
 	const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0)) as ModelRecordId;
+	await afford(s, x.t, idea, T0);
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }), refusal("pattern_card_unreviewed", inModel));
 	await review(s, x.t, inModel, "allow", T0);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }));
@@ -297,6 +298,7 @@ test("Model into Simulate: a model record with ordered ranges and simulation cod
 	// ceiling is allowed.
 	const largest = ok(await file((m) => ((m.replaces = other), (m.test.spend_ceiling_cents = 30_000_000))));
 	const model = ok(await file((m) => ((m.replaces = largest), (m.simulation.cac_cents.low = 20))));
+	await afford(s, x.t, idea, T0);
 	ok(await into());
 	assert.deepEqual(await file((m) => (m.replaces = model)), refusal("wrong_stage", "simulate"));
 	assert.deepEqual((await latestModel(s.admin, idea))?.id, model);
@@ -315,6 +317,7 @@ test("G-65: a run is submitted with a fresh seed and the policy's runs and cap, 
 	const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0));
 	const submit = (sub: object, by = x.t.sims) => submitSimulation(s.control, by, operating, holdbacks, { idea, model, ...sub } as never, T0);
 	assert.deepEqual(await submit({ kind: "base" }), refusal("wrong_stage", "model"));
+	await afford(s, x.t, idea, T0);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }));
 	assert.deepEqual(await submit({ kind: "base" }, x.t.quant), refusal("not_permitted", x.t.quant.role));
 	const base = ok(await submit({ kind: "base" }));
@@ -371,6 +374,7 @@ test("G-65: a model record has one base run, so a marginal result is not rerun o
 	const into = async () => {
 		const idea = await modeling(x);
 		const model = ok(await fileModelRecord(s.control, x.t.quant, digestModel(idea), T0)) as ModelRecordId;
+		await afford(s, x.t, idea, T0);
 		ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "simulate" }));
 		return (sub: object) => submitSimulation(s.control, x.t.sims, operating, holdbacks, { idea, model, ...sub } as never, T0);
 	};
@@ -416,6 +420,7 @@ test("G-66 Simulate: a report that fails the rule never registers, and the lead 
 	// An idea in Simulate with no report yet neither registers nor goes back.
 	const other = await modeling(x);
 	ok(await fileModelRecord(s.control, x.t.quant, digestModel(other), T0));
+	await afford(s, x.t, other, T0);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea: other, to: "simulate" }));
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea: other, to: "model" }), refusal("no_simulation_report", other));
 	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(other), T1), refusal("no_simulation_report", other));

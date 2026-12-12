@@ -1,8 +1,8 @@
 // The research team's budget and resource constraints (docs/spec/10-research-and-ventures.md#budget-and-resource-constraints,
 // G-84): a projection control computes from its records when a research run's briefing loads, so no agent types a
 // figure. Each figure names its source record or policy key and its date, or says it is not recorded and what would
-// record it. The briefing carries it in its fixed part, and Screen's exit and a model record are checked against the
-// same fundable figure.
+// record it. The briefing carries it in its fixed part, and Screen's and Model's exits are checked against the same
+// fundable figure.
 import { readFileSync } from "node:fs";
 import type pg from "pg";
 import type { IdeaId, LegalEntityId } from "../../core/ids.ts";
@@ -91,13 +91,17 @@ export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise
 }
 
 // G-84: a launch cost above what the constraints allow is refused `over_budget`, unless the CEO's latest override for
-// the idea covers it. A treasury with no figure allows nothing.
-export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: number): Promise<void> {
+// the record the cost came from (`costRecord`) covers it. A record belongs to one stage, so an override argued at
+// Screen never covers Model. A treasury with no figure allows nothing.
+export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: number, record: string): Promise<void> {
 	const entity = (await c.query("select entity from idea where id = $1", [idea])).rows[0].entity as LegalEntityId;
 	const f = await fundable(c, entity);
 	const allowed = "value" in f ? f.value.fundable_cents : 0;
 	if (costCents <= allowed) return;
-	const o = await c.query("select (payload ->> 'up_to_cents')::bigint as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 order by seq desc limit 1", [entity, idea]);
+	const o = await c.query(
+		"select (payload ->> 'up_to_cents')::bigint as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 and payload ->> 'record' = $3 order by seq desc limit 1",
+		[entity, idea, record],
+	);
 	if (o.rows[0] && costCents <= Number(o.rows[0].up_to)) return;
 	throw new Refusal("over_budget", "launch_cost");
 }

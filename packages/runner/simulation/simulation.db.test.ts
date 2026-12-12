@@ -68,6 +68,7 @@ test("Result: two creatives and a pattern analyst file ideas, duplicates merge, 
 	// Model and Simulate: the digest's record, a base run, its rerun on the recorded seed, and the four acquisition-cost
 	// and price sensitivity runs on that seed, each run by the runner in the sandbox.
 	const model = ok(await fileModelRecord(s.control, t.quant, digestModel(idea), T0));
+	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "simulate" }));
 	const base = await run(idea, model, { kind: "base" });
 	const rerun = await run(idea, model, { kind: "rerun", of: base });
@@ -161,6 +162,7 @@ async function simulating(): Promise<IdeaId> {
 	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "model" }));
 	ok(await fileModelRecord(s.control, t.quant, digestModel(idea), T0));
+	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "simulate" }));
 	return idea;
 }

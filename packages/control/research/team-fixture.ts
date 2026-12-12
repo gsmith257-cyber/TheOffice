@@ -7,7 +7,7 @@ import { type IdeaId, newId, type PolicyVersionId, type RoleId, type SimulationR
 import type { Instant } from "../../core/treasury/keys.ts";
 import { caseState, tx as caseTx, decideCase, type Outcome, referCase, reopenCase } from "../compliance/cases.ts";
 import type { Scratch, World } from "../treasury/fixture.ts";
-import { type Ctx, moveIdea, type ResearchPolicy } from "./research.ts";
+import { costRecord, type Ctx, moveIdea, type ResearchPolicy } from "./research.ts";
 import { fileModelRecord, fileSimulationReport, type Holdbacks, overrideBudget, submitSimulation } from "./team.ts";
 
 export const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -109,9 +109,11 @@ export const digestModel = (idea: IdeaId, change: (m: any) => void = () => {}) =
 	return m;
 };
 
-// G-84: the CEO's override of the idea's launch cost, for tests about other rules whose worlds hold no cash.
+// G-84: the CEO's override of the launch cost of the idea's current record, at Screen or Model, for tests about other
+// rules whose worlds hold no cash.
 export async function afford(s: Scratch, t: Team, idea: IdeaId, at: Instant): Promise<void> {
-	ok(await overrideBudget(s.control, t.ceo, { idea, up_to_cents: 100_000_000, reason: "a fixture world with no cash" }, at));
+	const record = await costRecord(s.control, (await s.admin.query("select id, stage, card_key from idea where id = $1", [idea])).rows[0]);
+	ok(await overrideBudget(s.control, t.ceo, { idea, record: record!, up_to_cents: 100_000_000, reason: "a fixture world with no cash" }, at));
 }
 
 // A result that passes the launch Simulate rule against the digest's loss cap.
@@ -130,7 +132,6 @@ export async function fail(s: Scratch, run: SimulationRunId, failure = "crashed"
 // Take an idea in Model through Simulate: a model record whose test has the fields given, a base run and its rerun with
 // the result given, and the report. Returns whether the report passed.
 export async function simulated(s: Scratch, t: Team, idea: IdeaId, at: Instant, x: { test?: object; result?: object; replaces?: string; lead?: Ctx } = {}): Promise<boolean> {
-	await afford(s, t, idea, at);
 	const model = ok(
 		await fileModelRecord(
 			s.control,
@@ -142,6 +143,7 @@ export async function simulated(s: Scratch, t: Team, idea: IdeaId, at: Instant, 
 			at,
 		),
 	);
+	await afford(s, t, idea, at);
 	ok(await moveIdea(s.control, x.lead ?? t.lead, operating, { idea, to: "simulate" }));
 	const base = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "base" }, at)).run;
 	const rerun = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "rerun", of: base }, at)).run;
