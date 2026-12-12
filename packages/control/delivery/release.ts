@@ -95,11 +95,48 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		return r.rows[0]?.release ?? null;
 	}
 
+	// A synthetic check's ticket: an S1, which names what the check breaks or checkout, for a check at S1 or a failure
+	// that rolled a release back; otherwise the check's own severity.
+	async function fileCheck(x: { entity: string; business: string; check: string; at: string; rolled: string | null; evidence: Record<string, unknown> }): Promise<string> {
+		const def = cfg.checks.find((d) => d.name === x.check);
+		const s1 = x.rolled !== null || !def || def.severity === "S1";
+		const filed = await cfg.delivery.file({
+			entity: x.entity, business: x.business, by: null, kind: "bug", severity: s1 ? "S1" : def.severity,
+			breaks: s1 ? (def?.breaks.length ? [...def.breaks] : ["checkout"]) : [],
+			summary: `The ${x.check} check fails${x.rolled ? " after a release, rolled back" : ""}`.slice(0, 200),
+			source: "synthetic_check", found_by: `synthetic check ${x.check}`, evidence: { ...x.evidence, ...(x.rolled ? { rolled_back: x.rolled } : {}) }, key_result: null, at: x.at,
+		});
+		if (!filed.ok) throw new Error(`synthetic check ${x.check}: ${filed.reason}`);
+		return filed.ticket;
+	}
+
+	// The S1 of each of the venture's rolled-back releases, filed once from its release.rolled_back event, so a run after
+	// a crash between a rollback and its filing still files it. Each rolled-back release's ticket, by release.
+	async function rollbackTickets(entity: string, business: string, at: string): Promise<{ tickets: Map<string, string>; filed: string[] }> {
+		const rows = (
+			await pool.query(
+				`select b.payload ->> 'action_request' as release, b.payload ->> 'check' as check, b.payload ->> 'from' as "from", b.payload ->> 'to' as "to",
+				(select t.id from ticket t where t.business = $1 and t.source = 'synthetic_check' and t.evidence ->> 'rolled_back' = b.payload ->> 'action_request' order by t.id limit 1) as ticket
+				from event b where b.business = $1 and b.type = 'release.rolled_back' order by b.seq`,
+				[business],
+			)
+		).rows;
+		const tickets = new Map<string, string>();
+		const filed: string[] = [];
+		for (const r of rows) {
+			const ticket = r.ticket ?? (await fileCheck({ entity, business, check: r.check, at, rolled: r.release, evidence: { check: r.check, from: r.from, to: r.to } }));
+			if (!r.ticket) filed.push(ticket);
+			tickets.set(r.release, ticket);
+		}
+		return { tickets, filed };
+	}
+
 	// One hourly run: every venture's checks, each recorded; a failure files or keeps its ticket, and rolls back a
-	// release of the last hour first.
+	// release of the last hour first, whose S1 is filed from the recorded rollback.
 	async function hourly(x: { entity: string; at: string; sites: Sites }): Promise<{ failed: string[]; rolled_back: string[]; tickets: string[] }> {
 		const out = { failed: [] as string[], rolled_back: [] as string[], tickets: [] as string[] };
 		for (const site of await x.sites(x.at)) {
+			out.tickets.push(...(await rollbackTickets(x.entity, site.business, x.at)).filed);
 			for (const r of site.results) {
 				const def = cfg.checks.find((d) => d.name === r.check);
 				let ticket: string | null = null;
@@ -111,19 +148,15 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 						await cfg.rollback({ business: site.business, release, check: r.check, at: x.at });
 						rolled = release;
 						out.rolled_back.push(release);
-					}
-					ticket = (await pool.query("select s.ticket from synthetic_run s join ticket t on t.id = s.ticket where s.business = $1 and s.check_name = $2 and t.state = any($3) order by s.id desc limit 1", [site.business, r.check, OPEN])).rows[0]?.ticket ?? null;
-					if (!ticket || rolled) {
-						const s1 = rolled !== null || def.severity === "S1";
-						const filed = await cfg.delivery.file({
-							entity: x.entity, business: site.business, by: null, kind: "bug", severity: s1 ? "S1" : def.severity,
-							breaks: s1 ? (def.breaks.length ? [...def.breaks] : ["checkout"]) : [],
-							summary: `The ${r.check} check fails${rolled ? " after a release, rolled back" : ""}`.slice(0, 200),
-							source: "synthetic_check", found_by: `synthetic check ${r.check}`, evidence: { ...(r.evidence ?? {}), ...(rolled ? { rolled_back: rolled } : {}) }, key_result: null, at: x.at,
-						});
-						if (!filed.ok) throw new Error(`synthetic check ${r.check}: ${filed.reason}`);
-						ticket = filed.ticket;
-						out.tickets.push(ticket);
+						const after = await rollbackTickets(x.entity, site.business, x.at);
+						out.tickets.push(...after.filed);
+						ticket = after.tickets.get(release) ?? null;
+					} else {
+						ticket = (await pool.query("select s.ticket from synthetic_run s join ticket t on t.id = s.ticket where s.business = $1 and s.check_name = $2 and t.state = any($3) order by s.id desc limit 1", [site.business, r.check, OPEN])).rows[0]?.ticket ?? null;
+						if (!ticket) {
+							ticket = await fileCheck({ entity: x.entity, business: site.business, check: r.check, at: x.at, rolled: null, evidence: r.evidence ?? {} });
+							out.tickets.push(ticket);
+						}
 					}
 				}
 				const c = await pool.connect();

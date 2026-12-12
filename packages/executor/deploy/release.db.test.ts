@@ -202,6 +202,11 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 		[await row({ by: role.dev }), await row({ by: entityQa }), await row({ revision: "qha-web--elsewhere" }), await row({ commit: red, revision: revisionOf("qha-web", red) })],
 		["23514", "23514", "23514", "23514"],
 	);
+	// A later CI read that is not green takes the preview's standing away until CI reads green again.
+	const ciRead = (green: boolean) => s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 99, $3, $4, '{}', now())", [business, fix, green ? "success" : "failed", green]);
+	await ciRead(false);
+	assert.deepEqual([await qaCheck({}), await row({})], ["not_previewed", "23514"]);
+	await ciRead(true);
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), "open_ticket", "the S1 is still in progress");
 	done(await v.d.openReview({ entity, ticket, by: role.dev, pull_request: "!2", at: v.now() }));
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [] }), "open_ticket", "a release that does not name the S1 waits for it");
@@ -353,6 +358,44 @@ test("Unit: QA's release-check findings become tickets by severity, one per open
 	await assert.rejects(check([{ ...audit, where: "index.html" }, { ...audit, where: "signup.html" }], rel), /control died/);
 	assert.equal(filed, 2);
 	assert.deepEqual([Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count), Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count)], [checks, tickets]);
+});
+
+test("S3: a release's switch and its rollback each record action.executed with a receipt, so the release leaves executing", async () => {
+	const x = await broken(await fixed());
+	const { v, r1, r2 } = x;
+	const outcomes = async (request: string) => (await s.admin.query("select e.payload ->> 'trigger' as trigger, r.capability from event e join receipt r on r.id = e.payload ->> 'receipt' where e.type = 'action.executed' and e.payload ->> 'action_request' = $1 order by e.seq", [request])).rows.map((o) => [o.trigger, o.capability]);
+	ok(await v.a.claimed({ request: r1.request }));
+	assert.deepEqual(await v.a.finish({ request: r1.request, at: v.now() }), { ok: true, value: { state: "succeeded" } }, "the fix's release");
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	ok(await v.a.claimed({ request: r2.request }));
+	assert.deepEqual(await v.a.finish({ request: r2.request, at: v.now() }), { ok: true, value: { state: "succeeded" } });
+	v.w.clock.advance(20 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.deepEqual(await outcomes(r2.request), [["effect_confirmed", r2.cap.payload.capability], ["effect_confirmed", r2.cap.payload.capability]], "the switch's and the rollback's");
+	assert.deepEqual(await v.a.finish({ request: r2.request, at: v.now() }), { ok: true, value: { state: "succeeded" } });
+});
+
+test("S4: control dying between a rollback and its S1 still ends with one S1, filed from the recorded rollback", async () => {
+	const x = await broken(await fixed());
+	const { v, r2 } = x;
+	const { entity, business } = v;
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	v.w.clock.advance(20 * 60_000);
+	let dead = false;
+	const dying = { ...v.d, file: async (y: Parameters<typeof v.d.file>[0]) => (dead ? v.d.file(y) : ((dead = true), Promise.reject(new Error("control died after the rollback")))) };
+	const rel = releases({ pool: s.control, delivery: dying, checks: CHECKS, rollback: (r) => v.dep.rollback(r) });
+	await assert.rejects(rel.hourly({ entity, at: v.now(), sites: async () => [{ business, results: await v.live() }] }), /control died/);
+	assert.equal(v.apps.live(APP), revisionOf(APP, x.fix), "the rollback went out before the crash");
+	const s1 = async () => (await s.admin.query("select id, evidence ->> 'rolled_back' as release from ticket where business = $1 and severity = 'S1' and state <> 'closed'", [business])).rows.map((t) => t.release);
+	assert.deepEqual(await s1(), []);
+	// The next hour passes on the rolled-back site, and files the rollback's S1; the hour after files nothing more.
+	v.w.clock.advance(60 * 60_000);
+	const next = await v.hourly();
+	assert.deepEqual([next.failed, next.tickets.length], [[], 1]);
+	assert.deepEqual(await s1(), [r2.request]);
+	v.w.clock.advance(60 * 60_000);
+	assert.deepEqual((await v.hourly()).tickets, []);
+	assert.deepEqual(await s1(), [r2.request]);
 });
 
 test("S6: a release whose rollback is no revision of its app is refused before the switch", async () => {

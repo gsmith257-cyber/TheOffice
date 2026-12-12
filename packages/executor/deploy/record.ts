@@ -20,7 +20,17 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 				await c.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, $3, $4, $5, $6, $7)", [r.business, p.commit, p.pipeline, p.status, p.green, JSON.stringify(p.jobs), p.at]);
 			if (r.type === "fix.read")
 				await c.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, fixed, read_at) values ($1, $2, $3, $4, $5, $6, $7)", [r.business, p.ticket, p.merge_request, p.commit, p.merge_commit, p.fixed, p.at]);
-			await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [newId("event"), r.type, cfg.entity, r.business, p]);
+			const append = (type: string, payload: Record<string, unknown>) =>
+				c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [newId("event"), type, cfg.entity, r.business, payload]);
+			await append(r.type, p);
+			// A traffic switch's outcome, as executor.ts records a call's: its receipt and action.executed, which authority's
+			// finish reads to move the release from executing to succeeded.
+			if (r.type === "release.deployed" || r.type === "release.rolled_back") {
+				const receipt = newId("receipt");
+				const result = { operation: "app.update", answer: "effect", effect: null, trigger: "effect_confirmed", revision: r.type === "release.deployed" ? p.revision : p.to };
+				await c.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, $4, $5)", [receipt, p.action_request, p.capability, result, p.at]);
+				await append("action.executed", { action_request: p.action_request, capability: p.capability, receipt, trigger: "effect_confirmed" });
+			}
 			await c.query("commit");
 		} catch (e) {
 			await c.query("rollback").catch(() => {});
@@ -82,5 +92,5 @@ export async function deployedOf(pool: pg.Pool, release: string): Promise<Deploy
 			[release],
 		)
 	).rows[0];
-	return r ? { business: r.payload.business, app: r.payload.app, revision: r.payload.revision, rollback: r.payload.rollback, rolled_back_to: r.rolled_back_to } : null;
+	return r ? { business: r.payload.business, capability: r.payload.capability, app: r.payload.app, revision: r.payload.revision, rollback: r.payload.rollback, rolled_back_to: r.rolled_back_to } : null;
 }

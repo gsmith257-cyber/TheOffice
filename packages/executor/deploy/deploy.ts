@@ -40,7 +40,7 @@ export type Called = { business: BusinessId; request: string; operation: string;
 export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
-export type DeployedRelease = { business: BusinessId; app: string; revision: string; rollback: string; rolled_back_to: string | null };
+export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null };
 
 const callDigest = (c: Call): string => createHash("sha256").update(JSON.stringify(c)).digest("hex");
 
@@ -126,7 +126,7 @@ export function deployer(cfg: {
 		const call = update(ref(d.business, d.app), { properties: { configuration: { ingress: { traffic: [{ revisionName: d.rollback, weight: 100 }] } } } }, `${x.release}:rollback`);
 		await cfg.called({ business: d.business, request: x.release, operation: call.operation, call_sha256: callDigest(call), claim: null });
 		await cfg.arm(call);
-		await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });
+		await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, capability: d.capability, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });
 		return { revision: d.rollback };
 	}
 
