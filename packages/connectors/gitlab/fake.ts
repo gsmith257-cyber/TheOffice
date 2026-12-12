@@ -165,14 +165,16 @@ export class FakeGitLab implements Transport {
 			return { iid: mr.iid, project_id: p.id, state: mr.state, pipeline: mr.pipeline === null ? null : { id: mr.pipeline } };
 		}
 		const tags = /^\/(repository\/tags|protected_tags)(?:\/([^/]+))?$/.exec(rest);
-		if (tags) return this.tagApi(t, ref, method, tags[1]!, tags[2] === undefined ? null : decodeURIComponent(tags[2]), b);
+		if (tags) return this.tagApi(t, ref, method, tags[1]!, tags[2] === undefined ? null : decodeURIComponent(tags[2]), b, query);
 		throw new GitLabError(404, "404 Not Found");
 	}
 
 	// Tags and protected tags on a library project, as GitLab answers them (doc/api/tags.md, doc/api/protected_tags.md and
 	// doc/user/project/protected_tags.md): an existing name is never created again; a protected tag is deleted only by a
 	// Maintainer its create_access_level admits, so never under level 0; unprotecting one takes a Maintainer.
-	private tagApi(t: Token, ref: string, method: string, route: string, name: string | null, b: Record<string, any>): unknown {
+	// The protected-tag list is paginated, 20 a page unless `per_page` says otherwise (at most 100), and one protection
+	// is read by its name.
+	private tagApi(t: Token, ref: string, method: string, route: string, name: string | null, b: Record<string, any>, query: Readonly<Record<string, string>>): unknown {
 		const p = this.visible(t, ref, method === "GET" ? "read_api" : "api", route === "protected_tags" ? 40 : method === "GET" ? 20 : 30);
 		const repo = this.repos.get(p.id);
 		if (!repo) throw new GitLabError(404, "404 Not Found");
@@ -201,7 +203,15 @@ export class FakeGitLab implements Transport {
 				return null;
 			}
 		} else {
-			if (method === "GET" && name === null) return [...repo.protectedTags].map(([n, level]) => ({ name: n, create_access_levels: [{ access_level: level }] }));
+			const protection = (n: string) => ({ name: n, create_access_levels: [{ access_level: repo.protectedTags.get(n) }] });
+			if (method === "GET" && name === null) {
+				const per = Math.min(Number(query.per_page ?? 20), 100);
+				return [...repo.protectedTags.keys()].slice((Number(query.page ?? 1) - 1) * per, Number(query.page ?? 1) * per).map(protection);
+			}
+			if (method === "GET" && name !== null) {
+				if (!repo.protectedTags.has(name)) throw new GitLabError(404, "404 Not found");
+				return protection(name);
+			}
 			if (method === "POST" && name === null) {
 				const n = String(b.name);
 				if (repo.protectedTags.has(n)) throw new GitLabError(409, `Protected tag '${n}' already exists`);

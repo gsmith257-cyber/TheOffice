@@ -7,8 +7,12 @@
 //
 // `publish` is idempotent: a retry after a crash between the calls finds the tag at the same commit and protects it if
 // it is not yet. A tag that exists at another commit is refused as `tag_exists`, which is what moving a published tag
-// would be, and nothing is sent after the read. GitLab refuses the same move again, as the second wall: it answers a
-// create of an existing tag with 400, and refuses a push that moves or deletes a protected tag.
+// would be, and nothing is sent after the read. A tag another publisher creates between the read and the create gets a
+// 400 or a 405 from GitLab (its tags API page says 405; the runbook's live step records which), and the tag is read
+// again. A protection is read by the tag's own name, never from the paginated list, and an existing one stands only
+// when nobody may create the tag: a weaker one is `weak_protection`, which the operator fixes, since the executor never
+// changes a protection. GitLab refuses a move again, as the second wall: it refuses a push that moves or deletes a
+// protected tag.
 import { createHash } from "node:crypto";
 import { libraryCalls, libraryPath, tagOf } from "../../connectors/gitlab/gitlab.ts";
 import { errorStatus } from "../connector.ts";
@@ -17,19 +21,34 @@ import type { Send } from "../infra/send.ts";
 // What a version's card pins: `gitlab:library/<slug>@v<version>`, with the SHA-256 of the tag's commit id
 // (migration 0039's library_files_pinned).
 export type Published = { project: string; tag: string; commit: string; file: { path: string; sha256: string } };
-export type PublishOutcome = { ok: true; value: Published } | { ok: false; reason: "tag_exists"; commit: string };
+export type PublishOutcome = { ok: true; value: Published } | { ok: false; reason: "tag_exists" | "weak_protection"; commit: string };
 
 export const tagFile = (slug: string, version: string, commit: string) => ({ path: `gitlab:${libraryPath(slug)}@${tagOf(version)}`, sha256: createHash("sha256").update(commit).digest("hex") });
+
+// GitLab's answer for a name it does not hold is 404.
+const orAbsent = <T>(p: Promise<T>): Promise<T | null> => p.catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)));
+// Nobody may create the tag: one rule, at access level 0 (No access), naming no user, group or deploy key.
+const noOne = (levels: unknown): boolean => Array.isArray(levels) && levels.length === 1 && levels[0]?.access_level === 0 && !levels[0].user_id && !levels[0].group_id && !levels[0].deploy_key_id;
 
 export function libraryTags(send: Send) {
 	async function publish(x: { slug: string; version: string; commit: string }): Promise<PublishOutcome> {
 		const tag = tagOf(x.version);
-		const found = (await send(libraryCalls.tag(x.slug, tag)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))) as { commit?: { id?: unknown } } | null;
-		const at = found ? String(found.commit?.id) : null;
-		if (at !== null && at !== x.commit) return { ok: false, reason: "tag_exists", commit: at };
-		if (at === null) await send(libraryCalls.createTag(x.slug, tag, x.commit));
-		const protectedTags = (await send(libraryCalls.protectedTags(x.slug))) as { name?: unknown }[];
-		if (!protectedTags.some((p) => p.name === tag)) await send(libraryCalls.protectTag(x.slug, tag));
+		const at = async () => ((await orAbsent(send(libraryCalls.tag(x.slug, tag)))) as { commit?: { id?: unknown } } | null)?.commit?.id;
+		let commit = await at();
+		if (commit === undefined) {
+			try {
+				await send(libraryCalls.createTag(x.slug, tag, x.commit));
+				commit = x.commit;
+			} catch (e) {
+				if (errorStatus(e) !== 400 && errorStatus(e) !== 405) throw e;
+				commit = await at();
+				if (commit === undefined) throw e;
+			}
+		}
+		if (commit !== x.commit) return { ok: false, reason: "tag_exists", commit: String(commit) };
+		const protection = (await orAbsent(send(libraryCalls.protectedTag(x.slug, tag)))) as { create_access_levels?: unknown } | null;
+		if (protection === null) await send(libraryCalls.protectTag(x.slug, tag));
+		else if (!noOne(protection.create_access_levels)) return { ok: false, reason: "weak_protection", commit: x.commit };
 		return { ok: true, value: { project: libraryPath(x.slug), tag, commit: x.commit, file: tagFile(x.slug, x.version, x.commit) } };
 	}
 	return { publish };

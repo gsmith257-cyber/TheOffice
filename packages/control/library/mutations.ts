@@ -45,8 +45,11 @@ const all: Mutation[] = [
 	// Result: a venture's roles find the company's items.
 	{ name: "control-search-hides-company-items", file: CONTROL, from: "(i.business is null or $4::text is null or i.business = $4)", to: "($4::text is null or i.business = $4)" },
 	// Unit and G-82: moving or deleting a published tag is refused, and a tag is v<semver> in the library group only.
-	{ name: "tags-move-published", file: TAGS, from: `if (at !== null && at !== x.commit) return { ok: false, reason: "tag_exists", commit: at };`, to: "", suite: "tags" },
-	{ name: "tags-left-unprotected", file: TAGS, from: "if (!protectedTags.some((p) => p.name === tag)) await send(libraryCalls.protectTag(x.slug, tag));", to: "", suite: "tags" },
+	{ name: "tags-move-published", file: TAGS, from: `if (commit !== x.commit) return { ok: false, reason: "tag_exists", commit: String(commit) };`, to: "", suite: "tags" },
+	{ name: "tags-left-unprotected", file: TAGS, from: "if (protection === null) await send(libraryCalls.protectTag(x.slug, tag));", to: "", suite: "tags" },
+	{ name: "tags-weak-protection-accepted", file: TAGS, from: `else if (!noOne(protection.create_access_levels)) return`, to: "else if (false) return", suite: "tags" },
+	{ name: "tags-405-not-tag-exists", file: TAGS, from: "if (errorStatus(e) !== 400 && errorStatus(e) !== 405) throw e;", to: "if (errorStatus(e) !== 400) throw e;", suite: "tags" },
+	{ name: "tags-race-not-reread", file: TAGS, from: "\t\t\t\tcommit = await at();\n\t\t\t\tif (commit === undefined) throw e;", to: "\t\t\t\tthrow e;", suite: "tags" },
 	{ name: "check-allows-delete", file: GITLAB, from: `if (r.method !== "GET" && r.method !== "POST") throw new Disallowed(`, to: `if (false) throw new Disallowed(`, suite: "tags" },
 	{ name: "manifest-lists-delete", file: MANIFEST, from: `"library.tags.get": {`, to: `"library.tags.delete": { "effect": "write", "method": "DELETE", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tags/{tag}" },\n\t\t"library.tags.get": {`, suite: "tags" },
 	{ name: "check-any-tag-name", file: GITLAB, from: `t.startsWith("v") && SEMVER.test(t.slice(1));`, to: `t.startsWith("v");`, suite: "tags" },

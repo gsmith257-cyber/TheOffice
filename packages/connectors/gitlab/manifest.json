@@ -22,8 +22,8 @@
 		"version.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/version" },
 		"library.tags.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tags/{tag}" },
 		"library.tags.create": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tags" },
-		"library.protected_tags.list": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/protected_tags" },
-		"library.protected_tags.create": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/protected_tags" }
+		"library.protected_tags.create": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/protected_tags" },
+		"library.protected_tags.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/protected_tags/{tag}" }
 	},
 	"data_classes": ["business_internal"],
 	"auth": { "method": "a group access token of the ventures group with the Owner role, sent in the PRIVATE-TOKEN header; the library group's operations send the library group's own group access token, with the Maintainer role and the api scope", "secrets": ["platform/gitlab-automation-token", "platform/gitlab-library-token"], "scopes": ["api", "create_runner"] },

@@ -50,6 +50,46 @@ test("a publish cut off between the tag and its protection protects it on the re
 	assert.equal(repo.protectedTags.get("v1.0.0"), 0);
 });
 
+test("a retried publish reads its own tag's protection, so a project with 25 protected tags, more than one page of GitLab's list, protects nothing twice", async () => {
+	const { gl, tags, starter, writes } = world();
+	for (let i = 0; i < 25; i++) assert.ok((await tags.publish({ slug: "site-starter", version: `1.${i}.0`, commit: starter.commit })).ok);
+	const path = `/api/v4/projects/${enc("library/site-starter")}/protected_tags`;
+	assert.equal(((await gl.api(LIBRARY, "GET", path)) as unknown[]).length, 20, "GitLab's list holds 20 a page");
+	assert.equal(((await gl.api(LIBRARY, "GET", path, { page: "2" })) as unknown[]).length, 5);
+	const before = writes();
+	assert.ok((await tags.publish({ slug: "site-starter", version: "1.24.0", commit: starter.commit })).ok);
+	assert.deepEqual(writes(), before);
+});
+
+test("an existing protection is accepted only when nobody may create the tag: a weaker one is refused, and the executor never changes it", async () => {
+	const { gl, tags, starter, writes } = world();
+	const path = `/api/v4/projects/${enc("library/site-starter")}`;
+	await gl.api(LIBRARY, "POST", `${path}/repository/tags`, {}, { tag_name: "v1.0.0", ref: starter.commit });
+	await gl.api(LIBRARY, "POST", `${path}/protected_tags`, {}, { name: "v1.0.0", create_access_level: 40 });
+	const before = writes();
+	assert.deepEqual(await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit }), { ok: false, reason: "weak_protection", commit: starter.commit });
+	assert.deepEqual(writes(), before);
+});
+
+test("a tag created between the read and the create answers 400 or 405; the publish reads it again, protects it at the same commit and refuses another commit as tag_exists", async () => {
+	for (const status of [400, 405]) {
+		const { gl, send, starter, repo, developer } = world();
+		const path = `/api/v4/projects/${enc("library/site-starter")}`;
+		const dev = await developer();
+		gl.push(dev, "library/site-starter", "main", { "index.html": "<h1>other</h1>\n" });
+		const other = repo.heads.get("main")!;
+		// Another publisher's create lands first; GitLab answers ours with `status`.
+		const racing = (at: string): typeof send => async (call) => {
+			if (call.operation !== "library.tags.create") return send(call);
+			await gl.api(LIBRARY, "POST", `${path}/repository/tags`, {}, { tag_name: (call.body as { tag_name: string }).tag_name, ref: at });
+			throw Object.assign(new Error(`gitlab: ${status}`), { status });
+		};
+		assert.ok((await libraryTags(racing(starter.commit)).publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit })).ok, `${status}`);
+		assert.equal(repo.protectedTags.get("v1.0.0"), 0);
+		assert.deepEqual(await libraryTags(racing(other)).publish({ slug: "site-starter", version: "1.1.0", commit: starter.commit }), { ok: false, reason: "tag_exists", commit: other });
+	}
+});
+
 test("moving a published tag is refused: our code answers tag_exists and sends nothing, and GitLab refuses the move too", async () => {
 	const { gl, tags, starter, repo, writes, developer } = world();
 	assert.ok((await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit })).ok);

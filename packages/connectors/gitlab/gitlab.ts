@@ -188,8 +188,8 @@ const isTag = (t: unknown): t is string => typeof t === "string" && t.startsWith
 export const libraryCalls = {
 	tag: (slug: string, tag: string): Call => ({ operation: "library.tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),
 	createTag: (slug: string, tag: string, commit: string): Call => ({ operation: "library.tags.create", params: { project: libraryPath(slug) }, query: {}, body: { tag_name: tag, ref: commit }, key: `${libraryPath(slug)}@${tag}` }),
-	protectedTags: (slug: string): Call => ({ operation: "library.protected_tags.list", params: { project: libraryPath(slug) }, query: {}, body: null, key: null }),
 	protectTag: (slug: string, tag: string): Call => ({ operation: "library.protected_tags.create", params: { project: libraryPath(slug) }, query: {}, body: { name: tag, create_access_level: 0 }, key: `${libraryPath(slug)}@${tag}` }),
+	protectedTag: (slug: string, tag: string): Call => ({ operation: "library.protected_tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),
 };
 
 function checkLibrary(r: Request, route: string, tag: string | undefined): void {
