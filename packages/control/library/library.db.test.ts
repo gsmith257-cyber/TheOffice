@@ -479,6 +479,23 @@ test("G-82: at submit, control stores the three nearest other items of its kind 
 	assert.deepEqual(new Set(next.nearest), new Set([pay, cart, blog]));
 });
 
+test("G-82: an item's nearest list ranks only what its own readers may read: a company item names no venture's private item, and a venture's item its own venture's but no other's (NEAREST-SCOPE, p23)", async () => {
+	const w = await world(s, types.dir);
+	const brand = (by: string, slug: string, business: BusinessId | null, owner: string) => ({ role: w.role(by), kind: "brand", slug, business, version: "1.0.0", title: `${slug} kit`, description: "Logo, colors and voice for a quiet audio shop.", owner_role: w.role(owner), license: "company-owned", files: [{ path: `${slug}.svg`, sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT });
+	const approved = async (by: string, slug: string, business: BusinessId | null, owner: string) => {
+		const item = okOf(await w.lib.submit(brand(by, slug, business, owner))).item;
+		okOf(await w.lib.approve({ role: w.role(owner), item, version: "1.0.0", at: AT }));
+		return item;
+	};
+	const kitA = await approved("designer@biz_a", "quiet-a", w.biz.biz_a, "gm@biz_a");
+	await approved("designer@biz_b", "quiet-b", w.biz.biz_b, "gm@biz_b");
+	const company = await approved("designer@company", "quiet-company", null, "ceo");
+	// A company item, by a venture's designer too, is read by every venture: it names the company's items only.
+	assert.deepEqual(okOf(await w.lib.submit(brand("designer@biz_a", "quiet-shared", null, "ceo"))).nearest, [company]);
+	// biz_a's item is read by biz_a and the company's roles: its own venture's kit and the company's, not biz_b's.
+	assert.deepEqual(new Set(okOf(await w.lib.submit(brand("designer@biz_a", "quiet-a-two", w.biz.biz_a, "gm@biz_a"))).nearest), new Set([kitA, company]));
+});
+
 test("G-82: a support item is approved by its venture's GM, with Compliance first when it states a policy, and a design item by an active designer (PROBE-8)", async () => {
 	const w = await world(s, types.dir);
 	const sup = (slug: string, states_policy: boolean) => ({ role: w.role("designer@biz_a"), kind: "support", slug, business: w.biz.biz_a, version: "1.0.0", title: "Refund answer", description: "We refund within 30 days.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "a.md", sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT, states_policy });
