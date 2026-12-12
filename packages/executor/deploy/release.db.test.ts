@@ -279,9 +279,13 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 	const ev = (await s.admin.query("select payload from event where type = 'release.rolled_back' and business = $1", [business])).rows.map((x) => x.payload);
 	assert.deepEqual(ev.map((p) => [p.action_request, p.from, p.to, p.check]), [[r2.request, revisionOf("qha-web", bad), revisionOf("qha-web", fix), "checkout"]]);
 
-	// A failure more than an hour after a release rolls nothing back.
-	v.w.clock.advance(2 * 60 * 60_000);
-	assert.deepEqual((await v.hourly()).rolled_back, []);
+	// A failure more than an hour after a release rolls nothing back: the first release, now live again, is 2 hours and
+	// 21 minutes old when its own revision starts failing.
+	v.apps.sites.set("registry.office.internal/qha:fix", broken);
+	v.w.clock.advance(60_000);
+	const late = await v.hourly();
+	assert.deepEqual([late.failed, late.rolled_back], [[`${business}/checkout`], []]);
+	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix));
 });
 
 test("Unit: QA's release-check findings become tickets by severity, one per open finding, and a repeat keeps its ticket", async () => {

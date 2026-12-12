@@ -108,6 +108,11 @@ test("a GPL dependency fails CI until a decided compliance case allows it, and C
 	assert.equal(d.status, "success");
 	assert.deepEqual([d.template, d.green], [false, false]);
 	assert.deepEqual(JOBS.filter((j) => !d.jobs.some((x) => x.name === j)), ["office:license"]);
+
+	// A change that edits the template and keeps its three jobs passing is not green either.
+	const edited = await v.change({ ...files, ".gitlab-ci.yml": `${TEMPLATE}\n# edited\n` });
+	const e = await ciStatus(v.w.glSend, v.business, edited);
+	assert.deepEqual([e.status, e.jobs.every((j) => j.status === "success"), e.template, e.green], ["success", true, false, false]);
 });
 
 test("a runner job refuses a public repository before any call to Azure (G-77)", async () => {
