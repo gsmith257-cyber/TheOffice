@@ -1045,6 +1045,26 @@ test("PR-12h: the runner dispatch runs each minute through its port and records 
 	assert.deepEqual((await w.l.watch(at(first + 23 * 60_000))).cleared, [`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`]);
 });
 
+test("PR-12e: the hourly synthetic checks run as their cycle through delivery's port, at the run's time, and record what failed, rolled back and filed once", async () => {
+	const first = zoned("2026-12-10", "09:00", TZ);
+	const w = await world({ "synthetic.hourly": at(first) });
+	const found = { failed: [`${w.biz}/checkout`], rolled_back: [], tickets: [newId("ticket")] };
+	const ran: Instant[] = [];
+	const check = async (x: Instant) => {
+		ran.push(x);
+		return ran.length === 1 ? found : { failed: [], rolled_back: [], tickets: [] };
+	};
+	const r = await w.l.checkSites(at(first), at(first + 20_000), check);
+	assert.equal(r.ok && r.state, "completed");
+	assert.deepEqual(await w.l.checkSites(at(first), at(first + 40_000), check), { ok: false, reason: "already_recorded" });
+	assert.deepEqual(ran, [at(first + 20_000)], "a second call for a recorded hour runs no checks");
+	await w.l.checkSites(at(first + H), at(first + H + 20_000), check);
+	assert.deepEqual(await runsOf(w.entity, "synthetic.hourly"), [
+		[at(first), "completed", found],
+		[at(first + H), "completed", { failed: [], rolled_back: [], tickets: [] }],
+	]);
+});
+
 test("PR-12h: an executor outage of the every-minute runner dispatch raises one alert, keyed by its start: the Platform lead after 15 minutes, the owner too after 2 hours, and an 8-day outage records one row a pass", async () => {
 	const start = NOW - 20 * 60_000;
 	const short = await world({ "runners.dispatch": at(start) });

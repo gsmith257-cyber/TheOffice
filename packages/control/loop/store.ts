@@ -57,6 +57,10 @@ export type GitLabPort = () => Promise<readonly UpgradeDue[]>;
 export const UPGRADE_TASK_TYPE = "platform.self_hosted_upgrade";
 export type UpgradeTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; lead: RoleId };
 export type DispatchPort = () => Promise<{ started: readonly object[]; running: boolean }>;
+// PR-12e's synthetic.hourly cycle port: delivery's releases.hourly (packages/control/delivery/release.ts), which runs
+// each operating venture's checks on its live site at the run's time, rolls back a release of the last hour that fails
+// one, and files or keeps the failure's ticket.
+export type SyntheticPort = (at: Instant) => Promise<{ failed: readonly string[]; rolled_back: readonly string[]; tickets: readonly string[] }>;
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
@@ -254,6 +258,8 @@ export function loop(cfg: LoopConfig) {
 		return r.task;
 	}
 	const dispatchRunners = (planned: Instant, at: Instant, dispatch: DispatchPort) => run("runners.dispatch", null, planned, dispatch, () => at);
+	// PR-12e's hourly synthetic checks, run as their cycle through delivery's port.
+	const checkSites = (planned: Instant, at: Instant, check: SyntheticPort) => run("synthetic.hourly", null, planned, () => check(at), () => at);
 	// PR-12g's daily subscription review, provisioning's review() (packages/control/provisioning): review tasks, the
 	// notice deadlines nobody decided, ended terms and idle cancel tasks, on the run's local day.
 	const reviewSubscriptions = (planned: Instant, at: Instant, review: (r: { at: Instant }) => Promise<{ renewal_due: readonly string[]; cancel: readonly string[] }>) =>
@@ -446,7 +452,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, reviewImprovements, backfillProcessors, checkVersions, dispatchRunners, cardLimit, snapshot, watch, mayCreateTask, reviewSubscriptions };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, reviewImprovements, backfillProcessors, checkVersions, dispatchRunners, checkSites, cardLimit, snapshot, watch, mayCreateTask, reviewSubscriptions };
 }
 
 export type Loop = ReturnType<typeof loop>;
