@@ -110,8 +110,6 @@ const asItem = (r: Record<string, any>): Item => ({
 	files: r.files,
 });
 const VERSION = "select v.*, i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item";
-// A version's searchable text: its item's slug, with its words apart, its title, description and fit.
-const DOC = "to_tsvector('english', replace(i.name, '-', ' ') || ' ' || v.title || ' ' || v.description || ' ' || v.fits::text)";
 
 // G-81 for one accepted result: acceptResult on the newest `library.search` report of the run, or of the task for a
 // person's acceptance, with the versions of the item its decision names, then the logged search the record cites, as
@@ -165,17 +163,18 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		return r.rowCount === 1;
 	}
 	// The library search's ranking: the entity's versions of a kind in the given states that a caller of `business` may
-	// read, ranked by the query's words, OR'd. A business's own items show only to its roles and to roles over no
-	// business. A query with no word lists the kind's items by title.
+	// read, ranked by the query's words, OR'd, against each version's `search` text (its slug, title, description and
+	// fit, which migration 0039 keeps under a GIN index). A business's own items show only to its roles and to roles over
+	// no business. A query with no word lists the kind's items by title.
 	async function ranked(q: Q, x: { business: string | null; kind: Kind; query: string; statuses: readonly string[]; limit: number }) {
 		const words = [...new Set(x.query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 32);
 		return (
 			await q.query(
 				`select i.id as item, i.name as slug, i.business, v.version, v.status, v.title, v.description, v.fits,
-					case when $5 = '' then 0 else ts_rank(${DOC}, to_tsquery('english', $5)) end as score
+					case when $5 = '' then 0 else ts_rank(v.search, to_tsquery('english', $5)) end as score
 				from library_item i join library_version v on v.item = i.id
 				where i.entity = $1 and i.kind = $2 and v.status = any($3) and (i.business is null or $4::text is null or i.business = $4)
-					and ($5 = '' or numnode(to_tsquery('english', $5)) = 0 or ${DOC} @@ to_tsquery('english', $5))
+					and ($5 = '' or numnode(to_tsquery('english', $5)) = 0 or v.search @@ to_tsquery('english', $5))
 				order by score desc, v.title, i.id, string_to_array(v.version, '.')::integer[] desc
 				limit $6`,
 				[entity, x.kind, x.statuses, x.business, words.join(" | "), x.limit],

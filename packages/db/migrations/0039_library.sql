@@ -48,14 +48,27 @@ create table library_version (
 	dependencies jsonb check (jsonb_typeof(dependencies) = 'array'),
 	-- The three nearest other items control's search found at submission, which the publisher shows the reviewer.
 	nearest text[] not null default '{}' check (cardinality(nearest) <= 3),
+	-- The library search's text, which library_version_search sets as the version is submitted.
+	search tsvector not null,
 	primary key (item, version),
 	constraint library_version_not_self check (reviewer is distinct from author and policy_reviewer is distinct from author),
 	constraint library_version_reviewed check ((status = 'draft') = (reviewer is null)),
 	check ((status = 'draft') = (approved_at is null)),
 	check ((status = 'withdrawn') = (withdrawn_reason is not null))
 );
--- The library search's text, as control's search query writes it (packages/control/library/library.ts).
-create index library_version_search on library_version using gin (to_tsvector('english', title || ' ' || description || ' ' || fits::text));
+-- The library search's text (control's `ranked`, packages/control/library/library.ts): the item's slug with its words
+-- apart, then the version's title, description and fit. A trigger keeps it, not a generated column, because the slug is
+-- another table's; neither the slug nor the version's content changes once written (office_control has no UPDATE on
+-- library_item, and library_version_moves refuses a content change), so the text never goes stale.
+create function library_version_search() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	new.search := to_tsvector('english', replace(coalesce((select name from library_item where id = new.item), ''), '-', ' ') || ' ' || new.title || ' ' || new.description || ' ' || new.fits::text);
+	return new;
+end $$;
+create trigger library_version_search before insert on library_version for each row execute function library_version_search();
+-- Versions are written rarely and searched often, so each write goes straight into the index: with GIN's pending list,
+-- a search scans the list too, and the planner, costing it, passed over the index after a bulk load.
+create index library_version_search on library_version using gin (search) with (fastupdate = off);
 create index library_version_status on library_version (status, item);
 
 -- G-82 and 19's lifecycle: a version is submitted as a draft and newer than every version of its item; a draft is
