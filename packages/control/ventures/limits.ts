@@ -16,7 +16,9 @@ import { type OwnerSession, ownerKeys } from "../authority/authority.ts";
 export const LIMIT_DOCUMENT_KEYS = ["entity", "field", "owner", "reason", "signed_at", "value"] as const;
 // How far past control's clock an owner's document may be dated: the database holds the same bound (0040).
 export const SKEW_MS = 5 * 60_000;
-export type LimitRefusal = "owner_signature_required" | "not_permitted" | "wrong_entity" | "invalid_limit" | "stale_setting";
+// The one task type whose runs change a limit (task-types/ceo/capital_review.json).
+export const CAPITAL_REVIEW = "ceo.capital_review";
+export type LimitRefusal = "owner_signature_required" | "not_permitted" | "not_granted" | "wrong_entity" | "invalid_limit" | "stale_setting";
 export type LimitResult = { ok: true; value: number } | { ok: false; reason: LimitRefusal };
 // One change, oldest first, as the console lists the CEO's.
 export type LimitChange = LimitSetting & { id: number; reason: string };
@@ -137,12 +139,15 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 		});
 	}
 
-	// The CEO's change, as the CEO's own role. The owner changes a limit only by signing, and no other role changes one.
-	function setByCeo(x: { role: RoleId; field: unknown; value: unknown; reason: unknown; at: string }, db?: pg.ClientBase): Promise<LimitResult> {
+	// The CEO's change, as the CEO's own role, from a run of the capital review: `run` is the agent run that submits it,
+	// with its task type, as control's tool server passes them. The owner changes a limit only by signing, no other role
+	// changes one, and a run of another task type is not granted the change, whatever tools its type grants.
+	function setByCeo(x: { role: RoleId; run: { id: string; task_type: string }; field: unknown; value: unknown; reason: unknown; at: string }, db?: pg.ClientBase): Promise<LimitResult> {
 		return run(async (c) => {
 			const title = await titleOf(c, x.role);
 			if (title === "owner") return refuse("owner_signature_required");
 			if (title !== "ceo") return refuse("not_permitted");
+			if (x.run.task_type !== CAPITAL_REVIEW) return refuse("not_granted");
 			return record(c, { ...parseChange(x), by: x.role, title: "ceo", at: x.at, document: null });
 		}, db);
 	}

@@ -165,7 +165,8 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 				};
 			}
 			// The CEO's change of a G-18 limit is the one record submit takes so far (packages/control/ventures/limits.ts).
-			// limits.setByCeo checks the run's role, and refuses the owner, who signs a change in the console instead.
+			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console
+			// instead.
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
 				if (rec.kind !== "owner_capital.limit") return refuse("not_built", "submit has no record of that kind behind it yet");
@@ -173,7 +174,8 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 				const limits = cfg.limits;
 				if (!limits || limits.entity !== run.entity) return refuse("unavailable", "control serves no owner-capital limits for this entity here");
 				return async (db) => {
-					const s = await limits.setByCeo({ role: run.role, field: rec.field, value: rec.value, reason: rec.reason, at }, db);
+					const type = (await db.query("select tt.name from task t join task_type tt on tt.id = t.task_type where t.id = $1", [run.task])).rows[0].name;
+					const s = await limits.setByCeo({ role: run.role, run: { id: run.id, task_type: type }, field: rec.field, value: rec.value, reason: rec.reason, at }, db);
 					return s.ok ? { ok: true, result: { setting: s.value } } : refuse(s.reason, `control refused the change: ${s.reason}`);
 				};
 			}

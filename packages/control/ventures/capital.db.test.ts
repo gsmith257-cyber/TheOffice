@@ -64,7 +64,9 @@ let clock = 0;
 // A document the owner signs, as the console builds it, each one a second after the last.
 const ownerDoc = (over: Record<string, unknown> = {}, key = owner.privateKey) =>
 	signDocument({ entity: w.entity, field: "downside_limit_cents", owner: roles.owner, reason: "the owner's own figure", signed_at: new Date(NOW + ++clock * 1000).toISOString(), value: 30_000, ...over }, key);
-const byCeo = (over: Record<string, unknown> = {}) => limits.setByCeo({ role: roles.ceo as RoleId, field: "downside_limit_cents", value: 40_000, reason: "the CEO's figure", at: new Date().toISOString(), ...over });
+// A run of the capital review, the one task type whose runs change a limit, as the tool server names it.
+const review = () => ({ id: newId("agent_run"), task_type: "ceo.capital_review" });
+const byCeo = (over: Record<string, unknown> = {}) => limits.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "downside_limit_cents", value: 40_000, reason: "the CEO's figure", at: new Date().toISOString(), ...over });
 const ok = (r: { ok: boolean }) => assert.equal(r.ok, true, JSON.stringify(r));
 const sqlState = async (p: Promise<unknown>) => {
 	try {
@@ -149,11 +151,11 @@ test("G-18: the owner's change takes the owner's signature on exactly this entit
 	ok(await limits.setByOwner(ownerDoc({ ...F, value: null, reason: "back to the default" })));
 });
 
-// A live run of `role` in `entity`, granted the tools its task type grants, and its `submit` call through control's
-// tool server, as the runtime makes it.
-async function run(role: string, entity: LegalEntityId = w.entity, granted: readonly string[] = TOOL_NAMES) {
-	const tt = newId("task_type");
-	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tt]);
+// A live run of `role` in `entity`, of task type `type`, granted the tools its task type grants, and its `submit` call
+// through control's tool server, as the runtime makes it.
+async function run(role: string, entity: LegalEntityId = w.entity, granted: readonly string[] = TOOL_NAMES, type = "ceo.capital_review") {
+	await s.admin.query("insert into task_type values ($1, $2, 'manual') on conflict (name) do nothing", [newId("task_type"), type]);
+	const tt = (await s.admin.query("select id from task_type where name = $1", [type])).rows[0].id;
 	const task = newId("task");
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [task, tt, role]);
 	const id = newId("agent_run");
@@ -193,6 +195,10 @@ test("G-18: a CEO run of the registered ceo.capital_review task type sets a limi
 	const downside = (await inForce()).downside_limit_cents;
 	assert.deepEqual([downside.value, downside.source], [45_000, "ceo"]);
 	ok(await review({ ...limit, value: null, reason: "back to the default" }));
+	assert.equal((await changes()).length, before + 2);
+	// Probe P4: a CEO run of another task type that grants submit cannot change a limit either.
+	const upgrade = await run(roles.ceo as string, w.entity, granted("platform.self_hosted_upgrade"), "platform.self_hosted_upgrade");
+	assert.deepEqual(((await upgrade(limit)) as { refused: string }).refused, "not_granted");
 	assert.equal((await changes()).length, before + 2);
 });
 
@@ -363,7 +369,7 @@ test("G-18: with a second venture holding committed capital the concentration li
 	// asks $400: $600 of $1,000 is exactly the 60% default.
 	const { e, own } = await ownEntity();
 	// The new entity's first event, which the fixture's journal entry cites: a CEO clear with nothing set changes nothing.
-	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "downside_limit_cents", value: null, reason: "nothing to clear", at: new Date().toISOString() }));
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "downside_limit_cents", value: null, reason: "nothing to clear", at: new Date().toISOString() }));
 	const other = await eligible(e);
 	await tranche(other, 40_000);
 	const biz = await eligible(e);
@@ -376,7 +382,7 @@ test("G-18: with a second venture holding committed capital the concentration li
 	await option(biz, 40_001, 0, e);
 	assert.deepEqual(await reasons(biz, e), ["over_concentration_limit"]);
 	// The CEO raises the share to 61%; the owner's 50% binds over it, and both limits can refuse at once.
-	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "concentration_limit_bps", value: 6_100, reason: "room for the leader", at: new Date().toISOString() }));
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "concentration_limit_bps", value: 6_100, reason: "room for the leader", at: new Date().toISOString() }));
 	assert.deepEqual(await reasons(biz, e), []);
 	ok(await own.setByOwner(ownerDoc({ entity: e.entity, field: "concentration_limit_bps", value: 5_000, reason: "no venture past half" })));
 	await option(biz, 40_000, -50_001, e);
@@ -437,7 +443,7 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 
 test("G-18: with nothing set, the database holds a proposal's default to the operating policy's, which grants.sql writes into owner_capital_default", async () => {
 	const { e, own } = await ownEntity();
-	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "concentration_limit_bps", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "concentration_limit_bps", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
 	// Probe P1: a low case losing $9,000, recorded against a default of $10,000 the policy does not hold.
@@ -453,7 +459,7 @@ test("G-18: with nothing set, the database holds a proposal's default to the ope
 
 test("G-18: only an operating venture gets a proposal, and its option is the one in the entity's latest capital memo", async () => {
 	const { e, own } = await ownEntity();
-	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "downside_limit_cents", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "downside_limit_cents", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
 	const biz = await eligible(e);
 	const other = await eligible(e);
 	await tranche(biz, 10_000);
@@ -491,14 +497,14 @@ test("G-18: staleness is per entity and field, a CEO clear leaves the owner's va
 	ok(await own2.setByOwner(ownerDoc({ entity: e2.entity, value: 3_000, signed_at: new Date(t + 1_000).toISOString() })));
 	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 40_000, signed_at: new Date(t + 500).toISOString() })));
 	// v06: the CEO clearing its own value leaves the owner's in force.
-	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: D, value: 9_000, reason: "the CEO's", at: now }));
-	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: D, value: null, reason: "the CEO's cleared", at: now }));
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: D, value: 9_000, reason: "the CEO's", at: now }));
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: D, value: null, reason: "the CEO's cleared", at: now }));
 	assert.deepEqual([(await inForce(e.entity))[D].value, (await inForce(e.entity))[D].source], [40_000, "owner"]);
 	// v09: a business role named ceo sets no limit, in control or in the database.
 	const biz = await eligible(e);
 	const gm = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, $2, 'ceo')", [gm, biz]);
-	assert.deepEqual(await own.setByCeo({ role: gm, field: D, value: 1, reason: "r", at: now }), { ok: false, reason: "not_permitted" });
+	assert.deepEqual(await own.setByCeo({ role: gm, run: review(), field: D, value: 1, reason: "r", at: now }), { ok: false, reason: "not_permitted" });
 	assert.equal(await sqlState(insertLimit({ entity: e.entity, field: D, value: 1, set_by: gm, title: "ceo", set_at: now, reason: "r", document: null })), "42501");
 	// v07, v08: nor does it propose: control answers not_permitted, and the database refuses its row.
 	await tranche(biz, 10_000);

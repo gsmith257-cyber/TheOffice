@@ -2,7 +2,7 @@
 // signed with a passkey, the owner clearing an override, and every change the CEO made, newest first.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/limits.db.test.ts
 import assert from "node:assert/strict";
-import type { RoleId } from "../core/ids.ts";
+import { newId, type RoleId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { client, type Harness, harness } from "./harness.ts";
 
@@ -20,7 +20,7 @@ const row = (html: string, limit: string) =>
 		.replace(/<[^>]+>/g, " ")
 		.replace(/\s+/g, " ")
 		.trim();
-const ceo = (field: string, value: number | null, reason: string) => w.limits.setByCeo({ role: w.role.ceo as RoleId, field, value, reason, at: new Date().toISOString() });
+const ceo = (field: string, value: number | null, reason: string) => w.limits.setByCeo({ role: w.role.ceo as RoleId, run: { id: newId("agent_run"), task_type: "ceo.capital_review" }, field, value, reason, at: new Date().toISOString() });
 
 test("G-18: the weekly batch shows each limit in force and who set it, the owner signs a change and clears it, and every CEO change is listed newest first", async () => {
 	const c = client(w.base);
