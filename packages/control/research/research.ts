@@ -100,8 +100,7 @@ export async function append(c: Db, ctx: Ctx, type: string, business: BusinessId
 	return r.rows[0].id;
 }
 
-// The acting role's title must be one of these. Roles carry no entity, so the title is the whole check.
-// The acting role's title, refused unless it is one of these.
+// The acting role's title, refused unless it is one of these. Roles carry no entity, so the title is the whole check.
 export async function actingAs(c: Db, ctx: Ctx, titles: readonly string[]): Promise<string> {
 	const r = await c.query("select name from role where id = $1", [ctx.role]);
 	if (!titles.includes(r.rows[0]?.name)) throw new Refusal("not_permitted", ctx.role);

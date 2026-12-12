@@ -56,7 +56,7 @@ const VERIFIED: Signers = [["gm", "director"]];
 const WIND_DOWN = ["wind_down_approved"] as const;
 
 const ROWS: readonly VentureRow[] = [
-		row("none", "funded", "incubating", alone("ceo"), [], "the CEO signs a funded pitch; Incubate creates the business"),
+		row("none", "funded", "incubating", alone("ceo"), [], "the CEO moves a funded pitch into Incubate, which creates the business"),
 		row("incubating", "launched", "operating", VERIFIED, ["partners_recoverable", "first_paid_order", "launch_tested"], "every partner in the recovery inventory verified owner-recoverable, a paid order, and checkout, fulfillment, support and refund each tested"),
 		row("incubating", "pilot_failed", "winding_down", alone("ceo"), WIND_DOWN, "an approved venture.wind_down, after its challenge"),
 		row("operating", "watch_triggered", "watch", alone("control"), ["watch_evaluation"], "control's evaluation returned watch"),

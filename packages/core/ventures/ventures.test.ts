@@ -54,6 +54,14 @@ test("03: the GM decides launched and commercially_closed, and the director veri
 	}
 });
 
+test("03: only the CEO opens a venture from none, through the funded row, and a hold stops it", () => {
+	assert.deepEqual(decide("none", "funded", { by: ["ceo"], held: false, guards: {} }), { ok: true, to: "incubating" });
+	assert.deepEqual(decide("none", "funded", { by: ["research_lead" as never], held: false, guards: {} }), { ok: false, reason: "not_decider" });
+	assert.deepEqual(decide("none", "funded", { by: [], held: false, guards: {} }), { ok: false, reason: "not_decider" });
+	assert.deepEqual(decide("none", "funded", { by: ["ceo"], held: true, guards: {} }), { ok: false, reason: "held" });
+	assert.deepEqual(decide("none", "launched", { by: ["gm"], verifiedBy: ["director"], held: false, guards: {} }), { ok: false, reason: "no_transition" });
+});
+
 test("G-40: launched waits for every partner in the recovery inventory to be verified owner-recoverable, and fails closed unchecked", () => {
 	const signed = { by: ["gm"], verifiedBy: ["director"], held: false } as const;
 	assert.deepEqual(decide("incubating", "launched", { ...signed, guards: { first_paid_order: null, launch_tested: null } }), { ok: false, reason: "guard_unchecked" });

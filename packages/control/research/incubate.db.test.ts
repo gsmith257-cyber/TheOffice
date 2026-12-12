@@ -10,7 +10,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { tx as caseTx, decideCase, openCase, referCase } from "../compliance/cases.ts";
-import { ventures } from "../ventures/ventures.ts";
+import { openVenture, ventures } from "../ventures/ventures.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "./capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, READINESS, reviewReadiness } from "./incubate.ts";
 import { OPERABILITY } from "./memo.ts";
@@ -363,6 +363,8 @@ test("G-40 database: control opens a venture only with its funded transition and
 	}
 	// An idea in Incubate names its venture.
 	await assert.rejects(s.admin.query("update idea set stage = 'incubate' where id = $1", [x.idea]), { code: "23514" });
+	// openVenture itself signs only for the CEO.
+	assert.deepEqual(await openVenture(s.control as never, { entity: x.w.entity, name: "Side door", by: x.t.lead.role, at: T2 }), { ok: false, reason: "not_decider" });
 	// A venture with its funded transition and an idea in Incubate naming it, but no fund on the idea's latest pitch:
 	// refused with no decision, with a defer as the latest decision, and with a fund only on a superseded pitch.
 	const m = await memo(x, { [x.idea]: 4_000 });
