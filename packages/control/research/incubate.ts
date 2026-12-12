@@ -294,10 +294,10 @@ async function pending(c: Db, entity: LegalEntityId, provider: string, s: Packet
 // The CEO moves a funded idea into Incubate (G-40, G-59). In one transaction it checks, refusing by name: the latest
 // pitch's latest decision is fund; Incubate has room for another live pilot; a physical pitch's readiness plan is
 // approved by Compliance and the Controller; the pitch names at least one partner, each with its connector's manifest
-// and the owner's recovery date no later than the move, or at a new vendor a complete onboarding packet that leaves the partner pending in the
-// recovery inventory; and the tranche is within the pilot envelope, the CEO's limit
-// for a tranche ceiling (docs/spec/05-treasury.md#ceilings). Then it opens the venture through the lifecycle's funded
-// row, sets the tranche ceiling, records the recovery inventory, and moves the idea into Incubate naming the venture.
+// and the owner's recovery date no later than the move, or at a new vendor a complete onboarding packet that leaves the
+// partner pending in the recovery inventory; and the tranche is within the pilot envelope, the CEO's limit for a
+// tranche ceiling (docs/spec/05-treasury.md#ceilings). Then it opens the venture through the lifecycle's funded row,
+// sets the tranche ceiling, records the recovery inventory, and moves the idea into Incubate naming the venture.
 export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy & Pick<IncubatePolicy, "provisioning">, r: { idea: IdeaId }, manifestOf: ManifestOf, at: Instant): Promise<Result<{ business: BusinessId; ceiling: string }, IncubateReason>> {
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["ceo"]);

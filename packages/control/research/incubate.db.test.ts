@@ -28,7 +28,7 @@ const PACK = JSON.parse(readFileSync(new URL("../../../task-types/research/evide
 const manifest = (name: string) => JSON.parse(readFileSync(new URL(`../../connectors/${name}/manifest.json`, import.meta.url), "utf8"));
 const VERIFIED = "2026-11-30T00:00:00.000Z";
 // The registry's manifests with the owner's recovery date set, as the owner command sets it.
-const recoverable = (m: any) => ({ ...m, account: { ...m.account, owner_recoverable_verified_at: VERIFIED } });
+const recoverable = (m: any, at: string = VERIFIED) => ({ ...m, account: { ...m.account, owner_recoverable_verified_at: at } });
 const MANIFESTS: Record<string, unknown> = { stripe: recoverable(manifest("processor")), sendgrid: recoverable(manifest("sendgrid")) };
 const registry: ManifestOf = (p) => MANIFESTS[p];
 const READY = Object.fromEntries(READINESS.map((k) => [k, `the ${k.replace("_", " ")} part of the plan, priced`]));
@@ -238,8 +238,7 @@ test("G-40 into Incubate: each guard refuses by name, in the move's transaction"
 	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? MANIFESTS.sendgrid : MANIFESTS[p])), refusal("partner_manifest_invalid", "stripe"));
 	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? manifest("sendgrid") : MANIFESTS[p])), refusal("partner_unrecoverable", "sendgrid"));
 	// The owner verified the account before the move, not after it.
-	const later = { ...manifest("sendgrid"), account: { ...manifest("sendgrid").account, owner_recoverable_verified_at: hoursAfter(T2, 1) } };
-	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? later : MANIFESTS[p])), refusal("recovery_after_move", "sendgrid"));
+	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? recoverable(manifest("sendgrid"), hoursAfter(T2, 1)) : MANIFESTS[p])), refusal("recovery_after_move", "sendgrid"));
 	// A pitch whose bill names no partner has no recovery inventory.
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: [] }), T1));
 	ok(await decide(x, idea, m));
