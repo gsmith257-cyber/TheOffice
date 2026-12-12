@@ -1,6 +1,34 @@
 // G-18's owner-capital predicate (docs/spec/10-research-and-ventures.md#additional-owner-capital): the CEO may propose
-// more owner cash only when every condition holds. Pure: control counts the facts from records.
+// more owner cash only when every condition holds and the proposal is within the downside and concentration limits.
+// Pure: control counts the facts from records and resolves the limits from their settings.
 import { DAY_MS, type VenturePolicy } from "./triggers.ts";
+
+export const LIMIT_FIELDS = ["downside_limit_cents", "concentration_limit_bps"] as const;
+export type LimitField = (typeof LIMIT_FIELDS)[number];
+// Who may set a limit, in the order their values win: the owner's overrides the CEO's.
+export const LIMIT_SETTERS = ["owner", "ceo"] as const;
+export type LimitSetter = (typeof LIMIT_SETTERS)[number];
+// One row of the append-only settings record, oldest first. A null value clears that setter's own value.
+export type LimitSetting = { field: LimitField; value: number | null; by: LimitSetter; at: string };
+export type Limit = { value: number; source: LimitSetter | "default"; at: string | null };
+export type Limits = Record<LimitField, Limit>;
+
+export const isLimitField = (v: unknown): v is LimitField => LIMIT_FIELDS.includes(v as LimitField);
+// Whole cents from zero, or basis points from 0 to 10,000.
+export const validLimit = (field: LimitField, v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0 && (field !== "concentration_limit_bps" || (v as number) <= 10_000);
+
+// Each limit in force: the owner's latest value, else the CEO's latest value, else the policy's default. A setter's
+// latest row decides for that setter alone, so the owner clearing an override lets the CEO's value or the default apply.
+export function effectiveLimits(defaults: Record<LimitField, number>, settings: readonly LimitSetting[]): Limits {
+	const limit = (field: LimitField): Limit => {
+		for (const by of LIMIT_SETTERS) {
+			const s = settings.findLast((x) => x.field === field && x.by === by);
+			if (s && s.value !== null) return { value: s.value, source: by, at: s.at };
+		}
+		return { value: defaults[field], source: "default", at: null };
+	};
+	return { downside_limit_cents: limit("downside_limit_cents"), concentration_limit_bps: limit("concentration_limit_bps") };
+}
 
 export type CapitalFacts = {
 	// Unrelated paying customers. Null while no record says which customers are unrelated.
@@ -12,10 +40,31 @@ export type CapitalFacts = {
 	open_suspense: number;
 	open_issues: number;
 	use: { purpose: string; stop_condition: string } | null;
+	// The venture's option in its latest capital memo, from the forecast archive: the tranche it commits and its low
+	// case's incremental cash. Null when no filed memo has an option for the venture.
+	option: { commitment_cents: number; low_cash_cents: number } | null;
+	// Tranche capital committed before the proposal: to this venture, and to every venture, this one included.
+	committed: { venture_cents: number; portfolio_cents: number };
 };
-export type CapitalRefusal = "record_missing" | "too_few_customers" | "too_soon" | "too_few_orders" | "contribution_not_positive" | "unreconciled" | "open_issue" | "no_use" | "no_downside_limit" | "no_concentration_limit" | "limit_unchecked";
+export type CapitalRefusal =
+	| "record_missing"
+	| "too_few_customers"
+	| "too_soon"
+	| "too_few_orders"
+	| "contribution_not_positive"
+	| "unreconciled"
+	| "open_issue"
+	| "no_use"
+	| "no_memo_option"
+	| "over_downside_limit"
+	| "over_concentration_limit";
+// What the limits compared: the low case's loss, and whether the concentration limit applied. It applies only when
+// another venture holds committed capital; with none, the venture's share is 100% whatever it asks, so it would never
+// qualify, and the decision records `single_venture`.
+export type Comparison = { loss_cents: number; concentration: "checked" | "single_venture" };
+export type CapitalDecision = { ok: true; comparison: Comparison } | { ok: false; reasons: CapitalRefusal[] };
 
-export function mayProposeOwnerCapital(f: CapitalFacts, p: VenturePolicy["owner_capital"], at: string): { ok: true } | { ok: false; reasons: CapitalRefusal[] } {
+export function mayProposeOwnerCapital(f: CapitalFacts, p: VenturePolicy["owner_capital"], limits: Record<LimitField, number>, at: string): CapitalDecision {
 	const reasons: CapitalRefusal[] = [];
 	if (f.paying_customers === null) reasons.push("record_missing");
 	else if (f.paying_customers < p.min_customers) reasons.push("too_few_customers");
@@ -25,11 +74,13 @@ export function mayProposeOwnerCapital(f: CapitalFacts, p: VenturePolicy["owner_
 	if (f.open_suspense > 0) reasons.push("unreconciled");
 	if (f.open_issues > 0) reasons.push("open_issue");
 	if (!f.use || !f.use.purpose.trim() || !f.use.stop_condition.trim()) reasons.push("no_use");
-	// The owner's limits bound the proposal's loss in its capital memo option's low case, and the venture's share of
-	// committed portfolio capital after it. No record links a proposal to its memo option or holds capital committed per
-	// venture yet, so a limit that is set refuses as unchecked until those records exist.
-	if (p.downside_limit_cents === undefined) reasons.push("no_downside_limit");
-	if (p.concentration_limit_bps === undefined) reasons.push("no_concentration_limit");
-	if (p.downside_limit_cents !== undefined || p.concentration_limit_bps !== undefined) reasons.push("limit_unchecked");
-	return reasons.length ? { ok: false, reasons } : { ok: true };
+	if (!f.option) return { ok: false, reasons: [...reasons, "no_memo_option"] };
+	// The loss is the low case's incremental cash, negated, when it is negative. The share is the venture's committed
+	// capital plus the proposal over every venture's plus the proposal, compared in exact integers.
+	const loss = Math.max(0, -f.option.low_cash_cents);
+	if (loss > limits.downside_limit_cents) reasons.push("over_downside_limit");
+	const ask = BigInt(f.option.commitment_cents);
+	const single = f.committed.portfolio_cents === f.committed.venture_cents;
+	if (!single && (BigInt(f.committed.venture_cents) + ask) * 10_000n > BigInt(limits.concentration_limit_bps) * (BigInt(f.committed.portfolio_cents) + ask)) reasons.push("over_concentration_limit");
+	return reasons.length ? { ok: false, reasons } : { ok: true, comparison: { loss_cents: loss, concentration: single ? "single_venture" : "checked" } };
 }

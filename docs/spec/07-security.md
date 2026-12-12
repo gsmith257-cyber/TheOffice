@@ -131,6 +131,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `model_record` | `control`, when a quant analyst files one | nobody. A new record names the one it replaces. |
 | `simulation_run` | `control`, when a simulation analyst submits a run | `runner`, only `state`, `code_version`, `inputs`, `result`, `cpu_ms`, `failure` and `finished_at`, once, when the run ends. A trigger refuses any change to a finished run. |
 | `simulation_report` | `control`, when a simulation analyst files the report, with the Simulate rule's result and the test's error rates that `control` computes | nobody |
+| `owner_capital_limit` | `control`, only `entity`, `field`, `value`, `set_by`, `title`, `set_at`, `reason` and `document`, when the owner's signed change or the CEO's change of a G-18 limit passes its checks. A trigger refuses a setter that is not the owner or the CEO as itself, and an owner's row that is not the document the owner signed. | nobody. A trigger refuses an update or a delete, even for the table's owner. |
+| `owner_capital_proposal` | `control`, only `entity`, `business`, `forecast`, `commitment_cents`, `loss_cents`, `venture_committed_cents`, `portfolio_committed_cents`, `concentration`, `downside_limit_cents`, `downside_source`, `concentration_limit_bps`, `concentration_source`, `purpose`, `stop_condition`, `proposed_by` and `proposed_at`, when the CEO's proposal of more owner cash passes G-18. A trigger checks the option, the committed capital and the limits it records. | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 
 ## Untrusted input
 

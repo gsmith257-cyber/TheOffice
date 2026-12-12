@@ -9,9 +9,9 @@ export type VenturePolicy = {
 	refund_trigger_min_orders: number;
 	refund_rate_max_bps: number;
 	contribution_target_cents: number;
-	// G-18's downside and concentration limits are the owner's values, and no policy holds them yet. Without them, and
-	// with them until records give what they bound, mayProposeOwnerCapital refuses every proposal (capital.ts).
-	owner_capital: { min_customers: number; min_days: number; min_orders: number; downside_limit_cents?: number; concentration_limit_bps?: number };
+	// G-18's downside and concentration limits here are the defaults. The owner and the CEO set them in control, the
+	// owner's value over the CEO's, and effectiveLimits resolves them (capital.ts).
+	owner_capital: { min_customers: number; min_days: number; min_orders: number; downside_limit_cents: number; concentration_limit_bps: number };
 };
 
 const HOUR_MS = 3_600_000;

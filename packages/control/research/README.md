@@ -11,7 +11,7 @@ PR-15c: the [research team](#the-research-team)'s records and the Simulate stage
 | `memo.ts` | the memo format: its required fields, the parser, and Screen's archive reason |
 | `research.ts` | on Postgres: `importMemo`, the stage table with `moveIdea`, and `registerExperiment` |
 | `team.ts` | on Postgres: the team's records, simulation runs, the Simulate rule, the CEO's override and the reviewer's grade |
-| `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18) |
+| `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18), and `capitalOption`, which reads a venture's option in its latest filed memo from the forecast archive for G-18's limits |
 | `team-fixture.ts` | the team and its hires for database tests, and a helper that takes an idea through Simulate |
 | `mutations.ts` | plants one defect at a time and checks that the tests catch it |
 

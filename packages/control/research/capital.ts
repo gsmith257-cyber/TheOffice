@@ -3,7 +3,7 @@
 // the limits each option breaks, keeping the order. The CEO receives the memo and files it as `capital.memo` in that
 // order. Nothing here writes money: the figures are reads of the treasury, the ledger and the event log.
 import type pg from "pg";
-import { type BusinessId, type LegalEntityId, parseId } from "../../core/ids.ts";
+import { type BusinessId, type ForecastId, type LegalEntityId, parseId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { stateOn } from "../treasury/treasury.ts";
@@ -190,4 +190,11 @@ export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchP
 		for (const o of memo.options) await archive(c, ctx, o.subject, "capital", { ...o, expected_cents: cents(expected(o)) }, at);
 		return { event: await append(c, ctx, "capital.memo", null, memo), memo };
 	});
+}
+
+// G-18 reads a venture's option in its latest filed capital memo from the forecast archive: the tranche it commits and
+// its low case's incremental cash. Null when no filed memo has an option for the venture.
+export async function capitalOption(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<{ forecast: ForecastId; commitment_cents: number; low_cash_cents: number } | null> {
+	const r = (await c.query("select id, prediction from forecast where entity = $1 and subject = $2 and kind = 'capital' order by made_at desc, id desc limit 1", [entity, business])).rows[0];
+	return r ? { forecast: r.id, commitment_cents: Number(r.prediction.commitment_cents), low_cash_cents: Number(r.prediction.cases.low.cash_cents) } : null;
 }

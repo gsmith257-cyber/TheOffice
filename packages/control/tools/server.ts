@@ -15,6 +15,7 @@ import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
 import { propose } from "../improvement/improvement.ts";
 import { parseProposal } from "../improvement/rank.ts";
+import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 import { type Answer, isTool, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
@@ -32,7 +33,8 @@ const MAX_BODY = 100_000;
 
 // accountability: the entity's follow-ups (packages/control/accountability), whose typed actions roles record with
 // `decide` on a fup_ id, as their skills say.
-export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; now: () => Instant; accountability?: Pick<Accountability, "act"> | null }) {
+// limits: the entity's G-18 owner-capital limits (packages/control/ventures/limits.ts), which the CEO changes with `submit`.
+export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; now: () => Instant; accountability?: Pick<Accountability, "act"> | null; limits?: Pick<OwnerCapitalLimits, "entity" | "setByCeo"> | null }) {
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -162,9 +164,21 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, r.message);
 				};
 			}
-			// Their records come with later build plan entries: tasks and other submits with PR-12a, consults with PR-12c,
-			// claims with PR-13.
-			case "submit":
+			// The CEO's change of a G-18 limit is the one record submit takes so far (packages/control/ventures/limits.ts).
+			// limits.setByCeo checks the run's role, and refuses the owner, who signs a change in the console instead.
+			case "submit": {
+				const r = i.record;
+				if (typeof r !== "object" || r === null || Array.isArray(r) || (r as { kind?: unknown }).kind !== "owner_capital.limit") return refuse("not_built", "submit has no record of that kind behind it yet");
+				const rec = r as Record<string, unknown>;
+				if (Object.keys(rec).some((k) => !["kind", "field", "value", "reason"].includes(k)) || !("value" in rec)) return refuse("bad_input", "an owner_capital.limit holds kind, field, value (null clears it) and reason");
+				const limits = cfg.limits;
+				if (!limits || limits.entity !== run.entity) return refuse("unavailable", "control serves no owner-capital limits for this entity here");
+				return async (db) => {
+					const s = await limits.setByCeo({ role: run.role, field: rec.field, value: rec.value, reason: rec.reason, at }, db);
+					return s.ok ? { ok: true, result: { setting: s.value } } : refuse(s.reason, `control refused the change: ${s.reason}`);
+				};
+			}
+			// Their records come with later build plan entries: consults with PR-12c, claims with PR-13.
 			case "consult":
 			case "propose_claim":
 				return refuse("not_built", `${tool} has no record behind it yet`);

@@ -1,0 +1,310 @@
+// G-18's owner-capital limits and the comparison that makes them bind, against Postgres: who may set a limit, the
+// owner's signature, the order a limit in force resolves in, and a proposal compared with its capital memo option and
+// the tranche capital committed to each venture. Each run creates its own database and drops it.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ventures/capital.db.test.ts
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import type { VenturePolicy } from "../../core/ventures/triggers.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { TOOL_NAMES } from "../tools/tools.ts";
+import { toolServer } from "../tools/server.ts";
+import { type Scratch, scratch, world } from "../treasury/fixture.ts";
+import { limitChanges, limitsInForce, ownerCapitalLimits } from "./limits.ts";
+import { ventures, type VentureSources } from "./ventures.ts";
+
+const policy: VenturePolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).ventures;
+const DAY_MS = 86_400_000;
+const NOW = Date.now();
+const ago = (days: number) => new Date(NOW - days * DAY_MS).toISOString();
+const clean: VentureSources = { launchUntested: async () => 0, liveCheckouts: async () => 0, liveCampaigns: async () => 0, liveSubscriptions: async () => 0, customersWithoutNotice: async () => 0, payingCustomers: async () => 5 };
+const owner = generateKeyPairSync("ed25519");
+const stranger = generateKeyPairSync("ed25519");
+const use = { purpose: "a second acquisition channel", stop_condition: "stop at a $200 loss" };
+
+let s: Scratch;
+let w: Awaited<ReturnType<typeof world>>;
+let limits: ReturnType<typeof ownerCapitalLimits>;
+let v: ReturnType<typeof ventures>;
+const roles: Record<string, RoleId> = {};
+before(async () => {
+	s = await scratch("capital");
+	w = await world(s);
+	for (const title of ["owner", "ceo", "controller", "director"]) {
+		roles[title] = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, null, $2)", [roles[title], title]);
+	}
+	limits = ownerCapitalLimits({ pool: s.control, entity: w.entity, ownerKey: owner.publicKey });
+	v = ventures({ pool: s.control, policy, sources: clean });
+});
+after(async () => {
+	await s.drop();
+});
+
+const defaults = { downside_limit_cents: policy.owner_capital.downside_limit_cents, concentration_limit_bps: policy.owner_capital.concentration_limit_bps };
+const inForce = async () => {
+	const c = await s.control.connect();
+	try {
+		return await limitsInForce(c, w.entity, defaults);
+	} finally {
+		c.release();
+	}
+};
+let clock = 0;
+// A document the owner signs, as the console builds it, each one a second after the last.
+const ownerDoc = (over: Record<string, unknown> = {}, key = owner.privateKey) =>
+	signDocument({ entity: w.entity, field: "downside_limit_cents", owner: roles.owner, reason: "the owner's own figure", signed_at: new Date(NOW + ++clock * 1000).toISOString(), value: 30_000, ...over }, key);
+const byCeo = (over: Record<string, unknown> = {}) => limits.setByCeo({ role: roles.ceo as RoleId, field: "downside_limit_cents", value: 40_000, reason: "the CEO's figure", at: new Date().toISOString(), ...over });
+const ok = (r: { ok: boolean }) => assert.equal(r.ok, true, JSON.stringify(r));
+const sqlState = async (p: Promise<unknown>) => {
+	try {
+		await p;
+		return "none";
+	} catch (e) {
+		return (e as { code: string }).code;
+	}
+};
+
+test("G-18: each limit in force is the default, then the CEO's value, then the owner's over it, and the CEO's again once the owner clears", async () => {
+	const D = "downside_limit_cents";
+	assert.deepEqual(await inForce(), { [D]: { value: 50_000, source: "default", at: null }, concentration_limit_bps: { value: 6_000, source: "default", at: null } });
+	ok(await byCeo({ value: 40_000 }));
+	assert.deepEqual([(await inForce())[D].value, (await inForce())[D].source], [40_000, "ceo"]);
+	ok(await limits.setByOwner(ownerDoc({ value: 30_000 })));
+	assert.deepEqual([(await inForce())[D].value, (await inForce())[D].source], [30_000, "owner"]);
+	// The CEO changes its value after the owner's: the owner's still holds.
+	ok(await byCeo({ value: 45_000 }));
+	assert.deepEqual([(await inForce())[D].value, (await inForce())[D].source], [30_000, "owner"]);
+	// The owner clears the override: the CEO's latest value applies again.
+	ok(await limits.setByOwner(ownerDoc({ value: null, reason: "the CEO's figure is fine" })));
+	assert.deepEqual([(await inForce())[D].value, (await inForce())[D].source], [45_000, "ceo"]);
+	// The CEO clears its own: the default applies. The concentration limit never moved.
+	ok(await byCeo({ value: null }));
+	assert.deepEqual(await inForce(), { [D]: { value: 50_000, source: "default", at: null }, concentration_limit_bps: { value: 6_000, source: "default", at: null } });
+	const events = (await s.admin.query("select payload, split_part(actor, '@', 1) as role_id from event where entity = $1 and type = 'owner_capital.limit_set' order by seq", [w.entity])).rows;
+	assert.deepEqual(
+		events.map((e) => [e.payload.by, e.payload.value, e.role_id]),
+		[
+			["ceo", 40_000, roles.ceo],
+			["owner", 30_000, roles.owner],
+			["ceo", 45_000, roles.ceo],
+			["owner", null, roles.owner],
+			["ceo", null, roles.ceo],
+		],
+	);
+	assert.deepEqual(
+		(await limitChanges(s.control, w.entity)).map((x) => x.reason),
+		["the CEO's figure", "the owner's own figure", "the CEO's figure", "the CEO's figure is fine", "the CEO's figure"],
+	);
+});
+
+test("G-18: only the CEO sets a limit unsigned: the owner must sign, and any other role is refused", async () => {
+	const before = (await limitChanges(s.control, w.entity)).length;
+	assert.deepEqual(await byCeo({ role: roles.owner }), { ok: false, reason: "owner_signature_required" });
+	for (const title of ["controller", "director"]) assert.deepEqual(await byCeo({ role: roles[title] }), { ok: false, reason: "not_permitted" });
+	assert.deepEqual(await byCeo({ role: w.role }), { ok: false, reason: "not_permitted" });
+	const gm = newId("role") as RoleId;
+	const biz = await w.business();
+	await s.admin.query("insert into role values ($1, $2, 'ceo')", [gm, biz]);
+	assert.deepEqual(await byCeo({ role: gm }), { ok: false, reason: "not_permitted" }, "a business role named ceo is no CEO");
+	for (const bad of [{ value: 10_001, field: "concentration_limit_bps" }, { value: -1 }, { value: 1.5 }, { field: "liquidity_limit_cents" }, { reason: " " }, { reason: "x".repeat(501) }])
+		assert.deepEqual(await byCeo(bad), { ok: false, reason: "invalid_limit" }, JSON.stringify(bad));
+	assert.equal((await limitChanges(s.control, w.entity)).length, before);
+});
+
+test("G-18: the owner's change takes the owner's signature on exactly this entity's document, and a replay or an older document cannot roll a limit back", async () => {
+	const F = { field: "concentration_limit_bps" };
+	const before = (await limitChanges(s.control, w.entity)).length;
+	// Unsigned, signed by another key, a tampered value, another entity, a role that is not the owner.
+	const unsigned = JSON.stringify({ ...JSON.parse(ownerDoc({ ...F, value: 5_000 })), signature: "" });
+	assert.deepEqual(await limits.setByOwner(unsigned), { ok: false, reason: "owner_signature_required" });
+	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 5_000 }, stranger.privateKey)), { ok: false, reason: "owner_signature_required" });
+	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 5_000 }).replace('"value":5000', '"value":9000')), { ok: false, reason: "owner_signature_required" });
+	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 5_000, entity: newId("legal_entity") as LegalEntityId })), { ok: false, reason: "wrong_entity" });
+	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 5_000, owner: roles.ceo })), { ok: false, reason: "owner_signature_required" });
+	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 10_001 })), { ok: false, reason: "invalid_limit" });
+	assert.equal((await limitChanges(s.control, w.entity)).length, before);
+	const older = ownerDoc({ ...F, value: 4_000 });
+	const newer = ownerDoc({ ...F, value: 5_000 });
+	const set = await limits.setByOwner(newer);
+	ok(set);
+	assert.deepEqual(await limits.setByOwner(newer), set, "a replay returns the row it made");
+	assert.deepEqual(await limits.setByOwner(older), { ok: false, reason: "stale_setting" });
+	assert.deepEqual([(await inForce()).concentration_limit_bps.value, (await limitChanges(s.control, w.entity)).length], [5_000, before + 1]);
+	ok(await limits.setByOwner(ownerDoc({ ...F, value: null, reason: "back to the default" })));
+});
+
+test("G-18: the runtime CEO changes a limit with submit inside the tool call's transaction, and the owner's or another role's run cannot", async () => {
+	const tt = newId("task_type");
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tt]);
+	const run = async (role: string) => {
+		const task = newId("task");
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [task, tt, role]);
+		const id = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [id, task, role, w.entity, createHash("sha256").update(`key-${id}`).digest("hex"), [...TOOL_NAMES]]);
+		return (record: Record<string, unknown>) => tools.call({ run: id, key: `key-${id}`, tool: "submit", input: { record } });
+	};
+	const tools = toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant, limits });
+	const limit = { kind: "owner_capital.limit", field: "concentration_limit_bps", value: 7_000, reason: "two strong ventures" };
+	const before = (await limitChanges(s.control, w.entity)).length;
+	const ceo = await run(roles.ceo as string);
+	const set = await ceo(limit);
+	assert.ok(set.ok, JSON.stringify(set));
+	assert.deepEqual([(await inForce()).concentration_limit_bps.value, (await inForce()).concentration_limit_bps.source], [7_000, "ceo"]);
+	assert.deepEqual(await ceo({ ...limit, value: 10_001 }), { ok: false, refused: "invalid_limit", message: "control refused the change: invalid_limit" });
+	assert.equal((await ceo({ ...limit, approved_by: "owner" })).ok, false);
+	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "not_built");
+	assert.deepEqual(((await (await run(roles.owner as string))(limit)) as { refused: string }).refused, "owner_signature_required");
+	assert.deepEqual(((await (await run(roles.controller as string))(limit)) as { refused: string }).refused, "not_permitted");
+	ok(await ceo({ ...limit, value: null, reason: "back to the default" }));
+	assert.equal((await limitChanges(s.control, w.entity)).length, before + 2);
+	assert.equal((await inForce()).concentration_limit_bps.source, "default");
+});
+
+test("G-18: the database lets only the owner or the CEO set a limit, holds an owner's row to the document signed, and refuses any change to a row", async () => {
+	const row = (over: Record<string, unknown>) => {
+		const r = { entity: w.entity, field: "downside_limit_cents", value: 1, set_by: roles.ceo, title: "ceo", set_at: new Date().toISOString(), reason: "forged", document: null, ...over };
+		return s.control.query("insert into owner_capital_limit (entity, field, value, set_by, title, set_at, reason, document) values ($1, $2, $3, $4, $5, $6, $7, $8)", Object.values(r));
+	};
+	assert.equal(await sqlState(row({ set_by: roles.controller, title: "ceo" })), "42501");
+	assert.equal(await sqlState(row({ set_by: roles.ceo, title: "owner", document: ownerDoc() })), "42501");
+	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner" })), "23514", "an owner's row needs the signed document");
+	assert.equal(await sqlState(row({ set_by: roles.ceo, document: "{}" })), "23514", "a CEO's row carries none");
+	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner", value: 1, reason: "the owner's own figure", document: ownerDoc({ value: 2 }) })), "23514");
+	assert.equal(await sqlState(row({ field: "concentration_limit_bps", value: 10_001 })), "23514");
+	assert.equal(await sqlState(s.control.query("update owner_capital_limit set value = 1")), "42501");
+	assert.equal(await sqlState(s.admin.query("update owner_capital_limit set value = 1")), "55000");
+	assert.equal(await sqlState(s.admin.query("delete from owner_capital_limit")), "55000");
+});
+
+// A venture that meets every condition but the limits: 30 paid orders over 60 days, contribution above zero.
+type World = { entity: LegalEntityId; policyId: string };
+async function eligible(e: World = w): Promise<BusinessId> {
+	const biz = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture venture', 'operating')", [biz, e.entity]);
+	const con = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [con, biz]);
+	for (let i = 0; i < 30; i++)
+		await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.succeeded', $5, 4900, $6)", [con, `evt_${biz.slice(4)}x${i}`, e.entity, biz, `ch_${biz.slice(4)}x${i}`, ago(61 - i)]);
+	const source = (await s.admin.query("select id from event where entity = $1 order by seq limit 1", [e.entity])).rows[0].id;
+	const entry = newId("journal_entry");
+	const k = await s.admin.connect();
+	try {
+		await k.query("begin");
+		await k.query("insert into journal_entry (id, entity, effective_on, period, source_event, policy_version, memo) values ($1, $2, $3, $4, $5, $6, 'fixture')", [entry, e.entity, ago(30).slice(0, 10), ago(30).slice(0, 7), source, e.policyId]);
+		for (const [i, [account, cents]] of ([["1000", 5_000], ["4000", -5_000]] as const).entries()) await k.query("insert into posting (entry, line, account, business, amount_cents) values ($1, $2, $3, $4, $5)", [entry, i + 1, account, biz, cents]);
+		await k.query("commit");
+	} finally {
+		k.release();
+	}
+	return biz;
+}
+// The venture's option as the CEO filed it in a capital memo: the forecast control archives.
+let made = 0;
+async function option(biz: BusinessId, commitment: number, low: number, e: World = w): Promise<string> {
+	const id = newId("forecast");
+	const cases = { low: { cash_cents: low, probability_bps: 2_500 }, base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 2_500 } };
+	const at = new Date(NOW - DAY_MS + ++made * 1000).toISOString();
+	await s.admin.query("insert into forecast (id, entity, subject, kind, prediction, made_by, made_at) values ($1, $2, $3, 'capital', $4, $5, $6)", [id, e.entity, biz, { subject: biz, commitment_cents: commitment, cases, max_cash_at_risk_cents: commitment, next_evidence_days: 30 }, roles.ceo, at]);
+	return id;
+}
+const tranche = (biz: BusinessId, cents: number) => s.admin.query("insert into ceiling (id, business, kind, limit_cents) values ($1, $2, 'tranche', $3)", [newId("ceiling"), biz, cents]);
+const propose = (biz: BusinessId, by = roles.ceo as RoleId, e: World = w) => v.ownerCapital({ entity: e.entity, business: biz, by, use, at: new Date().toISOString() });
+const reasons = async (biz: BusinessId, e: World = w) => {
+	const r = await propose(biz, roles.ceo as RoleId, e);
+	return "reasons" in r ? r.reasons : r.ok ? [] : [r.reason];
+};
+const proposals = async (biz: BusinessId) => (await s.admin.query("select * from owner_capital_proposal where business = $1 order by id", [biz])).rows;
+
+test("G-18: a venture alone in the portfolio passes the concentration limit as single_venture, and its downside limit binds at the limit and one cent past it", async () => {
+	const biz = await eligible();
+	// No filed memo holds an option for it yet.
+	assert.deepEqual(await reasons(biz), ["no_memo_option"]);
+	await tranche(biz, 20_000);
+	const forecast = await option(biz, 30_000, -50_000);
+	const r = await propose(biz);
+	assert.ok(r.ok, JSON.stringify(r));
+	assert.deepEqual(r.comparison, { loss_cents: 50_000, concentration: "single_venture" });
+	const [row] = await proposals(biz);
+	assert.deepEqual(
+		[row.forecast, Number(row.commitment_cents), Number(row.loss_cents), Number(row.venture_committed_cents), Number(row.portfolio_committed_cents), row.concentration, Number(row.downside_limit_cents), row.downside_source],
+		[forecast, 30_000, 50_000, 20_000, 20_000, "single_venture", 50_000, "default"],
+	);
+	const event = (await s.admin.query("select payload, split_part(actor, '@', 1) as role_id from event where type = 'owner_capital.proposed' and business = $1", [biz])).rows[0];
+	assert.deepEqual([event.payload.proposal, event.payload.concentration, event.role_id], [r.proposal, "single_venture", roles.ceo]);
+	// A newer memo's option is the one compared: a low case one cent past the $500 default refuses.
+	await option(biz, 30_000, -50_001);
+	assert.deepEqual(await reasons(biz), ["over_downside_limit"]);
+	// The CEO lowers the limit, and the owner's override binds over it.
+	await option(biz, 30_000, -20_000);
+	ok(await byCeo({ value: 19_999 }));
+	assert.deepEqual(await reasons(biz), ["over_downside_limit"]);
+	ok(await limits.setByOwner(ownerDoc({ value: 20_000, reason: "the owner allows $200" })));
+	const owned = await propose(biz);
+	assert.ok(owned.ok);
+	assert.deepEqual([owned.limits.downside_limit_cents.source, (await proposals(biz)).at(-1).downside_source], ["owner", "owner"]);
+	ok(await limits.setByOwner(ownerDoc({ value: null, reason: "back to the CEO's figure" })));
+	assert.deepEqual(await reasons(biz), ["over_downside_limit"]);
+	ok(await byCeo({ value: null }));
+	// Only the CEO proposes.
+	assert.deepEqual(await propose(biz, roles.controller as RoleId), { ok: false, reason: "not_permitted" });
+});
+
+test("G-18: with a second venture holding committed capital the concentration limit applies, at exactly the limit and one cent past it", async () => {
+	// An entity of its own, so no earlier test's tranche counts. The other venture holds $400 and this one $200, and it
+	// asks $400: $600 of $1,000 is exactly the 60% default.
+	const e = await world(s);
+	const own = ownerCapitalLimits({ pool: s.control, entity: e.entity, ownerKey: owner.publicKey });
+	// The new entity's first event, which the fixture's journal entry cites: a CEO clear with nothing set changes nothing.
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "downside_limit_cents", value: null, reason: "nothing to clear", at: new Date().toISOString() }));
+	const other = await eligible(e);
+	await tranche(other, 40_000);
+	const biz = await eligible(e);
+	await tranche(biz, 20_000);
+	await option(biz, 40_000, 0, e);
+	const r = await propose(biz, roles.ceo as RoleId, e);
+	assert.ok(r.ok, JSON.stringify(r));
+	assert.deepEqual(r.comparison, { loss_cents: 0, concentration: "checked" });
+	assert.deepEqual([(await proposals(biz))[0].venture_committed_cents, (await proposals(biz))[0].portfolio_committed_cents].map(Number), [20_000, 60_000]);
+	await option(biz, 40_001, 0, e);
+	assert.deepEqual(await reasons(biz, e), ["over_concentration_limit"]);
+	// The CEO raises the share to 61%; the owner's 50% binds over it, and both limits can refuse at once.
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "concentration_limit_bps", value: 6_100, reason: "room for the leader", at: new Date().toISOString() }));
+	assert.deepEqual(await reasons(biz, e), []);
+	ok(await own.setByOwner(ownerDoc({ entity: e.entity, field: "concentration_limit_bps", value: 5_000, reason: "no venture past half" })));
+	await option(biz, 40_000, -50_001, e);
+	assert.deepEqual(await reasons(biz, e), ["over_downside_limit", "over_concentration_limit"]);
+	// The other venture closes for good: its tranche is committed to nothing, so this one holds all, as single_venture.
+	await s.admin.query("alter table business disable trigger venture_state_rules");
+	await s.admin.query("update business set state = 'financially_closed' where id = $1", [other]);
+	await s.admin.query("alter table business enable trigger venture_state_rules");
+	await option(biz, 40_001, 0, e);
+	const alone = await propose(biz, roles.ceo as RoleId, e);
+	assert.ok(alone.ok, JSON.stringify(alone));
+	assert.equal(alone.comparison.concentration, "single_venture");
+});
+
+test("G-18: the database records a proposal only from the CEO, with its venture's latest option and the tranche ceilings, within the limits it names", async () => {
+	const biz = await eligible();
+	await tranche(biz, 10_000);
+	const old = await option(biz, 10_000, -1_000);
+	const latest = await option(biz, 10_000, -1_000);
+	const committed = Number((await s.admin.query("select coalesce(sum(c.limit_cents), 0) as n from ceiling c join business b on b.id = c.business where b.entity = $1 and c.kind = 'tranche' and not b.research and b.state <> 'financially_closed'", [w.entity])).rows[0].n);
+	const row = (over: Record<string, unknown>) => {
+		const r = { entity: w.entity, business: biz, forecast: latest, commitment_cents: 10_000, loss_cents: 1_000, venture_committed_cents: 10_000, portfolio_committed_cents: committed, concentration: "checked", downside_limit_cents: 50_000, downside_source: "default", concentration_limit_bps: 10_000, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString(), ...over };
+		return s.control.query(`insert into owner_capital_proposal (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
+	};
+	assert.equal(await sqlState(row({})), "none");
+	assert.equal(await sqlState(row({ proposed_by: roles.controller })), "42501");
+	assert.equal(await sqlState(row({ forecast: old })), "23514", "an older option");
+	assert.equal(await sqlState(row({ loss_cents: 999 })), "23514", "a loss that is not the option's");
+	assert.equal(await sqlState(row({ commitment_cents: 9_999 })), "23514", "an ask that is not the option's");
+	assert.equal(await sqlState(row({ portfolio_committed_cents: committed + 1 })), "23514", "committed capital that is not the ceilings'");
+	assert.equal(await sqlState(row({ downside_limit_cents: 999 })), "23514", "a loss past the limit it names");
+	assert.equal(await sqlState(row({ concentration_limit_bps: 0 })), "23514", "a share past the limit it names");
+	assert.equal(await sqlState(row({ concentration: "single_venture" })), "23514", "single_venture while another venture holds capital");
+	assert.equal(await sqlState(s.admin.query("delete from owner_capital_proposal")), "55000");
+});
