@@ -3,6 +3,7 @@
 // as its event. control's release checks read ci_result; its synthetic checks read release.deployed and
 // release.rolled_back.
 import type pg from "pg";
+import type { ReleaseRefusal } from "../../core/authority/release.ts";
 import { newId } from "../../core/ids.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.ts";
@@ -29,7 +30,9 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 
 // A traffic switch's provider.called row, committed before the switch is sent (G-70). A release's switch claims its
 // capability's nonce in the same transaction, with executor.ts's claim statement, so a capability switches traffic
-// once; on a refusal nothing is committed and the reason comes back. A rollback claims nothing.
+// once, and checks G-60 there again with release_refusal() under the chain heads, so a ticket filed or a check failed
+// after control's recheck stops it; on a refusal nothing is committed and the reason comes back. A rollback claims
+// nothing.
 export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (x: Called) => Promise<ClaimRefusal | null> {
 	return async (x) => {
 		const c = await cfg.pool.connect();
@@ -48,6 +51,11 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 					const why = (await c.query("select k.claimed_at is not null as claimed, q.state, k.expires_at <= clock_timestamp() as expired from capability k join action_request q on q.id = k.action_request where k.id = $1", [x.claim.capability])).rows[0];
 					await c.query("rollback");
 					return why?.claimed ? "already_claimed" : why && why.state !== "ready" ? "not_ready" : why?.expired ? "expired" : "unknown_capability";
+				}
+				const gate = (await c.query("select release_refusal(action) as why from action_request where id = $1", [x.request])).rows[0]?.why as ReleaseRefusal | null | undefined;
+				if (gate !== null) {
+					await c.query("rollback");
+					return gate ?? "unknown_capability";
 				}
 			}
 			await c.query("commit");

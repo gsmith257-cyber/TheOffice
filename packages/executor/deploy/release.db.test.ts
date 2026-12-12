@@ -320,3 +320,67 @@ test("Unit: QA's release-check findings become tickets by severity, one per open
 	assert.equal(reason(await check([{ ...detector, severity: "critical" }])), "bad_finding");
 	assert.equal(Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count), checks);
 });
+
+// A venture whose first S1 is fixed by release r1, approved and not yet sent, as the Unit test's prologue builds it.
+async function fixed(rollback = "qha-web--base") {
+	const v = await venture();
+	const { entity, business, role } = v;
+	await v.hourly();
+	const first = (await s.admin.query("select id from ticket where business = $1", [business])).rows[0].id as string;
+	done(await v.d.triage({ entity, ticket: first, by: role.qa, severity: "S1", breaks: ["checkout"], owner: role.dev, at: v.now() }));
+	done(await v.d.claim({ entity, ticket: first, by: role.dev, at: v.now() }));
+	const fix = await v.change({ "checkout.html": v.site["checkout.html"]! });
+	v.apps.sites.set("registry.office.internal/qha:fix", v.site);
+	assert.equal((await v.dep.preview({ business, app: APP, commit: fix, image: "registry.office.internal/qha:fix" })).ok, true);
+	done(await v.rel.checkPreview({ entity, business, commit: fix, revision: revisionOf(APP, fix), by: role.qa, passed: true, findings: [], at: v.now() }));
+	done(await v.d.openReview({ entity, ticket: first, by: role.dev, pull_request: "MR !1", at: v.now() }));
+	const r1 = await v.approve({ commit: fix, image: "registry.office.internal/qha:fix", rollback, fixes: [first] });
+	return { v, first, fix, r1 };
+}
+
+// Then r1 released and its ticket closed, and a broken commit previewed, passed by QA and approved with the fix as its
+// rollback, not yet released.
+async function broken(x: Awaited<ReturnType<typeof fixed>>) {
+	const { v, fix } = x;
+	const { entity, business, role } = v;
+	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
+	done(await v.d.ship({ entity, ticket: x.first, release: x.r1.request, at: v.now() }));
+	v.w.clock.advance(2 * 60 * 60_000);
+	await v.hourly();
+	done(await v.d.verify({ entity, ticket: x.first, by: role.qa, check: { passed: true, on: x.r1.request }, at: v.now() }));
+	const site = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
+	const bad = await v.change(site);
+	v.apps.sites.set("registry.office.internal/qha:bad", site);
+	assert.equal((await v.dep.preview({ business, app: APP, commit: bad, image: "registry.office.internal/qha:bad" })).ok, true);
+	done(await v.rel.checkPreview({ entity, business, commit: bad, revision: revisionOf(APP, bad), by: role.qa, passed: true, findings: [], at: v.now() }));
+	const r2 = await v.approve({ commit: bad, image: "registry.office.internal/qha:bad", rollback: revisionOf(APP, fix), fixes: [] });
+	return { ...x, bad, r2 };
+}
+
+// The executor's deployer over the venture's fakes, with `gitlab` in front of the fake GitLab.
+const deployerOf = (v: Awaited<ReturnType<typeof venture>>, gitlab: typeof v.w.glSend) =>
+	deployer({
+		arm: direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false }), gitlab, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), controlKey: signing.publicKey, now: v.w.clock.now,
+		recheck: async (y) => (await s.control.query("select release_refusal($1::jsonb) as why", [y])).rows[0].why,
+		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity: v.entity }), record: deliveryRecord({ pool: executor, entity: v.entity }),
+	});
+
+test("G-60 at the claim: an S1 filed after the executor's recheck and before the switch stops the release", async () => {
+	const x = await broken(await fixed());
+	const { v } = x;
+	const { entity, business } = v;
+	// The S1 is filed while the executor reads CI, after its recheck through control passed.
+	let filed = false;
+	const dep = deployerOf(v, async (c) => {
+		if (!filed && c.operation === "commits.get") {
+			filed = true;
+			assert.equal((await v.d.file({ entity, business, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "checkout fails", source: "synthetic_check", found_by: "fixture", evidence: { fixture: true }, key_result: null, at: v.now() })).ok, true);
+		}
+		return v.w.glSend(c);
+	});
+	const sent = v.switches();
+	assert.deepEqual(await dep.release(x.r2.cap, x.r2.action), { ok: false, reason: "open_ticket" });
+	assert.equal(v.switches(), sent, "nothing switched");
+	assert.equal(v.apps.live(APP), revisionOf(APP, x.fix));
+	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'provider.called' and payload ->> 'action_request' = $1", [x.r2.request])).rows[0].count), 0, "the refused claim committed nothing");
+});

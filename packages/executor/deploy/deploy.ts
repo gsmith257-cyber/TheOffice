@@ -19,7 +19,7 @@ import { createHash, type KeyObject } from "node:crypto";
 import { verifyCapability, type SignedCapability } from "../../core/authority/capability.ts";
 import type { ActionOf } from "../../core/authority/action.ts";
 import { digestOf } from "../../core/authority/digest.ts";
-import { revisionOf } from "../../core/authority/release.ts";
+import { type ReleaseRefusal, revisionOf } from "../../core/authority/release.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Call } from "../connector.ts";
@@ -33,8 +33,8 @@ type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
 export type AppRef = { subscription: string; group: string; app: string };
 export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "ci.read"; business: BusinessId; payload: Record<string, unknown> };
-// The claim's refusals, as executor.ts's claim names them.
-export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability";
+// The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
+export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | ReleaseRefusal;
 // One traffic switch's provider.called row; `claim` is the release's capability, null for a rollback.
 export type Called = { business: BusinessId; request: string; operation: string; call_sha256: string; claim: { capability: string; nonce: string } | null };
 export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | ClaimRefusal;

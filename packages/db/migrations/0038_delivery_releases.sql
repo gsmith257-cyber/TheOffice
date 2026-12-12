@@ -71,8 +71,9 @@ create index synthetic_run_business on synthetic_run (business, ran_at);
 
 -- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, open_ticket and no_rollback that
 -- holds, or null. Tickets carry their venture and no narrower component, so the release's scope is its venture. A
--- ticket the release fixes, named in its `fixes` and in review, does not block it.
-create function release_refusal(a jsonb) returns text language sql stable set search_path = public, pg_temp as $$
+-- ticket the release fixes, named in its `fixes` and in review, does not block it. Security definer, so the executor,
+-- which reads no ticket, can run it inside the transaction that claims a release's capability (record.ts).
+create function release_refusal(a jsonb) returns text language sql stable security definer set search_path = public, pg_temp as $$
 	select case
 		when coalesce((select c.green from ci_result c where c.business = a ->> 'business' and c.commit_sha = a ->> 'commit' order by c.id desc limit 1), false) is not true then 'ci_not_green'
 		when coalesce((select p.passed from preview_check p where p.business = a ->> 'business' and p.commit_sha = a ->> 'commit' order by p.id desc limit 1), false) is not true then 'no_preview_pass'
