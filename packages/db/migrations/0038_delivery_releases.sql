@@ -45,11 +45,18 @@ create table preview_check (
 );
 create index preview_check_commit on preview_check (business, commit_sha, id);
 
--- Only a QA worker of the venture records its release check (docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
+-- Only a QA worker of the venture records its release check (docs/spec/16-objectives-and-delivery.md#qa-and-tickets),
+-- and only of a preview the executor made: a commit whose latest CI read is green, on the revision its release.previewed
+-- event names, <app>--<the commit's first 12 digits>.
 create function preview_check_by_qa() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
-	if not exists (select from role where id = new.qa_role and name = 'qa' and (business = new.business or business is null)) then
+	if not exists (select from role where id = new.qa_role and name = 'qa' and business = new.business) then
 		raise exception 'preview check of %: only a QA worker of the venture records a release check', new.commit_sha using errcode = '23514';
+	end if;
+	if coalesce((select c.green from ci_result c where c.business = new.business and c.commit_sha = new.commit_sha order by c.id desc limit 1), false) is not true
+		or not exists (select from event e where e.type = 'release.previewed' and e.business = new.business and e.payload ->> 'commit' = new.commit_sha
+			and e.payload ->> 'revision' = new.revision and new.revision = (e.payload ->> 'app') || '--' || left(new.commit_sha, 12)) then
+		raise exception 'preview check of %: not a preview of a CI-green commit on its own revision', new.commit_sha using errcode = '23514';
 	end if;
 	return new;
 end $$;
@@ -84,8 +91,10 @@ create table fix_merge (
 );
 create index fix_merge_ticket on fix_merge (ticket, release_commit);
 
--- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, open_ticket and no_rollback that
--- holds, or null. Tickets carry their venture and no narrower component, so the release's scope is its venture. A
+-- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, open_ticket, no_rollback and
+-- bad_revision that holds, or null. The revision is derived as core's revisionOf does, <app>--<the commit's first 12
+-- digits>: the rollback is not it, and a stored revision that differs is refused. Tickets carry their venture and no
+-- narrower component, so the release's scope is its venture. A
 -- ticket the release fixes does not block it: named in its `fixes`, in review, its pull request the merge request
 -- !<iid>, and a fix_merge read of that merge request found it merged into the release commit. Security definer, so the executor,
 -- which reads no ticket, can run it inside the transaction that claims a release's capability (record.ts).
@@ -95,7 +104,8 @@ create function release_refusal(a jsonb) returns text language sql stable securi
 		when coalesce((select p.passed from preview_check p where p.business = a ->> 'business' and p.commit_sha = a ->> 'commit' order by p.id desc limit 1), false) is not true then 'no_preview_pass'
 		when exists (select from ticket t where t.business = a ->> 'business' and t.severity in ('S1', 'S2') and t.state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')
 			and not (t.state = 'in_review' and a -> 'fixes' ? t.id and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = a ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request))) then 'open_ticket'
-		when coalesce(a ->> 'rollback', '') = '' or a ->> 'rollback' = a ->> 'revision' then 'no_rollback'
+		when coalesce(a ->> 'rollback', '') = '' or a ->> 'rollback' = (a ->> 'app') || '--' || left(a ->> 'commit', 12) then 'no_rollback'
+		when a ->> 'revision' is distinct from (a ->> 'app') || '--' || left(a ->> 'commit', 12) then 'bad_revision'
 	end
 $$;
 

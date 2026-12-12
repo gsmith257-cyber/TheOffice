@@ -37,7 +37,7 @@ export type Recorded = { type: "release.previewed" | "release.deployed" | "relea
 export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | ReleaseRefusal;
 // One traffic switch's provider.called row; `claim` is the release's capability, null for a rollback.
 export type Called = { business: BusinessId; request: string; operation: string; call_sha256: string; claim: { capability: string; nonce: string } | null };
-export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | ClaimRefusal;
+export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
 export type DeployedRelease = { business: BusinessId; app: string; revision: string; rollback: string; rolled_back_to: string | null };
@@ -109,6 +109,7 @@ export function deployer(cfg: {
 		const revisions = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string }[] };
 		const names = (revisions.value ?? []).map((x) => x.name);
 		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
+		if (!names.includes(a.rollback ?? "")) return { ok: false, reason: "no_rollback_revision", detail: `${a.rollback} is no revision of ${a.app}` };
 		const call = update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: a.revision, weight: 100 }] } } } }, v.value.idempotency_key);
 		const claim = { capability: v.value.capability, nonce: v.value.nonce };
 		const unclaimed = await cfg.called({ business: a.business, request: v.value.request, operation: call.operation, call_sha256: callDigest(call), claim });

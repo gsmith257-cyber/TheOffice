@@ -17,7 +17,9 @@ export type ReleaseFacts = {
 	revision: string;
 };
 
-export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "open_ticket" | "no_rollback";
+// bad_revision: the database's release_refusal() on a stored action whose revision is not revisionOf its app and commit;
+// control derives the revision itself, so releaseGate never returns it.
+export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "open_ticket" | "no_rollback" | "bad_revision";
 
 export function releaseGate(f: ReleaseFacts): ReleaseRefusal | null {
 	if (!f.ci?.green) return "ci_not_green";

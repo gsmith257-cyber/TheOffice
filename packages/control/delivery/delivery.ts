@@ -19,6 +19,9 @@ class Refused extends Error {
 	}
 }
 export type DeliveryPolicy = { tickets: TicketPolicy; accountability: { kr_data_max_age_days: number } };
+// A ticket to file, and the filed ticket.
+export type Filing = { entity: string; business: string; by: string | null; kind: Kind; severity: Severity; breaks: Breaks[]; summary: string; source: Source; found_by: string; evidence: Record<string, unknown>; key_result: string | null; at: string };
+export type Filed = { ok: true; ticket: string; p0_task: string | null; checkout_held: boolean };
 type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
 // The registered task type of an S1's P0 task (task-types/developer/fix_s1_ticket.json).
 export const P0_TASK_TYPE = "developer.fix_s1_ticket";
@@ -200,7 +203,24 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 
 	// Filing: a check (by null), QA, the GM, or the support worker for a support case files a ticket new. Its owner is the venture's GM until triage, and its due
 	// time counts from filing. An S1 opens its P0 task and alerts the GM in the same transaction.
-	async function file(x: { entity: string; business: string; by: string | null; kind: Kind; severity: Severity; breaks: Breaks[]; summary: string; source: Source; found_by: string; evidence: Record<string, unknown>; key_result: string | null; at: string }): Promise<{ ok: true; ticket: string; p0_task: string | null; checkout_held: boolean } | Refusal> {
+	async function file(x: Filing): Promise<Filed | Refusal> {
+		return badFiling(x) ?? tx((c) => filing(c, x));
+	}
+
+	// file on a caller's open transaction, which commits the ticket with the caller's own rows (PR-12e: QA's release check
+	// with its findings' tickets). A refusal comes back, and the caller rolls back.
+	async function fileIn(c: pg.PoolClient, x: Filing): Promise<Filed | Refusal> {
+		const bad = badFiling(x);
+		if (bad) return bad;
+		try {
+			return await filing(c, x);
+		} catch (e) {
+			if (e instanceof Refused) return e.refusal;
+			throw e;
+		}
+	}
+
+	function badFiling(x: Filing): Refusal | null {
 		const bad = checkSeverity(x.severity, x.breaks);
 		if (bad) return refuse(bad.reason, bad.message);
 		if (!KINDS.includes(x.kind)) return refuse("bad_kind", "a ticket is a bug, a feature or a chore");
@@ -209,28 +229,30 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (typeof x.summary !== "string" || !x.summary.trim() || x.summary.length > 200) return refuse("bad_summary", "a ticket summarizes the problem in 1 to 200 characters");
 		if (typeof x.found_by !== "string" || !x.found_by.trim() || x.found_by.length > 200) return refuse("no_check", "a ticket names the check or report that found it");
 		if (!x.evidence || typeof x.evidence !== "object" || !Object.keys(x.evidence).length) return refuse("no_evidence", "a ticket carries its evidence");
-		return tx(async (c) => {
-			await venture(c, x.entity, x.business);
-			const by = x.by === null ? null : await actor(c, x.entity, x.by);
-			const no = mayFile(by, x.business, x.source);
-			if (no) throw new Refused(refuse(no.reason, no.message));
-			if (x.key_result && !(await c.query("select from key_result k join objective o on o.id = k.objective where k.id = $1 and o.entity = $2", [x.key_result, x.entity])).rowCount) throw new Refused(refuse("unknown_key_result", `no key result ${x.key_result}`));
-			const gm = (await c.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [x.business])).rows[0]?.id as string | undefined;
-			if (!gm) throw new Refused(refuse("no_gm", `business ${x.business} has no GM to own its tickets`));
-			const id = newId("ticket");
-			const due = dueAt(x.severity, x.at, cfg.policy.tickets);
-			const task = await p0(c, x.entity, { id, business: x.business, severity: x.severity, state: "new", owner_role: gm, due_at: due, p0_task: null, p0_state: null });
-			await c.query(
-				`insert into ticket (id, business, owner_role, severity, kind, breaks, summary, source, found_by, evidence, key_result, filed_by, filed_at, due_at, p0_task)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-				[id, x.business, gm, x.severity, x.kind, x.breaks, x.summary, x.source, x.found_by, x.evidence, x.key_result, x.by, x.at, due, task],
-			);
-			const held = holdsCheckout({ severity: x.severity, state: "new", breaks: x.breaks });
-			await event(c, "ticket.transitioned", { entity: x.entity, business: x.business, role: x.by }, {
-				ticket: id, from: "none", to: "new", severity: x.severity, breaks: x.breaks, source: x.source, due_at: due, p0_task: task, checkout_held: held, ...(x.severity === "S1" ? { alert: { gm } } : {}),
-			});
-			return { ok: true as const, ticket: id, p0_task: task, checkout_held: held };
+		return null;
+	}
+
+	async function filing(c: pg.PoolClient, x: Filing): Promise<Filed> {
+		await venture(c, x.entity, x.business);
+		const by = x.by === null ? null : await actor(c, x.entity, x.by);
+		const no = mayFile(by, x.business, x.source);
+		if (no) throw new Refused(refuse(no.reason, no.message));
+		if (x.key_result && !(await c.query("select from key_result k join objective o on o.id = k.objective where k.id = $1 and o.entity = $2", [x.key_result, x.entity])).rowCount) throw new Refused(refuse("unknown_key_result", `no key result ${x.key_result}`));
+		const gm = (await c.query("select id from role where business = $1 and name = 'gm' order by id limit 1", [x.business])).rows[0]?.id as string | undefined;
+		if (!gm) throw new Refused(refuse("no_gm", `business ${x.business} has no GM to own its tickets`));
+		const id = newId("ticket");
+		const due = dueAt(x.severity, x.at, cfg.policy.tickets);
+		const task = await p0(c, x.entity, { id, business: x.business, severity: x.severity, state: "new", owner_role: gm, due_at: due, p0_task: null, p0_state: null });
+		await c.query(
+			`insert into ticket (id, business, owner_role, severity, kind, breaks, summary, source, found_by, evidence, key_result, filed_by, filed_at, due_at, p0_task)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			[id, x.business, gm, x.severity, x.kind, x.breaks, x.summary, x.source, x.found_by, x.evidence, x.key_result, x.by, x.at, due, task],
+		);
+		const held = holdsCheckout({ severity: x.severity, state: "new", breaks: x.breaks });
+		await event(c, "ticket.transitioned", { entity: x.entity, business: x.business, role: x.by }, {
+			ticket: id, from: "none", to: "new", severity: x.severity, breaks: x.breaks, source: x.source, due_at: due, p0_task: task, checkout_held: held, ...(x.severity === "S1" ? { alert: { gm } } : {}),
 		});
+		return { ok: true as const, ticket: id, p0_task: task, checkout_held: held };
 	}
 
 	// One move along the ticket lifecycle: the core rule for the actor, then the row's change and its event.
@@ -269,6 +291,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		drop,
 		decide,
 		file,
+		fileIn,
 		// QA or the GM sets severity and owner. The due time counts from filing; an S1 gets its P0 task.
 		triage: (x: { entity: string; ticket: string; by: string; severity: Severity; breaks: Breaks[]; owner: string; at: string }) =>
 			move("triage", x, async (t, c) => {

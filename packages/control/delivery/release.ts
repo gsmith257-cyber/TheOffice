@@ -32,48 +32,48 @@ export type Rollback = (r: { business: string; release: string; check: string; a
 // The checks' port: each operating venture's site, run now.
 export type Sites = (at: string) => Promise<{ business: string; results: CheckResult[] }[]>;
 
-export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file">; checks: readonly CheckDef[]; rollback: Rollback }) {
+export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" | "fileIn">; checks: readonly CheckDef[]; rollback: Rollback }) {
 	const { pool } = cfg;
 	const event = (c: pg.ClientBase, type: string, entity: string, business: string, payload: Record<string, unknown>, role: string | null) =>
 		c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, entity, business, payload, role]);
 
-	// QA's release check of a commit on its preview revision. The database refuses a role that is not QA of the venture.
-	// Each finding then becomes a ticket by its severity, filed by QA, or keeps the open ticket a check of an earlier
-	// commit filed for the same rule and place.
+	// QA's release check of a commit on its preview revision, recorded with its findings' tickets in one transaction. Only
+	// a QA worker of the venture records one, and only of a preview the executor made: the commit's latest CI read is
+	// green, and its release.previewed event names this revision, <app>--<the commit's first 12 digits>. The database
+	// refuses the same rows. Each finding becomes a ticket by its severity, filed by QA, or keeps the open ticket a check
+	// of an earlier commit filed for the same rule and place.
 	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }): Promise<{ ok: true; preview_check: string; tickets: string[] } | Refusal> {
 		if (x.findings.some(badFinding)) return { ok: false, reason: "bad_finding", message: `a finding names its rule, place and summary, and a severity of ${Object.keys(FINDING_SEVERITY).join(", ")}` };
-		const id = await recordPreview(x);
-		if (typeof id !== "string") return id;
-		const tickets: string[] = [];
-		for (const f of x.findings) {
-			const open = (await pool.query("select id from ticket where business = $1 and source = 'release_check' and state = any($2) and evidence ->> 'finding' = $3 order by id limit 1", [x.business, OPEN, findingKey(f)])).rows[0]?.id;
-			if (open) {
-				tickets.push(open);
-				continue;
-			}
-			const filed = await cfg.delivery.file({
-				entity: x.entity, business: x.business, by: x.by, kind: "bug", severity: FINDING_SEVERITY[f.severity]!, breaks: [], summary: `${f.rule}: ${f.summary}`.slice(0, 200),
-				source: "release_check", found_by: `release check of ${x.revision}`.slice(0, 200), evidence: { finding: findingKey(f), ...f, preview_check: id, commit: x.commit }, key_result: null, at: x.at,
-			});
-			if (!filed.ok) return filed;
-			tickets.push(filed.ticket);
-		}
-		return { ok: true, preview_check: id, tickets };
-	}
-
-	async function recordPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }): Promise<string | Refusal> {
 		const c = await pool.connect();
+		const refused = async (r: Refusal) => (await c.query("rollback"), r);
 		try {
 			await c.query("begin");
 			const role = (await c.query("select r.name, r.business, b.entity from role r left join business b on b.id = $2 where r.id = $1", [x.by, x.business])).rows[0];
-			if (!role || role.name !== "qa" || (role.business !== null && role.business !== x.business) || role.entity !== x.entity) {
-				await c.query("rollback");
-				return { ok: false, reason: "not_qa", message: "a QA worker of the venture records its release check" };
-			}
+			if (!role || role.name !== "qa" || role.business !== x.business || role.entity !== x.entity) return await refused({ ok: false, reason: "not_qa", message: "a QA worker of the venture records its release check" });
+			const previewed = await c.query(
+				`select from event e where e.type = 'release.previewed' and e.business = $1 and e.payload ->> 'commit' = $2 and e.payload ->> 'revision' = $3 and $3 = (e.payload ->> 'app') || '--' || left($2, 12)
+				and (select g.green from ci_result g where g.business = $1 and g.commit_sha = $2 order by g.id desc limit 1)`,
+				[x.business, x.commit, x.revision],
+			);
+			if (!previewed.rowCount) return await refused({ ok: false, reason: "not_previewed", message: `${x.revision} is no preview the executor made of ${x.commit} with green CI` });
 			const id = String((await c.query("insert into preview_check (business, commit_sha, revision, qa_role, passed, findings, checked_at) values ($1, $2, $3, $4, $5, $6, $7) returning id", [x.business, x.commit, x.revision, x.by, x.passed, JSON.stringify(x.findings), x.at])).rows[0].id);
 			await event(c, "release.checked", x.entity, x.business, { preview_check: id, commit: x.commit, revision: x.revision, passed: x.passed, findings: x.findings.length }, x.by);
+			const tickets: string[] = [];
+			for (const f of x.findings) {
+				const open = (await c.query("select id from ticket where business = $1 and source = 'release_check' and state = any($2) and evidence ->> 'finding' = $3 order by id limit 1", [x.business, OPEN, findingKey(f)])).rows[0]?.id;
+				if (open) {
+					tickets.push(open);
+					continue;
+				}
+				const filed = await cfg.delivery.fileIn(c, {
+					entity: x.entity, business: x.business, by: x.by, kind: "bug", severity: FINDING_SEVERITY[f.severity]!, breaks: [], summary: `${f.rule}: ${f.summary}`.slice(0, 200),
+					source: "release_check", found_by: `release check of ${x.revision}`.slice(0, 200), evidence: { finding: findingKey(f), ...f, preview_check: id, commit: x.commit }, key_result: null, at: x.at,
+				});
+				if (!filed.ok) return await refused(filed);
+				tickets.push(filed.ticket);
+			}
 			await c.query("commit");
-			return id;
+			return { ok: true, preview_check: id, tickets };
 		} catch (e) {
 			await c.query("rollback").catch(() => {});
 			throw e;

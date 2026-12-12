@@ -185,14 +185,30 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	const preview = await v.live("preview");
 	assert.ok(preview.every((r) => r.passed));
 	done(await v.rel.checkPreview({ entity, business, commit: fix, revision: fixRev, by: role.qa, passed: true, findings: [], at: v.now() }));
-	assert.equal(reason(await v.rel.checkPreview({ entity, business, commit: fix, revision: fixRev, by: role.dev, passed: true, findings: [], at: v.now() })), "not_qa");
+	// Only the venture's QA checks, and only a preview the executor made of a CI-green commit, on its own revision: in
+	// control, and in the database for a row written past it.
+	const entityQa = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'qa')", [entityQa]);
+	const qaCheck = (x: { commit?: string; revision?: string; by?: string }) => v.rel.checkPreview({ entity, business, commit: fix, revision: fixRev, by: role.qa, passed: true, findings: [], at: v.now(), ...x }).then(reason);
+	assert.deepEqual(
+		[await qaCheck({ by: role.dev }), await qaCheck({ by: entityQa }), await qaCheck({ revision: "qha-web--elsewhere" }), await qaCheck({ commit: red, revision: revisionOf("qha-web", red) }), await qaCheck({ commit: "b".repeat(40), revision: revisionOf("qha-web", "b".repeat(40)) })],
+		["not_qa", "not_qa", "not_previewed", "not_previewed", "not_previewed"],
+	);
+	const row = (x: { commit?: string; revision?: string; by?: string }) =>
+		s.control
+			.query("insert into preview_check (business, commit_sha, revision, qa_role, passed, findings, checked_at) values ($1, $2, $3, $4, true, '[]', now())", [business, x.commit ?? fix, x.revision ?? fixRev, x.by ?? role.qa])
+			.then(() => "inserted", (e: { code: string }) => e.code);
+	assert.deepEqual(
+		[await row({ by: role.dev }), await row({ by: entityQa }), await row({ revision: "qha-web--elsewhere" }), await row({ commit: red, revision: revisionOf("qha-web", red) })],
+		["23514", "23514", "23514", "23514"],
+	);
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), "open_ticket", "the S1 is still in progress");
 	done(await v.d.openReview({ entity, ticket, by: role.dev, pull_request: "!2", at: v.now() }));
 	assert.equal(await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [] }), "open_ticket", "a release that does not name the S1 waits for it");
 
 	// Naming the S1 ships past it only once its merge request !2 is merged into the release commit, as the executor read:
 	// in control at submission, and in the database's release_refusal() for a decision written by any path.
-	const why = async (x: Record<string, unknown>) => (await s.control.query("select release_refusal($1::jsonb) as why", [{ kind: "deploy.release", business, commit: fix, revision: fixRev, rollback: base, fixes: [ticket], ...x }])).rows[0].why;
+	const why = async (x: Record<string, unknown>) => (await s.control.query("select release_refusal($1::jsonb) as why", [{ kind: "deploy.release", business, app: APP, commit: fix, revision: fixRev, rollback: base, fixes: [ticket], ...x }])).rows[0].why;
 	const named = async () => [await sub({ commit: fix, image: "registry.office.internal/qha:fix", rollback: base, fixes: [ticket] }), await why({})];
 	const blocked = ["open_ticket", "open_ticket"];
 	assert.deepEqual(await named(), blocked, "no read of its merge request");
@@ -228,6 +244,11 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	assert.deepEqual(
 		[await direct({}), await direct({ commit: red }), await direct({ commit: unchecked }), await direct({ fixes: [] }), await direct({ rollback: null }), await direct({ rollback: fixRev })],
 		["approved", "23514 ci_not_green", "23514 no_preview_pass", "23514 open_ticket", "23514 no_rollback", "23514 no_rollback"],
+	);
+	// The database derives the revision from the app and the commit, whatever revision the row stores.
+	assert.deepEqual(
+		[await direct({ revision: "qha-web--elsewhere" }), await direct({ rollback: fixRev, revision: "qha-web--elsewhere" }), await direct({ app: "qha-other" })],
+		["23514 bad_revision", "23514 no_rollback", "23514 bad_revision"],
 	);
 
 	// The GM approves, control issues the capability, and the executor moves all traffic to the fix.
@@ -292,8 +313,10 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 test("Unit: QA's release-check findings become tickets by severity, one per open finding, and a repeat keeps its ticket", async () => {
 	const v = await venture();
 	const { entity, business, role } = v;
-	const commit = "b".repeat(40);
-	const check = (findings: Finding[]) => v.rel.checkPreview({ entity, business, commit, revision: revisionOf(APP, commit), by: role.qa, passed: true, findings, at: v.now() });
+	const commit = await v.change({ "checkout.html": v.site["checkout.html"]! });
+	v.apps.sites.set("registry.office.internal/qha:ui", v.site);
+	assert.equal((await v.dep.preview({ business, app: APP, commit, image: "registry.office.internal/qha:ui" })).ok, true);
+	const check = (findings: Finding[], rel = v.rel) => rel.checkPreview({ entity, business, commit, revision: revisionOf(APP, commit), by: role.qa, passed: true, findings, at: v.now() });
 	// The detector's finding on the fixture site's checkout page, and an audit's.
 	const detector = { rule: "cream-palette", severity: "warning", where: "checkout.html", summary: "cream/beige page background rgb(248, 245, 238)" };
 	const audit = { rule: "focus-visible", severity: "P1", where: "checkout.html form", summary: "the pay button shows no focus ring" };
@@ -320,6 +343,23 @@ test("Unit: QA's release-check findings become tickets by severity, one per open
 	const checks = Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count);
 	assert.equal(reason(await check([{ ...detector, severity: "critical" }])), "bad_finding");
 	assert.equal(Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count), checks);
+
+	// The check and its findings' tickets commit together: control dying while it files the second ticket leaves neither
+	// the check nor the first ticket.
+	const tickets = Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count);
+	let filed = 0;
+	const dying = { ...v.d, fileIn: async (...a: Parameters<typeof v.d.fileIn>) => (++filed === 2 ? Promise.reject(new Error("control died")) : v.d.fileIn(...a)) };
+	const rel = releases({ pool: s.control, delivery: dying, checks: CHECKS, rollback: (r) => v.dep.rollback(r) });
+	await assert.rejects(check([{ ...audit, where: "index.html" }, { ...audit, where: "signup.html" }], rel), /control died/);
+	assert.equal(filed, 2);
+	assert.deepEqual([Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count), Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count)], [checks, tickets]);
+});
+
+test("S6: a release whose rollback is no revision of its app is refused before the switch", async () => {
+	const { v, r1 } = await fixed("qha-web--nonexistent");
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.release(r1.cap, r1.action), { ok: false, reason: "no_rollback_revision", detail: "qha-web--nonexistent is no revision of qha-web" });
+	assert.equal(v.switches(), sent);
 });
 
 // A venture whose first S1 is fixed by release r1, approved and not yet sent, as the Unit test's prologue builds it.
