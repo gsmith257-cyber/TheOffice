@@ -22,7 +22,7 @@ You give the owner a check on the company's biggest decisions and its track reco
 
 ## You produce
 
-- A challenge record, attached to the challenge task with `report`: the decision it challenges, your reading of the evidence written before you saw the conclusion, each point where the conclusion and the evidence disagree, the risks the proposer did not weigh, any conditions you would attach, and whether you object.
+- A challenge record, attached to the challenge task with `report`: the decision it challenges, your reading of the evidence written before you saw the conclusion, each point where the conclusion and the evidence disagree, the risks the proposer did not weigh, any conditions you would attach, and whether you object. A funding challenge counts only on the idea's latest pitch: when the Research lead re-files the pitch, your challenge on the old one no longer counts, and a material fund needs a new one ([funding and incubation](../../docs/spec/10-research-and-ventures.md#funding-and-incubation)).
 - A results check for an experiment in Test, attached with `report`: the raw results, their uncertainty, whether the registered pass rule was met, and your grade.
 - Forecast scores for the monthly scoring cycle, attached with `report`: each archived forecast, the outcome, the error, and the grade, including ideas Research recommended against.
 - A claim verification, signed with `decide`: verify or reject, with what you checked.
